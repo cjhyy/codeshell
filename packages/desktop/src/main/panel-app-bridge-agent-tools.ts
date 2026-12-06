@@ -6,9 +6,14 @@
  */
 import { BrowserWindow, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
-import { validateToolArgsStrict } from "@cjhyy/code-shell-core";
+import { isDeepStrictEqual } from "node:util";
+import {
+  nativePluginHostCapabilityGranted,
+  validateToolArgsStrict,
+} from "@cjhyy/code-shell-core";
 import { panelExecutionGate } from "@cjhyy/code-shell-server/panels";
 import type { PanelAppAgentToolInvocation } from "../shared/panel-apps.js";
+import { isNativePluginPanelInvocation } from "../shared/agent-panels.js";
 import type { GuestBinding, PanelAppBridgeInternals } from "./panel-app-bridge-types.js";
 import {
   AGENT_TOOL_GUEST_WAIT_MS,
@@ -91,6 +96,25 @@ export async function panelInvokeAgentTool(
   );
   if (validationError) {
     throw new Error(`Invalid Panel App tool input: ${validationError}`);
+  }
+  const nativePlugin = input.nativePlugin;
+  if (
+    nativePlugin !== undefined &&
+    (!isNativePluginPanelInvocation(nativePlugin) ||
+      nativePlugin.expiresAtMs <= Date.now() ||
+      !isDeepStrictEqual(nativePlugin.declaration, {
+        name: declaration.name,
+        description: declaration.description,
+        inputSchema: declaration.inputSchema,
+        readOnly: declaration.readOnly,
+      }) ||
+      !nativePluginHostCapabilityGranted(
+        nativePlugin.installKey,
+        nativePlugin.digest,
+        `panel:${binding.resource.descriptor.appId}`,
+      ))
+  ) {
+    throw new Error("Native plugin Panel App authorization is no longer current");
   }
   if (
     [...bridge.pendingAgentToolCalls.values()].filter(

@@ -69,7 +69,7 @@ type SafePanelToolDescriptor = {
   readOnly: boolean;
 };
 
-function safePanelToolDescriptors(value: unknown): SafePanelToolDescriptor[] | null {
+export function safePanelToolDescriptors(value: unknown): SafePanelToolDescriptor[] | null {
   if (!Array.isArray(value) || value.length > 16) return null;
   const tools: SafePanelToolDescriptor[] = [];
   for (const candidate of value) {

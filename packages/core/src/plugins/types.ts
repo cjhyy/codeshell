@@ -110,6 +110,8 @@ export interface PluginInstallEntry {
   approvedNativeSessionReadDigest?: string;
   approvedNativeEventsDigest?: string;
   approvedNativeSessionInjectionDigest?: string;
+  /** Panel catalog and individual Panel App grants, each pinned to an install digest. */
+  approvedNativePanelGrants?: Record<string, string>;
   /**
    * What the native manifest declared when it was last approved. Display
    * metadata only: it is the baseline for showing what an update adds or drops.

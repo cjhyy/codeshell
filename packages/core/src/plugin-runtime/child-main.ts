@@ -24,6 +24,7 @@ import type {
   PluginSessionInjectionOptions,
   PluginSessionInjectionReceipt,
 } from "../plugin-sdk.js";
+import type { AgentPanelDescriptor, AgentPanelToolDescriptor } from "../tool-system/panel-bridge.js";
 import {
   DEFAULT_HOOK_TIMEOUT_MS,
   DEFAULT_TOOL_TIMEOUT_MS,
@@ -139,6 +140,10 @@ const hostProviders: PluginHostCapabilities = {
   automations: Object.freeze({
     list: () => hostCall<PluginAutomationSummary[]>("automations", "list", {}),
     create: (input) => hostCall<PluginAutomationSummary>("automations", "create", input),
+  }),
+  panels: Object.freeze({
+    list: () => hostCall<AgentPanelDescriptor[]>("panels", "list", {}),
+    open: (panelId) => hostCall("panels", "open", { panelId }),
   }),
 };
 
@@ -365,11 +370,17 @@ function buildContext(init: PluginProcessInit): PluginContext {
       kind: init.host.kind,
       has: (name: string) => hostCapabilities.some((available) => available === name),
       use<K extends PluginHostCapability>(name: K): PluginHostCapabilities[K] {
-        if (!hostCapabilities.includes(name) || !Object.hasOwn(hostProviders, name))
+        if (!hostCapabilities.includes(name))
           throw new PluginError(
             "PERMISSION_DENIED",
             "The requested Host capability is unavailable",
           );
+        if (name.startsWith("panel:"))
+          return Object.freeze({
+            tools: () => hostCall<AgentPanelToolDescriptor[]>(name, "tools", {}),
+            invoke: (toolName: string, args: Record<string, unknown>) =>
+              hostCall<unknown>(name, "invoke", { toolName, args }),
+          }) as PluginHostCapabilities[K];
         return hostProviders[name];
       },
     }),

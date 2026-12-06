@@ -19,6 +19,7 @@ import { CONTRACTS } from "../../contracts.js";
 import type { HookEventName } from "../../hooks/events.js";
 import type { PLUGIN_API_VERSION, PluginHookEventName } from "../../plugin-sdk.js";
 import { PluginAutomationsManifest } from "../installer/types.js";
+import { isNativePanelCapability } from "./panel-capabilities.js";
 
 export const NATIVE_PLUGIN_MANIFEST_FILE = ".codeshell-plugin/plugin.json";
 /** The newest `ctx` contract this host implements. */
@@ -122,7 +123,12 @@ export const NativePluginManifest = z
       .strict()
       .prefault({}),
     coreCapabilities: uniqueList(z.string().regex(CAPABILITY_NAME), 16),
-    hostCapabilities: uniqueList(z.string().regex(CAPABILITY_NAME), 32),
+    hostCapabilities: uniqueList(
+      z.string().refine((value) =>
+        value.startsWith("panel:") ? isNativePanelCapability(value) : CAPABILITY_NAME.test(value),
+      ),
+      32,
+    ),
     /** A Panel App this plugin works with. A soft link: it is installed and approved separately. */
     companionPanel: z.string().regex(CONTRIBUTION_NAME).optional(),
     automations: PluginAutomationsManifest.optional(),

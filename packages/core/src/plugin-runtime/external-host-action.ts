@@ -7,7 +7,7 @@ import type { PluginBoundTool } from "./core-services.js";
 export type PluginInvocationHostContext = {
   session: Pick<
     ToolContext,
-    "sessionId" | "rootSessionId" | "cwd" | "workspace" | "requestDelegatedToolApproval"
+    "sessionId" | "rootSessionId" | "cwd" | "workspace" | "requestDelegatedToolApproval" | "panels"
   >;
   assertCurrent(): void;
   boundTool?: PluginBoundTool;

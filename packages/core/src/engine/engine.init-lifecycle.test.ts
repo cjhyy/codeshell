@@ -174,6 +174,7 @@ describe("Engine initialization lifecycle", () => {
       expect(terminal).toEqual({
         type: "turn_complete",
         reason: "aborted_streaming",
+        runId: expect.any(String),
         outcome: { didWork: false, backgroundPending: false },
         timestamp: expect.any(Number),
         startedAt: expect.any(Number),
@@ -213,6 +214,7 @@ describe("Engine initialization lifecycle", () => {
     expect(events).toContainEqual({
       type: "error",
       error: "LLM client initialization failed",
+      runId: expect.any(String),
       timestamp: expect.any(Number),
       outputCursor: expect.any(String),
     });
@@ -251,6 +253,7 @@ describe("Engine initialization lifecycle", () => {
     expect(events).toContainEqual({
       type: "error",
       error: "MCP connection failed",
+      runId: expect.any(String),
       timestamp: expect.any(Number),
       outputCursor: expect.any(String),
     });
