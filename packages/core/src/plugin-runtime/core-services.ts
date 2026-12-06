@@ -46,6 +46,7 @@ export interface PluginBoundTool {
   readonly runToolSurface: ToolContext["runToolSurface"];
   readonly execute?: ToolContext["executeBoundTool"];
   readonly completeModel?: ToolContext["completePluginModel"];
+  readonly sessions?: ToolContext["pluginSessions"];
 }
 
 export function capturePluginBoundTool(
@@ -63,7 +64,25 @@ export function capturePluginBoundTool(
     runToolSurface: context.runToolSurface,
     execute: context.executeBoundTool,
     completeModel: context.completePluginModel,
+    sessions: context.pluginSessions,
   };
+}
+
+export function readPluginSessions(sessions: PluginBoundTool["sessions"], input: unknown) {
+  if (!sessions) throw new Error("SESSION_REQUIRED");
+  if (!input || typeof input !== "object" || Array.isArray(input))
+    throw new Error("INVALID_ARGUMENT");
+  const { method, sessionId } = input as Record<string, unknown>;
+  const keys = Object.keys(input);
+  if (method === "list" && keys.length === 1) return sessions.list();
+  if (
+    method !== "read" ||
+    keys.length !== 2 ||
+    typeof sessionId !== "string" ||
+    sessionId.length > 128
+  )
+    throw new Error("INVALID_ARGUMENT");
+  return sessions.read(sessionId);
 }
 
 /** Resolve the parent's live execution authority. Never take Session metadata from the plugin. */

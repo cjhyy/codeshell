@@ -155,7 +155,7 @@ export function listSessionEntries(
 }
 
 /** Never follow a leaf symlink or block on a FIFO while listing optional metadata. */
-function openRegularSessionListFile(file: string): { fd: number; size: number } {
+export function openRegularSessionListFile(file: string): { fd: number; size: number } {
   let directory: number | undefined;
   let fd: number | undefined;
   try {
@@ -196,7 +196,7 @@ function openRegularSessionListFile(file: string): { fd: number; size: number } 
   }
 }
 
-function readSessionListState(file: string, sessionId: string): SessionState {
+export function readSessionListState(file: string, sessionId: string): SessionState {
   const { fd, size } = openRegularSessionListFile(file);
   try {
     if (size > MAX_LIST_STATE_BYTES) throw new Error("session list state is too large");

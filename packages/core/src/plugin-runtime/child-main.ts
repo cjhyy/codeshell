@@ -18,6 +18,8 @@ import type {
   PluginHostCapabilities,
   PluginModelInput,
   PluginModelResult,
+  PluginSessionSummary,
+  PluginSessionTranscript,
 } from "../plugin-sdk.js";
 import {
   DEFAULT_HOOK_TIMEOUT_MS,
@@ -327,8 +329,18 @@ function buildContext(init: PluginProcessInit): PluginContext {
       }),
       session: Object.freeze({ inject: () => denied("core.session.inject") }),
       sessions: Object.freeze({
-        list: () => denied("core.sessions.read"),
-        read: () => denied("core.sessions.read"),
+        list: () =>
+          requestCapability<PluginSessionSummary[]>({
+            t: "core-call",
+            capability: "sessions.read",
+            input: { method: "list" },
+          }),
+        read: (sessionId: string) =>
+          requestCapability<PluginSessionTranscript>({
+            t: "core-call",
+            capability: "sessions.read",
+            input: { method: "read", sessionId },
+          }),
       }),
     }),
     host: Object.freeze({

@@ -33,6 +33,7 @@ import {
   callPluginBoundTool,
   MAX_PLUGIN_NESTED_TOOL_DEPTH,
   parsePluginModelInput,
+  readPluginSessions,
   type PluginBoundTool,
 } from "./core-services.js";
 import type { PluginHostAuthority } from "./host-authority.js";
@@ -607,10 +608,25 @@ export class PluginProcess {
       if (call.coreActionPending) throw new Error("RATE_LIMITED");
       call.coreActionPending = true;
       try {
-        const result =
-          raw.capability === "llm"
-            ? await this.completeModel(parent.completeModel, raw.input, check, lifetime.signal)
-            : await this.callNestedTool(parent, raw.input, check, lifetime.signal);
+        let result: unknown;
+        switch (raw.capability) {
+          case "llm":
+            result = await this.completeModel(
+              parent.completeModel,
+              raw.input,
+              check,
+              lifetime.signal,
+            );
+            break;
+          case "sessions.read":
+            if (lifetime.signal.aborted) throw new Error("CANCELLED");
+            result = readPluginSessions(parent.sessions, raw.input);
+            check();
+            break;
+          case "tools.call":
+            result = await this.callNestedTool(parent, raw.input, check, lifetime.signal);
+            break;
+        }
         this.post({ t: "core-call-result", id: raw.id, result });
       } finally {
         call.coreActionPending = false;
