@@ -359,6 +359,10 @@ export interface ToolContext {
     input: import("../plugin-sdk.js").PluginModelInput,
     signal: AbortSignal,
   ): Promise<import("../plugin-sdk.js").PluginModelResult>;
+  readonly pluginSessions?: {
+    list(): import("../plugin-sdk.js").PluginSessionSummary[];
+    read(sessionId: string): import("../plugin-sdk.js").PluginSessionTranscript;
+  };
   /** Executor-owned nested call: preserves permission/hooks/audit and pins input. */
   executeBoundTool?(
     call: ToolCall,

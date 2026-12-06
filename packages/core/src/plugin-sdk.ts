@@ -212,6 +212,10 @@ export interface PluginContext {
     readonly tools: {
       call(name: string, input: Record<string, unknown>): Promise<PluginCoreToolResult>;
     };
+    readonly sessions: {
+      list(): Promise<PluginSessionSummary[]>;
+      read(sessionId: string): Promise<PluginSessionTranscript>;
+    };
   };
   readonly host: {
     readonly kind: string;
@@ -228,6 +232,18 @@ export interface PluginModelInput {
 
 export interface PluginModelResult {
   text: string;
+  truncated: boolean;
+}
+
+export interface PluginSessionSummary {
+  sessionId: string;
+  title?: string;
+  lastActiveAt: number;
+}
+
+export interface PluginSessionTranscript {
+  sessionId: string;
+  messages: Array<{ role: "user" | "assistant"; content: string }>;
   truncated: boolean;
 }
 

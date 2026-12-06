@@ -228,6 +228,7 @@ export type NativePluginHostCapability = keyof typeof hostCapabilityFields;
 const coreCapabilityFields = {
   "tools.call": "approvedNativeToolCallDigest",
   llm: "approvedNativeModelDigest",
+  "sessions.read": "approvedNativeSessionReadDigest",
 } as const;
 export type NativePluginCoreCapability = keyof typeof coreCapabilityFields;
 type NativeCapabilityField =
@@ -365,6 +366,7 @@ export function revokePlugin(target: string, beforeCommit?: () => void): PluginA
             "approvedNativeAutomationDigest",
             "approvedNativeToolCallDigest",
             "approvedNativeModelDigest",
+            "approvedNativeSessionReadDigest",
           ] as const) {
             if (entry[field] !== undefined) {
               delete entry[field];
