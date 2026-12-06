@@ -34,6 +34,11 @@ import {
 } from "../packages/desktop/src/main/pet/pet-dispatch-service.js";
 import { PetHostActionReceiptStore } from "../packages/desktop/src/main/pet/pet-host-action-receipts.js";
 import { enrichPetChatReplyWithHostActions } from "../packages/desktop/src/main/pet/host-action-reply.js";
+import {
+  readHookReminderData,
+  withoutContextEvents,
+} from "../packages/core/src/session/context-messages.js";
+import type { TranscriptEvent } from "../packages/core/src/types.js";
 
 // Real gateway middleware -> dispatcher -> protocol -> Engine/Pet tools ->
 // host receipts -> outgoing reply. Only the model, platform send and Work
@@ -64,7 +69,7 @@ function messageText(message: CreateMessageOptions["messages"][number] | undefin
 
 /**
  * Mimi's per-turn world rides the trailing volatile context message, never the
- * cacheable system prompt or persisted history. Returns the world text only
+ * cacheable system prompt or earlier model history. Returns the world text only
  * when it sits in that final message.
  */
 function petWorld(request: CreateMessageOptions): string {
@@ -72,6 +77,10 @@ function petWorld(request: CreateMessageOptions): string {
   const start = text.indexOf("<pet-world>");
   const end = text.lastIndexOf("</pet-world>");
   return start >= 0 && end > start ? text.slice(start, end) : "";
+}
+
+function transcriptEvents(transcript: string): TranscriptEvent[] {
+  return transcript.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
 }
 
 /** A host fact must reach the model through the volatile world only. */
@@ -796,18 +805,9 @@ describe("Mimi historical chat replay through the real manager stack", () => {
     await h.say("你好", "duplicate");
     expect(h.script.requests).toHaveLength(1);
     expect(h.replyActions).toBe(1);
-    // One user input; context-ledger events (Mimi's durable lists) are not user messages.
-    const userMessages = h
-      .transcript()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as { type?: string; data?: Record<string, unknown> })
-      .filter(
-        (event) =>
-          event.type === "message" &&
-          event.data?.role === "user" &&
-          event.data.contextLedger === undefined,
-      );
+    const userMessages = withoutContextEvents(transcriptEvents(h.transcript())).filter(
+      (event) => event.type === "message" && event.data.role === "user",
+    );
     expect(userMessages).toHaveLength(1);
   });
 
@@ -986,13 +986,21 @@ describe("Mimi historical chat replay through the real manager stack", () => {
     expect(h.replyActions).toBe(100);
     expect(h.sent).toHaveLength(100);
     expect(h.launches).toHaveLength(0);
-    // Each turn's world rides only that turn's trailing volatile message; none
-    // of the 100 earlier worlds may accumulate in history or the transcript.
+    // Each turn carries only its own world in model history. The transcript
+    // retains marked reminders for replay while excluding them from exports.
     const last = h.script.requests.at(-1)!;
     expect(petWorld(last)).not.toBe("");
     expect(JSON.stringify(last.messages.slice(0, -1))).not.toContain("<pet-world>");
     expect(JSON.stringify(last.messages).split("<pet-world>")).toHaveLength(2);
-    expect(h.transcript()).not.toContain("<pet-world>");
+    const events = transcriptEvents(h.transcript());
+    const reminders = events.filter(
+      (event) => event.type === "message" && String(event.data.content).includes("<pet-world>"),
+    );
+    expect(reminders).toHaveLength(100);
+    for (const reminder of reminders) {
+      expect(readHookReminderData(reminder)).toEqual({ runContext: true, expiresWithRun: true });
+    }
+    expect(JSON.stringify(withoutContextEvents(events))).not.toContain("<pet-world>");
     expect(h.script.summaries).toBe(0);
   }, 120_000);
 });

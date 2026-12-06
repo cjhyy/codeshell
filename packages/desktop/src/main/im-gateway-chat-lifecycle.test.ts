@@ -35,11 +35,12 @@ process.stdin.on("data", (chunk) => {
         requestId: req.id, sessionId: p.sessionId, clientMessageId: p.clientMessageId
       } });
       const delegate = p.clientMessageId === "im:wechat:first";
+      const workspace = p.profileParams.workspaces.find((item) => item.name === "Test workspace");
       const text = delegate
         ? "已创建工作任务，正在核对截图和501058行情。" : "消息已处理，会继续跟进。";
       setTimeout(() => send({ id: req.id, result: { text: "", reason: "completed",
         extensions: { pet: {
-          ...(delegate ? { workDelegation: { workspaceId: p.petWorkspaces[0].id,
+          ...(delegate ? { workDelegation: { workspaceId: workspace.id,
             objective: "核对截图和501058行情" } } : {}),
           hostActions: [{ kind: "gatewayReply", payload: { text } }],
         } },
