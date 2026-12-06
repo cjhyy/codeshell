@@ -23,6 +23,7 @@ breaking.
 - A separate grant lets native plugin tools use the session's configured main or auxiliary model. The worker handles credentials and records usage for the session and plugin.
 - With a session-read grant, native plugin tools can list visible sessions in the current workspace and read their recent conversation text.
 - With a lifecycle-events grant, native plugins can subscribe to turn starts, turn ends, and explicit session closes.
+- With a session-injection grant, native plugins can record attributed conversation text or queue one follow-up turn in an authorized session.
 - On iOS and Android, demo mode is available before pairing. Pairing help is available before granting camera access.
 
 ### Changed
