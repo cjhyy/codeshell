@@ -21,6 +21,8 @@ import type {
   PluginSessionSummary,
   PluginSessionTranscript,
   PluginSessionEventKind,
+  PluginSessionInjectionOptions,
+  PluginSessionInjectionReceipt,
 } from "../plugin-sdk.js";
 import {
   DEFAULT_HOOK_TIMEOUT_MS,
@@ -185,12 +187,6 @@ function strings(value: unknown): string[] {
     : [];
 }
 
-function denied(capability: string): Promise<never> {
-  return Promise.reject(
-    new PluginError("PERMISSION_DENIED", `${capability} is not available to this plugin`),
-  );
-}
-
 function buildContext(init: PluginProcessInit): PluginContext {
   return Object.freeze({
     plugin: Object.freeze({
@@ -330,7 +326,14 @@ function buildContext(init: PluginProcessInit): PluginContext {
             input: { name, input },
           }),
       }),
-      session: Object.freeze({ inject: () => denied("core.session.inject") }),
+      session: Object.freeze({
+        inject: (text: string, options?: PluginSessionInjectionOptions) =>
+          requestCapability<PluginSessionInjectionReceipt>({
+            t: "core-call",
+            capability: "session.inject",
+            input: { text, options },
+          }),
+      }),
       sessions: Object.freeze({
         list: () =>
           requestCapability<PluginSessionSummary[]>({

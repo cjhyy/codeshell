@@ -34,7 +34,13 @@ export const DENY_ON_ERROR_EVENTS = ["pre_tool_use", "on_permission_check"] as c
 
 export type PluginInvocationKind = "hook" | "tool" | "context" | "event";
 export type PluginHostCapability = keyof import("../plugin-sdk.js").PluginHostCapabilities;
-export const pluginCoreCapabilities = ["tools.call", "llm", "sessions.read", "events"] as const;
+export const pluginCoreCapabilities = [
+  "tools.call",
+  "llm",
+  "sessions.read",
+  "events",
+  "session.inject",
+] as const;
 export type PluginCoreCapability = (typeof pluginCoreCapabilities)[number];
 export const pluginSessionEventKinds = [
   "turn.start",

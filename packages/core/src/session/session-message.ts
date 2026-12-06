@@ -14,6 +14,13 @@ export interface RouteSessionMessageInput {
   signal?: AbortSignal;
   /** Full same-project catalog so the target can send a later message onward. */
   catalog: readonly SessionMessageTarget[];
+  /** Worker-owned source and admission checks for a native plugin request. */
+  nativePlugin?: {
+    id: string;
+    wake: boolean;
+    assertAuthorized(): void;
+    assertTarget(): void;
+  };
 }
 
 /** One dispatch acknowledgement, not a subscription to future target turns. */

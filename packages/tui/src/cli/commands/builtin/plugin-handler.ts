@@ -66,6 +66,8 @@ const USAGE = [
   "  /plugin native revoke-sessions <install-key>",
   "  /plugin native grant-events <install-key>",
   "  /plugin native revoke-events <install-key>",
+  "  /plugin native grant-injection <install-key>",
+  "  /plugin native revoke-injection <install-key>",
   "  /plugin hooks list",
   "  /plugin hooks diff <plugin-or-install-key>",
   "  /plugin hooks approve <plugin-or-install-key>",
@@ -277,7 +279,9 @@ export async function runPluginCommand(
   if (sub === "native") {
     const op = args[1] ?? "list";
     const capabilityCommand =
-      /^(grant|revoke)-(notifications|external|automations|tools|model|sessions|events)$/.exec(op);
+      /^(grant|revoke)-(notifications|external|automations|tools|model|sessions|events|injection)$/.exec(
+        op,
+      );
     if (capabilityCommand) {
       const installKey = args[2];
       if (!installKey) return `Usage: /plugin native ${op} <install-key>`;
@@ -290,23 +294,26 @@ export async function runPluginCommand(
           | "tools"
           | "model"
           | "sessions"
-          | "events";
+          | "events"
+          | "injection";
         let label = `desktop ${capability}`;
-        if (capability === "tools" || capability === "model") {
-          setNativePluginCoreCapability(
-            installKey,
-            capability === "tools" ? "tools.call" : "llm",
-            grant,
-          );
-          label = capability === "tools" ? "nested tools" : "model calls";
-        } else if (capability === "sessions") {
-          setNativePluginCoreCapability(installKey, "sessions.read", grant);
-          label = "session transcript reads";
-        } else if (capability === "events") {
-          setNativePluginCoreCapability(installKey, "events", grant);
-          label = "session lifecycle events";
-        } else {
+        if (
+          capability === "notifications" ||
+          capability === "external" ||
+          capability === "automations"
+        ) {
           setNativePluginHostCapability(installKey, capability, grant);
+        } else {
+          const coreGrants = {
+            tools: ["tools.call", "nested tools"],
+            model: ["llm", "model calls"],
+            sessions: ["sessions.read", "session transcript reads"],
+            events: ["events", "session lifecycle events"],
+            injection: ["session.inject", "session injection"],
+          } as const;
+          const [name, description] = coreGrants[capability];
+          setNativePluginCoreCapability(installKey, name, grant);
+          label = description;
         }
         return `${grant ? "Granted" : "Revoked"} ${label} for ${installKey}`;
       } catch (error) {

@@ -363,6 +363,12 @@ export interface ToolContext {
     list(): import("../plugin-sdk.js").PluginSessionSummary[];
     read(sessionId: string): import("../plugin-sdk.js").PluginSessionTranscript;
   };
+  injectPluginSession?(
+    plugin: { id: string; name: string },
+    request: import("../plugin-sdk.js").PluginSessionInjectionOptions & { text: string },
+    signal: AbortSignal,
+    assertAuthorized: () => void,
+  ): Promise<import("../plugin-sdk.js").PluginSessionInjectionReceipt>;
   /** Executor-owned nested call: preserves permission/hooks/audit and pins input. */
   executeBoundTool?(
     call: ToolCall,
@@ -554,8 +560,9 @@ export interface ToolContext {
    * model-authored status polling while no new evidence can exist yet.
    */
   runYield?: ToolRunYieldController;
-  armBackgroundPark?: (request: import("../runtime/background-wait.js").BackgroundParkRequest) =>
-    string | undefined;
+  armBackgroundPark?: (
+    request: import("../runtime/background-wait.js").BackgroundParkRequest,
+  ) => string | undefined;
   /**
    * Increments before each model request of this run. Calls that see the same
    * value come from one model response, so a tool can tell whether the model

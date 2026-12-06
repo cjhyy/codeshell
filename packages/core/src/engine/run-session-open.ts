@@ -71,7 +71,8 @@ export function openRunSession(
   claim?: { assertCurrent?: () => void },
 ): OpenRunSessionResult | Promise<OpenRunSessionResult> {
   const { options } = args;
-  const pendingRunInput = options?.injected === true && options.disableGoal !== true;
+  const pendingRunInput =
+    (options?.injected === true || !!options?.nativePluginId) && options?.disableGoal !== true;
   const continuation =
     options?.subAgentContinuation === undefined
       ? undefined
@@ -195,6 +196,9 @@ export function openRunSession(
       pendingRunInput,
       clientMessageId: options?.clientMessageId,
       displayText: options?.displayText?.trim() || undefined,
+      ...(options?.nativePluginId
+        ? { source: "native-plugin" as const, nativePluginId: options.nativePluginId }
+        : {}),
       ...(options?.agentDirection
         ? {
             authority: "agent" as const,
@@ -233,6 +237,9 @@ export function openRunSession(
       pendingRunInput,
       clientMessageId: options?.clientMessageId,
       displayText: options?.displayText?.trim() || undefined,
+      ...(options?.nativePluginId
+        ? { source: "native-plugin" as const, nativePluginId: options.nativePluginId }
+        : {}),
       ...(options?.agentDirection
         ? {
             authority: "agent" as const,
