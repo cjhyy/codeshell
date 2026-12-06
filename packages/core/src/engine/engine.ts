@@ -24,11 +24,10 @@ import type {
   TokenUsage,
   TurnOutcome,
 } from "../types.js";
-import { createHash } from "node:crypto";
 import { currentUsageOwner } from "../cost-ledger/context.js";
 import { resolveModelRequestSigner } from "../model-request-boundary/access.js";
-import { assertDurableRequestOwner } from "../model-request-boundary/session-owner.js";
-import type { ModelRequestSigner, ModelRequestSubject } from "../model-request-boundary/types.js";
+import { assertDurableRequestOwner, createModelRequestSubject } from "../model-request-boundary/session-owner.js";
+import type { ModelRequestSigner } from "../model-request-boundary/types.js";
 import { createLLMClient } from "../llm/client-factory.js";
 import { resolvePromptCachePolicy } from "../llm/prompt-cache.js";
 import { PromptCacheRouteMemory } from "./prompt-cache-route.js";
@@ -125,6 +124,7 @@ import { logger, runWithSid } from "../logging/logger.js";
 import { UsageLedger } from "../cost-ledger/store.js";
 import { descendantSessionIds } from "../cost-ledger/receipt-files.js";
 import { withEngineAuxiliaryModelTrace, withEngineRunTrace } from "./model-trace-scope.js";
+import { createNativePluginModelCaller } from "./native-plugin-model.js";
 import { withUsageOwner, type UsageOwner } from "../cost-ledger/context.js";
 import type { UsagePurpose, UsageQuery, ExternalBilledUsage } from "../cost-ledger/types.js";
 import { recordSessionStart } from "../logging/session-recorder.js";
@@ -2912,14 +2912,14 @@ export class Engine {
     const requestOwner = currentUsageOwner();
     if (!requestOwner || requestOwner.sessionId !== sid)
       throw new Error("Main request has no matching Session owner");
-    const requestSubject: ModelRequestSubject = {
-      sessionId: sid,
-      storageScopeId: createHash("sha256")
-        .update(this.sessionManager.getStorageDir())
-        .digest("hex"),
-      sessionInstanceId: requestOwner.accountingSessionId,
-      ...(isEphemeralSessionState(session.state) ? { ephemeral: true } : {}),
-    };
+    toolCtx.completePluginModel = createNativePluginModelCaller({
+      owner: requestOwner,
+      clients: { main: llmClient, aux: auxSummaryClient },
+      recordUsage: recordExternalBilledUsage,
+    });
+    const requestSubject = createModelRequestSubject(
+      requestOwner, this.sessionManager.getStorageDir(), isEphemeralSessionState(session.state),
+    );
     const { modelFacade, getRunUsage } = wireRunModelFacade({
       onPrimaryResponse: (startedAt) => toolCtx.runToolSurface?.recordRequest(startedAt),
       llmClient,

@@ -16,6 +16,8 @@ import type {
   PluginCoreToolResult,
   PluginContext,
   PluginHostCapabilities,
+  PluginModelInput,
+  PluginModelResult,
 } from "../plugin-sdk.js";
 import {
   DEFAULT_HOOK_TIMEOUT_MS,
@@ -311,7 +313,10 @@ function buildContext(init: PluginProcessInit): PluginContext {
     // Core capabilities stay unavailable until their host gates are installed.
     core: Object.freeze({
       has: (name: string) => coreCapabilities.some((available) => available === name),
-      llm: Object.freeze({ complete: () => denied("core.llm") }),
+      llm: Object.freeze({
+        complete: (input: PluginModelInput) =>
+          requestCapability<PluginModelResult>({ t: "core-call", capability: "llm", input }),
+      }),
       tools: Object.freeze({
         call: (name: string, input: Record<string, unknown>) =>
           requestCapability<PluginCoreToolResult>({

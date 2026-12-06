@@ -60,6 +60,8 @@ const USAGE = [
   "  /plugin native revoke-automations <install-key>",
   "  /plugin native grant-tools <install-key>",
   "  /plugin native revoke-tools <install-key>",
+  "  /plugin native grant-model <install-key>",
+  "  /plugin native revoke-model <install-key>",
   "  /plugin hooks list",
   "  /plugin hooks diff <plugin-or-install-key>",
   "  /plugin hooks approve <plugin-or-install-key>",
@@ -270,16 +272,31 @@ export async function runPluginCommand(
 
   if (sub === "native") {
     const op = args[1] ?? "list";
-    const capabilityCommand = /^(grant|revoke)-(notifications|external|automations|tools)$/.exec(op);
+    const capabilityCommand =
+      /^(grant|revoke)-(notifications|external|automations|tools|model)$/.exec(op);
     if (capabilityCommand) {
       const installKey = args[2];
       if (!installKey) return `Usage: /plugin native ${op} <install-key>`;
       try {
         const grant = capabilityCommand[1] === "grant";
-        const capability = capabilityCommand[2] as "notifications" | "external" | "automations" | "tools";
-        if (capability === "tools") setNativePluginCoreCapability(installKey, "tools.call", grant);
-        else setNativePluginHostCapability(installKey, capability, grant);
-        return `${grant ? "Granted" : "Revoked"} ${capability === "tools" ? "nested tools" : `desktop ${capability}`} for ${installKey}`;
+        const capability = capabilityCommand[2] as
+          | "notifications"
+          | "external"
+          | "automations"
+          | "tools"
+          | "model";
+        let label = `desktop ${capability}`;
+        if (capability === "tools" || capability === "model") {
+          setNativePluginCoreCapability(
+            installKey,
+            capability === "tools" ? "tools.call" : "llm",
+            grant,
+          );
+          label = capability === "tools" ? "nested tools" : "model calls";
+        } else {
+          setNativePluginHostCapability(installKey, capability, grant);
+        }
+        return `${grant ? "Granted" : "Revoked"} ${label} for ${installKey}`;
       } catch (error) {
         return `Failed to ${op}: ${error instanceof Error ? error.message : String(error)}`;
       }

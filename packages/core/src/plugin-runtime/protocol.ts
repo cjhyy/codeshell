@@ -34,7 +34,8 @@ export const DENY_ON_ERROR_EVENTS = ["pre_tool_use", "on_permission_check"] as c
 
 export type PluginInvocationKind = "hook" | "tool" | "context";
 export type PluginHostCapability = keyof import("../plugin-sdk.js").PluginHostCapabilities;
-export type PluginCoreCapability = "tools.call";
+export const pluginCoreCapabilities = ["tools.call", "llm"] as const;
+export type PluginCoreCapability = (typeof pluginCoreCapabilities)[number];
 
 export interface NativeHookDeclaration {
   event: string;

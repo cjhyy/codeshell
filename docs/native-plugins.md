@@ -107,7 +107,21 @@ against the manifest. The handlers stay in the plugin process.
   a cleanup function. When the plugin is stopped, updated, revoked or the worker
   exits, the signal is aborted and the cleanup runs, within 1.5 s. An update
   cleans up the old copy's effects before the new copy starts its own.
-- `ctx.core.has(name)` and `ctx.host.has(name)`: always false in plugin API 1.
+- `ctx.core.has(name)` and `ctx.host.has(name)` check the current capability grants.
+
+Declare Core capabilities in the manifest's `coreCapabilities` array. Approve
+the plugin and grant each capability for its reviewed installation.
+
+| Declaration  | Tool handler API                                                                                       | Grant command                              |
+| ------------ | ------------------------------------------------------------------------------------------------------ | ------------------------------------------ |
+| `tools.call` | `ctx.core.tools.call(name, input)` uses the owning session's existing tool permissions and hooks.      | `/plugin native grant-tools <install-key>` |
+| `llm`        | `ctx.core.llm.complete({ model, system, messages })` uses `"main"` or `"aux"` from the owning session. | `/plugin native grant-model <install-key>` |
+
+Both calls require an active tool handler. Model messages contain only user and
+assistant text. Each request allows up to 1,024 output tokens, with six requests
+per minute per plugin process. Usage is attributed to the session and plugin.
+The result contains `text` and `truncated`. Use the corresponding
+`revoke-tools` or `revoke-model` command to remove a grant.
 
 What a hook can change depends on the event (see `PluginHookReply` in
 `packages/core/src/plugin-sdk.ts`). A hook can make a permission decision
@@ -188,7 +202,7 @@ Desktop asks only a worker that is already running.
 
 ## Not in plugin API 1
 
-- Calling core or host capabilities (`ctx.core`, `ctx.host`).
+- Core session read and injection, and session event subscriptions.
 - Restricting a plugin's file, network or process access.
 - Allow rules in presets; plugins can only ask or deny.
 - Loading a new plugin, or new declarations, without restarting the worker.

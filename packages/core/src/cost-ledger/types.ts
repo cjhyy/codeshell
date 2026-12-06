@@ -15,6 +15,7 @@ export type UsagePurpose =
   | "context_package"
   | "manual_compact"
   | "subagent"
+  | "plugin"
   | "external";
 
 export interface UsageIdentity {
