@@ -1778,9 +1778,12 @@ function App() {
     // The next mount publishes its own selection. Never retry a stale window's id.
     let current = true;
     void window.codeshell.pet?.setActiveSession?.(activeEngineSessionId).catch((error) => {
-      if (current) window.codeshell.log("pet.active_session.update_failed", { error: String(error) });
+      if (current)
+        window.codeshell.log("pet.active_session.update_failed", { error: String(error) });
     });
-    return () => { current = false; };
+    return () => {
+      current = false;
+    };
   }, [activeEngineSessionId]);
 
   const searchMessages = cloudSelected ? (cloudRuntime?.state.messages ?? []) : state.messages;
@@ -2258,6 +2261,24 @@ function App() {
       document.removeEventListener("visibilitychange", markIfVisible);
     };
   }, [isPetView, markViewedPetCompletions]);
+  // A completion the user already looked at in the main window is read: opening
+  // a Session from the sidebar (or watching it finish) must clear its Mimi dot,
+  // not only navigating there from Mimi. Mimi keys work by engine session id.
+  useEffect(() => {
+    if (!isChatView || cloudSelected || !activeEngineSessionId) return;
+    const markIfVisible = (): void => {
+      if (document.visibilityState === "visible" && document.hasFocus()) {
+        markViewedPetCompletions(activeEngineSessionId);
+      }
+    };
+    markIfVisible();
+    window.addEventListener("focus", markIfVisible);
+    document.addEventListener("visibilitychange", markIfVisible);
+    return () => {
+      window.removeEventListener("focus", markIfVisible);
+      document.removeEventListener("visibilitychange", markIfVisible);
+    };
+  }, [activeEngineSessionId, cloudSelected, isChatView, markViewedPetCompletions]);
   // Re-render when pages register/unregister; builtin-only today, but the
   // seam is what plugin pages will use.
   React.useSyncExternalStore(
