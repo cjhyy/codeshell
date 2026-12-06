@@ -353,6 +353,12 @@ export interface ToolContext {
   workspaceProfileName?: string;
   /** Revalidate the live Session pin/project selection before returning source data. */
   isSourceProfileCurrent?(): boolean;
+  /** Run-owned model access. Only the native plugin bridge supplies the trusted source. */
+  completePluginModel?(
+    pluginId: string,
+    input: import("../plugin-sdk.js").PluginModelInput,
+    signal: AbortSignal,
+  ): Promise<import("../plugin-sdk.js").PluginModelResult>;
   /** Executor-owned nested call: preserves permission/hooks/audit and pins input. */
   executeBoundTool?(
     call: ToolCall,

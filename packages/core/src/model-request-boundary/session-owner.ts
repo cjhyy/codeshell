@@ -4,6 +4,22 @@ import { join } from "node:path";
 import { openForDurableRead, syncDirectoryAncestors } from "./durability.js";
 import type { ModelRequestSubject } from "./types.js";
 
+const storageScopeId = (storageDir: string): string =>
+  createHash("sha256").update(storageDir).digest("hex");
+
+export function createModelRequestSubject(
+  owner: { sessionId: string; accountingSessionId: string },
+  storageDir: string,
+  ephemeral: boolean,
+): ModelRequestSubject {
+  return {
+    sessionId: owner.sessionId,
+    storageScopeId: storageScopeId(storageDir),
+    sessionInstanceId: owner.accountingSessionId,
+    ...(ephemeral ? { ephemeral: true } : {}),
+  };
+}
+
 /** Confirm and commit the Session incarnation before persistent proof or network I/O. */
 export function assertDurableRequestOwner(
   subject: ModelRequestSubject,
@@ -13,7 +29,7 @@ export function assertDurableRequestOwner(
     subject.ephemeral === true ||
     !/^[A-Za-z0-9_.-]{1,128}$/.test(subject.sessionId) ||
     subject.sessionId.startsWith("qchat-") ||
-    createHash("sha256").update(sessionStorageDir).digest("hex") !== subject.storageScopeId
+    storageScopeId(sessionStorageDir) !== subject.storageScopeId
   )
     throw new Error("Durable request owner mismatch");
   const directory = join(sessionStorageDir, subject.sessionId);

@@ -225,7 +225,10 @@ const hostCapabilityFields = {
   automations: "approvedNativeAutomationDigest",
 } as const;
 export type NativePluginHostCapability = keyof typeof hostCapabilityFields;
-const coreCapabilityFields = { "tools.call": "approvedNativeToolCallDigest" } as const;
+const coreCapabilityFields = {
+  "tools.call": "approvedNativeToolCallDigest",
+  llm: "approvedNativeModelDigest",
+} as const;
 export type NativePluginCoreCapability = keyof typeof coreCapabilityFields;
 type NativeCapabilityField =
   | (typeof hostCapabilityFields)[NativePluginHostCapability]
@@ -361,6 +364,7 @@ export function revokePlugin(target: string, beforeCommit?: () => void): PluginA
             "approvedNativeExternalDigest",
             "approvedNativeAutomationDigest",
             "approvedNativeToolCallDigest",
+            "approvedNativeModelDigest",
           ] as const) {
             if (entry[field] !== undefined) {
               delete entry[field];

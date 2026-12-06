@@ -29,7 +29,12 @@ import {
   nativePluginCoreCapabilityGranted,
   nativePluginHostCapabilityGranted,
 } from "../plugins/native/approval.js";
-import { callPluginBoundTool, MAX_PLUGIN_NESTED_TOOL_DEPTH } from "./core-services.js";
+import {
+  callPluginBoundTool,
+  MAX_PLUGIN_NESTED_TOOL_DEPTH,
+  parsePluginModelInput,
+  type PluginBoundTool,
+} from "./core-services.js";
 import type { PluginHostAuthority } from "./host-authority.js";
 import { preparePluginAutomationCall } from "./automation-host-action.js";
 import {
@@ -53,6 +58,7 @@ import {
 /** Calls beyond this many wait their turn instead of piling onto the process. */
 export const MAX_IN_FLIGHT_CALLS = 16;
 const MAX_QUEUED_CALLS = 256;
+const MAX_MODEL_CALLS_PER_MINUTE = 6;
 const MAX_LOG_BYTES = 1024 * 1024;
 const STOP_GRACE_MS = 2_000;
 /** How long the log waits for output still in the pipes after the process left. */
@@ -160,6 +166,7 @@ export class PluginProcess {
   private pingId = 0;
   private lastCapabilityCallId = 0;
   private activeCoreCalls = 0;
+  private modelCalls: number[] = [];
   private backgroundRunning = false;
   private log: WriteStream | undefined;
   private logBytes = 0;
@@ -599,13 +606,14 @@ export class PluginProcess {
         throw new Error("SESSION_REQUIRED");
       if (call.coreActionPending) throw new Error("RATE_LIMITED");
       call.coreActionPending = true;
-      this.activeCoreCalls++;
       try {
-        const result = await callPluginBoundTool(parent, raw.input, check, lifetime.signal);
+        const result =
+          raw.capability === "llm"
+            ? await this.completeModel(parent.completeModel, raw.input, check, lifetime.signal)
+            : await this.callNestedTool(parent, raw.input, check, lifetime.signal);
         this.post({ t: "core-call-result", id: raw.id, result });
       } finally {
         call.coreActionPending = false;
-        this.activeCoreCalls--;
       }
     } catch (error) {
       const code =
@@ -614,6 +622,36 @@ export class PluginProcess {
           : "OPERATION_FAILED";
       this.post({ t: "core-call-result", id: raw.id, error: code });
     }
+  }
+
+  private async callNestedTool(...args: Parameters<typeof callPluginBoundTool>) {
+    this.activeCoreCalls++;
+    try {
+      return await callPluginBoundTool(...args);
+    } finally {
+      this.activeCoreCalls--;
+    }
+  }
+
+  private async completeModel(
+    complete: PluginBoundTool["completeModel"],
+    input: unknown,
+    assertCurrent: () => void,
+    signal: AbortSignal,
+  ) {
+    if (!complete) throw new Error("SESSION_REQUIRED");
+    const request = parsePluginModelInput(input);
+    const now = performance.now();
+    this.modelCalls = this.modelCalls.filter((started) => now - started < 60_000);
+    if (this.modelCalls.length >= MAX_MODEL_CALLS_PER_MINUTE) throw new Error("RATE_LIMITED");
+    if (signal.aborted) throw new Error("CANCELLED");
+    assertCurrent();
+    this.modelCalls.push(now);
+    const result = await complete(this.spec.moduleId, request, signal);
+    if (signal.aborted) throw new Error("CANCELLED");
+    assertCurrent();
+    if (!fitsPluginMessage(result)) throw new Error("RESULT_TOO_LARGE");
+    return result;
   }
 
   private onMessage(raw: PluginToWorkerMessage): void {

@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { compileComposition } from "../composition/compiler.js";
 import type { PluginHostAuthority } from "./host-authority.js";
 import type { PluginInvocationHostContext } from "./external-host-action.js";
-import type { PluginHostCapability } from "./protocol.js";
+import { pluginCoreCapabilities, type PluginHostCapability } from "./protocol.js";
 import type { AgentModule, PluginAgentModule, ResolvedComposition } from "../composition/types.js";
 import { readInstalledPlugins } from "../plugins/installedPlugins.js";
 import {
@@ -504,6 +504,9 @@ export class NativePluginRuntime {
   ): PluginProcessSpec {
     const hostCapabilities = (["notifications", "external", "automations"] satisfies PluginHostCapability[])
       .filter((name) => manifest.hostCapabilities.includes(name));
+    const coreCapabilities = pluginCoreCapabilities.filter((name) =>
+      manifest.coreCapabilities.includes(name),
+    );
     return {
       moduleId: candidate.moduleId,
       plugin: candidate.plugin,
@@ -518,8 +521,8 @@ export class NativePluginRuntime {
       hostGrant: hostCapabilities.length
         ? { digest: snapshotDigest, capabilities: hostCapabilities }
         : undefined,
-      coreGrant: manifest.coreCapabilities.includes("tools.call")
-        ? { digest: snapshotDigest, capabilities: ["tools.call"] }
+      coreGrant: coreCapabilities.length
+        ? { digest: snapshotDigest, capabilities: coreCapabilities }
         : undefined,
     };
   }

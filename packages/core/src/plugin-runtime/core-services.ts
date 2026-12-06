@@ -1,12 +1,43 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import type { PluginCoreToolResult } from "../plugin-sdk.js";
+import type { PluginCoreToolResult, PluginModelInput } from "../plugin-sdk.js";
 import type { ToolContext } from "../tool-system/context.js";
 
 export const MAX_PLUGIN_NESTED_TOOL_DEPTH = 4;
 const MAX_ARGUMENT_BYTES = 64 * 1024;
 const MAX_RESULT_BYTES = 256 * 1024;
+const MAX_MODEL_MESSAGES = 32;
 const executionChain = new AsyncLocalStorage<{ names: readonly string[]; signal: AbortSignal }>();
+
+export function parsePluginModelInput(input: unknown): PluginModelInput {
+  if (typeof input !== "object" || !input || Array.isArray(input))
+    throw new Error("INVALID_ARGUMENT");
+  const { model, system, messages } = input as Record<string, unknown>;
+  if (
+    Object.keys(input).some((key) => key !== "model" && key !== "system" && key !== "messages") ||
+    (model !== "main" && model !== "aux") ||
+    (system !== undefined && typeof system !== "string") ||
+    !Array.isArray(messages) ||
+    messages.length === 0 ||
+    messages.length > MAX_MODEL_MESSAGES ||
+    Buffer.byteLength(JSON.stringify(input)) > MAX_ARGUMENT_BYTES
+  )
+    throw new Error("INVALID_ARGUMENT");
+  const textMessages = messages.map((message: unknown) => {
+    if (!message || typeof message !== "object" || Array.isArray(message))
+      throw new Error("INVALID_ARGUMENT");
+    const { role, content } = message as Record<string, unknown>;
+    if (
+      Object.keys(message).some((key) => key !== "role" && key !== "content") ||
+      (role !== "user" && role !== "assistant") ||
+      typeof content !== "string"
+    )
+      throw new Error("INVALID_ARGUMENT");
+    return { role, content } as const;
+  });
+  if (!textMessages.some((message) => message.role === "user")) throw new Error("INVALID_ARGUMENT");
+  return { model, system, messages: textMessages };
+}
 
 export interface PluginBoundTool {
   readonly chain: readonly string[];
@@ -14,6 +45,7 @@ export interface PluginBoundTool {
   readonly concurrencySafe: boolean;
   readonly runToolSurface: ToolContext["runToolSurface"];
   readonly execute?: ToolContext["executeBoundTool"];
+  readonly completeModel?: ToolContext["completePluginModel"];
 }
 
 export function capturePluginBoundTool(
@@ -30,6 +62,7 @@ export function capturePluginBoundTool(
     concurrencySafe,
     runToolSurface: context.runToolSurface,
     execute: context.executeBoundTool,
+    completeModel: context.completePluginModel,
   };
 }
 
