@@ -13,16 +13,17 @@ export function isBrowserActivityTool(name: string): boolean {
 function plainInline(line: string): string {
   return line
     .replace(/^(?:#{1,6}\s+|[-*+]\s+|>\s+)/, "")
-    .replace(/\[([^\]]+)\]\([^)\s]+\)/g, "$1")
-    .replace(/\*\*(.+?)\*\*/g, "$1")
-    .replace(/__(.+?)__/g, "$1")
+    .replace(/\[([^[\]]+)\]\([^()\s]+\)/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
     .replace(/`([^`]+)`/g, "$1");
 }
 
 /** Use the model's next visible sentence, with no extra model request. */
 export function browserActivitySummary(text?: string): string | undefined {
   const first = text?.trim().split(/\n/, 1)[0]?.trim();
-  const line = first === undefined ? undefined : plainInline(first);
+  // The summary keeps at most 220 characters; bound the text the patterns scan.
+  const line = first === undefined ? undefined : plainInline(first.slice(0, 600));
   return line?.match(/^.*?(?:[。！？]|[.!?](?=\s|$))/u)?.[0].slice(0, 220);
 }
 
