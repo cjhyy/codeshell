@@ -9,9 +9,20 @@ export function isBrowserActivityTool(name: string): boolean {
   return browserTools.has(name.toLowerCase());
 }
 
+/** The card shows plain text: drop inline Markdown syntax the reply would have rendered. */
+function plainInline(line: string): string {
+  return line
+    .replace(/^(?:#{1,6}\s+|[-*+]\s+|>\s+)/, "")
+    .replace(/\[([^\]]+)\]\([^)\s]+\)/g, "$1")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/__(.+?)__/g, "$1")
+    .replace(/`([^`]+)`/g, "$1");
+}
+
 /** Use the model's next visible sentence, with no extra model request. */
 export function browserActivitySummary(text?: string): string | undefined {
-  const line = text?.trim().split(/\n/, 1)[0]?.trim();
+  const first = text?.trim().split(/\n/, 1)[0]?.trim();
+  const line = first === undefined ? undefined : plainInline(first);
   return line?.match(/^.*?(?:[。！？]|[.!?](?=\s|$))/u)?.[0].slice(0, 220);
 }
 

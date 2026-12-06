@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { initialChatState, reduceStream, type ChatItem } from "../src/lib/streamReducer.js";
+import { browserActivitySummary } from "../src/lib/browser-activity.js";
 import {
   projectProcessActivity,
   currentProcessItems,
@@ -235,4 +236,17 @@ test("browser activity preserves its first key and takes only the following mode
     "process",
     "browser-activity",
   ]);
+});
+
+// The card shows plain text, so the model's inline Markdown must not leak as raw markers.
+test("browser activity summary drops inline Markdown markers from the model's sentence", () => {
+  expect(browserActivitySummary("订单号是 **CS-48213**，金额是 **¥1,288.00**。还有别的吗？")).toBe(
+    "订单号是 CS-48213，金额是 ¥1,288.00。",
+  );
+  expect(browserActivitySummary("Opened `config.json` in __the__ editor. Next.")).toBe(
+    "Opened config.json in the editor.",
+  );
+  expect(browserActivitySummary("See [the docs](https://example.com/a.b). More.")).toBe("See the docs.");
+  expect(browserActivitySummary("## Done here. Rest")).toBe("Done here.");
+  expect(browserActivitySummary("17*23 = 391. ok")).toBe("17*23 = 391.");
 });
