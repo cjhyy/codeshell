@@ -126,3 +126,12 @@ export {
   slackSourceParams,
   normalizeSlackSourceResult,
 } from "./providers/source-reads.js";
+export {
+  CLI_LINK_PROVIDERS,
+  createCliLinkProviderRuntime,
+  type CliLinkProviderId,
+  type CliLinkStatus,
+  type CliLinkCommandResult,
+  type CliLinkRunOptions,
+  type CliLinkCommandRunner,
+} from "./providers/cli.js";
