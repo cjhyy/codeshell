@@ -204,12 +204,23 @@ export interface PluginContext {
    * Capabilities a plugin declares in `coreCapabilities` and `hostCapabilities`.
    * The host exposes only explicitly granted capabilities.
    */
-  readonly core: { has(name: string): boolean };
+  readonly core: {
+    has(name: string): boolean;
+    readonly tools: {
+      call(name: string, input: Record<string, unknown>): Promise<PluginCoreToolResult>;
+    };
+  };
   readonly host: {
     readonly kind: string;
     has(name: string): boolean;
     use<K extends keyof PluginHostCapabilities>(name: K): PluginHostCapabilities[K];
   };
+}
+
+export interface PluginCoreToolResult {
+  content: string;
+  isError?: boolean;
+  contentBlocks?: import("./types.js").ContentBlock[];
 }
 
 export interface PluginHostCapabilities {

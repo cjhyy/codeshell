@@ -78,6 +78,8 @@ const NOT_THE_PLUGINS_FAULT: ReadonlySet<string> = new Set([
   "PERMISSION_DENIED",
   "NOT_SUPPORTED",
   "RATE_LIMITED",
+  "TOOL_UNAVAILABLE",
+  "TOOL_RECURSION",
 ]);
 
 /**
@@ -515,6 +517,9 @@ export class NativePluginRuntime {
       hostKind: this.options.hostKind,
       hostGrant: hostCapabilities.length
         ? { digest: snapshotDigest, capabilities: hostCapabilities }
+        : undefined,
+      coreGrant: manifest.coreCapabilities.includes("tools.call")
+        ? { digest: snapshotDigest, capabilities: ["tools.call"] }
         : undefined,
     };
   }

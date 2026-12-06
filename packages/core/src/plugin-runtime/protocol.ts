@@ -34,6 +34,7 @@ export const DENY_ON_ERROR_EVENTS = ["pre_tool_use", "on_permission_check"] as c
 
 export type PluginInvocationKind = "hook" | "tool" | "context";
 export type PluginHostCapability = keyof import("../plugin-sdk.js").PluginHostCapabilities;
+export type PluginCoreCapability = "tools.call";
 
 export interface NativeHookDeclaration {
   event: string;
@@ -91,6 +92,7 @@ export interface PluginProcessInit {
   apiVersion: number;
   plugin: { name: string; installKey: string; root: string; main: string; dataDir: string };
   host: { kind: string; capabilities?: PluginHostCapability[] };
+  coreCapabilities?: PluginCoreCapability[];
 }
 
 export type WorkerToPluginMessage =
@@ -102,11 +104,22 @@ export type WorkerToPluginMessage =
       name: string;
       payload: unknown;
       capabilities?: PluginHostCapability[];
+      coreCapabilities?: PluginCoreCapability[];
     }
   | { t: "cancel"; id: number }
-  | { t: "background"; run: boolean; capabilities?: PluginHostCapability[] }
-  | { t: "ping"; id: number; capabilities?: PluginHostCapability[] }
-  | { t: "host-call-result"; id: number; error?: string; result?: unknown };
+  | {
+      t: "background";
+      run: boolean;
+      capabilities?: PluginHostCapability[];
+      coreCapabilities?: PluginCoreCapability[];
+    }
+  | {
+      t: "ping";
+      id: number;
+      capabilities?: PluginHostCapability[];
+      coreCapabilities?: PluginCoreCapability[];
+    }
+  | { t: "host-call-result" | "core-call-result"; id: number; error?: string; result?: unknown };
 
 export interface PluginErrorPayload {
   code: string;
@@ -125,6 +138,13 @@ export type PluginToWorkerMessage =
       invocationId?: number;
       capability: PluginHostCapability;
       method: string;
+      input: unknown;
+    }
+  | {
+      t: "core-call";
+      id: number;
+      invocationId?: number;
+      capability: PluginCoreCapability;
       input: unknown;
     }
   | { t: "log"; level: "debug" | "info" | "warn" | "error"; message: string }

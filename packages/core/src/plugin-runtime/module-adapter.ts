@@ -31,6 +31,7 @@ import type { AgentPreset } from "../preset/index.js";
 import type { ToolContext } from "../tool-system/context.js";
 import type { RegisteredTool } from "../types.js";
 import type { PluginInvocationHostContext } from "./external-host-action.js";
+import { capturePluginBoundTool } from "./core-services.js";
 import { PluginCallError } from "./process.js";
 import {
   CONTEXT_TIMEOUT_MS,
@@ -426,6 +427,7 @@ function toolContribution(
           ...(ctx?.sessionId && {
             hostContext: {
               session: ctx,
+              boundTool: capturePluginBoundTool(definition.name, tool.readOnly, tool.concurrencySafe, ctx),
               assertCurrent: () => {
                 if (calls.blocked(ctx.rootSessionId ?? ctx.sessionId))
                   throw new Error("PERMISSION_DENIED");

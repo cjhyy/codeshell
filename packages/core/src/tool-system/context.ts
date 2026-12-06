@@ -352,6 +352,9 @@ export interface ToolContext {
     options?: {
       signal?: AbortSignal;
       assertAuthorized?: () => void;
+      /** A wrapper that declared these traits must retain them for nested handlers. */
+      requireReadOnly?: boolean;
+      requireConcurrencySafe?: boolean;
       /** Trusted per-call services keyed by private symbols; never model or hook input. */
       privateServices?: ReadonlyMap<symbol, unknown>;
     },
