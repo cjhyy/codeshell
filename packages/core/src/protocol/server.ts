@@ -3900,11 +3900,12 @@ export class AgentServer {
         }
         return { items: [], failed: hostLoopbackDetail(result) ?? "panel tools query failed" };
       },
-      invoke: async (panelId, toolName, args) => {
+      invoke: async (panelId, toolName, args, nativePlugin) => {
         const result = (await this.requestPanelActionForSession(session, sessionId, "invoke", {
           panelId,
           toolName,
           arguments: args,
+          ...(nativePlugin ? { nativePlugin } : {}),
         })) as import("../tool-system/panel-bridge.js").PanelInvokeResult;
         // Success-gated for the same reason as `open` above. Note a real failure
         // reply carries `panelId` but usually NOT `toolName` (AgentPanelHost emits

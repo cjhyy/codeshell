@@ -358,6 +358,33 @@ describe("panel action interception", () => {
     expect(reply.params.requestId).toBe("rq4");
     expect(reply.params.decision.answer).toContain('"panelId":"files"');
   });
+
+  test("relays only a well-formed Native Plugin invocation envelope", () => {
+    const nativePlugin = {
+      installKey: "fixture@local",
+      digest: "a".repeat(64),
+      declaration: {
+        name: "read",
+        description: "Read fixture",
+        inputSchema: { type: "object" },
+        readOnly: true,
+      },
+      expiresAtMs: Date.now() + 1000,
+    };
+    const invoke = {
+      action: "invoke",
+      panelId: "panel-app:fixture",
+      toolName: "read",
+      arguments: {},
+    };
+    expect(parsePanelActionLine(panelActionLine({ ...invoke, nativePlugin }))).toMatchObject({
+      nativePlugin,
+    });
+    expect(parsePanelActionLine(panelActionLine({ ...invoke, nativePlugin: false }))).toBeNull();
+    expect(
+      parsePanelActionLine(panelActionLine({ action: "list", nativePlugin })),
+    ).toBeNull();
+  });
 });
 
 const hostActionLine = (

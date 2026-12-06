@@ -155,6 +155,7 @@ export type { ToolContext } from "./tool-system/context.js";
 export type {
   AgentPanelDescriptor,
   AgentPanelToolDescriptor,
+  NativePluginPanelInvocation,
   PanelHostBridge,
   PanelInvokeResult,
   PanelOpenResult,

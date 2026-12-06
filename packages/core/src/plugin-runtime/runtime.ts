@@ -21,6 +21,7 @@ import {
 } from "./protocol.js";
 import type { AgentModule, PluginAgentModule, ResolvedComposition } from "../composition/types.js";
 import { readInstalledPlugins } from "../plugins/installedPlugins.js";
+import { isNativePanelCapability } from "../plugins/native/panel-capabilities.js";
 import type { PluginSessionEvent, PluginSessionEventKind } from "../plugin-sdk.js";
 import {
   inspectNativePlugin,
@@ -87,6 +88,7 @@ const NOT_THE_PLUGINS_FAULT: ReadonlySet<string> = new Set([
   "RATE_LIMITED",
   "TOOL_UNAVAILABLE",
   "TOOL_RECURSION",
+  "PANEL_UNAVAILABLE",
 ]);
 
 /**
@@ -538,9 +540,13 @@ export class NativePluginRuntime {
     manifest: NativePluginManifest,
     snapshotDigest: string,
   ): PluginProcessSpec {
-    const hostCapabilities = (
-      ["notifications", "external", "automations"] satisfies PluginHostCapability[]
-    ).filter((name) => manifest.hostCapabilities.includes(name));
+    const hostCapabilities: PluginHostCapability[] = manifest.hostCapabilities.filter(
+      (name): name is PluginHostCapability =>
+        name === "notifications" ||
+        name === "external" ||
+        name === "automations" ||
+        isNativePanelCapability(name),
+    );
     const coreCapabilities = pluginCoreCapabilities.filter((name) =>
       manifest.coreCapabilities.includes(name),
     );

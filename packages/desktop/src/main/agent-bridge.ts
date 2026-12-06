@@ -1789,6 +1789,7 @@ export class AgentBridge implements PetStateBridge {
             panelId: parsed.panelId,
             toolName: parsed.toolName,
             arguments: parsed.arguments,
+            ...(parsed.nativePlugin ? { nativePlugin: parsed.nativePlugin } : {}),
           });
         }
       }
