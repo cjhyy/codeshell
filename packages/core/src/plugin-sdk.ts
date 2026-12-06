@@ -216,6 +216,12 @@ export interface PluginContext {
       list(): Promise<PluginSessionSummary[]>;
       read(sessionId: string): Promise<PluginSessionTranscript>;
     };
+    readonly events: {
+      on(
+        kind: PluginSessionEventKind,
+        handler: (event: PluginSessionEvent) => void | Promise<void>,
+      ): void;
+    };
   };
   readonly host: {
     readonly kind: string;
@@ -240,6 +246,11 @@ export interface PluginSessionSummary {
   title?: string;
   lastActiveAt: number;
 }
+
+export type PluginSessionEvent =
+  | { kind: "turn.start" | "session.close"; sessionId: string }
+  | { kind: "turn.end"; sessionId: string; status: "ended" | "error" };
+export type PluginSessionEventKind = PluginSessionEvent["kind"];
 
 export interface PluginSessionTranscript {
   sessionId: string;

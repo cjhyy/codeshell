@@ -64,6 +64,8 @@ const USAGE = [
   "  /plugin native revoke-model <install-key>",
   "  /plugin native grant-sessions <install-key>",
   "  /plugin native revoke-sessions <install-key>",
+  "  /plugin native grant-events <install-key>",
+  "  /plugin native revoke-events <install-key>",
   "  /plugin hooks list",
   "  /plugin hooks diff <plugin-or-install-key>",
   "  /plugin hooks approve <plugin-or-install-key>",
@@ -275,7 +277,7 @@ export async function runPluginCommand(
   if (sub === "native") {
     const op = args[1] ?? "list";
     const capabilityCommand =
-      /^(grant|revoke)-(notifications|external|automations|tools|model|sessions)$/.exec(op);
+      /^(grant|revoke)-(notifications|external|automations|tools|model|sessions|events)$/.exec(op);
     if (capabilityCommand) {
       const installKey = args[2];
       if (!installKey) return `Usage: /plugin native ${op} <install-key>`;
@@ -287,7 +289,8 @@ export async function runPluginCommand(
           | "automations"
           | "tools"
           | "model"
-          | "sessions";
+          | "sessions"
+          | "events";
         let label = `desktop ${capability}`;
         if (capability === "tools" || capability === "model") {
           setNativePluginCoreCapability(
@@ -299,6 +302,9 @@ export async function runPluginCommand(
         } else if (capability === "sessions") {
           setNativePluginCoreCapability(installKey, "sessions.read", grant);
           label = "session transcript reads";
+        } else if (capability === "events") {
+          setNativePluginCoreCapability(installKey, "events", grant);
+          label = "session lifecycle events";
         } else {
           setNativePluginHostCapability(installKey, capability, grant);
         }
