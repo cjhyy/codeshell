@@ -61,6 +61,42 @@ export function candidateGuardReceiptFailure(error) {
   return receiptFailures.get(error) ?? "unexpected";
 }
 
+/** Summarize a missing exact proof without logging argv, environments or hashes. */
+export function candidateChildPreloadMismatch(child, entries, rows) {
+  const matchingPid = entries.filter((entry) => entry.pid === child.childPid);
+  const matchingParent = matchingPid.filter((entry) => entry.ppid === child.pid);
+  const matchingRole = matchingParent.filter((entry) => entry.role === child.childRole);
+  const matchingPolicy = matchingRole.filter((entry) => entry.policyHash === child.childPolicyHash);
+  if (matchingPolicy.some((entry) => entry.argvHash === child.argvHash)) return null;
+  const proof = !Number.isSafeInteger(child.childPid)
+    ? "no-child-pid"
+    : !matchingPid.length
+      ? "missing"
+      : !matchingParent.length
+        ? "parent"
+        : !matchingRole.length
+          ? "role"
+          : !matchingPolicy.length
+            ? "policy"
+            : "argv";
+  const closed = rows.find(
+    (entry) =>
+      entry.event === "child-closed" && entry.pid === child.pid && entry.childPid === child.childPid,
+  );
+  const exit = !closed
+    ? "pending"
+    : closed.code === 0
+      ? "success"
+      : closed.signal
+        ? "signal"
+        : "error";
+  const knownRoles = ["driver", "controller", "runtime", "worker", "installer", "model"];
+  const role = knownRoles.includes(child.childRole)
+    ? child.childRole
+    : "unknown";
+  return `role=${role},proof=${proof},exit=${exit}`;
+}
+
 async function deadline(promise, milliseconds, message) {
   let timer;
   try {
@@ -681,22 +717,15 @@ export async function createDockerCandidateFixture({
             entries.some((row) => row.negativeProbes !== 6 || row.dnsNegativeProbes !== 4)
           )
             throw receiptFailure("preload-probes");
-          for (const row of rows.filter((row) => row.event === "child-started" && row.isNode))
-            if (
-              !(rows === driver || rows === controller ? hostEntries : entries).some(
-                (entry) =>
-                  entry.pid === row.childPid &&
-                  entry.ppid === row.pid &&
-                  entry.role === row.childRole &&
-                  entry.policyHash === row.childPolicyHash &&
-                  entry.argvHash === row.argvHash,
-              )
-            )
-              throw receiptFailure(
-                rows === driver || rows === controller
-                  ? "host-child-preload"
-                  : "runtime-child-preload",
-              );
+          const host = rows === driver || rows === controller;
+          for (const row of rows.filter((row) => row.event === "child-started" && row.isNode)) {
+            const mismatch = candidateChildPreloadMismatch(row, host ? hostEntries : entries, rows);
+            if (mismatch) {
+              const check = host ? "host-child-preload" : "runtime-child-preload";
+              const scope = rows === runtimeRows.get("offline") ? ",scope=offline" : "";
+              throw receiptFailure(`${check} (${mismatch}${scope})`);
+            }
+          }
         }
         for (const rows of runtimeRows.values())
           for (const row of rows.filter((row) => row.event === "bootstrap-released"))

@@ -9,6 +9,7 @@ import {
   validateCandidateDriverDocker,
 } from "../scripts/docker-candidate-driver.mjs";
 import {
+  candidateChildPreloadMismatch,
   candidatePanelEntryHashes,
   candidatePrivateEnvironment,
 } from "../scripts/docker-candidate-setup.mjs";
@@ -22,6 +23,40 @@ import {
   downloadFixtureInstaller,
   downloadFixtureReceiptSource,
 } from "../scripts/smoke-cloud-download.mjs";
+
+test("child preload receipt diagnoses exact mismatches using only bounded labels", () => {
+  const child = {
+    pid: 41,
+    childPid: 42,
+    childRole: "installer",
+    childPolicyHash: "policy-private",
+    argvHash: "argv-private",
+  };
+  const exact = {
+    pid: 42,
+    ppid: 41,
+    role: "installer",
+    policyHash: "policy-private",
+    argvHash: "argv-private",
+  };
+  const exited = [
+    { event: "child-closed", pid: 41, childPid: 42, code: null, signal: "SIGTERM" },
+  ];
+  expect(candidateChildPreloadMismatch(child, [exact], [])).toBeNull();
+  expect(candidateChildPreloadMismatch(child, [exact, { ...exact, ppid: 1 }], [])).toBeNull();
+  expect(candidateChildPreloadMismatch(child, [], exited)).toBe(
+    "role=installer,proof=missing,exit=signal",
+  );
+  expect(candidateChildPreloadMismatch(child, [{ ...exact, ppid: 1 }], [])).toBe(
+    "role=installer,proof=parent,exit=pending",
+  );
+  expect(candidateChildPreloadMismatch(child, [{ ...exact, argvHash: "different" }], [])).toBe(
+    "role=installer,proof=argv,exit=pending",
+  );
+  expect(
+    candidateChildPreloadMismatch({ ...child, childRole: "do not log" }, [exact], []),
+  ).toBe("role=unknown,proof=role,exit=pending");
+});
 
 test("static Panel inventory accepts the frozen Video bundle size but remains bounded at 16 MiB", () => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "candidate-panel-inventory-")));
