@@ -225,21 +225,47 @@ const hostCapabilityFields = {
   automations: "approvedNativeAutomationDigest",
 } as const;
 export type NativePluginHostCapability = keyof typeof hostCapabilityFields;
+const coreCapabilityFields = { "tools.call": "approvedNativeToolCallDigest" } as const;
+export type NativePluginCoreCapability = keyof typeof coreCapabilityFields;
+type NativeCapabilityField =
+  | (typeof hostCapabilityFields)[NativePluginHostCapability]
+  | (typeof coreCapabilityFields)[NativePluginCoreCapability];
 
-export function nativePluginHostCapabilityGranted(
+function nativePluginCapabilityGranted(
   installKey: string,
   digest: string,
-  capability: NativePluginHostCapability,
+  field: NativeCapabilityField,
 ): boolean {
-  if (!Object.hasOwn(hostCapabilityFields, capability)) return false;
   const { plugins } = readInstalledPlugins();
   const entry = Object.hasOwn(plugins, installKey) ? plugins[installKey]?.at(-1) : undefined;
   return (
     !!entry &&
     entry.contentDigest === digest &&
     entry.approvedNativeDigest === digest &&
-    entry[hostCapabilityFields[capability]] === digest &&
+    entry[field] === digest &&
     pluginContentState(entry) === "approved"
+  );
+}
+
+export function nativePluginHostCapabilityGranted(
+  installKey: string,
+  digest: string,
+  capability: NativePluginHostCapability,
+): boolean {
+  return (
+    Object.hasOwn(hostCapabilityFields, capability) &&
+    nativePluginCapabilityGranted(installKey, digest, hostCapabilityFields[capability])
+  );
+}
+
+export function nativePluginCoreCapabilityGranted(
+  installKey: string,
+  digest: string,
+  capability: NativePluginCoreCapability,
+): boolean {
+  return (
+    Object.hasOwn(coreCapabilityFields, capability) &&
+    nativePluginCapabilityGranted(installKey, digest, coreCapabilityFields[capability])
   );
 }
 
@@ -257,7 +283,37 @@ export function setNativePluginHostCapability(
   grant: boolean,
 ): void {
   if (!Object.hasOwn(hostCapabilityFields, capability)) throw new Error("Unknown Host capability");
-  const field = hostCapabilityFields[capability];
+  setNativePluginCapability(
+    installKey,
+    capability,
+    hostCapabilityFields[capability],
+    "hostCapabilities",
+    grant,
+  );
+}
+
+export function setNativePluginCoreCapability(
+  installKey: string,
+  capability: NativePluginCoreCapability,
+  grant: boolean,
+): void {
+  if (!Object.hasOwn(coreCapabilityFields, capability)) throw new Error("Unknown Core capability");
+  setNativePluginCapability(
+    installKey,
+    capability,
+    coreCapabilityFields[capability],
+    "coreCapabilities",
+    grant,
+  );
+}
+
+function setNativePluginCapability(
+  installKey: string,
+  capability: string,
+  field: NativeCapabilityField,
+  declaration: "hostCapabilities" | "coreCapabilities",
+  grant: boolean,
+): void {
   mutateInstalledPlugins((data) => {
     const entry = Object.hasOwn(data.plugins, installKey)
       ? data.plugins[installKey]?.at(-1)
@@ -272,7 +328,7 @@ export function setNativePluginHostCapability(
     const tree = pluginTreeDigest(entry.installPath);
     if (
       inspection.state !== "approved" ||
-      !inspection.manifest?.hostCapabilities.includes(capability) ||
+      !inspection.manifest?.[declaration].includes(capability) ||
       !tree.ok ||
       tree.digest !== entry.contentDigest
     ) {
@@ -304,6 +360,7 @@ export function revokePlugin(target: string, beforeCommit?: () => void): PluginA
             "approvedNativeNotificationDigest",
             "approvedNativeExternalDigest",
             "approvedNativeAutomationDigest",
+            "approvedNativeToolCallDigest",
           ] as const) {
             if (entry[field] !== undefined) {
               delete entry[field];

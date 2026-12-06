@@ -2,6 +2,7 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { ToolContext } from "../tool-system/context.js";
 import type { PluginHostCall } from "./host-authority.js";
+import type { PluginBoundTool } from "./core-services.js";
 
 export type PluginInvocationHostContext = {
   session: Pick<
@@ -9,6 +10,7 @@ export type PluginInvocationHostContext = {
     "sessionId" | "rootSessionId" | "cwd" | "workspace" | "requestDelegatedToolApproval"
   >;
   assertCurrent(): void;
+  boundTool?: PluginBoundTool;
 };
 
 type ExternalCall = Extract<PluginHostCall, { capability: "external" }>;
