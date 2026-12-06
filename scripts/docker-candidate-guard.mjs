@@ -649,7 +649,13 @@ export function installDockerCandidateGuard(
       childArgvHash: candidateHash(JSON.stringify(args[0] === "-e" ? args.slice(2) : args)),
       options: {
         ...options,
-        env: { ...env, CODESHELL_DOCKER_CANDIDATE_ROLE: descriptor.role ?? role },
+        env: {
+          ...env,
+          CODESHELL_DOCKER_CANDIDATE_ROLE: descriptor.role ?? role,
+          // The admitting process stamps itself; a reviewed detached child may
+          // outlive it and be reparented to init before its own preload.
+          CODESHELL_DOCKER_CANDIDATE_LAUNCHER: String(process.pid),
+        },
       },
     };
   };
@@ -721,10 +727,13 @@ export function installDockerCandidateGuard(
     negativeProbes: probes.length,
     dnsNegativeProbes: dnsProbes.length,
   });
+  const launcher = Number(process.env.CODESHELL_DOCKER_CANDIDATE_LAUNCHER);
+  delete process.env.CODESHELL_DOCKER_CANDIDATE_LAUNCHER;
   record("pre-core", {
     negativeProbes: probes.length,
     dnsNegativeProbes: dnsProbes.length,
     argvHash: candidateHash(JSON.stringify(process.argv.slice(1))),
+    ...(Number.isSafeInteger(launcher) && launcher > 0 ? { launcherPid: launcher } : {}),
   });
   let WebSocket;
   if (loadStockWebSocket !== undefined) {

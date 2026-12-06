@@ -94,7 +94,11 @@ export function candidateChildPreloadMismatch(child, entries, rows) {
     }
   }
   const matchingPid = candidates.filter((entry) => entry.pid === child.childPid);
-  const matchingParent = matchingPid.filter((entry) => entry.ppid === child.pid);
+  // PPID proves the parent link. Only a child reparented to init may instead
+  // present the launcher PID its admitting guard stamped into its environment.
+  const matchingParent = matchingPid.filter(
+    (entry) => entry.ppid === child.pid || (entry.ppid === 1 && entry.launcherPid === child.pid),
+  );
   const matchingRole = matchingParent.filter((entry) => entry.role === child.childRole);
   const matchingPolicy = matchingRole.filter((entry) => entry.policyHash === child.childPolicyHash);
   if (matchingPolicy.some((entry) => entry.argvHash === child.argvHash)) return null;

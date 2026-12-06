@@ -137,6 +137,36 @@ test("ordered runtime receipts ignore PID numbers reused by an earlier or later 
   );
 });
 
+test("a reviewed detached child reparented to init proves its launcher only by the stamped PID", () => {
+  const child = {
+    event: "child-started",
+    pid: 41,
+    childPid: 42,
+    isNode: true,
+    childRole: "installer",
+    childPolicyHash: "policy",
+    argvHash: "argv",
+  };
+  const preload = (extra: Record<string, unknown>) => ({
+    event: "pre-core",
+    pid: 42,
+    role: "installer",
+    policyHash: "policy",
+    argvHash: "argv",
+    ...extra,
+  });
+  const check = (entry: Record<string, unknown>) => {
+    const rows = [child, entry];
+    return candidateChildPreloadMismatch(child, [entry], rows);
+  };
+  // The Video Download CLI starts its background worker and exits at once.
+  expect(check(preload({ ppid: 1, launcherPid: 41 }))).toBeNull();
+  expect(check(preload({ ppid: 1, launcherPid: 7 }))?.split(",")[1]).toBe("proof=reparented");
+  expect(check(preload({ ppid: 1 }))?.split(",")[1]).toBe("proof=reparented");
+  // The stamp never replaces a living, different parent.
+  expect(check(preload({ ppid: 9, launcherPid: 41 }))?.split(",")[1]).toBe("proof=parent");
+});
+
 test("static Panel inventory accepts the frozen Video bundle size but remains bounded at 16 MiB", () => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "candidate-panel-inventory-")));
   const entry = join(directory, "main.mjs");
