@@ -69,6 +69,12 @@ test("controlled failed helper build cleans only its captured iid and preserves 
   expect(value.state.removed).toBe(true);
   expect(value.errors.join(" ")).toContain("Candidate native command failed (3)");
 });
+test("missing private controller records fail the receipt with a fixed check name", async () => {
+  const value = await controlledSetup("missing-controller-receipt");
+  expect(value.failed).toBe(false);
+  expect(value.state.removed).toBe(true);
+  expect(value.receiptFailure).toBe("controller-records");
+});
 test("controlled cleanup refusal cannot become a passed fixture", async () => {
   const value = await controlledSetup("cleanup-fails");
   expect(value.failed).toBe(true);

@@ -111,6 +111,7 @@ function ToolCardImpl({ message, onSelect, selectedId, turnEpoch, ...attachmentC
     ) {
       return (
         <BrowserToolCard
+          sessionId={attachmentContext.sessionId}
           message={message}
           onSelect={onSelect}
           selected={selected}

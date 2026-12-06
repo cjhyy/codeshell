@@ -1,3 +1,4 @@
+import { settleBrowserDownload } from "./browser-activity.js";
 /**
  * Mobile chat reducer: folds the worker→renderer JSON-RPC stream (the SAME
  * lines the desktop renderer receives, mirrored via RemoteHostManager.
@@ -54,6 +55,7 @@ function scopeChildEvent(s: ChatState, event: Record<string, unknown>): ChatStat
   return { ...s, items };
 }
 
+import { readBrowserTakeover } from "./browser-takeover.js";
 import type { MobileHistoryAttachment, MobileHistoryItem } from "@cjhyy/code-shell-core";
 import { projectOutputUserEvent } from "./userMessageDisplay.js";
 
@@ -340,6 +342,10 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
         summary: call.summary,
         done: orphan ? true : false,
         result: orphan?.result,
+        ...((call.toolName === "browser_act" || call.toolName === "browser_observe") &&
+        orphan?.result?.startsWith("Browser handoff: ")
+          ? { browserTakeover: readBrowserTakeover(orphan.result) }
+          : {}),
         error: orphan?.error,
         agentId: event.agentId as string | undefined,
       };
@@ -412,6 +418,10 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
           i.kind === "tool" && i.id === result.id
             ? {
                 ...i,
+                ...((i.name === "browser_act" || i.name === "browser_observe") &&
+                result.result?.startsWith("Browser handoff: ")
+                  ? { browserTakeover: readBrowserTakeover(result.result) }
+                  : {}),
                 done: true,
                 result: stripSystemReminders(result.result ?? result.error ?? ""),
                 error: Boolean(result.isError || result.error),
@@ -718,9 +728,35 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
         ...next,
         // A late background result cannot finish the concurrently active turn.
         items: [
-          ...s.items.map((item) =>
-            item.kind === "subagent" && item.agentId === agentId ? { ...item, status } : item,
-          ),
+          ...s.items.map((item): ChatItem => {
+            if (
+              item.kind === "tool" &&
+              item.browserTakeover &&
+              agentId === "browser-handoff-" + item.browserTakeover.id
+            )
+              return {
+                ...item,
+                browserTakeover: {
+                  ...item.browserTakeover,
+                  state: status === "completed" ? "returned" : "cancelled",
+                },
+              };
+            if (
+              item.kind === "tool" &&
+              item.name === "browser_act" &&
+              typeof agentId === "string"
+            ) {
+              const final = settleBrowserDownload(
+                item.result,
+                agentId,
+                event.finalText ?? event.description,
+              );
+              if (final) return { ...item, result: final, summary: final };
+            }
+            return item.kind === "subagent" && item.agentId === agentId
+              ? { ...item, status }
+              : item;
+          }),
           { kind: "system", id, text },
         ],
       };

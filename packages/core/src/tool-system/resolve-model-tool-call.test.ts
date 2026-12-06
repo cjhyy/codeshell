@@ -128,6 +128,31 @@ describe("resolveModelToolCall", () => {
     );
   });
 
+  // OpenAI-style models name the field "arguments" (a real gpt-6.2-sol trial retried 7 times).
+  test("accepts the arguments field when args is absent, as an object or JSON string", () => {
+    const { surface } = setup();
+    const args = { value: "from arguments" };
+    const call = (value: unknown): ToolCall => ({
+      id: "wire-1",
+      toolName: "CallTool",
+      args: { name: "DeferredRead", arguments: value },
+    });
+    expect(resolved(call(args), surface).args).toEqual(args);
+    expect(resolved(call(JSON.stringify(args)), surface).args).toEqual(args);
+    const both: ToolCall = {
+      id: "wire-1",
+      toolName: "CallTool",
+      args: { name: "DeferredRead", args: { value: "args wins" }, arguments: args },
+    };
+    expect(resolved(both, surface).args).toEqual({ value: "args wins" });
+  });
+
+  test("the schema error names the args field the arguments belong in", () => {
+    const { surface } = setup();
+    const error = errorFor({ ...wire(), args: { name: "DeferredRead" } }, surface);
+    expect(error).toContain('"args"');
+  });
+
   test.each(
     [undefined, null, 4, false, [], "broken JSON", "null", "[]", "42"].map((value) => ({ value })),
   )("rejects non-object args %j and includes the current input schema", ({ value: args }) => {

@@ -560,7 +560,9 @@ describe("architecture growth budgets", () => {
       // +1 explicit history-recovery confirmation UI; it receives transport callbacks only.
       // +2 reviewed browser-safe account feature policy and profile normalization.
       // Both are pure projections; credentials and transport remain in the Host.
-      "packages/web/src/index.ts": 26,
+      // +1 bounded receipt parser shared by Desktop and Web. It carries display data only.
+      // +2 browser activity projections and preview loader shared with Desktop.
+      "packages/web/src/index.ts": 29,
       // Optional pure-Node account entry shared by Desktop, TUI and serve.
       // Existing Desktop implementations moved here; no Core SDK authority added.
       "packages/server/src/index.account.ts": 11,

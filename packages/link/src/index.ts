@@ -69,3 +69,69 @@ export type {
   LinkConnectionState,
   TokenConnectionInput,
 } from "./management-types.js";
+
+export {
+  FIGMA_RESPONSE_BYTES,
+  FIGMA_RESPONSE_TOO_LARGE,
+  FIGMA_ACTIONS,
+  FIGMA_NEW_ACTIONS,
+  UnsupportedFigmaFileTypeError,
+  FigmaContentUnavailableError,
+  parseFigmaFileInput,
+  normalizeNodeId,
+  figmaActionParameters,
+  figmaActionEndpoint,
+  normalizeFigmaActionResult,
+} from "./providers/figma-http.js";
+
+export {
+  type FigmaMcpTarget,
+  figmaMcpTarget,
+  figmaMcpParameters,
+  assertFigmaMakeResourceUri,
+} from "./providers/figma-mcp.js";
+
+export {
+  githubStarActionIds,
+  githubRepositoryParameters,
+  githubSetStarredParameters,
+} from "./providers/github-star.js";
+
+export { githubCreateIssueParameters } from "./providers/github-create-issue.js";
+
+export {
+  githubIssueStateActionIds,
+  githubIssueStateParameters,
+  githubIssueIdentity,
+} from "./providers/github-issue-state.js";
+
+export {
+  LinkProviderResponseTooLargeError,
+  asRecord,
+  asArray,
+  firstString,
+  stringParam,
+  assertPathSegment,
+  pathSegmentParam,
+  pathParam,
+  intParam,
+  pick,
+} from "./providers/parameters.js";
+export {
+  GITHUB_SOURCE_ACTIONS,
+  githubSourceParams,
+  githubSourceEndpoint,
+  normalizeGithubSourceResult,
+  parseSlackPermalink,
+  slackSourceParams,
+  normalizeSlackSourceResult,
+} from "./providers/source-reads.js";
+export {
+  CLI_LINK_PROVIDERS,
+  createCliLinkProviderRuntime,
+  type CliLinkProviderId,
+  type CliLinkStatus,
+  type CliLinkCommandResult,
+  type CliLinkRunOptions,
+  type CliLinkCommandRunner,
+} from "./providers/cli.js";

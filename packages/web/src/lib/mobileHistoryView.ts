@@ -1,3 +1,4 @@
+import { validBrowserTakeover } from "./browser-takeover.js";
 import type {
   MobileHistoryDetail,
   MobileHistoryDetailResult,
@@ -93,7 +94,9 @@ function item(value: unknown): value is MobileHistoryItem {
           "agentId",
           "detailRef",
           "activityGroupKey",
+          "browserTakeover",
         ]) &&
+        optional(value.browserTakeover, validBrowserTakeover) &&
         string(value.name) &&
         optional(value.args, record) &&
         optional(value.result, string) &&

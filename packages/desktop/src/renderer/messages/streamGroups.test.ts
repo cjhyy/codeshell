@@ -870,3 +870,18 @@ describe("reconcileStreamItems", () => {
     expect(reconciled).toBe(next);
   });
 });
+
+
+test("browser steps stay together under the first tool id and gain the model's first sentence", () => {
+  const open = tool("browser_navigate", 1, 2);
+  const observe = tool("browser_observe", 3, 4, { mode: "snapshot" });
+  const first = buildStreamItems([open])[0];
+  const group = buildStreamItems([open, observe, assistant("页面已找到。后续说明。")])[0];
+  expect(first.kind).toBe("tool_group");
+  expect(group).toMatchObject({
+    kind: "tool_group",
+    id: first.id,
+    items: [open, observe],
+    browser: { summary: "页面已找到。" },
+  });
+});

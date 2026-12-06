@@ -1290,6 +1290,7 @@ export function useDesktopController(
     historyLoadingEarlier: app.historyLoadingEarlier,
     historyEarlierError: app.historyEarlierError,
     loadEarlierHistory: app.loadEarlierHistory,
+    loadBrowserActivity: app.loadBrowserActivity,
     loadHistoryDetail: app.loadHistoryDetail,
     reloadHistory: app.reloadHistory,
     loadingFailed: emptyReplacement?.status === "failed",

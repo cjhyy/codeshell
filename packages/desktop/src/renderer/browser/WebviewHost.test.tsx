@@ -148,3 +148,50 @@ describe("WebviewHost readiness", () => {
     ).toHaveLength(selectedRegistrations);
   });
 });
+
+test("only the visible ready guest presents input and clears it on navigation or stop", async () => {
+  let receive:
+    | ((event: import("../../shared/browser-panel-pointer").BrowserPanelPointer) => void)
+    | undefined;
+  window.codeshell.onBrowserPanelPointer = (listener) => {
+    receive = listener;
+    return () => {
+      receive = undefined;
+    };
+  };
+  const render = (active: boolean) =>
+    act(async () => {
+      root?.render(<WebviewHost initialUrl="about:blank" active={active} />);
+    });
+  await render(true);
+  const view = findElement(container, "WEBVIEW");
+  Object.defineProperty(view, "isConnected", { value: true, configurable: true });
+  view.getBoundingClientRect = () => ({ width: 200, height: 120 });
+  view.getWebContentsId = () => 12;
+  const pointer = () =>
+    Array.from(view.parentNode.childNodes as NodeListOf<HTMLElement>).find((element) =>
+      element.getAttribute("data-browser-pointer"),
+    );
+  const click = (guestId = 12, x = 40) =>
+    act(async () => receive?.({ guestId, x, y: 10, action: "click" }));
+  await click();
+  expect(pointer()).toBeUndefined();
+  await act(async () => view.dispatchEvent(new Event("dom-ready")));
+  await click(13);
+  expect(pointer()).toBeUndefined();
+  await click();
+  expect(pointer()?.getAttribute("aria-hidden")).toBe("true");
+  await click(12, 200);
+  expect(pointer()).toBeUndefined();
+  await click();
+  await act(async () => view.dispatchEvent(new Event("did-start-navigation")));
+  expect(pointer()).toBeUndefined();
+  await click();
+  await act(async () => receive?.({ guestId: 12, action: "hide" }));
+  expect(pointer()).toBeUndefined();
+  await click();
+  await render(false);
+  expect(receive).toBeUndefined();
+  expect(pointer()).toBeUndefined();
+  expect(findElement(container, "WEBVIEW")).toBe(view);
+});
