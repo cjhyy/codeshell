@@ -1,7 +1,8 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import type { LLMResponse, Message, StreamCallback, StreamEvent } from "../types.js";
 import { TurnLoop, type TurnLoopConfig, type TurnLoopDeps } from "./turn-loop.js";
 import { RunToolSurface } from "../tool-system/run-tool-surface.js";
+import { logger } from "../logging/logger.js";
 
 function finalResponse(text: string): LLMResponse {
   return {
@@ -86,6 +87,57 @@ function makeDeps(
 }
 
 describe("TurnLoop streaming fallback messageId contract", () => {
+  for (const degraded of [false, true]) {
+    it(`measures tool result publication with transcript flush failure set to ${degraded}`, async () => {
+      const deps = makeDeps([]);
+      let first = true;
+      deps.model.call = async () => {
+        if (!first) return finalResponse("done");
+        first = false;
+        return {
+          ...finalResponse(""),
+          toolCalls: [{ id: "observed-read", toolName: "Read", args: { path: "private-path" } }],
+          stopReason: "tool_use",
+        };
+      };
+      const surface = new RunToolSurface();
+      surface.updateCatalog([
+        { name: "Read", description: "Fixture tool", inputSchema: { type: "object" } },
+      ]);
+      deps.runToolSurface = surface;
+      deps.tools = surface.snapshot();
+      deps.toolExecutor.executeSingle = async (call) => ({
+        id: call.id,
+        toolName: call.toolName,
+        result: "private-output",
+      });
+      deps.transcript.flushFailed = () => degraded;
+      const debug = spyOn(logger, "debug").mockImplementation(() => {});
+      try {
+        const loop = new TurnLoop(deps, {
+          maxTurns: 2,
+          maxToolCallsPerTurn: 10,
+          onStream: () => {},
+        });
+        await loop.run([{ role: "user", content: "read fixture" }]);
+        const fields = debug.mock.calls.find(([name]) => name === "tool.timing")?.[1];
+        expect(fields?.toolCallId).toBe("observed-read");
+        expect(fields?.outcome).toBe("completed");
+        expect(typeof fields?.enqueuedAt).toBe("number");
+        expect(typeof fields?.settledAt).toBe("number");
+        expect(typeof fields?.publishedAt).toBe("number");
+        if (degraded) expect(fields?.resultCommittedAt).toBeUndefined();
+        else {
+          expect(typeof fields?.resultCommittedAt).toBe("number");
+          expect(Number(fields?.commitToPublishMs)).toBeGreaterThanOrEqual(0);
+        }
+        expect(JSON.stringify(fields)).not.toMatch(/private-path|private-output/);
+      } finally {
+        debug.mockRestore();
+      }
+    });
+  }
+
   it("uses the stream_request_start messageId for tombstone and final assistant_message", async () => {
     const events: StreamEvent[] = [];
     const deps = makeDeps([{ type: "text_delta", text: "partial" } as StreamEvent]);
