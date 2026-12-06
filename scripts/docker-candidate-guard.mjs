@@ -721,7 +721,14 @@ export function installDockerCandidateGuard(
     new Promise((resolve, reject) =>
       // Match Node's promisified execFile: a failure keeps its captured output.
       children.execFile(command, args, options, (error, stdout, stderr) =>
-        error ? reject(Object.assign(error, { stdout, stderr })) : resolve({ stdout, stderr }),
+        error
+          ? reject(
+              Object.assign(error, {
+                stdout: error.stdout ?? stdout,
+                stderr: error.stderr ?? stderr,
+              }),
+            )
+          : resolve({ stdout, stderr }),
       ),
     );
   for (const method of ["spawnSync", "exec", "execSync", "execFileSync", "fork"])
