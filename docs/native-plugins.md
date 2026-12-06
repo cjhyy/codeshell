@@ -129,6 +129,12 @@ to enable `ctx.core.sessions.list()` and `.read(sessionId)`. They return up to
 conversation messages per transcript. The response reports truncation.
 Use `revoke-sessions` to remove this grant.
 
+Declare `events` and use `/plugin native grant-events <install-key>` to receive
+read-only lifecycle notifications. Register `ctx.core.events.on(kind, handler)`
+in `setup` for `turn.start`, `turn.end`, or `session.close`. Each notification
+carries the session ID. `turn.end` also carries an `ended` or `error` status.
+Use `revoke-events` to remove this grant.
+
 What a hook can change depends on the event (see `PluginHookReply` in
 `packages/core/src/plugin-sdk.ts`). A hook can make a permission decision
 stricter (`deny`, `ask`), never grant one. Native hooks run at priority 80, in
@@ -208,7 +214,7 @@ Desktop asks only a worker that is already running.
 
 ## Not in plugin API 1
 
-- Core session injection and session event subscriptions.
+- Core session injection.
 - Restricting a plugin's file, network or process access.
 - Allow rules in presets; plugins can only ask or deny.
 - Loading a new plugin, or new declarations, without restarting the worker.

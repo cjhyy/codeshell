@@ -32,10 +32,15 @@ export const EFFECT_CLEANUP_MS = 1_500;
 /** Events whose handler may ask to fail closed when the plugin cannot answer. */
 export const DENY_ON_ERROR_EVENTS = ["pre_tool_use", "on_permission_check"] as const;
 
-export type PluginInvocationKind = "hook" | "tool" | "context";
+export type PluginInvocationKind = "hook" | "tool" | "context" | "event";
 export type PluginHostCapability = keyof import("../plugin-sdk.js").PluginHostCapabilities;
-export const pluginCoreCapabilities = ["tools.call", "llm", "sessions.read"] as const;
+export const pluginCoreCapabilities = ["tools.call", "llm", "sessions.read", "events"] as const;
 export type PluginCoreCapability = (typeof pluginCoreCapabilities)[number];
+export const pluginSessionEventKinds = [
+  "turn.start",
+  "turn.end",
+  "session.close",
+] as const satisfies readonly import("../plugin-sdk.js").PluginSessionEventKind[];
 
 export interface NativeHookDeclaration {
   event: string;
@@ -85,6 +90,7 @@ export interface NativeDeclarations {
   promptSections: Array<{ name: string; text: string }>;
   context: Array<{ name: string }>;
   background: boolean;
+  events?: import("../plugin-sdk.js").PluginSessionEventKind[];
 }
 
 export interface PluginProcessInit {

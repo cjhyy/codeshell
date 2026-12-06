@@ -419,6 +419,10 @@ nativePlugins?.bindSessions(
         ? {
             cwd: engine.getConfig().cwd,
             disabledPlugins: () => engine.getEffectiveDisabledLists().disabledPlugins,
+            durable: () => {
+              const state = engine.getSessionManager().readSessionState(sessionId);
+              return Boolean(state && !state.ephemeral);
+            },
           }
         : undefined;
     },
