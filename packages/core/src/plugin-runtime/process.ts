@@ -25,7 +25,11 @@ import { finished } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "../utils/file-mutex.js";
 import { buildSandboxEnv, groupAlive, killProcessGroup } from "../runtime/spawn-common.js";
-import { nativePluginHostCapabilityGranted } from "../plugins/native/approval.js";
+import {
+  nativePluginCoreCapabilityGranted,
+  nativePluginHostCapabilityGranted,
+} from "../plugins/native/approval.js";
+import { callPluginBoundTool, MAX_PLUGIN_NESTED_TOOL_DEPTH } from "./core-services.js";
 import type { PluginHostAuthority } from "./host-authority.js";
 import { preparePluginAutomationCall } from "./automation-host-action.js";
 import {
@@ -41,6 +45,7 @@ import {
   type NativeDeclarations,
   type PluginInvocationKind,
   type PluginHostCapability,
+  type PluginCoreCapability,
   type PluginToWorkerMessage,
   type WorkerToPluginMessage,
 } from "./protocol.js";
@@ -87,6 +92,7 @@ export interface PluginProcessSpec {
   apiVersion: number;
   hostKind: string;
   hostGrant?: { digest: string; capabilities: PluginHostCapability[] };
+  coreGrant?: { digest: string; capabilities: PluginCoreCapability[] };
 }
 
 /**
@@ -132,6 +138,7 @@ interface PendingCall {
   hostContext?: PluginInvocationHostContext;
   hostLifetime?: AbortController;
   sessionActionPending?: boolean;
+  coreActionPending?: boolean;
 }
 
 function defaultEntry(): string {
@@ -151,7 +158,8 @@ export class PluginProcess {
   private active = 0;
   private pingTimer: ReturnType<typeof setTimeout> | undefined;
   private pingId = 0;
-  private lastHostCallId = 0;
+  private lastCapabilityCallId = 0;
+  private activeCoreCalls = 0;
   private backgroundRunning = false;
   private log: WriteStream | undefined;
   private logBytes = 0;
@@ -309,6 +317,7 @@ export class PluginProcess {
           dataDir: spec.dataDir,
         },
         host: { kind: spec.hostKind, capabilities: this.availableHostCapabilities() },
+        coreCapabilities: this.availableCoreCapabilities(),
       });
     });
   }
@@ -371,7 +380,12 @@ export class PluginProcess {
     if (!run) void this.stopBackground();
     else if (this.ready) {
       this.backgroundRunning = true;
-      this.post({ t: "background", run, capabilities: this.availableHostCapabilities() });
+      this.post({
+        t: "background",
+        run,
+        capabilities: this.availableHostCapabilities(),
+        coreCapabilities: this.availableCoreCapabilities(),
+      });
     }
   }
 
@@ -444,13 +458,31 @@ export class PluginProcess {
   }
 
   private pump(): void {
-    while (this.active < MAX_IN_FLIGHT_CALLS && this.queue.length > 0) {
-      const call = this.queue.shift()!;
+    while (this.queue.length > 0) {
+      // A plugin awaiting a nested execution can also receive that execution's
+      // hooks. Reserve bounded slots for those callbacks and nested tools.
+      const index = this.active < MAX_IN_FLIGHT_CALLS ? 0 : this.nestedQueueIndex();
+      if (index < 0) return;
+      const [call] = this.queue.splice(index, 1);
       if (!this.calls.has(call.id)) continue;
       call.sent = true;
       this.active += 1;
-      this.post({ ...call.message, capabilities: this.availableHostCapabilities() });
+      this.post({
+        ...call.message,
+        capabilities: this.availableHostCapabilities(),
+        coreCapabilities: this.availableCoreCapabilities(),
+      });
     }
+  }
+
+  private nestedQueueIndex(): number {
+    if (this.active >= MAX_IN_FLIGHT_CALLS + MAX_PLUGIN_NESTED_TOOL_DEPTH + 1) return -1;
+    return this.queue.findIndex(
+      (call) =>
+        this.calls.has(call.id) &&
+        ((call.hostContext?.boundTool?.chain.length ?? 0) > 1 ||
+          (this.activeCoreCalls > 0 && call.message.kind === "hook")),
+    );
   }
 
   private post(message: WorkerToPluginMessage): void {
@@ -473,9 +505,16 @@ export class PluginProcess {
     );
   }
 
+  private availableCoreCapabilities(): PluginCoreCapability[] {
+    const { installKey, coreGrant } = this.spec;
+    return (
+      coreGrant?.capabilities.filter((capability) =>
+        nativePluginCoreCapabilityGranted(installKey, coreGrant.digest, capability),
+      ) ?? []
+    );
+  }
+
   private async handleHostCall(raw: Extract<PluginToWorkerMessage, { t: "host-call" }>) {
-    if (!Number.isSafeInteger(raw.id) || raw.id <= this.lastHostCallId) return;
-    this.lastHostCallId = raw.id;
     const { installKey, hostGrant } = this.spec;
     const host = this.options.callHost;
     let error: string | undefined;
@@ -544,9 +583,45 @@ export class PluginProcess {
     this.post({ t: "host-call-result", id: raw.id, ...(error ? { error } : { result }) });
   }
 
+  private async handleCoreCall(raw: Extract<PluginToWorkerMessage, { t: "core-call" }>) {
+    const call = this.calls.get(raw.invocationId ?? 0);
+    const context = call?.hostContext;
+    const parent = context?.boundTool;
+    const lifetime = call?.hostLifetime;
+    const check = () => {
+      if (!this.accepting || !this.availableCoreCapabilities().includes(raw.capability))
+        throw new Error("PERMISSION_DENIED");
+      context?.assertCurrent();
+    };
+    try {
+      check();
+      if (!call?.sent || call.message.kind !== "tool" || !parent || !lifetime)
+        throw new Error("SESSION_REQUIRED");
+      if (call.coreActionPending) throw new Error("RATE_LIMITED");
+      call.coreActionPending = true;
+      this.activeCoreCalls++;
+      try {
+        const result = await callPluginBoundTool(parent, raw.input, check, lifetime.signal);
+        this.post({ t: "core-call-result", id: raw.id, result });
+      } finally {
+        call.coreActionPending = false;
+        this.activeCoreCalls--;
+      }
+    } catch (error) {
+      const code =
+        error instanceof Error && /^[A-Z_]{3,25}$/.test(error.message)
+          ? error.message
+          : "OPERATION_FAILED";
+      this.post({ t: "core-call-result", id: raw.id, error: code });
+    }
+  }
+
   private onMessage(raw: PluginToWorkerMessage): void {
-    if (raw.t === "host-call") {
-      void this.handleHostCall(raw);
+    if (raw.t === "host-call" || raw.t === "core-call") {
+      if (!Number.isSafeInteger(raw.id) || raw.id <= this.lastCapabilityCallId) return;
+      this.lastCapabilityCallId = raw.id;
+      if (raw.t === "host-call") void this.handleHostCall(raw);
+      else void this.handleCoreCall(raw);
     } else if (raw.t === "result") {
       const call = this.calls.get(raw.id);
       if (!call) return;
@@ -586,7 +661,12 @@ export class PluginProcess {
     // synchronous loop cannot, and no cancel will ever reach it.
     if (wasSent && !this.pingTimer && this.ready && !this.exitReason) {
       const id = ++this.pingId;
-      this.post({ t: "ping", id, capabilities: this.availableHostCapabilities() });
+      this.post({
+        t: "ping",
+        id,
+        capabilities: this.availableHostCapabilities(),
+        coreCapabilities: this.availableCoreCapabilities(),
+      });
       this.pingTimer = setTimeout(() => {
         this.pingTimer = undefined;
         this.writeLog("error", "no answer to a liveness check; killing the process");

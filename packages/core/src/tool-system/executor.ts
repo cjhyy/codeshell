@@ -695,10 +695,10 @@ export class ToolExecutor {
           reason,
           {
             sessionId: this.toolCtx?.sessionId,
+            ...(constraint || clientHosted ? { signal: this.signal ?? this.toolCtx?.signal } : {}),
             ...(clientHosted
               ? {
                   clientTool: { route: clientHosted.route, router: this.toolCtx?.approvalRouter },
-                  signal: this.signal ?? this.toolCtx?.signal,
                 }
               : {}),
           },
@@ -847,6 +847,17 @@ export class ToolExecutor {
                   : { approved: false, ...(decision.reason ? { reason: decision.reason } : {}) };
               },
               executeBoundTool: async (nestedCall, options) => {
+                const honorsParentTraits = () => {
+                  const tool = this.registry.getTool(nestedCall.toolName);
+                  return (!options?.requireReadOnly || tool?.isReadOnly === true) &&
+                    (!options?.requireConcurrencySafe || tool?.isConcurrencySafe === true);
+                };
+                if (!honorsParentTraits()) return {
+                  id: nestedCall.id,
+                  toolName: nestedCall.toolName,
+                  error: "Nested tool cannot run under the parent tool's read-only or concurrency policy.",
+                  isError: true,
+                };
                 // A distinct wrapper preserves the per-call cancellation signal
                 // without racing another call's executor state. Authority, rules,
                 // hooks, guards and recording remain the same as the parent call.
@@ -875,7 +886,13 @@ export class ToolExecutor {
                 const pinnedInput = JSON.stringify(nestedCall.args);
                 return nested.executeSingle(
                   { ...nestedCall, args: JSON.parse(pinnedInput) },
-                  { pinnedInput, assertAuthorized: options?.assertAuthorized },
+                  {
+                    pinnedInput,
+                    assertAuthorized: () => {
+                      if (!honorsParentTraits()) throw new Error("Bound tool traits changed.");
+                      options?.assertAuthorized?.();
+                    },
+                  },
                 );
               },
             }

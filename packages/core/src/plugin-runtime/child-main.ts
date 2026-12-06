@@ -13,6 +13,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { pathToFileURL } from "node:url";
 import type {
   PluginAutomationSummary,
+  PluginCoreToolResult,
   PluginContext,
   PluginHostCapabilities,
 } from "../plugin-sdk.js";
@@ -27,6 +28,7 @@ import {
   type NativeDeclarations,
   type PluginInvocationKind,
   type PluginHostCapability,
+  type PluginCoreCapability,
   type PluginProcessInit,
   type PluginToWorkerMessage,
   type WorkerToPluginMessage,
@@ -65,8 +67,9 @@ let registering = false;
 let background: { controller: AbortController; started: Promise<unknown[]> } | undefined;
 let leaving = false;
 let hostCapabilities: readonly PluginHostCapability[] = [];
-let nextHostCall = 0;
-const hostCalls = new Map<number, (error?: string, result?: unknown) => void>();
+let coreCapabilities: readonly PluginCoreCapability[] = [];
+let nextCapabilityCall = 0;
+const capabilityCalls = new Map<number, (error?: string, result?: unknown) => void>();
 const invocation = new AsyncLocalStorage<number>();
 
 function send(message: PluginToWorkerMessage): void {
@@ -74,36 +77,48 @@ function send(message: PluginToWorkerMessage): void {
   if (process.connected) process.send?.(message);
 }
 
+function requestCapability<T>(
+  request:
+    | { t: "host-call"; capability: PluginHostCapability; method: string; input: unknown }
+    | { t: "core-call"; capability: PluginCoreCapability; input: unknown },
+): Promise<T> {
+  const invocationId = invocation.getStore();
+  const signal = (invocationId === undefined ? background?.controller : running.get(invocationId))
+    ?.signal;
+  const available =
+    request.t === "host-call"
+      ? hostCapabilities.includes(request.capability)
+      : coreCapabilities.includes(request.capability);
+  if (!available || !signal || signal.aborted)
+    return Promise.reject(new PluginError("PERMISSION_DENIED", "Capability is unavailable"));
+  if (request.capability !== "notifications" && invocationId === undefined)
+    return Promise.reject(
+      new PluginError("SESSION_REQUIRED", "This action requires a running tool"),
+    );
+  if (capabilityCalls.size >= 16 || !fitsPluginMessage(request.input))
+    return Promise.reject(new PluginError("RATE_LIMITED", "Too many pending capability calls"));
+  return new Promise((resolve, reject) => {
+    const id = ++nextCapabilityCall;
+    const abort = () => finish("CANCELLED");
+    const finish = (error?: string, result?: unknown) => {
+      if (!capabilityCalls.delete(id)) return;
+      signal.removeEventListener("abort", abort);
+      if (error)
+        reject(new PluginError(error, "Capability action was refused or could not be confirmed"));
+      else resolve(result as T);
+    };
+    capabilityCalls.set(id, finish);
+    signal.addEventListener("abort", abort, { once: true });
+    send({ ...request, id, invocationId });
+  });
+}
+
 function hostCall<T = void>(
   capability: PluginHostCapability,
   method: string,
   input: unknown,
 ): Promise<T> {
-  const invocationId = invocation.getStore();
-  const signal = (invocationId === undefined ? background?.controller : running.get(invocationId))
-    ?.signal;
-  if (!hostCapabilities.includes(capability) || !signal || signal.aborted)
-    return Promise.reject(new PluginError("PERMISSION_DENIED", "Host capability is unavailable"));
-  if (capability !== "notifications" && invocationId === undefined)
-    return Promise.reject(
-      new PluginError("SESSION_REQUIRED", "This Host action requires a running tool"),
-    );
-  if (hostCalls.size >= 16 || !fitsPluginMessage(input))
-    return Promise.reject(new PluginError("RATE_LIMITED", "Too many pending Host calls"));
-  return new Promise((resolve, reject) => {
-    const id = ++nextHostCall;
-    const abort = () => finish("CANCELLED");
-    const finish = (error?: string, result?: unknown) => {
-      if (!hostCalls.delete(id)) return;
-      signal.removeEventListener("abort", abort);
-      if (error)
-        reject(new PluginError(error, "Host action was refused or could not be confirmed"));
-      else resolve(result as T);
-    };
-    hostCalls.set(id, finish);
-    signal.addEventListener("abort", abort, { once: true });
-    send({ t: "host-call", id, invocationId, capability, method, input });
-  });
+  return requestCapability<T>({ t: "host-call", capability, method, input });
 }
 
 const hostProviders: PluginHostCapabilities = {
@@ -295,9 +310,16 @@ function buildContext(init: PluginProcessInit): PluginContext {
     },
     // Core capabilities stay unavailable until their host gates are installed.
     core: Object.freeze({
-      has: (_name: string) => false,
+      has: (name: string) => coreCapabilities.some((available) => available === name),
       llm: Object.freeze({ complete: () => denied("core.llm") }),
-      tools: Object.freeze({ call: () => denied("core.tools.call") }),
+      tools: Object.freeze({
+        call: (name: string, input: Record<string, unknown>) =>
+          requestCapability<PluginCoreToolResult>({
+            t: "core-call",
+            capability: "tools.call",
+            input: { name, input },
+          }),
+      }),
       session: Object.freeze({ inject: () => denied("core.session.inject") }),
       sessions: Object.freeze({
         list: () => denied("core.sessions.read"),
@@ -470,6 +492,7 @@ process.on("message", (raw: WorkerToPluginMessage) => {
   switch (raw?.t) {
     case "init":
       hostCapabilities = raw.host.capabilities ?? [];
+      coreCapabilities = raw.coreCapabilities ?? [];
       startUp(raw).then(
         () => send({ t: "ready", declarations }),
         (error) =>
@@ -478,6 +501,7 @@ process.on("message", (raw: WorkerToPluginMessage) => {
       break;
     case "invoke":
       hostCapabilities = raw.capabilities ?? [];
+      coreCapabilities = raw.coreCapabilities ?? [];
       void invoke(raw);
       break;
     case "cancel":
@@ -485,22 +509,25 @@ process.on("message", (raw: WorkerToPluginMessage) => {
       break;
     case "background":
       hostCapabilities = raw.capabilities ?? [];
+      coreCapabilities = raw.coreCapabilities ?? [];
       if (raw.run) startBackground();
       else void stopBackground().then(() => send({ t: "background-stopped" }));
       break;
     case "ping":
       hostCapabilities = raw.capabilities ?? [];
+      coreCapabilities = raw.coreCapabilities ?? [];
       send({ t: "pong", id: raw.id });
       break;
     case "host-call-result":
-      hostCalls.get(raw.id)?.(raw.error, raw.result);
+    case "core-call-result":
+      capabilityCalls.get(raw.id)?.(raw.error, raw.result);
       break;
   }
 });
 
 // Stopped by the worker, or the worker is gone: nothing is left to serve.
 process.on("disconnect", () => {
-  for (const finish of hostCalls.values()) finish("CANCELLED");
+  for (const finish of capabilityCalls.values()) finish("CANCELLED");
   void leave();
 });
 

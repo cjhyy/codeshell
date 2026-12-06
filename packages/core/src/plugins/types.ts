@@ -104,6 +104,8 @@ export interface PluginInstallEntry {
   approvedNativeExternalDigest?: string;
   /** Explicit desktop automation grant for these exact installed bytes. */
   approvedNativeAutomationDigest?: string;
+  /** Explicit nested-tool grant for these exact installed bytes. */
+  approvedNativeToolCallDigest?: string;
   /**
    * What the native manifest declared when it was last approved. Display
    * metadata only: it is the baseline for showing what an update adds or drops.

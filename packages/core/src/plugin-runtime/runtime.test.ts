@@ -12,20 +12,26 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileComposition } from "../composition/compiler.js";
+import { HookRegistry } from "../hooks/registry.js";
 import { appendInstallEntry, readInstalledPlugins } from "../plugins/installedPlugins.js";
 import { installPluginFromPath } from "../plugins/installer/install.js";
 import { updatePluginByName } from "../plugins/installer/update.js";
 import {
   approvePlugin,
   revokePlugin,
+  setNativePluginCoreCapability,
   setNativePluginHostCapability,
   setNativePluginNotifications,
 } from "../plugins/native/approval.js";
 import type { PluginHostAuthority, PluginHostCall } from "./host-authority.js";
 import type { ToolContext } from "../tool-system/context.js";
+import { ToolExecutor } from "../tool-system/executor.js";
+import { PermissionClassifier } from "../tool-system/permission.js";
+import { ToolRegistry } from "../tool-system/registry.js";
 import { nativeRuntimeRoot, removeNativeSnapshot } from "../plugins/native/snapshot.js";
 import type { HookResult } from "../hooks/events.js";
 import { NativePluginRuntime } from "./runtime.js";
+import { MAX_IN_FLIGHT_CALLS } from "./process.js";
 
 const source = (version: string, extra = "") => `
 export default { setup(ctx) {
@@ -392,11 +398,231 @@ describe("native plugin runtime", () => {
     expect(calls).toHaveLength(1);
     expect(
       await perform({ job }, async (approval) => {
-      expect(approval.args).toMatchObject({ ...job, permissionLevel: "read-only", timezone: "UTC" });
+        expect(approval.args).toMatchObject({
+          ...job,
+          permissionLevel: "read-only",
+          timezone: "UTC",
+        });
         return { approved: true };
       }),
     ).toEqual({ ok: true, result: JSON.stringify(summary) });
     expect(calls[1]).toMatchObject({ method: "create", sessionId: "owning-session", input: job });
+  });
+
+  test("native nested tools use the live executor, hooks and approvals for the owning Session", async () => {
+    const name = "nested-tools";
+    const key = `${name}@local`;
+    const dir = writeSource(
+      name,
+      `
+      export default { setup(ctx) {
+        let occupied = 0;
+        let release;
+        const allStarted = new Promise((resolve) => { release = resolve; });
+        async function invoke({ input }) {
+          if (input.saturation) {
+            if (++occupied === ${MAX_IN_FLIGHT_CALLS}) release();
+            await allStarted;
+          }
+          const result = await ctx.core.tools.call(input.target, input.args ?? { value: input.value ?? "fixture" });
+          return { content: result.content, isError: result.isError };
+        }
+        ctx.tools.register({ name: "lookup", description: "Nested fixture",
+          inputSchema: { type: "object", properties: {} }, timeoutMs: 10_000, execute: invoke });
+        ctx.tools.register({ name: "readonly", description: "Read-only nested fixture",
+          inputSchema: { type: "object", properties: {} }, readOnly: true, concurrencySafe: true,
+          execute: invoke });
+        ctx.hooks.on("pre_tool_use", async ({ data }) => {
+          if (data.toolName !== "SyntheticFixture") return {};
+          if (data.args.value === "blocked") return { decision: "deny", messages: ["fixture hook"] };
+          if (data.args.value === "hook-only") {
+            try { await ctx.core.tools.call("SyntheticHidden", {}); }
+            catch (error) { return { messages: [error.code] }; }
+          }
+          return {};
+        });
+      } };
+    `,
+      ["lookup", "readonly"],
+    );
+    const manifest = join(dir, ".codeshell-plugin", "plugin.json");
+    const declaration = JSON.parse(readFileSync(manifest, "utf8"));
+    declaration.coreCapabilities = ["tools.call"];
+    writeFileSync(manifest, JSON.stringify(declaration));
+    await installPluginFromPath(dir, name, "t1");
+    expect(() => setNativePluginCoreCapability(key, "tools.call", true)).toThrow(/Approve/);
+    approvePlugin(key);
+    await start();
+
+    const registered = moduleOf().engine!;
+    const registry = new ToolRegistry({ builtinTools: [] });
+    const hooks = new HookRegistry();
+    hooks.setIdentity(() => ({ sessionId: "plugin-active-session" }));
+    for (const hook of registered.hooks ?? []) hooks.register(hook.event, hook.handler);
+    for (const item of registered.tools ?? [])
+      registry.registerTool(item.tool.definition, item.tool.execute);
+    const mutableArgs: unknown[] = [];
+    registry.registerTool(
+      {
+        name: "SyntheticFixture",
+        description: "In-memory fixture mutation",
+        inputSchema: {
+          type: "object",
+          properties: { value: { type: "string" } },
+          required: ["value"],
+        },
+        source: "builtin",
+        permissionDefault: "ask",
+      },
+      async (args) => {
+        mutableArgs.push(args.value);
+        return `observed:${args.value}`;
+      },
+    );
+    registry.registerTool(
+      {
+        name: "SyntheticRead",
+        description: "In-memory read",
+        inputSchema: { type: "object" },
+        source: "builtin",
+        permissionDefault: "allow",
+        isReadOnly: true,
+        isConcurrencySafe: true,
+      },
+      async () => "read fixture",
+    );
+    registry.registerTool(
+      {
+        name: "SyntheticPrivate",
+        description: "In-memory sensitive result fixture",
+        inputSchema: { type: "object" },
+        source: "builtin",
+        permissionDefault: "allow",
+      },
+      async () => ({ ok: true, sensitive: true, result: "private fixture" }),
+    );
+    registry.registerTool(
+      {
+        name: "SyntheticHidden",
+        description: "Unavailable to this Session",
+        inputSchema: { type: "object" },
+        source: "builtin",
+        permissionDefault: "allow",
+      },
+      async () => {
+        throw new Error("Disallowed fixture executed");
+      },
+    );
+    const [outer, readOnly] = (registered.tools ?? []).map((item) => item.tool.definition.name);
+    const asked: Array<{ toolName: string; sessionId?: string }> = [];
+    let decision: "accept" | "deny" | "revoke" | "pause" = "accept";
+    const approvalEntered = Promise.withResolvers<AbortSignal | undefined>();
+    const executor = new ToolExecutor(
+      registry,
+      new PermissionClassifier(
+        [
+          { tool: outer!, decision: "allow" },
+          { tool: readOnly!, decision: "allow" },
+        ],
+        "default",
+        {
+          requestApproval: async (request, options) => {
+            asked.push(request);
+            if (decision === "revoke") setNativePluginCoreCapability(key, "tools.call", false);
+            if (decision === "pause") {
+              const signal = options?.signal;
+              approvalEntered.resolve(signal);
+              if (signal && !signal.aborted)
+                await new Promise<void>((done) =>
+                  signal.addEventListener("abort", () => done(), { once: true }),
+                );
+            }
+            return { approved: decision !== "deny" };
+          },
+        },
+      ),
+      hooks,
+    );
+    executor.setContext({
+      sessionId: "plugin-active-session",
+      cwd: home,
+      allowedToolNames: new Set([
+        outer,
+        readOnly,
+        "SyntheticFixture",
+        "SyntheticRead",
+        "SyntheticPrivate",
+      ]),
+    } as ToolContext);
+    let callId = 0;
+    const invoke = (target: string, value?: string, parent = outer!) =>
+      executor.executeSingle({
+        id: `fixture-${++callId}`,
+        toolName: parent,
+        args: { target, value },
+      });
+    expect((await invoke("SyntheticFixture")).error).toContain("PERMISSION_DENIED");
+    setNativePluginCoreCapability(key, "tools.call", true);
+    expect((await hook("SyntheticFixture")).decision).toBeUndefined();
+    const hookOnly = await registered.hooks![0]!.handler({
+      eventName: "pre_tool_use",
+      data: {
+        toolName: "SyntheticFixture",
+        args: { value: "hook-only" },
+        sessionId: "plugin-active-session",
+      },
+    });
+    expect(hookOnly?.messages?.[0]).toContain("SESSION_REQUIRED");
+    expect((await invoke("SyntheticFixture", "blocked")).isError).toBe(true);
+    expect(asked).toHaveLength(0);
+    decision = "deny";
+    expect((await invoke("SyntheticFixture")).isError).toBe(true);
+    expect(mutableArgs).toEqual([]);
+    decision = "accept";
+    expect((await invoke("SyntheticFixture", "approved")).result).toBe("observed:approved");
+    expect(asked.map(({ toolName, sessionId }) => ({ toolName, sessionId }))).toEqual([
+      { toolName: "SyntheticFixture", sessionId: "plugin-active-session" },
+      { toolName: "SyntheticFixture", sessionId: "plugin-active-session" },
+    ]);
+    expect((await invoke("SyntheticFixture", "forbidden-write", readOnly)).error).toContain(
+      "read-only",
+    );
+    expect((await invoke("SyntheticRead", undefined, readOnly)).result).toBe("read fixture");
+    expect((await invoke("SyntheticHidden")).isError).toBe(true);
+    expect((await invoke("SyntheticPrivate")).error).toContain("PERMISSION_DENIED");
+    expect((await invoke(outer!)).error).toContain("TOOL_RECURSION");
+    const chain = (target: string) =>
+      executor.executeSingle({
+        id: `nested-fixture-${++callId}`,
+        toolName: outer!,
+        args: { target: readOnly, args: { target } },
+      });
+    expect((await chain("SyntheticRead")).result).toBe("read fixture");
+    expect((await chain(outer!)).error).toContain("TOOL_RECURSION");
+    const saturated = await Promise.all(
+      Array.from({ length: MAX_IN_FLIGHT_CALLS }, (_, index) =>
+        executor.executeSingle({
+          id: `saturated-fixture-${index}`,
+          toolName: outer!,
+          args: { target: "SyntheticRead", saturation: true },
+        }),
+      ),
+    );
+    expect(saturated.map((result) => result.result)).toEqual(
+      Array(MAX_IN_FLIGHT_CALLS).fill("read fixture"),
+    );
+    decision = "revoke";
+    expect((await invoke("SyntheticFixture", "revoked")).error).toContain("PERMISSION_DENIED");
+    setNativePluginCoreCapability(key, "tools.call", true);
+    decision = "pause";
+    const stop = new AbortController();
+    executor.setSignal(stop.signal);
+    const pending = invoke("SyntheticFixture", "stopped");
+    const approvalSignal = await approvalEntered.promise;
+    stop.abort();
+    expect((await pending).isError).toBe(true);
+    expect(approvalSignal?.aborted).toBe(true);
+    expect(mutableArgs).toEqual(["approved"]);
   });
 
   function hook(toolName: string, sessionId = "s-1", index = 0): Promise<HookResult> {
