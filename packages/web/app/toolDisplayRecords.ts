@@ -50,6 +50,7 @@ export function foldToolDisplayRecords(
       !tools.length ||
       tools.some(
         (tool) =>
+          !!tool.browserTakeover ||
           !tool.done ||
           tool.error ||
           !tool.id ||

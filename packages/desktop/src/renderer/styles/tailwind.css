@@ -1354,3 +1354,11 @@
     line-height: 1.7;
   }
 }
+
+@keyframes cs-browser-pointer-fade {
+  0%, 72% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cs-browser-pointer { animation: cs-browser-pointer-fade 1.3s ease-out both; }
+}

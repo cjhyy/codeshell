@@ -18,6 +18,7 @@
  * recent live turn extends to the turn end so the user watches progress.
  */
 
+import { browserActivitySummary, isBrowserActivityTool } from "@cjhyy/code-shell-web";
 import type { Message, ThinkingMessage, ToolMessage } from "../types";
 import type { AgentGroup } from "./agentGroup";
 import { describeActivity } from "../topbar/liveActivity";
@@ -53,6 +54,7 @@ export interface ToolGroup {
   id: string;
   /** Inner items, in original order. Always starts and ends with a tool. */
   items: ToolGroupItem[];
+  browser?: { summary?: string };
 }
 
 /**
@@ -162,7 +164,15 @@ function filterStreamMessages(messages: Message[]): Message[] {
   let atTurnTail = true;
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]!;
-    if (isHiddenTool(message)) continue;
+    if (
+      isHiddenTool(message) &&
+      !(
+        message.kind === "tool" &&
+        message.uiVisibility !== "hidden" &&
+        isBrowserActivityTool(message.toolName)
+      )
+    )
+      continue;
     if (atTurnTail && message.kind === "tool" && isSuccessfulGoalCompletion(message)) {
       continue;
     }
@@ -194,6 +204,7 @@ const BROWSER_RUNTIME_TOOL_NAMES = new Set(["browser_observe", "browser_act", "b
 export function shouldHideBrowserRuntimeTool(message: ToolMessage): boolean {
   const name = message.toolName.toLowerCase();
   if (!BROWSER_RUNTIME_TOOL_NAMES.has(name)) return false;
+  if (message.result?.startsWith("Browser handoff: ")) return false;
   const visibility = message.uiVisibility ?? "milestones";
   if (visibility === "full") return false;
   if (visibility === "hidden") return true;
@@ -301,7 +312,8 @@ export function buildStreamItems(
 const messageTokens = new WeakMap<Message, number>();
 let nextMessageToken = 0;
 function innerItemToken(it: Message | ToolGroup): string {
-  if (it.kind === "tool_group") return "tg(" + it.items.map(innerItemToken).join(",") + ")";
+  if (it.kind === "tool_group")
+    return "tg(" + JSON.stringify(it.browser) + it.items.map(innerItemToken).join(",") + ")";
   // Reducer messages are immutable. Identity catches args/results, streaming
   // text and same-length steer corrections without hashing large payloads.
   let token = messageTokens.get(it);
@@ -327,7 +339,7 @@ function groupSignature(item: StreamItem): string {
 
 function computeGroupSignature(item: StreamItem): string {
   if (item.kind === "tool_group") {
-    return "g:" + item.items.map(innerItemToken).join(",");
+    return innerItemToken(item);
   }
   if (item.kind === "turn_process_group") {
     const inner = item.items.map(innerItemToken).join(",");
@@ -410,15 +422,21 @@ function foldAdjacentTools(messages: Message[]): Array<Message | ToolGroup> {
     return trailing;
   };
 
-  const flushRun = (): void => {
+  const flushRun = (next?: Message): void => {
     if (buf.length === 0) return;
     const trailing = dropTrailingTransparent();
-    if (toolCountInBuf() >= 2) {
-      const firstTool = buf.find((it) => it.kind === "tool") as ToolMessage;
+    const firstTool = buf[0] as ToolMessage;
+    const browser = isBrowserActivityTool(firstTool.toolName);
+    if (browser || toolCountInBuf() >= 2) {
       out.push({
         kind: "tool_group",
         id: `group-${firstTool.id}`,
         items: buf,
+        ...(browser && {
+          browser: {
+            summary: next?.kind === "assistant" ? browserActivitySummary(next.text) : undefined,
+          },
+        }),
       });
     } else {
       // Single tool (with possibly some transparent items wedged in)
@@ -432,6 +450,12 @@ function foldAdjacentTools(messages: Message[]): Array<Message | ToolGroup> {
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i]!;
     if (m.kind === "tool") {
+      const previous = buf[0] as ToolMessage | undefined;
+      if (
+        previous &&
+        isBrowserActivityTool(previous.toolName) !== isBrowserActivityTool(m.toolName)
+      )
+        flushRun();
       buf.push(m);
       continue;
     }
@@ -442,7 +466,7 @@ function foldAdjacentTools(messages: Message[]): Array<Message | ToolGroup> {
       buf.push(m);
       continue;
     }
-    flushRun();
+    flushRun(m);
     out.push(m);
   }
   flushRun();

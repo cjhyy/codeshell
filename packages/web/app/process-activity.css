@@ -38,3 +38,23 @@
   gap: 8px;
   padding-bottom: 8px;
 }
+
+.browser-activity {
+  min-width: 0;
+}
+.browser-activity-page {
+  display: grid;
+  gap: 4px;
+  padding: 0 10px 8px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.browser-activity-page img {
+  display: block;
+  max-width: min(100%, 152px);
+  height: auto;
+  border-radius: 4px;
+}
+.browser-activity [hidden] {
+  display: none;
+}
