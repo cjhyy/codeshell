@@ -54,7 +54,7 @@ import {
   isRequest,
   isResponse,
 } from "./types.js";
-import type { Engine, EngineConfig, EngineResult } from "../engine/engine.js";
+import type { Engine, EngineConfig } from "../engine/engine.js";
 import { diskDefaultsFrom } from "../engine/engine.js";
 import { ISOLATED_TASK_BEHAVIOR_MODE } from "../engine/run-types.js";
 import type { ValidatedSettings } from "../settings/schema.js";
@@ -66,13 +66,14 @@ import type {
   RouteSessionMessageInput,
   SessionMessageReceipt,
 } from "../session/session-message.js";
-import {
-  sessionMessageOutcome,
-  sessionMessageFailure,
-  sessionMessageResultNotification,
-  type SessionMessageOutcome,
-} from "./session-message-result.js";
+import { trackSessionMessage } from "./session-message-result.js";
 import { resolveSessionMessageWorkspace } from "./session-message-workspace.js";
+import {
+  assertNativePluginSessionStorage,
+  createNativePluginWakeOptions,
+  publishRoutedSessionMessage,
+  recordNativePluginSessionMessage,
+} from "./native-plugin-session-message.js";
 import { validateWorkspaceContext, workspacePrimaryRoot } from "../workspace/workspace-context.js";
 import { canonicalKey } from "../workspace/canonical-key.js";
 import {
@@ -1132,7 +1133,7 @@ export class AgentServer {
     }
   }
 
-  /** Queue a model-sent message as an ordinary user turn in another Session. */
+  /** Record a plugin message or queue a Host-originated turn in an authorized Session. */
   private async routeSessionMessage(
     input: RouteSessionMessageInput,
   ): Promise<SessionMessageReceipt> {
@@ -1140,13 +1141,17 @@ export class AgentServer {
     const manager = this.chatManager;
     if (!manager) throw new Error("cross-Session messaging requires a multi-session host");
     const targetId = input.target.sessionId;
+    const plugin = input.nativePlugin;
     if (manager.isUnavailable(targetId)) {
       throw new Error(`target Session is closing or closed: ${targetId}`);
     }
     const sourceSlice = this.lastSliceBySession.get(input.sourceSessionId);
     const sourceSession = manager.get(input.sourceSessionId);
+    if (plugin && !sourceSession) throw new Error("SESSION_UNAVAILABLE");
     const assertStillAuthorized = () => {
       input.signal?.throwIfAborted();
+      plugin?.assertAuthorized();
+      plugin?.assertTarget();
       if (this.disconnected || manager.isUnavailable(targetId)) {
         throw new Error(`target Session is closing or closed: ${targetId}`);
       }
@@ -1158,6 +1163,7 @@ export class AgentServer {
         throw new Error("source Session was cancelled or closed before the message was queued");
       }
     };
+    if (plugin) assertStillAuthorized();
     let targetSlice: EngineConfigSlice;
     if (this.workspaceBridgeEnabled) {
       if (!sourceSession) throw new Error("source Session is no longer available");
@@ -1181,7 +1187,7 @@ export class AgentServer {
       });
     }
     assertStillAuthorized();
-    const targetAlreadyExists = manager.sessionExistsOnDisk(targetId, targetSlice);
+    const targetAlreadyExists = !!plugin || manager.sessionExistsOnDisk(targetId, targetSlice);
     const targetWasResident = manager.get(targetId) !== undefined;
     const targetSession = await manager.getOrCreate(targetId, targetSlice, {
       allowReopen: false,
@@ -1189,6 +1195,12 @@ export class AgentServer {
       ...(targetAlreadyExists && !targetWasResident ? { restorePersistedModel: true } : {}),
     });
     assertStillAuthorized();
+    if (plugin)
+      assertNativePluginSessionStorage(
+        sourceSession?.engine.getSessionManager(),
+        targetSession.engine.getSessionManager(),
+        targetId,
+      );
     const approvalRegistration = this.approvalRouter.register(targetId, this.connectionId);
     if (!approvalRegistration.ok) {
       throw new Error(`target Session ${targetId} is owned by another connection`);
@@ -1198,53 +1210,35 @@ export class AgentServer {
     this.wireInteractiveSession(targetSession, targetId);
 
     const messageId = `session-message-${nanoid(12)}`;
-    const state: {
-      started: boolean;
-      acknowledged: boolean;
-      errorStreamed: boolean;
-      outcome?: SessionMessageOutcome;
-      result?: EngineResult;
-    } = { started: false, acknowledged: false, errorStreamed: false };
-    const finish = (outcome: SessionMessageOutcome, result?: EngineResult) => {
-      state.outcome = outcome;
-      state.result = result;
-      if (state.started) this.observeRunBoundary(targetId, "end");
-      if (outcome.status !== "completed") {
-        logger.warn("session_message.turn_failed", {
-          sourceSessionId: input.sourceSessionId,
-          targetSessionId: targetId,
-          messageId,
-          error: outcome.error,
-        });
-        // Setup can return a failure without ever emitting an error event.
-        // UI observation must not prevent the durable reply from being queued.
-        try {
-          if (!state.errorStreamed) {
-            this.notify(Methods.StreamEvent, {
-              sessionId: targetId,
-              event: { type: "error", error: outcome.error ?? "cross-Session message failed" },
-            });
-          }
-        } catch (error) {
-          logger.warn("session_message.error_observation_failed", {
-            messageId,
-            error: String(error),
-          });
-        }
-      }
-      if (state.acknowledged) {
-        this.notificationMailbox.enqueue(
-          sessionMessageResultNotification(input, messageId, outcome),
-        );
-      }
-      if (result && result.turnCount > 0) void this.maybeWakeIdleSession(targetId);
-    };
-    const userMessageEvent = {
-      type: "session_user_message",
-      text: input.message,
-    } satisfies StreamEvent;
-    this.observeSessionStream(targetId, userMessageEvent);
-    this.notify(Methods.StreamEvent, { sessionId: targetId, event: userMessageEvent });
+    const publishMessage = () =>
+      publishRoutedSessionMessage(input, messageId, (event) => {
+        this.observeSessionStream(targetId, event);
+        this.notify(Methods.StreamEvent, { sessionId: targetId, event });
+      });
+    if (plugin && !plugin.wake) {
+      recordNativePluginSessionMessage(targetSession.engine.getSessionManager(), input, messageId);
+      publishMessage();
+      return { messageId, status: "completed" };
+    }
+    const wake =
+      plugin &&
+      createNativePluginWakeOptions(plugin, messageId, () =>
+        !manager.isUnavailable(targetId) && !targetSession.wasCancelledSinceLastTurn(),
+      );
+    wake?.assertCanStart();
+    const tracker = trackSessionMessage(input, messageId, {
+      start: () => {
+        if (plugin) publishMessage();
+        this.observeRunBoundary(targetId, "start");
+      },
+      end: () => this.observeRunBoundary(targetId, "end"),
+      notify: (event) => this.notify(Methods.StreamEvent, { sessionId: targetId, event }),
+      enqueueResult: (result) => this.notificationMailbox.enqueue(result),
+      wake: () => {
+        void this.maybeWakeIdleSession(targetId);
+      },
+    });
+    if (!plugin) publishMessage();
     const run = targetSession.enqueueTurn(input.message, {
       cwd: targetSlice.cwd,
       workspaceContext: targetSlice.workspaceContext,
@@ -1254,37 +1248,15 @@ export class AgentServer {
       workspaceProfile: targetAlreadyExists ? undefined : input.target.workspaceProfile,
       sessionMessageTargets: input.catalog,
       trigger: "host_message",
+      ...wake,
       onStream: (event: StreamEvent) => {
-        if (event.type === "session_started" && !state.started) {
-          state.started = true;
-          this.observeRunBoundary(targetId, "start");
-        }
-        if (event.type === "error") state.errorStreamed = true;
+        tracker.observe(event);
         this.observeSessionStream(targetId, event);
         this.notify(Methods.StreamEvent, { sessionId: targetId, event });
       },
       approvalRouter: this.approvalRouter,
     });
-    const tracked = run.then(
-      (result) => finish(sessionMessageOutcome(result), result),
-      (error) => finish(sessionMessageFailure(error)),
-    );
-    // Acknowledge promptly, but never infer "started" from elapsed time. If
-    // setup/work is still pending, its eventual outcome takes the mailbox path.
-    await Promise.race([tracked, new Promise((resolve) => setTimeout(resolve, 0))]);
-    if (state.outcome) {
-      if (state.outcome.status !== "completed") throw new Error(state.outcome.error);
-      return {
-        messageId,
-        status: "completed",
-        result: { text: state.outcome.text, reason: state.result!.reason },
-      };
-    }
-    state.acknowledged = true;
-    void tracked.catch((error) => {
-      logger.warn("session_message.result_delivery_failed", { messageId, error: String(error) });
-    });
-    return { messageId, status: state.started ? "started" : "queued" };
+    return tracker.acknowledge(run);
   }
 
   // ─── Request Dispatch ───────────────────────────────────────────

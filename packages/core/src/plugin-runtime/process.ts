@@ -33,6 +33,7 @@ import {
   callPluginBoundTool,
   MAX_PLUGIN_NESTED_TOOL_DEPTH,
   parsePluginModelInput,
+  parsePluginSessionInjection,
   readPluginSessions,
   type PluginBoundTool,
 } from "./core-services.js";
@@ -638,6 +639,26 @@ export class PluginProcess {
             result = readPluginSessions(parent.sessions, raw.input);
             check();
             break;
+          case "session.inject": {
+            const request = parsePluginSessionInjection(raw.input);
+            if (!parent.injectSession) throw new Error("SESSION_REQUIRED");
+            if (parent.readOnly) throw new Error("PERMISSION_DENIED");
+            const crossSession =
+              request.sessionId !== undefined && request.sessionId !== context.session.sessionId;
+            const checkInjection = () => {
+              check();
+              if (crossSession && !this.availableCoreCapabilities().includes("sessions.read"))
+                throw new Error("PERMISSION_DENIED");
+            };
+            checkInjection();
+            result = await parent.injectSession(
+              { id: this.spec.moduleId, name: this.spec.plugin },
+              request,
+              lifetime.signal,
+              checkInjection,
+            );
+            break;
+          }
           case "tools.call":
             result = await this.callNestedTool(parent, raw.input, check, lifetime.signal);
             break;

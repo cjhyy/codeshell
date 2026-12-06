@@ -47,6 +47,7 @@ export interface PluginBoundTool {
   readonly execute?: ToolContext["executeBoundTool"];
   readonly completeModel?: ToolContext["completePluginModel"];
   readonly sessions?: ToolContext["pluginSessions"];
+  readonly injectSession?: ToolContext["injectPluginSession"];
 }
 
 export function capturePluginBoundTool(
@@ -65,7 +66,31 @@ export function capturePluginBoundTool(
     execute: context.executeBoundTool,
     completeModel: context.completePluginModel,
     sessions: context.pluginSessions,
+    injectSession: context.injectPluginSession,
   };
+}
+
+export function parsePluginSessionInjection(input: unknown) {
+  if (!input || typeof input !== "object" || Array.isArray(input))
+    throw new Error("INVALID_ARGUMENT");
+  const { text, options } = input as Record<string, unknown>;
+  if (
+    Object.keys(input).some((key) => key !== "text" && key !== "options") ||
+    typeof text !== "string" ||
+    !text.trim() ||
+    Buffer.byteLength(text) > 16_384 ||
+    (options !== undefined && (!options || typeof options !== "object" || Array.isArray(options)))
+  )
+    throw new Error("INVALID_ARGUMENT");
+  const { sessionId, wake } = (options ?? {}) as Record<string, unknown>;
+  if (
+    Object.keys(options ?? {}).some((key) => key !== "sessionId" && key !== "wake") ||
+    (sessionId !== undefined &&
+      (typeof sessionId !== "string" || !sessionId || sessionId.length > 128)) ||
+    (wake !== undefined && typeof wake !== "boolean")
+  )
+    throw new Error("INVALID_ARGUMENT");
+  return { text, sessionId, wake };
 }
 
 export function readPluginSessions(sessions: PluginBoundTool["sessions"], input: unknown) {

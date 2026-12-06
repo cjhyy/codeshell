@@ -130,6 +130,7 @@ function installEntryOf(value: unknown): PluginInstallEntry | undefined {
     "approvedNativeModelDigest",
     "approvedNativeSessionReadDigest",
     "approvedNativeEventsDigest",
+    "approvedNativeSessionInjectionDigest",
   ] as const) {
     const digest = raw[field];
     if (typeof digest === "string" && DIGEST_RE.test(digest)) entry[field] = digest;

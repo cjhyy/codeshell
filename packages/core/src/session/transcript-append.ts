@@ -40,6 +40,7 @@ function appendLineToDescriptor(fd: number, data: string): void {
 export function withVerifiedAppend(
   filePath: string,
   use: (fd: number, appendLine: (line: string) => void, assertOpen: () => void) => void,
+  options?: { requireExisting?: boolean },
 ): void {
   const parent = dirname(filePath);
   const before = lstatSync(parent);
@@ -47,7 +48,7 @@ export function withVerifiedAppend(
   const fd = openSync(
     filePath,
     constants.O_RDWR |
-      constants.O_CREAT |
+      (options?.requireExisting ? 0 : constants.O_CREAT) |
       constants.O_APPEND |
       (constants.O_NONBLOCK ?? 0) |
       (constants.O_NOFOLLOW ?? 0),

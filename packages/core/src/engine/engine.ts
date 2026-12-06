@@ -2905,8 +2905,8 @@ export class Engine {
     if (!requestOwner || requestOwner.sessionId !== sid)
       throw new Error("Main request has no matching Session owner");
     Object.assign(toolCtx, createNativePluginRunServices({
-      owner: requestOwner, clients: { main: llmClient, aux: auxSummaryClient },
-      recordUsage: recordExternalBilledUsage, manager: this.sessionManager, source: session.state,
+      owner: requestOwner, clients: { main: llmClient, aux: auxSummaryClient }, recordUsage: recordExternalBilledUsage,
+      manager: this.sessionManager, source: session.state, router: this.sessionMessageRouter, nativePluginId: options?.nativePluginId,
       hiddenKinds: this.composition.protocol.hiddenSessionKinds, isProfileCurrent: toolCtx.isSourceProfileCurrent,
     }));
     const requestSubject = createModelRequestSubject(
