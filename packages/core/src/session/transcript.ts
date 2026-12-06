@@ -1361,14 +1361,10 @@ export class Transcript {
     fd: number,
     maxTailBytes: number,
   ): Transcript {
-    const { events, complete } = readAppendEvents(fd, maxTailBytes);
+    const { events, complete, latestTurn } = readAppendEvents(fd, maxTailBytes);
     transcript.loadEvents(events);
     if (complete) transcript.repairToolResultPairs();
-    else
-      for (const event of events) {
-        if (typeof event.turnNumber === "number" && event.turnNumber > transcript.currentTurn)
-          transcript.currentTurn = event.turnNumber;
-      }
+    else transcript.currentTurn = Math.max(transcript.currentTurn, latestTurn);
     return transcript;
   }
 

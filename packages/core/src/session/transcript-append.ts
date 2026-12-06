@@ -90,7 +90,7 @@ export function withVerifiedAppend(
 export function readAppendEvents(
   fd: number,
   maxBytes: number,
-): { events: TranscriptEvent[]; complete: boolean } {
+): { events: TranscriptEvent[]; complete: boolean; latestTurn: number } {
   const size = fstatSync(fd).size;
   const start = Math.max(0, size - maxBytes);
   const buffer = Buffer.allocUnsafe(size - start);
@@ -106,13 +106,17 @@ export function readAppendEvents(
     contents = contents.subarray(newline === -1 ? contents.length : newline + 1);
   }
   const events: TranscriptEvent[] = [];
+  let latestTurn = 0;
   for (const line of contents.toString("utf8").split("\n")) {
     if (!line.trim()) continue;
     try {
-      events.push(JSON.parse(line) as TranscriptEvent);
+      const event = JSON.parse(line) as TranscriptEvent;
+      events.push(event);
+      if (typeof event?.turnNumber === "number" && event.turnNumber > latestTurn)
+        latestTurn = event.turnNumber;
     } catch {
       /* Interrupted or truncated transcript record. */
     }
   }
-  return { events, complete: start === 0 };
+  return { events, complete: start === 0, latestTurn };
 }
