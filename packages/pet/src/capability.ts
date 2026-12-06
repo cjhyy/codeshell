@@ -100,6 +100,7 @@ import {
 } from "./notice-tools.js";
 import { validatePetRunParams } from "./run-params.js";
 import { mimiWorldLedgerProviders } from "./world-ledger.js";
+import { mimiSourceLedgerProvider } from "./world-source.js";
 
 const PET_MANAGER_EXTERNAL_REASONS: Readonly<Record<string, string>> = {
   DelegateWork:
@@ -224,7 +225,7 @@ export function createPetModule(): AgentModule {
       ],
       behaviorProfiles: legacy.behaviorProfiles,
       // Mimi's durable lists reach her through the context ledger.
-      dynamicContextProviders: mimiWorldLedgerProviders(),
+      dynamicContextProviders: [...mimiWorldLedgerProviders(), mimiSourceLedgerProvider],
     },
     protocol: {
       queries: {

@@ -43,6 +43,13 @@ test("Mimi discloses the same task keys while omitting private controller fields
   expect(bounded).toMatchObject({ total: 120, truncated: true });
 });
 
+/** Mimi's structured world state carries durable lists in profileParams.ledgerContext. */
+function ledgerOf(call: Record<string, unknown> | undefined): Record<string, any> | undefined {
+  const params = call?.profileParams as Record<string, unknown> | undefined;
+  const ledger = params?.ledgerContext;
+  return ledger && typeof ledger === "object" ? (ledger as Record<string, any>) : undefined;
+}
+
 function service(provider?: () => ReturnType<typeof taskInboxPetView>) {
   const calls: Record<string, unknown>[] = [];
   const instance = new PetDispatchService({
@@ -82,12 +89,10 @@ test("Mimi status, pending query and manager prompt share the task-center view",
     message: "有哪些任务？",
     clientMessageId: "task-inbox-query",
   });
-  const request = calls.find((call) => typeof call.petRuntimeContext === "string")!;
+  const request = calls.find((call) => ledgerOf(call) !== undefined)!;
   expect(request).toBeDefined();
   // Task inbox and long tasks are durable lists: they travel in ledgerContext.
-  const world = JSON.parse(
-    (request.profileParams as Record<string, unknown>).ledgerContext as string,
-  );
+  const world = ledgerOf(request)!;
   expect(world.taskInbox).toEqual(view);
   expect(world.longTasks.active[0].taskId).toBe("ledger-fallback");
 });
@@ -104,9 +109,6 @@ test("projection failure falls back to the existing ledger without blocking Mimi
     message: "status",
     clientMessageId: "task-inbox-fallback",
   });
-  const request = calls.find((call) => typeof call.petRuntimeContext === "string")!;
-  const lists = JSON.parse(
-    (request.profileParams as Record<string, unknown>).ledgerContext as string,
-  );
+  const lists = ledgerOf(calls.find((call) => ledgerOf(call) !== undefined))!;
   expect(lists.longTasks.active[0].taskId).toBe("ledger-fallback");
 });

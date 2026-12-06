@@ -9,6 +9,7 @@ import {
   type PetGatewayReplyCapability,
   type PetWorkDelegation,
 } from "@cjhyy/code-shell-pet";
+import { MAX_RUNTIME_CONTEXT_LENGTH, serializePetWorldJson } from "@cjhyy/code-shell-pet/protocol";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
 import type { PetContextEventKind } from "./pet-context-links.js";
 import type { PetDispatchOptions, PetHostActionExecution } from "./pet-dispatch-service.js";
@@ -40,7 +41,6 @@ export function contextAssociationFor(input: PetWorldContextInput): Record<strin
 }
 
 export const NO_WORKSPACE_ID = "no-workspace";
-const MAX_PET_RUNTIME_CONTEXT_LENGTH = 32_768;
 const OMIT_JSON_VALUE = Symbol("omit-json-value");
 
 /**
@@ -51,7 +51,7 @@ const OMIT_JSON_VALUE = Symbol("omit-json-value");
  */
 export function stringifyBoundedPetWorld(
   world: Readonly<Record<string, unknown>>,
-  maximum = MAX_PET_RUNTIME_CONTEXT_LENGTH,
+  maximum = MAX_RUNTIME_CONTEXT_LENGTH,
 ): string {
   // Fast path: JSON.stringify already omits undefined-valued keys, so an
   // in-budget world serializes to exactly what the per-key trimming below
@@ -64,7 +64,7 @@ export function stringifyBoundedPetWorld(
   } catch {
     // Unserializable values fall through to the per-key trimming below.
   }
-  const bounded: Record<string, unknown> = {};
+  const bounded: Record<string, unknown> = Object.create(null);
   for (const [key, value] of Object.entries(world)) {
     if (value === undefined) continue;
     const fitted = fitJsonValue(value, (candidate) =>
@@ -73,6 +73,14 @@ export function stringifyBoundedPetWorld(
     if (fitted !== OMIT_JSON_VALUE) bounded[key] = fitted;
   }
   return serializePetWorldJson(bounded) ?? "{}";
+}
+
+/** A bounded JSON object to pass as Host profile parameters. */
+export function boundPetWorld(
+  world: Readonly<Record<string, unknown>>,
+  maximum = MAX_RUNTIME_CONTEXT_LENGTH,
+): Readonly<Record<string, unknown>> {
+  return JSON.parse(stringifyBoundedPetWorld(world, maximum)) as Record<string, unknown>;
 }
 
 function fitJsonValue(
@@ -99,7 +107,7 @@ function fitJsonValue(
     return fits(result) ? result : OMIT_JSON_VALUE;
   }
   if (value && typeof value === "object") {
-    const result: Record<string, unknown> = {};
+    const result: Record<string, unknown> = Object.create(null);
     let entries: [string, unknown][];
     try {
       entries = Object.entries(value);
@@ -114,16 +122,6 @@ function fitJsonValue(
     return fits(result) ? result : OMIT_JSON_VALUE;
   }
   return OMIT_JSON_VALUE;
-}
-
-/**
- * The one serializer for the pet world. Untrusted strings must not be able to
- * close or spoof the <pet-world> wrapper, so every `<` is escaped; budgets are
- * measured on this escaped form because it is what the model run receives.
- */
-function serializePetWorldJson(value: unknown): string | undefined {
-  const serialized = JSON.stringify(value);
-  return typeof serialized === "string" ? serialized.replace(/</g, "\\u003c") : undefined;
 }
 
 function jsonFits(value: unknown, maximum: number): boolean {
@@ -294,48 +292,29 @@ export interface PetManagerTurnHost {
  * the context ledger carries (see pet world-ledger). Each part is bounded.
  */
 export function splitPetWorld(world: Readonly<Record<string, unknown>>): {
-  runtimeContext: string;
-  ledgerContext: string;
+  runtimeContext: Readonly<Record<string, unknown>>;
+  ledgerContext: Readonly<Record<string, unknown>>;
 } {
   const lists = new Set<string>(MIMI_LEDGER_LISTS);
-  const perTurn: Record<string, unknown> = {};
-  const durable: Record<string, unknown> = {};
+  const perTurn: Record<string, unknown> = Object.create(null);
+  const durable: Record<string, unknown> = Object.create(null);
   for (const [key, value] of Object.entries(world)) {
     if (value === undefined) continue;
     (lists.has(key) ? durable : perTurn)[key] = value;
   }
   return {
-    runtimeContext: stringifyBoundedPetWorld(perTurn),
-    ledgerContext: stringifyBoundedPetWorld(durable, MAX_MIMI_LEDGER_CONTEXT_LENGTH),
+    runtimeContext: boundPetWorld(perTurn),
+    ledgerContext: boundPetWorld(durable, MAX_MIMI_LEDGER_CONTEXT_LENGTH),
   };
 }
 
 /** Internal turns carry the last lists, so the ledger never reads them as removed. */
 export function withPetLedgerContext(
   params: Record<string, unknown>,
-  last: string | undefined,
+  last: Readonly<Record<string, unknown>> | undefined,
 ): Record<string, unknown> {
   const profileParams = params.profileParams as Record<string, unknown> | undefined;
   if (params.behaviorMode !== "pet" || !last || !profileParams) return params;
-  if (typeof profileParams.ledgerContext === "string") return params;
+  if (Object.prototype.hasOwnProperty.call(profileParams, "ledgerContext")) return params;
   return { ...params, profileParams: { ...profileParams, ledgerContext: last } };
-}
-
-/** An external runtime has no ledger: it reads one world with the lists merged back. */
-export function withMergedPetWorld(params: Record<string, unknown>): Record<string, unknown> {
-  const profileParams = params.profileParams as Record<string, unknown> | undefined;
-  if (typeof profileParams?.ledgerContext !== "string") return params;
-  const { ledgerContext, ...rest } = profileParams;
-  let world: Record<string, unknown>;
-  let lists: Record<string, unknown>;
-  try {
-    world = JSON.parse(String(rest.runtimeContext ?? "{}")) as Record<string, unknown>;
-    lists = JSON.parse(ledgerContext) as Record<string, unknown>;
-  } catch {
-    return { ...params, profileParams: rest };
-  }
-  return {
-    ...params,
-    profileParams: { ...rest, runtimeContext: stringifyBoundedPetWorld({ ...world, ...lists }) },
-  };
 }

@@ -49,7 +49,6 @@ class FakeLedgerClient extends LLMClientBase {
         options.systemPrompt,
         options.tools ?? [],
         options.messages,
-        () => false,
       ),
     );
     scenario.requests.push(JSON.parse(JSON.stringify(options.messages)) as Message[]);
@@ -269,8 +268,10 @@ describe("Engine context ledger", () => {
     expect(textOf(snapshot)).not.toContain(LEDGER_UPDATE_PREAMBLE);
 
     remember("m4", "learned after the first run");
-    await engine.run("second task", { sessionId, cwd: repo });
-    await engine.run("third task", { sessionId, cwd: repo });
+    for (const task of ["second task", "third task"]) {
+      const result = await engine.run(task, { sessionId, cwd: repo });
+      if (result.reason !== "completed") throw new Error(`${result.reason}: ${result.text}`);
+    }
 
     expect(requests).toHaveLength(4);
     expectAppendOnly(requests);
@@ -457,7 +458,8 @@ describe("Engine context ledger", () => {
     state.samples = [];
     const engine = newEngine({ maxContextTokens: 10_000 });
 
-    await engine.run("force summary compaction", { sessionId, cwd: repo });
+    const result = await engine.run("force summary compaction", { sessionId, cwd: repo });
+    if (result.reason !== "completed") throw new Error(`${result.reason}: ${result.text}`);
     expect(state.summaries).toBeGreaterThan(0);
     const { requests } = state;
     const extendsPrevious = (index: number): boolean => {

@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import type { SubAgentContinuation } from "../types.js";
 
 /** Reject corrupt or legacy metadata rather than restoring a wider child scope. */
@@ -58,6 +59,28 @@ export function parseSubAgentContinuation(
   }
   if (data.sandboxMode !== undefined) {
     result.sandboxMode = data.sandboxMode as SubAgentContinuation["sandboxMode"];
+  }
+  if (data.worktree !== undefined) {
+    const worktree = data.worktree as Partial<NonNullable<SubAgentContinuation["worktree"]>> | null;
+    if (
+      !worktree ||
+      typeof worktree.root !== "string" ||
+      !isAbsolute(worktree.root) ||
+      typeof worktree.repositoryRoot !== "string" ||
+      !isAbsolute(worktree.repositoryRoot) ||
+      typeof worktree.branch !== "string" ||
+      !worktree.branch.trim() ||
+      typeof worktree.baseRef !== "string" ||
+      !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(worktree.baseRef)
+    ) {
+      return undefined;
+    }
+    result.worktree = {
+      root: worktree.root,
+      repositoryRoot: worktree.repositoryRoot,
+      branch: worktree.branch,
+      baseRef: worktree.baseRef,
+    };
   }
   return result;
 }

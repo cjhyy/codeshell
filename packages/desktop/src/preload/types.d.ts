@@ -409,6 +409,7 @@ export type BackgroundWorkInfo =
       worktreePath?: string;
       worktreeBranch?: string;
       worktreeBaseRef?: string;
+      hasWorktreeDelivery?: true;
       worktreeCleanup?: "auto" | "keep" | "detach" | "discard";
       worktreeLifecycle?: "running" | "kept" | "detached" | "discarded" | "cleanup-failed";
     }>;
@@ -1568,6 +1569,9 @@ export interface CodeshellApi
   /** Popout: subscribe to the broadcast anchor state. Returns unsubscribe. */
   onBrowserAnchorsState(cb: (anchors: unknown[]) => void): () => void;
   /** A page link wanted a new window; main routes it here to open as a new tab. */
+  onBrowserPanelPointer(
+    cb: (pointer: import("../shared/browser-panel-pointer.js").BrowserPanelPointer) => void,
+  ): () => void;
   onBrowserOpenTab(cb: (payload: { url: string; bucket?: string }) => void): () => void;
   /** A rendered local .html preview followed a web link (payload names the preview URL). */
   onHtmlPreviewOpenUrl?(cb: (payload: { preview: string; url: string }) => void): () => void;
@@ -1587,6 +1591,17 @@ export interface CodeshellApi
     active?: boolean;
   }): void;
   revokeBuiltInBrowserFromRuntime(sessionId: string): Promise<BrowserRuntimeHandoffStatus>;
+  browserActivity(
+    sessionId: string,
+    ids: string[],
+  ): Promise<import("@cjhyy/code-shell-core").BrowserActivityPage | null>;
+  browserTakeover(
+    sessionId: string,
+    id: string,
+    action: "status" | "open" | "return",
+  ): Promise<
+    (import("@cjhyy/code-shell-core").BrowserTakeoverReceipt & { preview?: string }) | null
+  >;
   getBuiltInBrowserRuntimeHandoff(sessionId: string): Promise<BrowserRuntimeHandoffStatus>;
   /** From a popout: ask the owner (main window) to remove an anchor by id. */
   sendBrowserAnchorRemove(anchorId: string): void;

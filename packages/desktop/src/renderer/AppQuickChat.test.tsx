@@ -1396,8 +1396,9 @@ describe("App quick-chat integration", () => {
     await flushApp(30);
     expect(sends[0]).toMatchObject({ sessionId: "session-a", text: objective, goal: objective });
     expect(starts[0]?.hasGoal).toBe(true);
-    expect(starts[0]?.developerInstructions ?? "").not.toContain(objective);
-    expect(starts[0]?.developerInstructions).toContain("Related CodeShell Sessions:");
+    // Main reads the Session brief and related Sessions from the persisted
+    // catalog; the renderer never assembles those instructions or the goal.
+    expect(starts[0]?.developerInstructions).toBeUndefined();
     expect(chatProps?.goalEnabled).toBe(false);
     expect(topBarProps?.activeGoal).toMatchObject({
       objective,

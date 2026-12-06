@@ -30,6 +30,7 @@ import type { SessionWorkspace } from "../types.js";
 import type { ApprovalRouter } from "./permission.js";
 import type { ChildWriterLease, LiveChildControl } from "./builtin/agent-registry.js";
 import type { McpToolPolicy } from "./mcp-tool-policy.js";
+import type { ConfiguredMcpTools } from "./session-configured-mcp.js";
 import type { SessionContextNotes } from "../context/notes.js";
 import type { RunToolSurface } from "./run-tool-surface.js";
 
@@ -190,6 +191,10 @@ export interface SubAgentSpawnRequest {
 }
 
 export interface SubAgentSpawner {
+  prepareWorktree?(
+    agentId: string,
+    signal?: AbortSignal,
+  ): Promise<import("../types.js").SubAgentWorktree>;
   /**
    * Run a sub-agent synchronously. Returns its text output and the child's
    * session id. The session id equals the request's `agentId` on a cold start
@@ -224,6 +229,7 @@ export interface SubAgentSpawnResult {
   sessionId: string;
   /** Complete billed usage returned by the child Engine run. */
   usage?: TokenUsage;
+  deliveryId?: string;
 }
 
 /**
@@ -244,6 +250,7 @@ export interface ToolVisibilityContext {
   host?: string;
   /** A browser bridge is wired for this run, independent of the host's name. */
   hasBrowserAutomation?: boolean;
+  configuredMcpHost?: boolean;
   isSubAgent?: boolean;
   /** Top-level Session this run belongs to: its own id, or the parent's for a sub-agent. */
   rootSessionId?: string;
@@ -346,12 +353,31 @@ export interface ToolContext {
   workspaceProfileName?: string;
   /** Revalidate the live Session pin/project selection before returning source data. */
   isSourceProfileCurrent?(): boolean;
+  /** Run-owned model access. Only the native plugin bridge supplies the trusted source. */
+  completePluginModel?(
+    pluginId: string,
+    input: import("../plugin-sdk.js").PluginModelInput,
+    signal: AbortSignal,
+  ): Promise<import("../plugin-sdk.js").PluginModelResult>;
+  readonly pluginSessions?: {
+    list(): import("../plugin-sdk.js").PluginSessionSummary[];
+    read(sessionId: string): import("../plugin-sdk.js").PluginSessionTranscript;
+  };
+  injectPluginSession?(
+    plugin: { id: string; name: string },
+    request: import("../plugin-sdk.js").PluginSessionInjectionOptions & { text: string },
+    signal: AbortSignal,
+    assertAuthorized: () => void,
+  ): Promise<import("../plugin-sdk.js").PluginSessionInjectionReceipt>;
   /** Executor-owned nested call: preserves permission/hooks/audit and pins input. */
   executeBoundTool?(
     call: ToolCall,
     options?: {
       signal?: AbortSignal;
       assertAuthorized?: () => void;
+      /** A wrapper that declared these traits must retain them for nested handlers. */
+      requireReadOnly?: boolean;
+      requireConcurrencySafe?: boolean;
       /** Trusted per-call services keyed by private symbols; never model or hook input. */
       privateServices?: ReadonlyMap<symbol, unknown>;
     },
@@ -534,8 +560,9 @@ export interface ToolContext {
    * model-authored status polling while no new evidence can exist yet.
    */
   runYield?: ToolRunYieldController;
-  armBackgroundPark?: (request: import("../runtime/background-wait.js").BackgroundParkRequest) =>
-    string | undefined;
+  armBackgroundPark?: (
+    request: import("../runtime/background-wait.js").BackgroundParkRequest,
+  ) => string | undefined;
   /**
    * Increments before each model request of this run. Calls that see the same
    * value come from one model response, so a tool can tell whether the model
@@ -609,6 +636,8 @@ export interface ToolContext {
    * no gating (sub-agents / tests whose registries carry no MCP tools).
    */
   allowedMcpServers?: Set<string>;
+  /** Host-owned configured MCP operations bound to one tool invocation. */
+  configuredMcpTools?: ConfiguredMcpTools;
   /** Host-controlled initialization failures for this run's workspace only. */
   mcpServerFailures?: ReadonlyMap<string, string>;
   /**

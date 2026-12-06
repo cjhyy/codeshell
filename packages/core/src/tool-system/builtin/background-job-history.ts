@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { writeFileAtomic } from "../../utils/file-mutex.js";
 import { codeShellHome } from "../../utils/paths.js";
 import type {
   BackgroundJobEntry,
   BackgroundJobProgress,
+  BackgroundWorktreeDelivery,
   ExternalCliKind,
 } from "./background-jobs.js";
 
@@ -18,6 +19,37 @@ const INTERRUPTED_NOTE =
 
 type Snapshot = Omit<BackgroundJobEntry, "abort">;
 type StoredSnapshot = Snapshot & { ownerPid?: number; ownerToken?: string };
+
+function readWorktreeDelivery(item: Snapshot): BackgroundWorktreeDelivery | undefined {
+  const value = item.worktreeDelivery;
+  const commit = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+  if (
+    item.kind !== "drive-agent" ||
+    item.status !== "completed" ||
+    !value ||
+    typeof value.root !== "string" ||
+    !isAbsolute(value.root) ||
+    typeof value.repositoryRoot !== "string" ||
+    !isAbsolute(value.repositoryRoot) ||
+    typeof value.branch !== "string" ||
+    value.branch !== item.worktreeBranch ||
+    typeof value.baseRef !== "string" ||
+    !commit.test(value.baseRef) ||
+    typeof value.headRef !== "string" ||
+    !commit.test(value.headRef) ||
+    typeof value.hasUncommittedChanges !== "boolean"
+  ) {
+    return undefined;
+  }
+  return {
+    root: value.root,
+    repositoryRoot: value.repositoryRoot,
+    branch: value.branch,
+    baseRef: value.baseRef,
+    headRef: value.headRef,
+    hasUncommittedChanges: value.hasUncommittedChanges,
+  };
+}
 
 /** Why a non-terminal snapshot without a live controller is still unresolved. */
 export type BackgroundJobUnknownReason = "other-process" | "orphaned-process";
@@ -108,6 +140,8 @@ function normalizeSnapshot(item: Snapshot): Snapshot {
     clean.finishedAt = item.finishedAt;
   if (Array.isArray(item.changedFiles))
     clean.changedFiles = item.changedFiles.filter((path) => typeof path === "string").slice(0, 100);
+  const worktreeDelivery = readWorktreeDelivery(item);
+  if (worktreeDelivery) clean.worktreeDelivery = worktreeDelivery;
   const progress = item.progress;
   if (
     progress &&
@@ -205,6 +239,18 @@ export class BackgroundJobHistory {
       snapshots.push({ ...normalizeSnapshot(item), unknownReason: reason });
     }
     return snapshots;
+  }
+
+  readDelivery(sessionId: string, jobId: string, startedAt: number) {
+    const file = this.file(jobId);
+    try {
+      const item = this.parse(file, statSync(file).size);
+      return item?.sessionId === sessionId && item.startedAt === startedAt
+        ? readWorktreeDelivery(item)
+        : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /** Explicit user resolution for a task no live controller reports. The

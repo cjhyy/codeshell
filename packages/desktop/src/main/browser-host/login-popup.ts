@@ -10,7 +10,11 @@ function allowed(url: string): boolean {
  * Ordinary links still open in the user's browser panel. */
 export function registerLoginPopups(
   opener: WebContents,
-  options: { openLink?: (url: string) => void; unattended?: () => void } = {},
+  options: {
+    openLink?: (url: string) => void;
+    unattended?: () => void;
+    humanOperating?: () => boolean;
+  } = {},
 ): void {
   let child: BrowserWindow | undefined;
   const closeChild = () => {
@@ -26,7 +30,7 @@ export function registerLoginPopups(
       options.openLink(url);
       return { action: "deny" };
     }
-    if (options.unattended) {
+    if (options.unattended && !options.humanOperating?.()) {
       options.unattended();
       return { action: "deny" };
     }

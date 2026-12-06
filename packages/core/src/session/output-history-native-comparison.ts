@@ -1,6 +1,7 @@
 import type { StreamEvent, TranscriptEvent } from "../types.js";
 import type { OutputHistoryComparison } from "../protocol/output-history-recovery-types.js";
 import { outputUserMessage } from "./output-user-message.js";
+import { unadmittedRunInputIds } from "./run-input-admission.js";
 
 type RecordValue = Record<string, any>;
 type Tool = { id: string; name: string; args: unknown };
@@ -189,6 +190,7 @@ export function compareNativeOutputHistory(
       return unsupported();
     const recorded: Segment[] = [],
       prefix: Segment[] = [];
+    const unadmitted = unadmittedRunInputIds(transcript);
     let current: Segment | undefined,
       turns = 0;
     const boundaries = new Set<string>();
@@ -200,6 +202,15 @@ export function compareNativeOutputHistory(
         if (current && !current.closed) return unsupported();
         current = undefined;
       }
+      if (
+        unadmitted.has(event.id) ||
+        event.type === "run_input_admitted" ||
+        (event.type === "error" && data.phase === "initialization" && unadmitted.has(data.runId)) ||
+        (event.type === "run_result" &&
+          ["aborted_streaming", "model_error"].includes(data.result?.reason) &&
+          unadmitted.has(data.result?.runId))
+      )
+        continue;
       const target = index <= cutover ? prefix : recorded;
       if (event.type === "message" && data.role === "user") {
         if (current && !current.closed) return unsupported();
@@ -412,6 +423,13 @@ export function compareNativeOutputHistory(
     for (const [eventIndex, raw] of events.entries()) {
       const event = raw as RecordValue;
       if (!object(event) || event.outputRecovery === "incomplete") return unsupported();
+      if (
+        unadmitted.has(event.runId) &&
+        (event.type === "error" ||
+          (event.type === "turn_complete" &&
+            ["aborted_streaming", "model_error"].includes(event.reason)))
+      )
+        continue;
       if (event.type === "session_user_message") {
         if (event.sessionId !== sessionId || typeof event.text !== "string") return unsupported();
         // External Goal continuation suppresses the provider-only terminal frame,

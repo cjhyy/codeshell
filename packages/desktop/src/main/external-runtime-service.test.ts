@@ -55,7 +55,7 @@ import { ExternalRuntimeAuthorities } from "./external-runtime-authority.js";
 import { ExternalRuntimeApprovals } from "./external-runtime-approvals.js";
 import { EXTERNAL_GOAL_TOOLS, ExternalRuntimeGoals } from "./external-runtime-goals.js";
 import type { ExternalRuntimeServiceDeps } from "./external-runtime-service.js";
-import { getProjectStore } from "./project-store.js";
+import { getProjectStore, ProjectStore } from "./project-store.js";
 import { mobileSessionCommandAuthority } from "./mobile-remote/output-recovery-authority.js";
 import { setProjectTrustWithRevocation } from "./project-trust-lifecycle.js";
 import { createExternalRuntimeSourceContext } from "./external-runtime-source-context.js";
@@ -232,6 +232,11 @@ function service(
     ...overrides,
   });
 }
+
+const { createExternalRuntimeSessionContext } =
+  await import("./external-runtime-session-context.js");
+const { startExternalRendererSession } = await import("./external-runtime-renderer-start.js");
+const { SessionCatalogStore } = await import("./session-catalog-store.js");
 
 type Service = InstanceType<typeof ExternalRuntimeService>;
 
@@ -3397,8 +3402,10 @@ describe("ExternalRuntimeService", () => {
     const exposure = starts[0]!.exposure as { toolNames: Set<string>; argsPatterns: unknown };
     expect([...exposure.toolNames]).toEqual([
       ...FIRST_PHASE_EXPOSURE.toolNames,
+      "MCPTool",
       ...EXTERNAL_GOAL_TOOLS,
     ]);
+    expect(starts[0]?.configuredMcp).toBe(true);
     expect(exposure.argsPatterns).toBe(FIRST_PHASE_EXPOSURE.argsPatterns);
     const registry = starts[0]!.registry as {
       getToolDefinitions(): Array<{ name: string }>;
@@ -3991,6 +3998,97 @@ describe("ExternalRuntimeService", () => {
     expect(second).toBe(first);
     expect(starts).toHaveLength(1);
     expect(closed).toEqual([]);
+  });
+
+  test("a Panel-first runtime receives the catalog brief and survives a workbench follow-up", async () => {
+    const svc = service({ external_agent_runtime: true, external_host_tools: true });
+    const { control } = controlOf(svc);
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "external-catalog-")));
+    const projectDir = join(root, "project");
+    mkdirSync(projectDir);
+    const catalog = new SessionCatalogStore({ file: join(root, "catalog.json") });
+    const projects = new ProjectStore({
+      file: join(root, "projects.json"),
+      recentsFile: join(root, "recents.json"),
+      migrationMarkerFile: join(root, "migration.json"),
+      noRepoPath: join(root, "no-repo"),
+      resolveProjectRoot: (path) => path,
+    });
+    const project = await projects.createFromPath(projectDir);
+    const readContext = createExternalRuntimeSessionContext(projects, () => catalog.load());
+    const runtimeWorkspace = { cwd: projectDir, mainRoot: projectDir, assertStartAuthority() {} };
+    const modelKey = "codex/gpt-5.6-sol";
+    const payload = { sessionId: request.sessionId, cwd: projectDir, modelKey };
+    const launchWorkbench = () =>
+      startExternalRendererSession(
+        control,
+        payload,
+        request.ownerWebContentsId,
+        () => {},
+        readContext,
+        async () => runtimeWorkspace,
+      );
+
+    const timestamps = { createdAt: 1, updatedAt: 1 };
+    try {
+      await catalog.apply({
+        projectKey: project.id,
+        upserts: [
+          {
+            id: "workbench-row",
+            values: {
+              ...timestamps,
+              engineSessionId: request.sessionId,
+              title: "Draft",
+              sessionBrief: "Stay within the brief.",
+            },
+          },
+          { id: "teammate", values: { ...timestamps, title: "Teammate" } },
+          { id: "archived", values: { ...timestamps, title: "Archived Session", archived: true } },
+        ],
+      });
+      await catalog.apply({
+        projectKey: "other-project",
+        upserts: [
+          { id: "private-target", values: { ...timestamps, title: "Other project target" } },
+        ],
+      });
+
+      await control.ensure({
+        ...request,
+        ...runtimeWorkspace,
+        modelKey,
+        model: "gpt-5.6-sol",
+        ...(await readContext(request.sessionId, runtimeWorkspace.mainRoot)),
+      });
+      await control.send(request.sessionId, { text: "first prompt from Panel" });
+      expect(starts[0]!.developerInstructions).toContain("Stay within the brief.");
+      expect(starts[0]!.developerInstructions).toContain("Teammate: teammate");
+      expect(starts[0]!.developerInstructions).not.toMatch(/Archived Session|Other project target/);
+
+      await catalog.apply({
+        projectKey: project.id,
+        upserts: [
+          { id: "workbench-row", values: { title: "First user prompt", updatedAt: Date.now() } },
+        ],
+      });
+      await launchWorkbench();
+      await control.send(request.sessionId, { text: "next prompt from workbench" });
+      expect(starts).toHaveLength(1);
+      expect(closed).toEqual([]);
+
+      await catalog.apply({
+        projectKey: project.id,
+        upserts: [{ id: "workbench-row", values: { sessionBrief: "Updated instructions." } }],
+      });
+      await launchWorkbench();
+      expect(starts).toHaveLength(2);
+      expect(starts[1]!.developerInstructions).toContain("Updated instructions.");
+      expect(closed).toEqual([request.sessionId]);
+    } finally {
+      await svc.stop(request.sessionId);
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("ensure replaces a runtime whose last turn failed on the provider", async () => {

@@ -119,6 +119,11 @@ export interface ExternalRuntimeSessionOptions {
   getProfileOverrides?: Parameters<typeof createSessionToolHost>[0]["getProfileOverrides"];
   getVisibility?: Parameters<typeof createSessionToolHost>[0]["getVisibility"];
   mcpServers?: Parameters<typeof createSessionToolHost>[0]["mcpServers"];
+  /** Connect the trusted session to its CodeShell MCP configuration. */
+  configuredMcp?: boolean;
+  resolveConfiguredMcpServers?: Parameters<
+    typeof createSessionToolHost
+  >[0]["resolveConfiguredMcpServers"];
   /** A Host-owned version-checked Goal controller is registered in this catalog. */
   goalController?: boolean;
   /** Host-owned Mimi executors (NotifyMe, ReportToMimi) are registered in this catalog. */
@@ -215,7 +220,16 @@ export async function startExternalRuntimeSession(
   options: ExternalRuntimeSessionOptions,
 ): Promise<ExternalRuntimeSession> {
   const log = options.log ?? (() => {});
-  const hostControllers = { goalController: options.goalController, mimiHost: options.mimiHost };
+  const configuredMcp =
+    options.configuredMcp === true &&
+    options.projectTrusted &&
+    !options.planMode &&
+    !options.disableNativeTools;
+  const hostControllers = {
+    goalController: options.goalController,
+    mimiHost: options.mimiHost,
+    configuredMcpHost: configuredMcp,
+  };
   const exposure = intersectExternalToolExposure(
     deriveExternalToolExposure(options.registry, hostControllers),
     options.exposure,
@@ -294,6 +308,8 @@ export async function startExternalRuntimeSession(
       ...(options.getProfileOverrides ? { getProfileOverrides: options.getProfileOverrides } : {}),
       ...(options.getVisibility ? { getVisibility: options.getVisibility } : {}),
       ...(options.mcpServers ? { mcpServers: options.mcpServers } : {}),
+      ...(configuredMcp ? { configuredMcp: true } : {}),
+      resolveConfiguredMcpServers: options.resolveConfiguredMcpServers,
       modelSupportsVision: options.modelSupportsVision ?? RUNTIME_ACCEPTS_TOOL_IMAGES[options.kind],
       // `hooks` is deliberately not passed: the host then loads the same
       // settings/plugin tool hooks a Native Engine registers for this cwd,

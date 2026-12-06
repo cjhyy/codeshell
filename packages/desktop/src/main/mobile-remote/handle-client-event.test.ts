@@ -12,6 +12,7 @@ import { BUILTIN_CATALOG, createWorkspaceContext } from "@cjhyy/code-shell-core/
 import { MobilePermissionModes } from "./permission-modes.js";
 import { fenceMobileRunAdmissionsOnStop } from "./run-admission.js";
 import { notifyRunStopRequested } from "../run-stop-signals.js";
+import { bindGoalControlWorker, handleGoalControlClaim } from "../goal-control-admission.js";
 import { PendingMobileApprovals } from "@cjhyy/code-shell-server/mobile-remote";
 import {
   agentRunTimeoutMs,
@@ -595,6 +596,59 @@ describe("injectAndAwaitResult timeouts", () => {
     });
     expect(injected).toHaveLength(1);
   });
+
+  for (const decision of ["accept", "revoke", "replace-worker"] as const) {
+    test(`ticketed Goal ${decision} is governed by the exact Worker claim`, async () => {
+      const { bridge, injected } = silentBridge();
+      let revoked = false;
+      const result = injectAndAwaitResult(
+        bridge,
+        "agent/goalUpdate",
+        { sessionId: "fixture", paused: false },
+        meta,
+        50,
+        () => {
+          if (revoked) throw new Error("viewer revoked");
+        },
+      );
+      const frame = JSON.parse(injected[0]!);
+      expect(frame.method).toBe("agent/admittedGoalControl");
+      bindGoalControlWorker(bridge, frame, 3);
+      const params = {
+        ...frame.params.goalControlAdmission,
+        requestId: frame.id,
+        method: frame.params.goalControlMethod,
+        sessionId: frame.params.sessionId,
+      };
+      const claim = (candidate: typeof params, generation: number) => {
+        let accepted: boolean | undefined;
+        expect(
+          handleGoalControlClaim(
+            bridge,
+            {
+              method: "desktop/goalControlClaim",
+              id: "goal-control-claim-fixture",
+              params: candidate,
+            },
+            generation,
+            (line) => {
+              accepted = JSON.parse(line).result;
+            },
+          ),
+        ).toBe(true);
+        return accepted;
+      };
+      revoked = decision === "revoke";
+      expect(claim({ ...params, method: "agent/goalClear" }, 3)).toBe(false);
+      expect(claim({ ...params, sessionId: "another" }, 3)).toBe(false);
+      expect(claim(params, decision === "replace-worker" ? 4 : 3)).toBe(decision === "accept");
+      expect(((await result) as { message: string }).message).toMatch(
+        decision === "accept" ? /结果未确认/ : /已超时，未执行/,
+      );
+      expect(claim(params, 3)).toBe(false);
+      expect(injected).toHaveLength(1);
+    });
+  }
 
   test("a failed worker write reports a retryable error and releases its subscription", async () => {
     let listening = false;
@@ -1354,7 +1408,8 @@ test("a refused versioned clear reports a correlated refresh error", async () =>
       },
       injectWorkerMessage(line: string) {
         const request = JSON.parse(line);
-        expect(request.method).toBe("agent/goalDelete");
+        expect(request.method).toBe("agent/admittedGoalControl");
+        expect(request.params.goalControlMethod).toBe("agent/goalDelete");
         listener?.(JSON.stringify({ id: request.id, result: { ok: true, deleted: false } }));
       },
     }),

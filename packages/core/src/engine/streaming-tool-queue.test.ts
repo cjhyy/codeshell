@@ -24,6 +24,40 @@ function call(id: string, toolName = "T"): ToolCall {
 }
 
 describe("StreamingToolQueue.drain result integrity", () => {
+  test("a fast tool settles while its sibling runs, with canonical results in model order", async () => {
+    let release!: (result: ToolResult) => void;
+    const slow = new Promise<ToolResult>((resolve) => {
+      release = resolve;
+    });
+    const exec = fakeExecutor({
+      concurrencySafe: () => true,
+      behavior: async (tool) =>
+        tool.id === "slow" ? slow : { id: tool.id, toolName: tool.toolName, result: "fast result" },
+    });
+    let reportedFast!: () => void;
+    const fast = new Promise<void>((resolve) => {
+      reportedFast = resolve;
+    });
+    const outcomes: string[] = [];
+    const q = new StreamingToolQueue(exec, {
+      onSettled: (id, settlement) => {
+        outcomes.push(`${id}:${settlement.outcome}`);
+        if (id === "fast") reportedFast();
+      },
+    });
+    q.enqueue(call("slow"));
+    q.enqueue(call("fast"));
+    const pending = q.drain();
+    try {
+      await fast;
+      expect(outcomes).toEqual(["fast:completed"]);
+    } finally {
+      release({ id: "slow", toolName: "T", result: "slow result" });
+    }
+    expect((await pending).map((result) => result.id)).toEqual(["slow", "fast"]);
+    expect(outcomes).toEqual(["fast:completed", "slow:completed"]);
+  });
+
   test("a rejecting tool does not lose results for the OTHER tools, and yields no undefined", async () => {
     const exec = fakeExecutor({
       concurrencySafe: () => true, // all start immediately

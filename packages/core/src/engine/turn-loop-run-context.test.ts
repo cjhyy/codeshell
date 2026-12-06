@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ContextManager } from "../context/manager.js";
 import type { Message } from "../types.js";
+import { Transcript } from "../session/transcript.js";
+import { persistContextReminder } from "./context-reminders.js";
 import { TurnLoop, type TurnLoopDeps } from "./turn-loop.js";
 
 const temporaryDirectories: string[] = [];
@@ -38,35 +40,32 @@ function resultText(messages: Message[], id: string): string | undefined {
   return undefined;
 }
 
-function contextHarness(contextManager: ContextManager, volatile: Message[]) {
-  const loop = new TurnLoop({ contextManager } as TurnLoopDeps, {
+function contextHarness(contextManager: ContextManager, reminder: Message) {
+  const transcript = Transcript.inMemory("prefix-context");
+  persistContextReminder(transcript, reminder, { runContext: true, expiresWithRun: true });
+  const loop = new TurnLoop({ contextManager, transcript } as TurnLoopDeps, {
     maxTurns: 10,
     maxToolCallsPerTurn: 10,
-    volatileContextMessages: volatile,
+    retainedContextMessages: [reminder],
   });
   // Exercise the real manager/loop integration without an API or tool executor.
   return loop as unknown as {
     manageContextMessages(messages: Message[]): Promise<Message[]>;
     manageContextMessagesSync(messages: Message[]): Message[];
-    restoreVolatileAfterContextManagement(
-      original: Message[],
-      stableInput: Message[],
-      managedStable: Message[],
-    ): Message[];
   };
 }
 
-describe("TurnLoop preserves volatile prompt prefixes during tool-result cleanup", () => {
+describe("TurnLoop retains marked run status during context management", () => {
   test("persisting each new large result keeps every already-sent message in place", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "cs-volatile-prefix-"));
+    const directory = mkdtempSync(join(tmpdir(), "cs-run-context-prefix-"));
     temporaryDirectories.push(directory);
     const manager = new ContextManager({ maxTokens: 1_000_000 });
     manager.setTranscriptPath(join(directory, "session.jsonl"));
-    const volatile: Message = { role: "user", content: "DYNAMIC_SKILL_LISTING" };
-    const loop = contextHarness(manager, [volatile]);
+    const runStatus: Message = { role: "user", content: "DYNAMIC_SKILL_LISTING" };
+    const loop = contextHarness(manager, runStatus);
     let previous: Message[] = [
       { role: "user", content: "task" },
-      volatile,
+      runStatus,
       ...toolPair("small", "Bash", {}, "already consumed small output"),
     ];
     previous = await loop.manageContextMessages(previous);
@@ -78,7 +77,7 @@ describe("TurnLoop preserves volatile prompt prefixes during tool-result cleanup
       ]);
 
       expect(JSON.stringify(next.slice(0, previous.length))).toBe(JSON.stringify(previous));
-      expect(next[1]).toBe(volatile);
+      expect(next[1]).toBe(runStatus);
       expect(resultText(next, id)).toContain("<persisted-output>");
       expect(resultText(next, id)!.length).toBeLessThan(3_000);
       previous = next;
@@ -90,11 +89,11 @@ describe("TurnLoop preserves volatile prompt prefixes during tool-result cleanup
 
   test("the sync path keeps the prefix while still truncating a new oversized result", () => {
     const manager = new ContextManager({ maxTokens: 1_000_000 });
-    const volatile: Message = { role: "user", content: "DYNAMIC_MEMORY_INDEX" };
-    const loop = contextHarness(manager, [volatile]);
+    const runStatus: Message = { role: "user", content: "DYNAMIC_MEMORY_INDEX" };
+    const loop = contextHarness(manager, runStatus);
     const previous: Message[] = [
       { role: "user", content: "task" },
-      volatile,
+      runStatus,
       ...toolPair("small", "Bash", {}, "already consumed output"),
     ];
     const next = loop.manageContextMessagesSync([
@@ -103,74 +102,41 @@ describe("TurnLoop preserves volatile prompt prefixes during tool-result cleanup
     ]);
 
     expect(JSON.stringify(next.slice(0, previous.length))).toBe(JSON.stringify(previous));
-    expect(next[1]).toBe(volatile);
+    expect(next[1]).toBe(runStatus);
     expect(resultText(next, "large")).toContain("tool output truncated");
     expect(resultText(next, "large")!.length).toBeLessThanOrEqual(30_000);
-    expect(loop.manageContextMessagesSync(next)).toBe(next);
+    expect(loop.manageContextMessagesSync(next)).toEqual(next);
   });
 
-  test("content-equivalent copied history is a no-op, even with array content", () => {
+  test("keeps run status in place when a repeated Read rewrites older history", async () => {
     const manager = new ContextManager({ maxTokens: 1_000_000 });
-    const volatile: Message = { role: "user", content: "DYNAMIC_CONTEXT" };
-    const loop = contextHarness(manager, [volatile]);
-    const stable = toolPair("read", "Read", { file_path: "/synthetic/a.ts" }, "body");
-    const original = [stable[0]!, volatile, stable[1]!];
-    const copied: Message[] = JSON.parse(JSON.stringify(stable));
-
-    expect(loop.restoreVolatileAfterContextManagement(original, stable, copied)).toBe(original);
-  });
-
-  test("preserves multiple volatile boundaries when only the new tail changes", async () => {
-    const manager = new ContextManager({ maxTokens: 1_000_000 });
-    const first: Message = { role: "user", content: "FIRST_DYNAMIC_CONTEXT" };
-    const second: Message = { role: "user", content: "SECOND_DYNAMIC_CONTEXT" };
-    const loop = contextHarness(manager, [first, second]);
-    const previous: Message[] = [
-      { role: "user", content: "task" },
-      first,
-      ...toolPair("small", "Bash", {}, "small"),
-      second,
-    ];
-    const next = await loop.manageContextMessages([
-      ...previous,
-      ...toolPair("large", "Bash", {}, "x".repeat(40_000)),
-    ]);
-
-    expect(next.slice(0, previous.length)).toEqual(previous);
-    expect(next[1]).toBe(first);
-    expect(next[4]).toBe(second);
-    expect(resultText(next, "large")).toContain("tool output truncated");
-  });
-
-  test("resets to the tail when a repeated Read rewrites history before the boundary", async () => {
-    const manager = new ContextManager({ maxTokens: 1_000_000 });
-    const volatile: Message = { role: "user", content: "DYNAMIC_CONTEXT" };
-    const loop = contextHarness(manager, [volatile]);
+    const runStatus: Message = { role: "user", content: "DYNAMIC_CONTEXT" };
+    const loop = contextHarness(manager, runStatus);
     const original: Message[] = [
       { role: "user", content: "task" },
       ...toolPair("old", "Read", { file_path: "/synthetic/a.ts" }, "old body"),
-      volatile,
+      runStatus,
       ...toolPair("new", "Read", { file_path: "/synthetic/a.ts" }, "new body"),
     ];
     const next = await loop.manageContextMessages(original);
 
-    expect(next.at(-1)).toBe(volatile);
+    expect(next[3]).toBe(runStatus);
     expect(resultText(next, "old")).toContain("superseded by a newer Read");
     expect(resultText(next, "new")).toBe("new body");
   });
 
-  test("real summary compaction excludes volatile content and restores it at the new tail", async () => {
+  test("real summary compaction excludes the reminder and reattaches it after the new summary", async () => {
     const manager = new ContextManager({ maxTokens: 10_000, compactAtRatio: 0.5 });
     const summaryInputs: string[] = [];
     manager.setSummarizeFn(async (prompt) => {
       summaryInputs.push(prompt);
       return "The previous task inspected synthetic files and recorded its decisions. Continue with the remaining work.";
     });
-    const volatile: Message = { role: "user", content: "NEVER_SUMMARIZE_THIS_DYNAMIC_CONTEXT" };
-    const loop = contextHarness(manager, [volatile]);
+    const runStatus: Message = { role: "user", content: "NEVER_SUMMARIZE_THIS_DYNAMIC_CONTEXT" };
+    const loop = contextHarness(manager, runStatus);
     const original: Message[] = [
       { role: "user", content: "task" },
-      volatile,
+      runStatus,
       ...Array.from(
         { length: 14 },
         (_, index): Message => ({
@@ -192,7 +158,7 @@ describe("TurnLoop preserves volatile prompt prefixes during tool-result cleanup
     expect(summaryInputs[0]).not.toContain("NEVER_SUMMARIZE_THIS_DYNAMIC_CONTEXT");
     expect(JSON.stringify(next)).toContain("<anchored-summary>");
     expect(next.length).toBeLessThan(original.length);
-    expect(next.at(-1)).toBe(volatile);
-    expect(next.filter((message) => message === volatile)).toHaveLength(1);
+    expect(next.at(-1)).toBe(runStatus);
+    expect(next.filter((message) => message === runStatus)).toHaveLength(1);
   });
 });

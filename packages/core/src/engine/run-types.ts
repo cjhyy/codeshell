@@ -85,10 +85,9 @@ export interface RunBehaviorProfile {
    */
   memoryCurrentProjectOnly?: boolean;
   /**
-   * Wrapper tag for host-provided runtime context (e.g. "pet-world"). Placement
-   * (system prompt tail vs. volatile context message) follows
-   * `runtimeContextPlacement`. Injection happens only when both this tag
-   * and profileParams.runtimeContext (a string) are present.
+   * Wrapper tag for host-provided runtime context (e.g. "pet-world").
+   * A profile that does not build a run reminder appends its tagged string
+   * from profileParams.runtimeContext to the system prompt.
    */
   runtimeContextTag?: string;
   /** Optional owner-configured, bounded section shared by all turns using these preferences. */
@@ -96,11 +95,13 @@ export interface RunBehaviorProfile {
   /** Heading line above the runtime-context block. */
   runtimeContextHeading?: string;
   /**
-   * Where the runtime-context block goes. "system" (default) appends it to the
-   * system prompt. "dynamic" keeps the system prompt stable and sends the block
-   * in the per-run volatile context message, past the history cache breakpoint.
+   * Build the model-visible status for this run. The profile owns projection
+   * and escaping. The engine persists it as an injected reminder, retains it
+   * through a within-run rollover, and drops it from the next run's history.
    */
-  runtimeContextPlacement?: "system" | "dynamic";
+  buildRunContextReminder?: (
+    profileParams: Readonly<Record<string, unknown>>,
+  ) => string | undefined;
   /**
    * Per-run services injected into ToolContext.runScopedServices for tools
    * that share the profile's domain conventions. reportResult(key, value)
@@ -137,6 +138,11 @@ export {
 } from "../composition/behavior-profiles.js";
 
 export interface EngineRunOptions {
+  /** A trusted host may park between model rounds while the user owns a resource.
+   * The tool result has already been recorded and its execution timer has ended. */
+  pendingHostInput?: (
+    signal?: AbortSignal,
+  ) => Promise<{ input: string } | { cancelled: true }> | undefined;
   prepareBackgroundPark?: import("../runtime/background-wait.js").PrepareBackgroundPark;
   /** Host-owned implementations discarded with this turn. */
   registeredRunTools?: readonly RunToolRegistration[];
@@ -147,6 +153,8 @@ export interface EngineRunOptions {
   cwd?: string;
   /** Diagnostic origin label only; grants no workspace or storage authority. */
   modelTraceSource?: string;
+  /** Trusted Host provenance for one admitted native plugin wake. */
+  nativePluginId?: string;
   /** Trusted run-scoped root authorization. Protocol hosts must strip untrusted values. */
   workspaceContext?: import("../workspace/workspace-context.js").WorkspaceContext;
   onStream?: StreamCallback;
@@ -267,7 +275,9 @@ export interface ChildEngineRunner {
       EngineRunOptions,
       "signal" | "onStream" | "sessionId" | "subAgentContinuation" | "toolAllowlist"
     >,
-  ): Promise<Pick<EngineResult, "text" | "sessionId" | "usage">>;
+  ): Promise<
+    Pick<EngineResult, "text" | "sessionId" | "usage"> & Partial<Pick<EngineResult, "reason">>
+  >;
 }
 
 export interface RunScopedDisposer {

@@ -266,7 +266,7 @@ export class AnthropicClient extends LLMClientBase {
           throw err;
         }
       },
-      { signal: options.signal },
+      { signal: options.signal, maxAttempts: options.maxAttempts },
     );
   }
 
@@ -299,7 +299,11 @@ export class AnthropicClient extends LLMClientBase {
       const response = await withProviderRequestProjection(
         "anthropic-messages",
         requestBody,
-        () => this.client.messages.create(requestBody, { signal: requestSignal ?? options.signal }),
+        () =>
+          this.client.messages.create(requestBody, {
+            signal: requestSignal ?? options.signal,
+            ...(options.maxAttempts === undefined ? {} : { maxRetries: 0 }),
+          }),
         { logicalCallId: options.requestBoundaryId },
       );
 
@@ -341,7 +345,11 @@ export class AnthropicClient extends LLMClientBase {
       const stream = withProviderRequestProjection(
         "anthropic-messages",
         requestBody,
-        () => this.client.messages.stream(requestBody, { signal: requestSignal ?? options.signal }),
+        () =>
+          this.client.messages.stream(requestBody, {
+            signal: requestSignal ?? options.signal,
+            ...(options.maxAttempts === undefined ? {} : { maxRetries: 0 }),
+          }),
         { logicalCallId: options.requestBoundaryId },
       );
 

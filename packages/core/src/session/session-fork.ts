@@ -62,6 +62,7 @@ const FORK_EVENT_POLICY = {
   // Idempotency receipts belong to the source session and never contribute to
   // model context. Copying them could replay a source response in the child.
   run_result: "skip",
+  run_input_admitted: "copy",
   goal_progress: "copy",
   turn_stopped: "copy",
   prompt_rewrite: "copy",

@@ -38,7 +38,9 @@ export interface HookReminderEventData {
    * own earlier verdicts as part of the conversation it judges.
    */
   goalStopBlock?: true;
-  /** A budget or guard hint scoped to the run that emitted it. */
+  /** Profile-provided status for the current run, measured separately from history. */
+  runContext?: true;
+  /** A reminder scoped to the run that emitted it. */
   expiresWithRun?: true;
 }
 
@@ -54,6 +56,11 @@ export function markContextMessage(message: Message, mark: ContextMessageMark): 
 
 export function contextMessageMark(message: Message): ContextMessageMark | undefined {
   return marks.get(message);
+}
+
+export function isRunContextReminder(message: Message): boolean {
+  const mark = contextMessageMark(message);
+  return mark?.kind === "hook-reminder" && mark.reminder.runContext === true;
 }
 
 /**
@@ -140,6 +147,7 @@ export function readHookReminderData(event: TranscriptEvent): HookReminderEventD
     ...(sessionStart ? { sessionStart } : {}),
     ...(promptSubmit ? { promptSubmit } : {}),
     ...(raw.goalStopBlock === true ? { goalStopBlock: true as const } : {}),
+    ...(raw.runContext === true ? { runContext: true as const } : {}),
     ...(raw.expiresWithRun === true ? { expiresWithRun: true as const } : {}),
   };
 }

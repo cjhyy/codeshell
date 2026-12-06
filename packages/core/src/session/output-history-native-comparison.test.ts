@@ -109,6 +109,28 @@ describe("known native and external history projection proof", () => {
     (f.events.find((event) => event.type === "text_delta") as any).text = "changed";
     expect(f.compare()).toEqual({ ok: false, reason: "history_mismatch" });
   });
+  test("keeps a held synthetic run's terminal without recovering its input as a turn", () => {
+    const f = fixture();
+    const input = {
+      role: "user",
+      content: "background result",
+      injected: true,
+      pendingRunInput: true,
+    };
+    const held = f.record("message", input);
+    const terminal = f.emit({ type: "turn_complete", reason: "aborted_streaming", runId: held.id });
+    const retry = f.record("message", input);
+    f.record("run_input_admitted", { inputEventId: retry.id });
+    f.emit({ ...outputUserMessage(retry.data, sid, cwd), runId: retry.id });
+    f.text("acknowledged");
+    f.boundary();
+    f.done();
+    const proof = f.compare();
+    expect(proof).toMatchObject({ ok: true, comparison: { turns: 1, userInputs: 1 } });
+    if (proof.ok) retained([terminal], proof.checkpointEvents);
+    terminal.runId = "unrelated";
+    expect(f.compare()).toEqual({ ok: false, reason: "unsupported_history" });
+  });
   test("replays deferred commits and early assistant block flushes without overwriting final args", () => {
     const f = fixture();
     f.user("tools");

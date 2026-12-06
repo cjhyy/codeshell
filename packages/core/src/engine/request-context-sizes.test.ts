@@ -11,12 +11,18 @@ test("counts each dispatched character once and never interprets a user's imitat
   const ledger: Message = { role: "user", content: text };
   markContextMessage(ledger, { kind: "ledger", eventId: "first", emission: "snapshot" });
   const world: Message = { role: "user", content: "<pet-world>changing</pet-world>" };
+  markContextMessage(world, {
+    kind: "hook-reminder",
+    eventId: "status",
+    reminder: { runContext: true, expiresWithRun: true },
+  });
   const messages: Message[] = [ledger, { role: "user", content: text }, world];
-  const sample = () => measureRequestContext(system, tools, messages, (m) => m === world);
+  const sample = () => measureRequestContext(system, tools, messages);
   const first = sample();
   expect(first.total).toBe(JSON.stringify({ systemPrompt: system, tools, messages }).length);
   expect(Object.values(first.sizes).reduce((a, b) => a + b, 0)).toBe(first.total);
   expect(first.sizes.messages).toBe(first.sizes.ledger);
+  expect(first.sizes.volatile).toBe(JSON.stringify(world.content).length - 2);
   expect(first.sections["capability-one"]).toBe(JSON.stringify(block).length - 2);
   expect(first.added).toEqual(first.sections);
   expect(first.sync).toBe("snapshot");

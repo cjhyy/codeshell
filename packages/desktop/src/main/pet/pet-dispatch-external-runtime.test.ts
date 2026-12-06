@@ -1,3 +1,4 @@
+import { petProfileParams } from "./test-utils/pet-run-world.js";
 import { describe, expect, test } from "bun:test";
 import type { PetLongTask, PetFollowUpWake } from "@cjhyy/code-shell-pet";
 import {
@@ -142,25 +143,14 @@ describe("Mimi external manager execution", () => {
     expect(external.nativeCalls).toEqual([]);
     expect(native.externalCalls).toEqual([]);
     expect(externalCalls).toHaveLength(1);
-    // An external runtime has no context ledger: it gets one world with the
-    // durable lists merged back in, and otherwise the native parameters.
+    // Both routes receive the same objects. Only the external adapter renders
+    // the two parts as model input for a runtime without a ledger.
     const nativeParams = native.nativeCalls[0]!.params as Record<string, unknown>;
-    const { ledgerContext, ...nativeProfile } = nativeParams.profileParams as Record<
-      string,
-      unknown
-    >;
-    expect(externalCalls[0]).toEqual({
-      ...nativeParams,
-      model: "codex/gpt-6.1-sol",
-      profileParams: { ...nativeProfile, runtimeContext: expect.any(String) },
+    expect(externalCalls[0]).toEqual({ ...nativeParams, model: "codex/gpt-6.1-sol" });
+    expect(petProfileParams(externalCalls[0]).runtimeContext).toMatchObject({
+      currentMessageSource: { kind: "im-gateway", channel: "wechat" },
     });
-    const externalWorld = JSON.parse(
-      String((externalCalls[0]!.profileParams as Record<string, unknown>).runtimeContext),
-    );
-    expect(externalWorld).toEqual({
-      ...JSON.parse(String(nativeProfile.runtimeContext)),
-      ...JSON.parse(String(ledgerContext)),
-    });
+    expect(petProfileParams(externalCalls[0]).ledgerContext).toHaveProperty("workspaces");
     expect(externalCalls[0]).toMatchObject({
       behaviorMode: "pet",
       kind: "pet",
@@ -525,7 +515,7 @@ describe("Mimi external manager execution", () => {
           calls.push(params);
           if (params.injected)
             return { ok: true, result: { text: "未能启动", reason: "completed" } };
-          const workspace = (params.petWorkspaces as Array<{ id: string; name: string }>).find(
+          const workspace = (petProfileParams(params).workspaces as Array<{ id: string; name: string }>).find(
             (item) => item.name === "Repo",
           )!;
           return {

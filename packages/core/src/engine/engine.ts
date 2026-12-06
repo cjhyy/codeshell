@@ -24,11 +24,10 @@ import type {
   TokenUsage,
   TurnOutcome,
 } from "../types.js";
-import { createHash } from "node:crypto";
 import { currentUsageOwner } from "../cost-ledger/context.js";
 import { resolveModelRequestSigner } from "../model-request-boundary/access.js";
-import { assertDurableRequestOwner } from "../model-request-boundary/session-owner.js";
-import type { ModelRequestSigner, ModelRequestSubject } from "../model-request-boundary/types.js";
+import { assertDurableRequestOwner, createModelRequestSubject } from "../model-request-boundary/session-owner.js";
+import type { ModelRequestSigner } from "../model-request-boundary/types.js";
 import { createLLMClient } from "../llm/client-factory.js";
 import { resolvePromptCachePolicy } from "../llm/prompt-cache.js";
 import { PromptCacheRouteMemory } from "./prompt-cache-route.js";
@@ -85,7 +84,6 @@ import { pluginAgentDirs } from "../plugins/installer/loadPluginAgents.js";
 import { registerSettingsShellHooks } from "../hooks/register-configured-hooks.js";
 import { ContextManager, type CompactStrategy } from "../context/manager.js";
 import { SessionContextNotes } from "../context/notes.js";
-import { loadSection } from "../prompt/section-loader.js";
 import {
   estimateTokens,
   clampContextRatios as clampContextRatiosImpl,
@@ -125,6 +123,7 @@ import { logger, runWithSid } from "../logging/logger.js";
 import { UsageLedger } from "../cost-ledger/store.js";
 import { descendantSessionIds } from "../cost-ledger/receipt-files.js";
 import { withEngineAuxiliaryModelTrace, withEngineRunTrace } from "./model-trace-scope.js";
+import { createNativePluginRunServices } from "./native-plugin-model.js";
 import { withUsageOwner, type UsageOwner } from "../cost-ledger/context.js";
 import type { UsagePurpose, UsageQuery, ExternalBilledUsage } from "../cost-ledger/types.js";
 import { recordSessionStart } from "../logging/session-recorder.js";
@@ -177,6 +176,7 @@ import { detectPastedNoise } from "../utils/task-sanitizer.js";
 import {
   PromptCacheDiagnosticRecorder,
   promptCacheDropLogFields,
+  type DescribePromptCacheHead,
   type PromptCacheDiagnosticSample,
 } from "./prompt-cache-diagnostics.js";
 import { EngineRuntime } from "./runtime.js";
@@ -205,18 +205,13 @@ import {
   initializeRunToolSurface,
   registerRunTools,
 } from "./run-tooling.js";
-import {
-  createRunContextManager,
-  composeRunSystemPrompt,
-  runtimeContextDynamicText,
-} from "./run-context.js";
+import { createRunContextManager, createRunSystemPromptBuilder } from "./run-context.js";
 import {
   NO_HOOK_MESSAGES,
   assembleRunMessages,
   cleanedHookMessages,
   createRunContextLedger,
   engineContextSections,
-  runtimeContextMessage,
   type RunContextLedger,
   type RunHookMessages,
 } from "./run-context-ledger.js";
@@ -1774,6 +1769,7 @@ export class Engine {
       this.pendingLlm = undefined;
     const {
       runId,
+      pendingRunInput,
       previousRunId,
       messages: openedMessages,
       freshImageMessage,
@@ -1914,12 +1910,7 @@ export class Engine {
       toolCtx.contextStrategy === "notes" ? new SessionContextNotes(session.transcript) : undefined;
     toolCtx.contextNotes = contextNotes;
 
-    // A host-owned time/topic boundary must be applied only after the current
-    // user message exists in the transcript (it is the exclusive end anchor),
-    // yet before this turn assembles prompts or calls the model. Doing this as
-    // a separate host query races both sides of that boundary: too early and
-    // the anchor is dead; too late and the first new-topic prompt still sees
-    // the entire old topic. Fail open to full history if summarization fails.
+    // Archive before prompt assembly, using the current input as the exclusive end anchor.
     if (options?.archiveBeforeCurrentTurn && options.clientMessageId) {
       notePromptPrefixRewrite(session.state.sessionId, "archive");
       try {
@@ -1941,7 +1932,12 @@ export class Engine {
             ...anchors,
             summary: options.archiveBeforeCurrentTurn.summary,
           });
-        } else if (!freshImageMessage && contextNotes && tryNotesRollover(contextNotes, messages)) {
+        } else if (
+          !pendingRunInput &&
+          !freshImageMessage &&
+          contextNotes &&
+          tryNotesRollover(contextNotes, messages)
+        ) {
           // The note covers its own cursor; any newer messages remain verbatim.
           this.rebaseSessionToolCache(session);
           this.compactedMessagesBySession.delete(session.state.sessionId);
@@ -1954,16 +1950,19 @@ export class Engine {
             summary: options.archiveBeforeCurrentTurn.fallbackSummary,
           });
         } else {
-          await this.archiveTurnRange(session.state.sessionId, { start: 0, end: 0 }, anchors);
+          await this.archiveTurnRange(
+            session.state.sessionId,
+            { start: 0, end: 0 },
+            anchors,
+            pendingRunInput ? runId : undefined,
+          );
         }
-        // openRunSession captured the pre-marker replay. Rebuild from the
-        // persisted marker so this very first post-boundary model call gets
-        // the archived view rather than waiting until the following turn.
+        // Rebuild from the persisted archive boundary for this run.
         messages =
           this.compactedMessagesBySession.get(session.state.sessionId) ??
           this.sessionManager
             .resumeForRun(session.state.sessionId, profile?.transcriptReplay)
-            .transcript.toMessages();
+            .transcript.toMessages(pendingRunInput ? runId : undefined);
         const archived = { before, after: estimateTokens(messages) };
         if (archived.before > archived.after) {
           options.onStream?.({
@@ -2027,6 +2026,7 @@ export class Engine {
               },
             });
 
+          const savedToolCacheRoute = session.state.toolSelection?.cacheIdentity;
           const { promptComposer, toolDefs, mcpFailureSummary, routedTools } =
             await this.wireRunTooling({
               taskText,
@@ -2043,13 +2043,25 @@ export class Engine {
               runPlanMode,
             });
           publishRunPermissionProfile(this.sessionManager, session.state, toolCtx);
+          // Setup has validated the persisted surface against the current
+          // route, version and native tool schema rules. It drops the request
+          // stamp when it rebases. Legacy selections need an explicit match.
+          const selection = toolCtx.runToolSurface?.getSelection();
+          if (selection?.cacheIdentity) {
+            contextManager.setPromptCacheRoute(
+              selection.cacheIdentity,
+              session.transcript.isPersistent() && savedToolCacheRoute === selection.cacheIdentity
+                ? selection.lastRequestAt
+                : undefined,
+            );
+          }
 
           const {
             llmClient,
             fullSystemPrompt,
             rebuildSystemPrompt,
+            describePromptCacheHead,
             runContextLedger,
-            volatileContextMsg,
             userContextMsg,
             retainedContextMessages,
             runStartMessage,
@@ -2082,11 +2094,7 @@ export class Engine {
           //    These are tiny throwaway outputs ("Wrote design doc") fired every turn;
           //    that high-frequency, low-stakes chore is exactly what aux is for.
           const auxSummaryClient = await this.resolveAuxClient(llmClient);
-          // Auto-compaction runs inside TurnLoop.manageAsync(), after the loop has
-          // initialized its run-scoped Goal tracker. The closure is wired before
-          // construction but cannot execute until turnLoop.run() starts.
-          // Assigned after the callbacks that close over it are constructed; they
-          // cannot run until turnLoop.run(), so definite assignment is intentional.
+          // Auto-compaction starts after TurnLoop initializes its Goal tracker.
           const {
             turnLoop,
             applyGoalTermination,
@@ -2115,15 +2123,19 @@ export class Engine {
             auxSummaryClient,
             fullSystemPrompt,
             rebuildSystemPrompt,
+            describePromptCacheHead,
             toolDefs,
             claimClientMessageId,
             releaseClientMessageId,
             freshImageMessage,
             runContextLedger,
-            volatileContextMsg,
             retainedContextMessages,
             runStartMessage,
           });
+          if (pendingRunInput) {
+            options?.signal?.throwIfAborted();
+            wrappedOnStream.admitRunInput(runId);
+          }
           if (this.runningSession?.runId === runId) {
             this.runningSession.ownUsage = () =>
               foldRunUsage({ promptTokens: 0, completionTokens: 0, totalTokens: 0 }, getRunUsage());
@@ -2138,8 +2150,6 @@ export class Engine {
             memoryDisabled: profile?.disableMemoryPipeline === true,
           });
 
-          // Run start → first model step: session claim, context, hooks, prompt
-          // and the initial cost-state checkpoint. One line per run.
           logger.info("engine.prep_timing", {
             sessionId: session.state.sessionId,
             totalMs: Math.round(performance.now() - prepStartedAt),
@@ -2186,7 +2196,6 @@ export class Engine {
             getRunUsage,
             usageBaseline,
             userContextMsg,
-            dynamicContextMsg: volatileContextMsg,
             options,
             cwd,
             llmClient,
@@ -2224,7 +2233,6 @@ export class Engine {
     getRunUsage: () => ReturnType<import("./model-facade.js").ModelFacade["getUsage"]>;
     usageBaseline: TokenUsage;
     userContextMsg: Message | null;
-    dynamicContextMsg: Message | null;
     options: EngineRunOptions | undefined;
     cwd: string;
     llmClient: Awaited<ReturnType<typeof createLLMClient>>;
@@ -2245,7 +2253,6 @@ export class Engine {
       getRunUsage,
       usageBaseline,
       userContextMsg,
-      dynamicContextMsg,
       options,
       cwd,
       llmClient,
@@ -2268,7 +2275,6 @@ export class Engine {
       getRunUsage,
       usageBaseline,
       userContextMsg,
-      dynamicContextMsg,
       setCompactedMessages: (s, msgs) => {
         this.compactedMessagesBySession.set(s, msgs);
         // A finished sub-agent is continued by a new Engine: only disk carries this cache.
@@ -2451,9 +2457,8 @@ export class Engine {
     llmClient: Awaited<ReturnType<typeof createLLMClient>>;
     fullSystemPrompt: string;
     rebuildSystemPrompt: (tools: import("../types.js").ToolDefinition[]) => Promise<string>;
+    describePromptCacheHead: DescribePromptCacheHead;
     runContextLedger: RunContextLedger;
-    /** The profile's non-durable runtime context: never persisted, removed after the run. */
-    volatileContextMsg: Message | null;
     userContextMsg: Message | null;
     retainedContextMessages: Message[];
     runStartMessage: Message | undefined;
@@ -2475,17 +2480,21 @@ export class Engine {
       llmClientPromise,
       // System prompt is the STABLE prefix only — skills, memory and capability
       // context ride the context ledger so they never bust the cached prefix.
-      promptComposer.buildSystemPrompt(toolDefs),
+      promptComposer.buildSystemPromptWithSections(toolDefs),
       promptComposer.buildDynamicContextSections(),
     ]);
-    // Context is append-only history: this run adds what changed since the
-    // model was last told, and nothing when nothing did (run-context-ledger.ts).
+    if (session.transcript.isPersistent()) {
+      contextManager.setTranscriptPath(session.transcript.getFilePath());
+    }
+    contextManager.setPromptCacheSessionKey(session.state.sessionId);
+    // A warm context ledger appends what changed since the model was last told.
     // Capability health is a section like the rest; a recovery is told as an
     // update instead of rewriting what was sent.
     const runContextLedger = createRunContextLedger({
       transcript: session.transcript,
       scope: promptComposer.contextScope(),
       sessionId: session.state.sessionId,
+      canRepack: () => !contextManager.isPromptCacheWarm(),
       sections: [
         ...contextSections,
         ...engineContextSections({
@@ -2495,36 +2504,23 @@ export class Engine {
         }),
       ],
     });
-    // Runtime context with "dynamic" placement is non-durable by contract, so
-    // it alone stays a volatile per-run message (kept out of the transcript).
-    const volatileContextMsg = runtimeContextMessage(
-      runtimeContextDynamicText(profile, profileParams),
-    );
     this.loadedInstructionSnapshots = structuredClone([...args.instructionSnapshots]);
-    const frozenInstructions = args.instructionSnapshots
-      .map(
-        (snapshot) => `# Frozen Skill: ${snapshot.name} (${snapshot.revision})\n${snapshot.body}`,
-      )
-      .join("\n\n");
-    const finishSystemPrompt = (basePrompt: string) =>
-      composeRunSystemPrompt({
-        baseSystemPrompt: [
-          args.getBehaviorToolNames().includes("SaveContextNote")
-            ? `${basePrompt}\n\n${loadSection("context-notes")}`
-            : basePrompt,
-          frozenInstructions,
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
-        profile,
-        profileParams,
-      });
-    const fullSystemPrompt = finishSystemPrompt(baseSystemPrompt);
-    const rebuildSystemPrompt = async (tools: import("../types.js").ToolDefinition[]) =>
-      finishSystemPrompt(
-        await promptComposer.buildSystemPrompt(tools, args.getBehaviorToolNames()),
+    const buildSystemPrompt = createRunSystemPromptBuilder(profile, profileParams, args.instructionSnapshots);
+    let promptHead = buildSystemPrompt(baseSystemPrompt, args.getBehaviorToolNames());
+    const fullSystemPrompt = promptHead.text;
+    const rebuildSystemPrompt = async (tools: import("../types.js").ToolDefinition[]) => {
+      const behaviorTools = args.getBehaviorToolNames();
+      promptHead = buildSystemPrompt(
+        await promptComposer.buildSystemPromptWithSections(tools, behaviorTools),
+        behaviorTools,
       );
+      return promptHead.text;
+    };
     const userContextMsg = promptComposer.buildUserContextMessage();
+    const describePromptCacheHead: DescribePromptCacheHead = (systemPrompt) =>
+      promptHead.text === systemPrompt
+        ? { systemSections: promptHead.sections, userContextMessage: userContextMsg }
+        : undefined;
     // Changed instructions rebuild the head: the whole history after it misses.
     this.userContextHeads.note(session.state.sessionId, userContextMsg);
     expireRunContextReminders(messages, session.state.sessionId);
@@ -2536,18 +2532,12 @@ export class Engine {
       hooks: hookMessages,
       previousPromptSubmit: session.state.promptSubmitHookMessages,
       ledger: runContextLedger,
-      volatileContextMsg,
+      runContextReminder: profile?.buildRunContextReminder?.(profileParams),
     });
     this.recordPromptSubmitHook(session, hookMessages);
     this.lastSessionId = session.state.sessionId;
     this.lastMessages = messages;
 
-    // Wire up LLM summarization for context compaction
-    // Uses a lightweight call without tools
-    if (session.transcript.isPersistent()) {
-      contextManager.setTranscriptPath(session.transcript.getFilePath());
-    }
-    contextManager.setPromptCacheSessionKey(session.state.sessionId);
     // Re-derive frozen persistence decisions from the messages we just
     // loaded. Skipped on cold start (messages == [userContextMsg] only).
     // Critical for resume — otherwise a result that was persisted last
@@ -2561,8 +2551,8 @@ export class Engine {
       llmClient,
       fullSystemPrompt,
       rebuildSystemPrompt,
+      describePromptCacheHead,
       runContextLedger,
-      volatileContextMsg,
       userContextMsg,
       retainedContextMessages,
       runStartMessage,
@@ -2749,6 +2739,8 @@ export class Engine {
       workspaceContext,
       permissionMode: runPermissionMode,
       modelPool: this.modelPool,
+      subAgentWorktree: this.composition.engine.sessionWorkspaces[0]?.value.subAgentWorktree,
+      recordDelivery: (...args) => this.sessionManager.recordSubAgentDelivery(...args),
       parentStream: options?.onStream,
       appendParentSubagent: (agentId, description) => {
         getSession().transcript.appendSubagent(agentId, undefined, description);
@@ -2851,6 +2843,7 @@ export class Engine {
     auxSummaryClient: Awaited<ReturnType<typeof createLLMClient>>;
     fullSystemPrompt: string;
     rebuildSystemPrompt: (tools: import("../types.js").ToolDefinition[]) => Promise<string>;
+    describePromptCacheHead: DescribePromptCacheHead;
     toolDefs: import("../types.js").ToolDefinition[];
     claimClientMessageId: (
       bundle: SessionBundle,
@@ -2860,7 +2853,6 @@ export class Engine {
     releaseClientMessageId: (clientMessageId: string) => void;
     freshImageMessage: Message | undefined;
     runContextLedger: RunContextLedger;
-    volatileContextMsg: Message | null;
     retainedContextMessages: Message[];
     runStartMessage: Message | undefined;
   }): Promise<{
@@ -2888,12 +2880,12 @@ export class Engine {
       auxSummaryClient,
       fullSystemPrompt,
       rebuildSystemPrompt,
+      describePromptCacheHead,
       toolDefs,
       claimClientMessageId,
       releaseClientMessageId,
       freshImageMessage,
       runContextLedger,
-      volatileContextMsg,
       retainedContextMessages,
       runStartMessage,
     } = args;
@@ -2912,14 +2904,14 @@ export class Engine {
     const requestOwner = currentUsageOwner();
     if (!requestOwner || requestOwner.sessionId !== sid)
       throw new Error("Main request has no matching Session owner");
-    const requestSubject: ModelRequestSubject = {
-      sessionId: sid,
-      storageScopeId: createHash("sha256")
-        .update(this.sessionManager.getStorageDir())
-        .digest("hex"),
-      sessionInstanceId: requestOwner.accountingSessionId,
-      ...(isEphemeralSessionState(session.state) ? { ephemeral: true } : {}),
-    };
+    Object.assign(toolCtx, createNativePluginRunServices({
+      owner: requestOwner, clients: { main: llmClient, aux: auxSummaryClient }, recordUsage: recordExternalBilledUsage,
+      manager: this.sessionManager, source: session.state, router: this.sessionMessageRouter, nativePluginId: options?.nativePluginId,
+      hiddenKinds: this.composition.protocol.hiddenSessionKinds, isProfileCurrent: toolCtx.isSourceProfileCurrent,
+    }));
+    const requestSubject = createModelRequestSubject(
+      requestOwner, this.sessionManager.getStorageDir(), isEphemeralSessionState(session.state),
+    );
     const { modelFacade, getRunUsage } = wireRunModelFacade({
       onPrimaryResponse: (startedAt) => toolCtx.runToolSurface?.recordRequest(startedAt),
       llmClient,
@@ -3063,6 +3055,7 @@ export class Engine {
       session,
       fullSystemPrompt,
       rebuildSystemPrompt,
+      describePromptCacheHead,
       toolDefs,
       sid,
       options,
@@ -3077,7 +3070,6 @@ export class Engine {
       normalizedGoal,
       freshImageMessage,
       runContextLedger,
-      volatileContextMsg,
       retainedContextMessages,
       runStartMessage,
       usageBaseline,
@@ -3158,6 +3150,7 @@ export class Engine {
       args;
 
     recordSessionStart(session.state.sessionId, {
+      runId: args.userMessageEventId,
       // Strip <codeshell-image> base64 payloads before they reach
       // <repo>/log/. Reader still sees the marker + byte count, just
       // not the bytes. Transcript persistence keeps the full payload.
@@ -3518,6 +3511,7 @@ export class Engine {
     session: SessionBundle;
     fullSystemPrompt: string;
     rebuildSystemPrompt: (tools: import("../types.js").ToolDefinition[]) => Promise<string>;
+    describePromptCacheHead: DescribePromptCacheHead;
     toolDefs: import("../types.js").ToolDefinition[];
     sid: string;
     options: EngineRunOptions | undefined;
@@ -3536,7 +3530,6 @@ export class Engine {
     normalizedGoal: GoalConfig | undefined;
     freshImageMessage: Message | undefined;
     runContextLedger: RunContextLedger;
-    volatileContextMsg: Message | null;
     retainedContextMessages: Message[];
     runStartMessage: Message | undefined;
     usageBaseline: TokenUsage;
@@ -3551,6 +3544,7 @@ export class Engine {
       session,
       fullSystemPrompt,
       rebuildSystemPrompt,
+      describePromptCacheHead,
       toolDefs,
       sid,
       options,
@@ -3565,7 +3559,6 @@ export class Engine {
       normalizedGoal,
       freshImageMessage,
       runContextLedger,
-      volatileContextMsg,
       retainedContextMessages,
       runStartMessage,
       usageBaseline,
@@ -3619,6 +3612,7 @@ export class Engine {
         transcript: session.transcript,
         systemPrompt: fullSystemPrompt,
         getSystemPrompt: rebuildSystemPrompt,
+        describePromptCacheHead,
         tools: toolDefs,
         getTools: toolCtx.refreshRunTools,
         runToolSurface: toolCtx.runToolSurface,
@@ -3742,6 +3736,7 @@ export class Engine {
         // getting re-blocked by the stop-hook until it's done, and the 100
         // interactive default would silently truncate a long objective. The
         // real backstops are the goal token/time budgets + maxStopBlocks.
+        pendingHostInput: options?.pendingHostInput,
         maxTurns: this.resolveRunMaxTurns(normalizedGoal, profileMaxTurns),
         // Consecutive stop-block cap: config override > goal.maxStopBlocks >
         // GOAL_DEFAULT_MAX_STOP_BLOCKS(25). The old hardcoded 8 was too tight
@@ -3755,18 +3750,18 @@ export class Engine {
         onStream: options?.onStream,
         signal: options?.signal,
         freshImageMessages: freshImageMessage ? [freshImageMessage] : undefined,
-        volatileContextMessages: volatileContextMsg ? [volatileContextMsg] : undefined,
-        volatileContextAtTail: this.promptCacheRoutes.usesExplicitBreakpoints(this.config.llm),
-        onPromptCacheFallback: () => {
-          if (
-            this.promptCacheRoutes.observe(
-              this.config.llm,
-              modelFacade.getEffectivePromptCacheStrategy(),
-            )
-          ) {
-            contextManager.setPromptCacheTtlMs(this.promptCacheRoutes.ttlMs(this.config.llm));
-          }
-        },
+        onPromptCacheFallback: this.promptCacheRoutes.usesExplicitBreakpoints(this.config.llm)
+          ? () => {
+              if (
+                this.promptCacheRoutes.observe(
+                  this.config.llm,
+                  modelFacade.getEffectivePromptCacheStrategy(),
+                )
+              ) {
+                contextManager.setPromptCacheTtlMs(this.promptCacheRoutes.ttlMs(this.config.llm));
+              }
+            }
+          : undefined,
         syncRunContext: (runMessages) => void runContextLedger.sync(runMessages),
         retainedContextMessages,
         runStartMessage,
@@ -4549,19 +4544,14 @@ export class Engine {
   }
 
   /**
-   * Archive a contiguous message window of a session into a single anchored
-   * summary, leaving everything outside the window untouched, and cache the
-   * result so a later forceCompact/resume reads the archived history. This is
-   * a generic range-archival facade over ContextManager.summarizeRange.
-   * Returns token stats before/after; equal before/after means the window was
-   * empty/unresolvable or the summary was rejected. With `anchors` the window
-   * comes from stable client-message-id anchors and the boundary is persisted
-   * (see resolveArchiveWindow); without them `range` indexes the cached list.
+   * Summarize one archived window and cache the result for later compaction or resume.
+   * Stable message anchors persist the boundary; otherwise `range` indexes the cache.
    */
   async archiveTurnRange(
     sessionId: string,
     range: { start: number; end: number },
     anchors?: ArchiveAnchors,
+    activePendingRunInput?: string,
   ): Promise<ArchiveRangeResult> {
     const effectiveSessionId = sessionId || this.lastSessionId;
     if (!effectiveSessionId) return { before: 0, after: 0, persisted: false };
@@ -4574,6 +4564,7 @@ export class Engine {
       range,
       anchors,
       anchors ? undefined : this.compactedMessagesBySession.get(effectiveSessionId),
+      activePendingRunInput,
     );
     if (!window) return unchangedArchiveStats(sourceMessages);
     const before = estimateTokens(sourceMessages);

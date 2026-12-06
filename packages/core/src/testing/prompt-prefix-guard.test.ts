@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  notePromptMessageLeft,
   notePromptPrefixRewrite,
   notePromptRequest,
   setPromptPrefixObserver,
@@ -89,38 +88,11 @@ describe("PromptPrefixGuard", () => {
     expect(guard.violations.map((violation) => violation.index)).toEqual([0]);
   });
 
-  test("departed messages are scoped even when another session has identical content", () => {
-    const message = user("identical runtime status");
-    const guard = withGuard(() => {
-      notePromptRequest("a", [user("before"), message]);
-      notePromptRequest("b", [user("before"), message]);
-      notePromptMessageLeft("a", message);
-      notePromptRequest("a", [user("before")]);
-      notePromptRequest("b", [user("before")]);
-    });
-    expect(guard.violations.map((violation) => violation.scope)).toEqual(["b"]);
-  });
-
   test("reports are no-ops without an installed guard", () => {
     setPromptPrefixObserver(undefined);
     expect(() => {
       notePromptRequest("a", [user("1")]);
       notePromptPrefixRewrite("a", "archive");
     }).not.toThrow();
-  });
-});
-
-describe("PromptPrefixGuard volatile messages", () => {
-  test("a message that left its place is not a change; the rest must still extend", () => {
-    const volatile = user("runtime status");
-    const guard = withGuard(() => {
-      notePromptRequest("a", [user("1"), volatile]);
-      notePromptMessageLeft("a", volatile);
-      notePromptRequest("a", [user("1"), user("2"), volatile]);
-      notePromptMessageLeft("a", volatile);
-      notePromptRequest("a", [user("changed"), user("2")]);
-    });
-    expect(guard.rewrites).toEqual([]);
-    expect(guard.violations.map((v) => v.index)).toEqual([0]);
   });
 });

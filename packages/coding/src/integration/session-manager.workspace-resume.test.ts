@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -39,6 +39,64 @@ describe("SessionManager workspace resume resolution", () => {
 
   afterEach(() => {
     rmSync(testRoot, { recursive: true, force: true });
+  });
+
+  test("isolates a native child from an active parent checkout and resumes only its own branch", async () => {
+    const capability = createCodingModule().engine!.sessionWorkspace!;
+    const parent = await createWorktree(repo, "parent", "parent-1", { checkoutOnly: true });
+    git(parent.worktreePath, ["commit", "--allow-empty", "-qm", "parent-only commit"]);
+    writeFileSync(join(parent.worktreePath, "f.txt"), "unsaved parent edit\n");
+    mkdirSync(join(repo, "node_modules"));
+    writeFileSync(join(repo, ".worktreeinclude"), "ignored.txt\n");
+    writeFileSync(join(repo, "ignored.txt"), "private parent copy\n");
+
+    const worktree = await capability.subAgentWorktree!.create(parent.worktreePath, "child-01");
+    expect(git(worktree.root, ["rev-parse", "HEAD"])).toBe(
+      git(parent.worktreePath, ["rev-parse", "HEAD"]),
+    );
+    expect(readFileSync(join(worktree.root, "f.txt"), "utf8")).toBe("x\n");
+    expect(existsSync(join(worktree.root, "node_modules"))).toBe(false);
+    expect(existsSync(join(worktree.root, "ignored.txt"))).toBe(false);
+    writeFileSync(join(worktree.root, "f.txt"), "child edit\n");
+    expect(readFileSync(join(parent.worktreePath, "f.txt"), "utf8")).toBe("unsaved parent edit\n");
+    expect(readFileSync(join(repo, "f.txt"), "utf8")).toBe("x\n");
+    sm.create(worktree.root, "m", "p", "child-01", "parent", "subagent", "work", false, {
+      version: 1,
+      parentSessionId: "parent",
+      agentType: null,
+      description: "work in isolation",
+      maxTurns: 1,
+      readOnlySession: false,
+      worktree,
+    });
+
+    const restarted = new SessionManager(sessions, capability);
+    expect(restarted.readSubAgentContinuation("child-01")?.worktree).toEqual(worktree);
+    await expect(restarted.resolveSessionWorkspaceForResume("child-01")).resolves.toMatchObject({
+      ok: true,
+      cwd: worktree.root,
+      workspace: { kind: "worktree", worktree: { branch: worktree.branch } },
+    });
+    expect(() => restarted.setSessionWorkspace("child-01", { root: repo, kind: "main" })).toThrow(
+      "bound to its own worktree",
+    );
+    git(worktree.root, ["switch", "--detach", "-q"]);
+    await expect(restarted.resolveSessionWorkspaceForResume("child-01")).resolves.toMatchObject({
+      ok: false,
+      reason: "subagent_worktree_unavailable",
+    });
+    git(worktree.root, ["switch", "-q", worktree.branch]);
+    await expect(restarted.resolveSessionWorkspaceForResume("child-01")).resolves.toMatchObject({
+      ok: true,
+      cwd: worktree.root,
+    });
+    git(repo, ["worktree", "remove", "--force", worktree.root]);
+    git(repo, ["branch", "-D", worktree.branch]);
+    await expect(restarted.resolveSessionWorkspaceForResume("child-01")).resolves.toMatchObject({
+      ok: false,
+      reason: "subagent_worktree_unavailable",
+    });
+    expect(restarted.getSessionWorkspace("child-01")?.root).toBe(worktree.root);
   });
 
   test("restores cwd to the persisted worktree when the directory exists", async () => {

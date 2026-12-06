@@ -105,7 +105,10 @@ test("a one-shot run with a background notice still gets its title", async () =>
   const { transcript, history } = oneShotTranscript("background-notice-title");
   await drainOneNotice("background-notice-title", transcript, history);
   const titled: string[] = [];
-  const events: StreamEvent[] = [];
+  let receiveTitle!: (event: Extract<StreamEvent, { type: "session_title" }>) => void;
+  const titleSent = new Promise<Extract<StreamEvent, { type: "session_title" }>>((resolve) => {
+    receiveTitle = resolve;
+  });
   const state = {
     sessionId: "background-notice-title",
     status: "active",
@@ -128,14 +131,18 @@ test("a one-shot run with a background notice still gets its title", async () =>
     }),
     usageBaseline: state.tokenUsage,
     userContextMsg: null,
-    dynamicContextMsg: null,
     setCompactedMessages: () => {},
     setLastMessages: () => {},
-    options: { onStream: (event) => events.push(event) },
+    options: {
+      onStream: (event) => {
+        if (event.type === "session_title") receiveTitle(event);
+      },
+    },
     emitHook: async () => ({}),
     cwd: root,
     llmClient: {} as never,
     auxSummaryClient: {
+      getAuxiliaryConnectionKey: () => "background-notice-title-fixture",
       createMessage: async (options: CreateMessageOptions) => {
         titled.push(JSON.stringify(options.messages));
         return { text: "Background title", toolCalls: [], stopReason: "stop", usage };
@@ -154,7 +161,7 @@ test("a one-shot run with a background notice still gets its title", async () =>
     profile: undefined,
     getProfileReportedResults: () => undefined,
   });
-  for (let tick = 0; tick < 20 && titled.length === 0; tick += 1) await Promise.resolve();
+  expect(await titleSent).toMatchObject({ sessionId: state.sessionId, title: "Background title" });
   expect(titled).toHaveLength(1);
   expect(titled[0]).toContain("the only task");
   expect(titled[0]).not.toContain("BACKGROUND_RESULT");

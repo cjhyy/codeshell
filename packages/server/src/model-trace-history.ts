@@ -1,6 +1,7 @@
 import {
   ModelTraceStore,
   isModelTraceCallType,
+  isExecutionEventQuery,
   type ModelTraceConfig,
   type ModelTraceConfigPatch,
   type ModelTraceEvent,
@@ -14,7 +15,7 @@ import { resolve } from "node:path";
 export type ModelTraceDetail = { record: ModelTraceRecord; events: ModelTraceEvent[] };
 export type ModelTraceReader = Pick<
   ModelTraceStore,
-  "list" | "sessions" | "get" | "events" | "getConfig" | "setConfig"
+  "list" | "sessions" | "executionEvents" | "get" | "events" | "getConfig" | "setConfig"
 >;
 
 const QUERY_FIELDS = new Set([
@@ -227,6 +228,13 @@ export function createModelTraceHistory(options: {
           throw new ModelTraceRequestError(400, error.message);
         throw error;
       }
+    },
+    executionEvents(input?: unknown) {
+      const query = input === undefined ? {} : input;
+      if (!isExecutionEventQuery(query))
+        throw new ModelTraceRequestError(400, "Invalid execution event query");
+      // Standalone events have no attributable request source for prefix-limited workspaces.
+      return store.executionEvents(query, unrestricted);
     },
     get(id: unknown): ModelTraceDetail | null {
       const entry = store.get(validateModelTraceId(id));

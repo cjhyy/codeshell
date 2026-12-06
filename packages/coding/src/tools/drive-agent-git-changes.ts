@@ -15,9 +15,42 @@
  * is `undefined` and the run is attributed from the CLI's records alone.
  */
 import { execFileSync } from "node:child_process";
-import { lstatSync } from "node:fs";
+import { normalizeCwdPath } from "@cjhyy/code-shell-core/extension";
+import { lstatSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
+import { findGitRoot, type WorktreeSession } from "../git/worktree.js";
 import { GIT_BIN } from "../git/worktree/git-exec.js";
+import { subAgentWorktree } from "../git/worktree/subagent.js";
+
+export async function resolveDriveWorkspaceRoot(cwd: string): Promise<string> {
+  try {
+    return await findGitRoot(cwd);
+  } catch {
+    return normalizeCwdPath(cwd);
+  }
+}
+
+/** Capture the review range before cleanup can remove the worker's checkout. */
+export async function captureDriveWorktreeDelivery(
+  workspaceRoot: string,
+  session: WorktreeSession,
+  baseRef: string,
+) {
+  try {
+    const signal = AbortSignal.timeout(15_000);
+    const identity = {
+      root: realpathSync(session.worktreePath),
+      repositoryRoot: realpathSync(await findGitRoot(workspaceRoot, signal)),
+      branch: session.worktreeBranch,
+      baseRef,
+    };
+    const snapshot = await subAgentWorktree.captureDelivery(workspaceRoot, identity, signal);
+    return snapshot ? { ...identity, ...snapshot } : undefined;
+  } catch {
+    // A missing checkout does not turn a finished CLI task into a failure.
+    return undefined;
+  }
+}
 
 /** Most files attributed from git for one run; the rest are counted, not listed. */
 export const DRIVE_GIT_CHANGED_FILES_CAP = 100;

@@ -11,7 +11,20 @@
 import { join } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { pathToFileURL } from "node:url";
-import type { PluginContext, PluginHostCapabilities } from "../plugin-sdk.js";
+import type {
+  PluginAutomationSummary,
+  PluginCoreToolResult,
+  PluginContext,
+  PluginHostCapabilities,
+  PluginModelInput,
+  PluginModelResult,
+  PluginSessionSummary,
+  PluginSessionTranscript,
+  PluginSessionEventKind,
+  PluginSessionInjectionOptions,
+  PluginSessionInjectionReceipt,
+} from "../plugin-sdk.js";
+import type { AgentPanelDescriptor, AgentPanelToolDescriptor } from "../tool-system/panel-bridge.js";
 import {
   DEFAULT_HOOK_TIMEOUT_MS,
   DEFAULT_TOOL_TIMEOUT_MS,
@@ -22,7 +35,9 @@ import {
   PLUGIN_PROTOCOL_VERSION,
   type NativeDeclarations,
   type PluginInvocationKind,
+  pluginSessionEventKinds,
   type PluginHostCapability,
+  type PluginCoreCapability,
   type PluginProcessInit,
   type PluginToWorkerMessage,
   type WorkerToPluginMessage,
@@ -44,6 +59,7 @@ const handlers: Record<PluginInvocationKind, Map<string, Handler>> = {
   hook: new Map(),
   tool: new Map(),
   context: new Map(),
+  event: new Map(),
 };
 const declarations: NativeDeclarations = {
   hooks: [],
@@ -61,8 +77,9 @@ let registering = false;
 let background: { controller: AbortController; started: Promise<unknown[]> } | undefined;
 let leaving = false;
 let hostCapabilities: readonly PluginHostCapability[] = [];
-let nextHostCall = 0;
-const hostCalls = new Map<number, (error?: string) => void>();
+let coreCapabilities: readonly PluginCoreCapability[] = [];
+let nextCapabilityCall = 0;
+const capabilityCalls = new Map<number, (error?: string, result?: unknown) => void>();
 const invocation = new AsyncLocalStorage<number>();
 
 function send(message: PluginToWorkerMessage): void {
@@ -70,32 +87,48 @@ function send(message: PluginToWorkerMessage): void {
   if (process.connected) process.send?.(message);
 }
 
-function hostCall(capability: PluginHostCapability, method: string, input: unknown): Promise<void> {
+function requestCapability<T>(
+  request:
+    | { t: "host-call"; capability: PluginHostCapability; method: string; input: unknown }
+    | { t: "core-call"; capability: PluginCoreCapability; input: unknown },
+): Promise<T> {
   const invocationId = invocation.getStore();
   const signal = (invocationId === undefined ? background?.controller : running.get(invocationId))
     ?.signal;
-  if (!hostCapabilities.includes(capability) || !signal || signal.aborted)
-    return Promise.reject(new PluginError("PERMISSION_DENIED", "Host capability is unavailable"));
-  if (capability === "external" && invocationId === undefined)
+  const available =
+    request.t === "host-call"
+      ? hostCapabilities.includes(request.capability)
+      : coreCapabilities.includes(request.capability);
+  if (!available || !signal || signal.aborted)
+    return Promise.reject(new PluginError("PERMISSION_DENIED", "Capability is unavailable"));
+  if (request.capability !== "notifications" && invocationId === undefined)
     return Promise.reject(
-      new PluginError("SESSION_REQUIRED", "External actions require a running tool"),
+      new PluginError("SESSION_REQUIRED", "This action requires a running tool"),
     );
-  if (hostCalls.size >= 16 || !fitsPluginMessage(input))
-    return Promise.reject(new PluginError("RATE_LIMITED", "Too many pending Host calls"));
+  if (capabilityCalls.size >= 16 || !fitsPluginMessage(request.input))
+    return Promise.reject(new PluginError("RATE_LIMITED", "Too many pending capability calls"));
   return new Promise((resolve, reject) => {
-    const id = ++nextHostCall;
+    const id = ++nextCapabilityCall;
     const abort = () => finish("CANCELLED");
-    const finish = (error?: string) => {
-      if (!hostCalls.delete(id)) return;
+    const finish = (error?: string, result?: unknown) => {
+      if (!capabilityCalls.delete(id)) return;
       signal.removeEventListener("abort", abort);
       if (error)
-        reject(new PluginError(error, "Host action was refused or could not be confirmed"));
-      else resolve();
+        reject(new PluginError(error, "Capability action was refused or could not be confirmed"));
+      else resolve(result as T);
     };
-    hostCalls.set(id, finish);
+    capabilityCalls.set(id, finish);
     signal.addEventListener("abort", abort, { once: true });
-    send({ t: "host-call", id, invocationId, capability, method, input });
+    send({ ...request, id, invocationId });
   });
+}
+
+function hostCall<T = void>(
+  capability: PluginHostCapability,
+  method: string,
+  input: unknown,
+): Promise<T> {
+  return requestCapability<T>({ t: "host-call", capability, method, input });
 }
 
 const hostProviders: PluginHostCapabilities = {
@@ -103,6 +136,14 @@ const hostProviders: PluginHostCapabilities = {
   external: Object.freeze({
     openUrl: (input) => hostCall("external", "openUrl", input),
     revealPath: (input) => hostCall("external", "revealPath", input),
+  }),
+  automations: Object.freeze({
+    list: () => hostCall<PluginAutomationSummary[]>("automations", "list", {}),
+    create: (input) => hostCall<PluginAutomationSummary>("automations", "create", input),
+  }),
+  panels: Object.freeze({
+    list: () => hostCall<AgentPanelDescriptor[]>("panels", "list", {}),
+    open: (panelId) => hostCall("panels", "open", { panelId }),
   }),
 };
 
@@ -149,12 +190,6 @@ function strings(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((item): item is string => typeof item === "string")
     : [];
-}
-
-function denied(capability: string): Promise<never> {
-  return Promise.reject(
-    new PluginError("PERMISSION_DENIED", `${capability} is not available to this plugin`),
-  );
 }
 
 function buildContext(init: PluginProcessInit): PluginContext {
@@ -283,24 +318,69 @@ function buildContext(init: PluginProcessInit): PluginContext {
     },
     // Core capabilities stay unavailable until their host gates are installed.
     core: Object.freeze({
-      has: (_name: string) => false,
-      llm: Object.freeze({ complete: () => denied("core.llm") }),
-      tools: Object.freeze({ call: () => denied("core.tools.call") }),
-      session: Object.freeze({ inject: () => denied("core.session.inject") }),
+      has: (name: string) => coreCapabilities.some((available) => available === name),
+      llm: Object.freeze({
+        complete: (input: PluginModelInput) =>
+          requestCapability<PluginModelResult>({ t: "core-call", capability: "llm", input }),
+      }),
+      tools: Object.freeze({
+        call: (name: string, input: Record<string, unknown>) =>
+          requestCapability<PluginCoreToolResult>({
+            t: "core-call",
+            capability: "tools.call",
+            input: { name, input },
+          }),
+      }),
+      session: Object.freeze({
+        inject: (text: string, options?: PluginSessionInjectionOptions) =>
+          requestCapability<PluginSessionInjectionReceipt>({
+            t: "core-call",
+            capability: "session.inject",
+            input: { text, options },
+          }),
+      }),
       sessions: Object.freeze({
-        list: () => denied("core.sessions.read"),
-        read: () => denied("core.sessions.read"),
+        list: () =>
+          requestCapability<PluginSessionSummary[]>({
+            t: "core-call",
+            capability: "sessions.read",
+            input: { method: "list" },
+          }),
+        read: (sessionId: string) =>
+          requestCapability<PluginSessionTranscript>({
+            t: "core-call",
+            capability: "sessions.read",
+            input: { method: "read", sessionId },
+          }),
+      }),
+      events: Object.freeze({
+        on(kind: PluginSessionEventKind, handler: unknown) {
+          requireRegistering("ctx.core.events.on");
+          if (!pluginSessionEventKinds.includes(kind) || handlers.event.has(kind))
+            throw new PluginError(
+              "INVALID_REGISTRATION",
+              "Unknown or duplicate event subscription",
+            );
+          handlers.event.set(kind, requireFunction(handler, `event "${kind}"`));
+          (declarations.events ??= []).push(kind);
+        },
       }),
     }),
     host: Object.freeze({
       kind: init.host.kind,
       has: (name: string) => hostCapabilities.some((available) => available === name),
       use<K extends PluginHostCapability>(name: K): PluginHostCapabilities[K] {
-        if (!hostCapabilities.includes(name) || !Object.hasOwn(hostProviders, name))
+        if (!hostCapabilities.includes(name))
           throw new PluginError(
             "PERMISSION_DENIED",
             "The requested Host capability is unavailable",
           );
+        if (name.startsWith("panel:"))
+          return Object.freeze({
+            tools: () => hostCall<AgentPanelToolDescriptor[]>(name, "tools", {}),
+            invoke: (toolName: string, args: Record<string, unknown>) =>
+              hostCall<unknown>(name, "invoke", { toolName, args }),
+          }) as PluginHostCapabilities[K];
         return hostProviders[name];
       },
     }),
@@ -335,14 +415,17 @@ async function invoke(message: Extract<WorkerToPluginMessage, { t: "invoke" }>):
   const controller = new AbortController();
   running.set(message.id, controller);
   try {
+    if (message.kind === "event" && !coreCapabilities.includes("events"))
+      throw new PluginError("PERMISSION_DENIED", "This event grant is unavailable");
     const handler = handlers[message.kind]?.get(message.name);
     if (!handler) {
       throw new PluginError("NOT_REGISTERED", `no ${message.kind} named "${message.name}"`);
     }
-    const value =
+    const reply =
       (await invocation.run(message.id, () =>
         handler(message.payload, { signal: controller.signal }),
       )) ?? null;
+    const value = message.kind === "event" ? null : reply;
     if (!fitsPluginMessage(value)) {
       throw new PluginError("RESULT_TOO_LARGE", "the result does not fit in one message");
     }
@@ -458,6 +541,7 @@ process.on("message", (raw: WorkerToPluginMessage) => {
   switch (raw?.t) {
     case "init":
       hostCapabilities = raw.host.capabilities ?? [];
+      coreCapabilities = raw.coreCapabilities ?? [];
       startUp(raw).then(
         () => send({ t: "ready", declarations }),
         (error) =>
@@ -466,6 +550,7 @@ process.on("message", (raw: WorkerToPluginMessage) => {
       break;
     case "invoke":
       hostCapabilities = raw.capabilities ?? [];
+      coreCapabilities = raw.coreCapabilities ?? [];
       void invoke(raw);
       break;
     case "cancel":
@@ -473,22 +558,25 @@ process.on("message", (raw: WorkerToPluginMessage) => {
       break;
     case "background":
       hostCapabilities = raw.capabilities ?? [];
+      coreCapabilities = raw.coreCapabilities ?? [];
       if (raw.run) startBackground();
       else void stopBackground().then(() => send({ t: "background-stopped" }));
       break;
     case "ping":
       hostCapabilities = raw.capabilities ?? [];
+      coreCapabilities = raw.coreCapabilities ?? [];
       send({ t: "pong", id: raw.id });
       break;
     case "host-call-result":
-      hostCalls.get(raw.id)?.(raw.error);
+    case "core-call-result":
+      capabilityCalls.get(raw.id)?.(raw.error, raw.result);
       break;
   }
 });
 
 // Stopped by the worker, or the worker is gone: nothing is left to serve.
 process.on("disconnect", () => {
-  for (const finish of hostCalls.values()) finish("CANCELLED");
+  for (const finish of capabilityCalls.values()) finish("CANCELLED");
   void leave();
 });
 

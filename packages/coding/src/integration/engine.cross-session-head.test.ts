@@ -12,7 +12,11 @@ import {
 import { createCodingModule } from "@cjhyy/code-shell-capability-coding";
 
 const provider = "coding-cross-session-head";
-const requests: CreateMessageOptions[] = [];
+type HeadRequest = Pick<
+  CreateMessageOptions,
+  "messages" | "tools" | "systemPrompt" | "promptCache"
+>;
+const requests: HeadRequest[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
 
 class Client extends LLMClientBase {
@@ -20,10 +24,9 @@ class Client extends LLMClientBase {
   async createMessage(options: CreateMessageOptions): Promise<LLMResponse> {
     const usage = { promptTokens: 1, completionTokens: 1, totalTokens: 2 };
     this.recordUsage(usage, options);
-    if (options.tools?.length) {
-      const { signal: _signal, onChunk: _onChunk, ...captured } = options;
-      requests.push(structuredClone(captured));
-    }
+    const { messages, tools, systemPrompt, promptCache } = options;
+    if (tools?.length)
+      requests.push(structuredClone({ messages, tools, systemPrompt, promptCache }));
     return { text: "done", toolCalls: [], stopReason: "stop", usage };
   }
 }
@@ -60,7 +63,7 @@ test("terminal-coding Sessions with different task text share one head", async (
     expect((await engine.run(task, { sessionId: `coding-${index}` })).reason).toBe("completed");
   }
   expect(requests).toHaveLength(tasks.length);
-  const head = (request: CreateMessageOptions) => ({
+  const head = (request: HeadRequest) => ({
     tools: JSON.stringify(request.tools),
     systemPrompt: request.systemPrompt,
     userContext: JSON.stringify(request.messages[0]),

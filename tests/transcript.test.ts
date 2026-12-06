@@ -143,6 +143,38 @@ describe("Transcript", () => {
     expect(t.getEvents("message")).toHaveLength(2);
   });
 
+  it("replays only admitted synthetic inputs across reload, context selection, and fork", () => {
+    const t = new Transcript(filePath);
+    const original = t.appendMessage("user", "original");
+    const held = t.appendMessage("user", "same input", { injected: true, pendingRunInput: true });
+    const accepted = t.appendMessage("user", "same input", {
+      injected: true,
+      pendingRunInput: true,
+    });
+    expect(Transcript.loadFromFile(filePath).toMessages()).toEqual([
+      { role: "user", content: "original" },
+    ]);
+    expect(t.toMessages(accepted.id)).toEqual([
+      { role: "user", content: "original" },
+      { role: "user", content: "same input" },
+    ]);
+
+    t.admitRunInput(accepted.id);
+    const events = Transcript.loadFromFile(filePath).getEvents();
+    const selection = Transcript.selectContextRange(events, {
+      fromEventId: original.id,
+      toEventId: accepted.id,
+    });
+    expect(selection.events.map((event) => event.id)).toEqual([original.id, accepted.id]);
+    expect(Transcript.eventsToMessages(selection.events)).toEqual(selection.messages);
+
+    const fork = structuredClone(events).map((event) => ({ ...event, id: `fork-${event.id}` }));
+    Transcript.remapContextForkReferences(events, fork);
+    const replay = Transcript.fromMemoryEvents("fork", fork);
+    expect(replay.getEvents("message").map((event) => event.id)).toContain(`fork-${held.id}`);
+    expect(replay.toMessages()).toEqual(selection.messages);
+  });
+
   it("selects an inclusive context range and filters non-context events", () => {
     const t = new Transcript(filePath);
     t.append("session_meta", { sessionId: "source" });

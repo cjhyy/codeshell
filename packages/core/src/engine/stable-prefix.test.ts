@@ -14,14 +14,11 @@ describe("resolveStablePrefixMessageCount", () => {
   const task = user("this run's task");
   const ledger = user("context update");
   const step = assistant("working");
-  const volatile = user("runtime status");
-  const isVolatile = (message: Message) => message === volatile;
-  const never = () => false;
 
   it("ends where the run started when nothing is pending", () => {
     const messages = [head, old1, old2, task, ledger, step];
     expect(
-      resolveStablePrefixMessageCount({ messages, isVolatile: never, runStartMessage: task }),
+      resolveStablePrefixMessageCount({ messages, runStartMessage: task }),
     ).toBe(3);
   });
 
@@ -30,7 +27,6 @@ describe("resolveStablePrefixMessageCount", () => {
     expect(
       resolveStablePrefixMessageCount({
         messages,
-        isVolatile: never,
         pendingRewriteMessage: old2,
         runStartMessage: task,
       }),
@@ -39,87 +35,23 @@ describe("resolveStablePrefixMessageCount", () => {
     expect(
       resolveStablePrefixMessageCount({
         messages,
-        isVolatile: never,
         pendingRewriteMessage: step,
         runStartMessage: task,
       }),
     ).toBe(5);
   });
 
-  it("finds the pending message by identity in the list being sent", () => {
-    // The manager saw [head, old1, old2, task] (volatile stripped), where the
-    // pending message sits at index 2; here it is at 3, behind a volatile one.
-    const messages = [head, volatile, old1, old2, task];
+  it("finds a pending message by identity in the request", () => {
+    const messages = [head, old1, user("earlier status"), old2, task];
     expect(
-      resolveStablePrefixMessageCount({
-        messages: [head, old1, volatile, old2, task],
-        isVolatile,
-        pendingRewriteMessage: old2,
-        runStartMessage: task,
-      }),
-    ).toBe(2);
-    expect(
-      resolveStablePrefixMessageCount({
-        messages,
-        isVolatile,
-        pendingRewriteMessage: old2,
-        runStartMessage: task,
-      }),
-    ).toBe(1);
-  });
-
-  it("uses the smaller of the volatile index and the settled line", () => {
-    expect(
-      resolveStablePrefixMessageCount({
-        messages: [head, old1, old2, task, ledger, volatile, step],
-        isVolatile,
-        runStartMessage: task,
-      }),
+      resolveStablePrefixMessageCount({ messages, pendingRewriteMessage: old2, runStartMessage: task }),
     ).toBe(3);
-    expect(
-      resolveStablePrefixMessageCount({
-        messages: [head, volatile, old1, old2, task],
-        isVolatile,
-        runStartMessage: task,
-      }),
-    ).toBe(1);
-  });
-
-  it("keeps tail runtime context behind the pending rewrite boundary", () => {
-    const messages = [head, old1, old2, task, step, volatile];
-    expect(
-      resolveStablePrefixMessageCount({
-        messages,
-        isVolatile,
-        volatileAtTail: true,
-        pendingRewriteMessage: old2,
-        runStartMessage: task,
-      }),
-    ).toBe(2);
-    expect(
-      resolveStablePrefixMessageCount({
-        messages,
-        isVolatile,
-        volatileAtTail: true,
-        runStartMessage: task,
-      }),
-    ).toBe(5);
-    expect(
-      resolveStablePrefixMessageCount({
-        messages,
-        isVolatile,
-        volatileAtTail: true,
-        pendingRewriteMessage: user("compacted away"),
-        runStartMessage: task,
-      }),
-    ).toBe(5);
   });
 
   it("falls back to the run start when the pending message is gone", () => {
     expect(
       resolveStablePrefixMessageCount({
         messages: [head, old1, task, step],
-        isVolatile: never,
         pendingRewriteMessage: old2,
         runStartMessage: task,
       }),
@@ -129,16 +61,9 @@ describe("resolveStablePrefixMessageCount", () => {
   it("falls back to the whole list when the run start was compacted away", () => {
     const messages = [head, user("summary"), step];
     expect(
-      resolveStablePrefixMessageCount({ messages, isVolatile: never, runStartMessage: task }),
+      resolveStablePrefixMessageCount({ messages, runStartMessage: task }),
     ).toBe(3);
-    expect(resolveStablePrefixMessageCount({ messages, isVolatile: never })).toBe(3);
-    expect(
-      resolveStablePrefixMessageCount({
-        messages: [...messages, volatile],
-        isVolatile,
-        runStartMessage: task,
-      }),
-    ).toBe(3);
+    expect(resolveStablePrefixMessageCount({ messages })).toBe(3);
   });
 });
 
@@ -161,7 +86,7 @@ describe("assembleRunMessages run start", () => {
       userContextMsg: user("instructions"),
       hooks: NO_HOOK_MESSAGES,
       ledger,
-      volatileContextMsg: user("volatile"),
+      runContextReminder: "status",
     });
     expect(runStartMessage).toBe(task);
     expect(messages.indexOf(task)).toBe(3);
@@ -177,7 +102,6 @@ describe("assembleRunMessages run start", () => {
       userContextMsg: null,
       hooks: { sessionStart: ["remember this"], promptSubmit: [] },
       ledger,
-      volatileContextMsg: null,
     });
     expect(runStartMessage).toBe(messages[2]);
     expect(runStartMessage).not.toBe(task);

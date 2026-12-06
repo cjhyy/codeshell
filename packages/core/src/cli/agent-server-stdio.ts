@@ -45,6 +45,7 @@ import { assertSafeSessionId, SessionManager, sessionsRoot } from "../session/se
 import { validateSettings, type ValidatedSettings } from "../settings/schema.js";
 import { AgentServer } from "../protocol/server.js";
 import { StdioTransport } from "../protocol/transport.js";
+import { createGoalControlClaimClient } from "../protocol/goal-control-admission.js";
 import { createPluginHostAuthority } from "../plugin-runtime/host-authority.js";
 import { createNotification, Methods } from "../protocol/types.js";
 import { setCronChangedSink, setCronCreateAuthority } from "../tool-system/builtin/cron.js";
@@ -419,6 +420,10 @@ nativePlugins?.bindSessions(
         ? {
             cwd: engine.getConfig().cwd,
             disabledPlugins: () => engine.getEffectiveDisabledLists().disabledPlugins,
+            durable: () => {
+              const state = engine.getSessionManager().readSessionState(sessionId);
+              return Boolean(state && !state.ephemeral);
+            },
           }
         : undefined;
     },
@@ -453,6 +458,7 @@ cronScheduler.loadJobs();
 registerOpenRouterCatalogCache(join(codeShellHome(), "cache", "openrouter-models.json"));
 
 const stdioTransport = new StdioTransport(process.stdin, process.stdout);
+const goalControlClaims = createGoalControlClaimClient(stdioTransport);
 if (nativePlugins) pluginHost = createPluginHostAuthority(stdioTransport);
 if (process.env.CODE_SHELL_NOTIFY_SESSION_INDEX === "1") {
   observeBackgroundWorkChange((change) =>
@@ -522,6 +528,7 @@ const goalDiskReader = new SessionManager(
 const agentServer = new AgentServer({
   chatManager,
   transport: stdioTransport,
+  claimGoalControl: goalControlClaims.claim,
   composition,
   workspaceBridge: workspaceBridgeEnabled,
   panelBridge: true,
@@ -552,6 +559,7 @@ installGracefulShutdown(
     async close() {
       // Release outstanding Main roundtrips before awaiting active Engine runs.
       requestSigner?.dispose?.();
+      goalControlClaims.dispose();
       pluginHost?.close();
       try {
         await agentServer.close();

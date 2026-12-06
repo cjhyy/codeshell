@@ -3,6 +3,7 @@ import { createDesktopInputControl } from "../computer-use/computer-use-control.
 import {
   browserInputSignal,
   installBrowserInputControl,
+  publishBrowserPanelPointer,
   runBrowserInput,
   waitForBrowserInput,
 } from "./input-control.js";
@@ -81,4 +82,28 @@ test("the shortcut holds all browser callers and a resumed gate never releases t
   await runBrowserInput("new", "click", async () => writes());
   expect(writes).toHaveBeenCalledTimes(1);
   await control.close();
+});
+
+test("panel pointers follow the input owner and disappear when the user takes priority", async () => {
+  const control = createDesktopInputControl({ idleSeconds: () => 4, log() {} });
+  installBrowserInputControl(control);
+  const present = mock(() => {});
+  const unsubscribe = control.bus.observePanelPointer(present);
+  const click = { guestId: 12, action: "click", x: 5, y: 5 } as const;
+  try {
+    publishBrowserPanelPointer(click);
+    expect(present).not.toHaveBeenCalled();
+    await runBrowserInput("owner", "click", async () => {
+      publishBrowserPanelPointer(click);
+      return '{"ok":true}';
+    });
+    expect(present).toHaveBeenLastCalledWith(click, "owner");
+    control.bus.publishNotice({ kind: "held", reason: "user-in-target", sessionId: "owner" });
+    expect(present).toHaveBeenLastCalledWith(undefined, "owner");
+    control.stopInput("user");
+    expect(present).toHaveBeenLastCalledWith(undefined, undefined);
+  } finally {
+    unsubscribe();
+    await control.close();
+  }
 });

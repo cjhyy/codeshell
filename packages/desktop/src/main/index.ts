@@ -134,6 +134,8 @@ import { registerAgentsMediaIpc } from "./agents-media-ipc.js";
 import { registerSkillsMcpIpc } from "./skills-mcp-ipc.js";
 import { registerModelCatalogIpc } from "./model-catalog-ipc.js";
 import { registerDialogPickerIpc } from "./dialog-picker-ipc.js";
+import { createExternalRuntimeSessionContext } from "./external-runtime-session-context.js";
+import { resolveExternalRuntimeStartWorkspace } from "./external-runtime-start-workspace.js";
 import { registerExternalRuntimeIpc } from "./external-runtime-ipc.js";
 import { createBrowserWindowShell } from "./shell/browser-windows.js";
 import { registerGitReviewIpc } from "./git-review-ipc.js";
@@ -269,6 +271,10 @@ const resolvePanelProjectScope = createDesktopPanelProjectScopeResolver({
   store: getProjectStore(),
 });
 const desktopManagedRuntimes = createDesktopManagedRuntimeWiring(app, process.resourcesPath);
+const readExternalRuntimeSessionContext = createExternalRuntimeSessionContext(
+  getProjectStore(),
+  () => desktopHost.callBusiness("catalog/load", undefined),
+);
 const panelAppBridge = new PanelAppBridge({
   isTrustedHost: (sender) =>
     [...mainWindows].some((window) => !window.isDestroyed() && window.webContents === sender),
@@ -280,6 +286,13 @@ const panelAppBridge = new PanelAppBridge({
   resolveBackgroundServiceNode: desktopManagedRuntimes.resolveBackgroundServiceNode,
   getAgentBridge: () => bridge,
   getExternalRuntimeControl: () => externalRuntime.control,
+  externalRuntimeStartContext: async (sessionId, cwd) => {
+    const workspace = await resolveExternalRuntimeStartWorkspace(sessionId, cwd);
+    return {
+      ...workspace,
+      ...(await readExternalRuntimeSessionContext(sessionId, workspace.mainRoot)),
+    };
+  },
   externalRuntimeInitialContext: (sessionId) =>
     desktopHost.callBusiness("transcripts/context", { sessionId, kind: "handoff" }),
   agentTaskModels: async (cwd) => {
@@ -791,6 +804,13 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
         signal.throwIfAborted();
         return nativeMimiScheduler.effect(rule, due);
       },
+      notifyBrowserHandoff: (sessionId, receipt) => {
+        void desktopNotifications.notifyAutomationBrowserHandoff(
+          desktopNotifier,
+          sessionId,
+          receipt.id,
+        );
+      },
       deliver: async (event) => {
         await initialWindowReady;
         if (event.type !== "job_start") {
@@ -1067,6 +1087,7 @@ mimiShell.registerIpc();
 const { externalRuntimeModelService, runWorkbench: runExternalWorkbench } =
   registerExternalRuntimeIpc({
     callBusiness: desktopHost.callBusiness,
+    readSessionContext: readExternalRuntimeSessionContext,
     externalRuntimeControl: () => externalRuntime.control,
     externalRuntimeMirror: externalRuntime.mirror,
     externalRuntimeApprovals: () => externalRuntime.approvals,

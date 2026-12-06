@@ -31,6 +31,7 @@ import type {
   SessionForkLineage,
   SessionState,
   SubAgentContinuation,
+  SubAgentDelivery,
   SessionKind,
   SessionWorkspace,
   TokenUsage,
@@ -214,7 +215,10 @@ export type SessionWorkspaceResumeResolution =
       cwd: string;
       workspace: SessionWorkspace;
       message: string;
-      reason: "worktree_missing_branch_exists" | "workspace_capability_unavailable";
+      reason:
+        | "worktree_missing_branch_exists"
+        | "workspace_capability_unavailable"
+        | "subagent_worktree_unavailable";
     };
 
 class SessionRunStateBusy extends SessionError {}
@@ -425,13 +429,28 @@ export class SessionManager {
     if (subAgentContinuation !== undefined && !continuation) {
       throw new SessionError("Invalid sub-agent continuation metadata or parent ownership");
     }
+    const worktree = continuation?.worktree;
+    if (worktree && cwd !== worktree.root) {
+      throw new SessionError("Sub-agent session cwd does not match its worktree");
+    }
     const sessionId = explicitSessionId ?? nanoid(16);
     const state: SessionState = {
       sessionId,
       kind: normalizedSessionKind(kind),
       stateRevision: 0,
-      cwd,
-      workspace: { root: cwd, kind: "main" },
+      cwd: worktree?.repositoryRoot ?? cwd,
+      workspace: worktree
+        ? {
+            root: worktree.root,
+            kind: "worktree",
+            worktree: {
+              path: worktree.root,
+              branch: worktree.branch,
+              baseRef: worktree.baseRef,
+              createdBy: "codeshell",
+            },
+          }
+        : { root: cwd, kind: "main" },
       startedAt: Date.now(),
       model,
       provider,
@@ -684,6 +703,47 @@ export class SessionManager {
     }
   }
 
+  recordSubAgentDelivery(
+    sessionId: string,
+    parentSessionId: string,
+    worktree: NonNullable<SubAgentContinuation["worktree"]>,
+    snapshot: SubAgentDelivery,
+  ): void {
+    this.mergeSessionState(sessionId, (state) => {
+      const continuation = parseSubAgentContinuation(state.subAgentContinuation, parentSessionId);
+      if (
+        state.parentSessionId !== parentSessionId ||
+        !isDeepStrictEqual(continuation?.worktree, worktree)
+      ) {
+        throw new SessionError("Sub-agent delivery lost its worktree binding");
+      }
+      const previous = Array.isArray(state.subAgentDeliveries) ? state.subAgentDeliveries : [];
+      return { subAgentDeliveries: [...previous.slice(-63), snapshot] };
+    });
+  }
+
+  readSubAgentDelivery(parentSessionId: string, sessionId: string, deliveryId: string) {
+    const state = this.peekSessionState(sessionId);
+    if (!state || state.parentSessionId !== parentSessionId) return undefined;
+    const worktree = parseSubAgentContinuation(
+      state.subAgentContinuation,
+      parentSessionId,
+    )?.worktree;
+    const delivery = Array.isArray(state.subAgentDeliveries)
+      ? state.subAgentDeliveries.find((entry) => entry?.id === deliveryId)
+      : undefined;
+    if (
+      !worktree ||
+      !delivery ||
+      typeof delivery.headRef !== "string" ||
+      !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(delivery.headRef) ||
+      typeof delivery.hasUncommittedChanges !== "boolean"
+    ) {
+      return undefined;
+    }
+    return { ...worktree, ...delivery };
+  }
+
   /**
    * Workspace pointer reader. Legacy sessions written before
    * `workspace` existed are treated as main-workspace sessions rooted at
@@ -706,6 +766,9 @@ export class SessionManager {
     assertSafeSessionId(sessionId);
     if (!isSessionWorkspace(workspace)) {
       throw new SessionError(`invalid workspace for session ${sessionId}`);
+    }
+    if (this.readSubAgentContinuation(sessionId)?.worktree) {
+      throw new SessionError(`Sub-agent session ${sessionId} is bound to its own worktree`);
     }
     return this.updateSessionState(sessionId, { workspace });
   }
@@ -869,6 +932,34 @@ export class SessionManager {
     const workspace = isSessionWorkspace(state.workspace) ? state.workspace : legacyMain;
     if (!workspace) {
       throw new SessionError(`Session ${sessionId} has no recoverable cwd`);
+    }
+
+    const continuation = parseSubAgentContinuation(
+      state.subAgentContinuation,
+      state.parentSessionId,
+    );
+    if (state.subAgentContinuation !== undefined && !continuation) {
+      throw new SessionError(`Session ${sessionId} has invalid sub-agent continuation metadata`);
+    }
+    const childWorktree = continuation?.worktree;
+    if (childWorktree) {
+      if (
+        workspace.kind === "worktree" &&
+        workspace.root === childWorktree.root &&
+        workspace.worktree?.path === childWorktree.root &&
+        workspace.worktree?.branch === childWorktree.branch &&
+        mainRoot === childWorktree.repositoryRoot &&
+        (await this.workspaceCapability?.subAgentWorktree?.validate(mainRoot, childWorktree))
+      ) {
+        return { ok: true, cwd: workspace.root, workspace, reason: "worktree" };
+      }
+      return {
+        ok: false,
+        cwd: childWorktree.root,
+        workspace,
+        reason: "subagent_worktree_unavailable",
+        message: `Sub-agent worktree ${childWorktree.root} is unavailable. Restore its branch ${childWorktree.branch} at the original path before continuing.`,
+      };
     }
 
     if (workspace.kind === "main") {

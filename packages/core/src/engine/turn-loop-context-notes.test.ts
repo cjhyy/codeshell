@@ -5,6 +5,7 @@ import { estimateTokens } from "../context/compaction.js";
 import { Transcript, hasCompleteContextToolPairs } from "../session/transcript.js";
 import type { Message } from "../types.js";
 import { TurnLoop, type TurnLoopDeps } from "./turn-loop.js";
+import { persistContextReminder } from "./context-reminders.js";
 import { RunToolSurface } from "../tool-system/run-tool-surface.js";
 import { callToolDef } from "../tool-system/builtin/call-tool.js";
 import { saveContextNoteToolDef } from "../tool-system/builtin/context-notes.js";
@@ -29,7 +30,6 @@ function harness(
   manager: ContextManager,
   extras?: {
     retained?: Message[];
-    volatile?: Message[];
     signal?: AbortSignal;
     surface?: RunToolSurface;
     coldNotesRolloverTokens?: number;
@@ -48,7 +48,6 @@ function harness(
       maxTurns: 10,
       maxToolCallsPerTurn: 10,
       retainedContextMessages: extras?.retained,
-      volatileContextMessages: extras?.volatile,
       signal: extras?.signal,
       coldNotesRolloverTokens: extras?.coldNotesRolloverTokens,
     },
@@ -232,8 +231,9 @@ describe("TurnLoop notes context policy", () => {
       role: "user",
       content: "STANDING_INSTRUCTION: no publication without user confirmation",
     };
-    const volatile: Message = { role: "user", content: "HOST_LIVE_STATE: task paused" };
-    const original = [retained, ...transcript.toMessages(), volatile];
+    const runStatus: Message = { role: "user", content: "HOST_LIVE_STATE: task paused" };
+    const original = [retained, ...transcript.toMessages(), runStatus];
+    persistContextReminder(transcript, runStatus, { runContext: true, expiresWithRun: true });
     const manager = new ContextManager({ maxTokens: estimateTokens(original) / 0.88 });
     let summaries = 0;
     manager.setSummarizeFn(async () => {
@@ -243,8 +243,7 @@ describe("TurnLoop notes context policy", () => {
     const events: string[] = [];
     manager.setOnCompact((event) => events.push(event.strategy));
     const { notes, loop } = harness(transcript, manager, {
-      retained: [retained],
-      volatile: [volatile],
+      retained: [retained, runStatus],
     });
     notes.markModelBoundary();
     notes.save(
@@ -254,7 +253,7 @@ describe("TurnLoop notes context policy", () => {
     expect(summaries).toBe(0);
     expect(events).toEqual(["notes"]);
     expect(next[0]).toBe(retained);
-    expect(next.at(-1)).toBe(volatile);
+    expect(next[1]).toBe(runStatus);
     expect(JSON.stringify(next)).toContain("Latest correction: wait for my answer");
     expect(JSON.stringify(next)).not.toContain("old 0:");
     const checkpoint = transcript.getEvents("context_checkpoint")[0]!;

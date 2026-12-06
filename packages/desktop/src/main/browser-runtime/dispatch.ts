@@ -1,7 +1,14 @@
-import { BrowserTimeoutRecovery } from "./timeout-recovery.js";
-import { runBrowserInput } from "../browser-driver/input-control.js";
+import { guestRecordForId } from "../browser-driver/active-guest.js";
+import { recordBrowserActivity } from "./activity.js";
+import {
+  releaseBrowserDownloads,
+  withBrowserDownloads,
+} from "../browser-driver/electron-download.js";
+import { hideBrowserPanelPointer, runBrowserInput } from "../browser-driver/input-control.js";
 /** Runtime-only dispatch for interactive engine sessions. */
 
+import { browserTakeovers } from "./takeover.js";
+import { openTakeoverTarget } from "./takeover-target.js";
 import { browserActionBridge } from "../../shared/browser-action-bridge.js";
 import type { ChildBrowserHost } from "../browser-driver/intercept.js";
 import type { BrowserBridge, BrowserTab } from "@cjhyy/code-shell-core";
@@ -15,6 +22,7 @@ import { browserRuntime, type BrowserRuntimeLike } from "./runtime.js";
 import { builtInTabClaimBackend } from "./built-in-handoff.js";
 import { interactiveBrowserRuntimeOwner } from "./dispatch-owner.js";
 import { sessionPanelTabs, type SessionPanelTabs } from "./session-tabs.js";
+import { BrowserTimeoutRecovery } from "./timeout-recovery.js";
 
 export { interactiveBrowserRuntimeOwner } from "./dispatch-owner.js";
 
@@ -67,7 +75,7 @@ function succeeded(resultJson: string): boolean {
 
 // Positive ownership: unknown or released child bindings cannot allocate a target.
 // Pending calls retain this object after removal, so cancellation cannot expire.
-const activeChildOwners = new Map<string, { released: boolean }>();
+const activeChildOwners = new Map<string, { sessionId: string; released: boolean }>();
 function childOwner(sessionId: string, child: ChildBrowserHost): string {
   return `${interactiveBrowserRuntimeOwner(sessionId)}:child:${child.sourceSessionId}:${child.bindingId}`;
 }
@@ -75,7 +83,7 @@ function childOwner(sessionId: string, child: ChildBrowserHost): string {
 /** The worker emits activation only after obtaining the child's writer lease. */
 export function activateChildBrowserRuntime(sessionId: string, child: ChildBrowserHost): void {
   const owner = childOwner(sessionId, child);
-  if (!activeChildOwners.has(owner)) activeChildOwners.set(owner, { released: false });
+  if (!activeChildOwners.has(owner)) activeChildOwners.set(owner, { sessionId, released: false });
 }
 
 /** Release only the target allocated by this child run, including a resumed run. */
@@ -88,6 +96,8 @@ export function releaseChildBrowserRuntime(
   const lifetime = activeChildOwners.get(owner);
   if (lifetime) lifetime.released = true;
   activeChildOwners.delete(owner);
+  browserTakeovers.cancelOwner(owner);
+  releaseBrowserDownloads(owner);
   runtime.close(owner);
 }
 
@@ -111,8 +121,17 @@ function browserRun(sessionId: string): AbortController {
 }
 
 export function forgetBrowserRun(sessionId: string): void {
+  browserTakeovers.forgetSession(sessionId);
+  hideBrowserPanelPointer(sessionId);
   browserRuns.get(sessionId)?.abort();
   browserRuns.delete(sessionId);
+  releaseBrowserDownloads(interactiveBrowserRuntimeOwner(sessionId));
+  for (const [owner, child] of activeChildOwners) {
+    if (child.sessionId !== sessionId) continue;
+    child.released = true;
+    activeChildOwners.delete(owner);
+    releaseBrowserDownloads(owner);
+  }
   agentOpenedPanelTabs.delete(sessionId);
   ownTabOwners.delete(interactiveBrowserRuntimeOwner(sessionId));
 }
@@ -145,7 +164,9 @@ export function cancelBrowserRunForSession(
   sessionId: string,
   runtime: BrowserRuntimeLike = browserRuntime,
 ): void {
+  hideBrowserPanelPointer(sessionId);
   browserRun(sessionId).abort();
+  browserTakeovers.cancelSession(sessionId);
   builtInTabClaimBackend.revoke(sessionId);
   const ownerId = interactiveBrowserRuntimeOwner(sessionId);
   runtime.cancelPending?.(ownerId);
@@ -365,8 +386,49 @@ export async function dispatchInteractiveBrowserRuntimeAction(
   child?: ChildBrowserHost,
   panel: SessionPanelTabs = sessionPanelTabs,
 ): Promise<string> {
-  return runBrowserInput(sessionId, request.action, (globalStop) =>
-    dispatchWithInputControl(sessionId, request, runtime, child, panel, globalStop),
+  const owner = child ? childOwner(sessionId, child) : interactiveBrowserRuntimeOwner(sessionId);
+  if (child && !activeChildOwners.has(owner))
+    return result(false, "TARGET_CLOSED", "child browser run has ended");
+  if (request.action === "takeoverStatus") {
+    return JSON.stringify(
+      await browserTakeovers.status(
+        owner,
+        request.takeoverId ?? "",
+        request.timeoutMs,
+        request.cancelTakeover === true,
+      ),
+    );
+  }
+  if (!child && request.action === "requestTakeover") hideBrowserPanelPointer(sessionId);
+  if (request.action === "requestTakeover" && request.takeoverId !== undefined) {
+    if (
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(request.takeoverId) ||
+      (request.reason !== undefined &&
+        !["login", "verification", "user-request", "other"].includes(request.reason))
+    )
+      return result(false, "FAILED", "Invalid browser handoff request.");
+    return JSON.stringify(
+      await browserTakeovers.start(
+        sessionId,
+        owner,
+        request.takeoverId,
+        request.reason ?? "other",
+        () => openTakeoverTarget(sessionId, owner, runtime, !!child, browserRun(sessionId).signal),
+      ),
+    );
+  }
+  if (browserTakeovers.waiting(owner))
+    return request.action === "listTabs"
+      ? "[]"
+      : result(
+          false,
+          "NEEDS_HUMAN",
+          "The user has control. Wait for the handoff card to be returned before using the browser.",
+        );
+  return withBrowserDownloads(owner, request, () =>
+    runBrowserInput(sessionId, request.action, (globalStop) =>
+      dispatchWithInputControl(sessionId, request, runtime, child, panel, globalStop),
+    ),
   );
 }
 
@@ -407,7 +469,23 @@ async function dispatchWithInputControl(
     // Resolve the Session's selected tab, including an ended selection, before
     // every action. Takeover must preserve target continuity like any other.
     const route = await routeAcrossSessionTabs(sessionId, request, runtime, ownerId, panel, signal);
-    if ("done" in route) return route.done;
+    if ("done" in route) {
+      const claim = builtInTabClaimBackend.status(sessionId);
+      if (claim.granted && claim.guestId !== undefined) {
+        const id = claim.guestId;
+        recordBrowserActivity(
+          sessionId,
+          request,
+          guestRecordForId(id)?.guest,
+          route.done,
+          () =>
+            !signal.aborted &&
+            !browserTakeovers.waiting(ownerId) &&
+            builtInTabClaimBackend.status(sessionId).guestId === id,
+        );
+      }
+      return route.done;
+    }
     if (signal.aborted) return stopped(request);
     leavePanel = route.leavePanel === true;
     rememberOwnTab(ownerId);
@@ -477,6 +555,19 @@ async function dispatchWithInputControl(
     // Switching to the Session's own tab leaves the panel tab only once the
     // runtime has accepted the id, so a wrong id does not drop the selection.
     if (leavePanel && succeeded(resultJson)) builtInTabClaimBackend.clearSession(sessionId);
+    if (!child) {
+      const target = lease.takeoverContents?.();
+      recordBrowserActivity(
+        sessionId,
+        request,
+        target,
+        resultJson,
+        () =>
+          !signal.aborted &&
+          !browserTakeovers.waiting(ownerId) &&
+          !builtInTabClaimBackend.status(sessionId).granted,
+      );
+    }
     return resultJson;
   } finally {
     lease.release();

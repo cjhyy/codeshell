@@ -57,6 +57,7 @@ import {
 } from "./transcript-append.js";
 
 import { parseTranscriptLines, type TranscriptRunCache } from "./transcript-run-cache.js";
+import { isPendingRunInput, unadmittedRunInputIds } from "./run-input-admission.js";
 
 const openedTranscript = Symbol("opened transcript");
 
@@ -382,12 +383,18 @@ export class Transcript {
     sourceEvents: readonly TranscriptEvent[],
     copiedEvents: TranscriptEvent[],
   ): void {
-    if (!sourceEvents.some((event) => event.type === "context_note")) return;
+    const hasNotes = sourceEvents.some((event) => event.type === "context_note");
+    if (!hasNotes && !sourceEvents.some((event) => event.type === "run_input_admitted")) return;
     const eventIds = new Map(
       sourceEvents.map((event, index) => [event.id, copiedEvents[index]!.id]),
     );
     for (const [index, source] of sourceEvents.entries()) {
       const copied = copiedEvents[index]!;
+      if (source.type === "run_input_admitted" && typeof source.data.inputEventId === "string") {
+        const inputEventId = eventIds.get(source.data.inputEventId);
+        if (inputEventId) copied.data.inputEventId = inputEventId;
+      }
+      if (!hasNotes) continue;
       // An inherited note can cite old event ids. Resolve those aliases only
       // against the copied prefix, never by reaching into the parent session.
       copied.data.contextHistorySourceIds = [
@@ -519,8 +526,20 @@ export class Transcript {
     return event;
   }
 
+  appendReplacingContextLedgerSnapshot(
+    content: string,
+    state: string,
+  ): TranscriptEvent | undefined {
+    return this.appendDurableContextEvent("message", {
+      role: "user",
+      content,
+      injected: true,
+      contextLedger: { kind: "snapshot", state, revokesEarlier: true },
+    });
+  }
+
   private appendDurableContextEvent(
-    type: "context_note" | "context_checkpoint" | "range_archive",
+    type: "context_note" | "context_checkpoint" | "range_archive" | "message" | "run_input_admitted",
     data: Record<string, unknown>,
   ): TranscriptEvent | undefined {
     // A missing earlier event makes a durable cursor unreliable, even when
@@ -538,6 +557,12 @@ export class Transcript {
     return event;
   }
 
+  admitRunInput(inputEventId: string): void {
+    if (!this.appendDurableContextEvent("run_input_admitted", { inputEventId })) {
+      throw new Error("Could not persist synthetic input admission");
+    }
+  }
+
   /**
    * Append a chat message to the transcript.
    *
@@ -553,11 +578,13 @@ export class Transcript {
     content: string | ContentBlock[],
     opts?: {
       injected?: boolean;
+      pendingRunInput?: boolean;
       steerId?: string;
       clientMessageId?: string;
       displayText?: string;
       authority?: "user" | "agent" | "system" | "policy";
-      source?: "agent-direction" | "goal-control";
+      source?: "agent-direction" | "goal-control" | "host-input" | "native-plugin";
+      nativePluginId?: string;
       envelopeIds?: string[];
       correlationIds?: string[];
       /** Context-ledger snapshot/update (see context-messages.ts). Always injected. */
@@ -583,11 +610,13 @@ export class Transcript {
       role,
       content,
       ...(opts?.injected || opts?.contextLedger || opts?.hookReminder ? { injected: true } : {}),
+      ...(opts?.pendingRunInput ? { pendingRunInput: true } : {}),
       ...(opts?.steerId ? { steerId: opts.steerId } : {}),
       ...(opts?.clientMessageId ? { clientMessageId: opts.clientMessageId } : {}),
       ...(opts?.displayText ? { displayText: opts.displayText } : {}),
       ...(opts?.authority ? { authority: opts.authority } : {}),
       ...(opts?.source ? { source: opts.source } : {}),
+      ...(opts?.nativePluginId ? { nativePluginId: opts.nativePluginId } : {}),
       ...(opts?.envelopeIds ? { envelopeIds: opts.envelopeIds } : {}),
       ...(opts?.correlationIds ? { correlationIds: opts.correlationIds } : {}),
       ...(opts?.contextLedger ? { contextLedger: opts.contextLedger } : {}),
@@ -721,8 +750,8 @@ export class Transcript {
    * Derive Message[] from transcript events for sending to the LLM.
    * This is the critical boundary: the LLM never sees the event log directly.
    */
-  toMessages(): Message[] {
-    return this.toMessagesWithIndex().messages;
+  toMessages(activePendingRunInput?: string): Message[] {
+    return this.toMessagesWithIndex(activePendingRunInput).messages;
   }
 
   /** toMessages() without engine context (ledger, hook reminders): what was said. */
@@ -750,11 +779,16 @@ export class Transcript {
    *   themselves: Message[] is exactly what gets serialized into LLM request
    *   payloads, and transport metadata must not leak into them.
    */
-  toMessagesWithIndex(): {
+  toMessagesWithIndex(activePendingRunInput?: string): {
     messages: Message[];
     liveIndexByClientMessageId: Map<string, number>;
   } {
-    const events = this.contextReplayEvents().filter((e) => !isDisplayOnlyMessageEvent(e));
+    const pending = unadmittedRunInputIds(this.events);
+    // Only the active run may preview its own pending input when resolving an archive.
+    if (activePendingRunInput !== undefined) pending.delete(activePendingRunInput);
+    const events = this.contextReplayEvents().filter(
+      (event) => !pending.has(event.id) && !isDisplayOnlyMessageEvent(event),
+    );
     const messages: Message[] = [];
     const liveIndexByClientMessageId = new Map<string, number>();
     const selectedToolResults = preferredToolResults(events);
@@ -860,7 +894,7 @@ export class Transcript {
     const emittedToolUseIds = new Set<string>();
 
     for (const event of events) {
-      if (revokedLedger.has(event)) continue; // context told for another workspace
+      if (revokedLedger.has(event)) continue; // ledger history superseded by a replacement
       // Span bookkeeping runs on message events only: exit before entry so
       // adjacent spans (A.to === B.from) hand over on the boundary message.
       if (event.type === "message") {
@@ -1140,10 +1174,11 @@ export class Transcript {
   }> {
     const messages: Array<{ role: string; content: string | ContentBlock[] }> = [];
     const rewrites = promptRewritesOf(events);
+    const pending = unadmittedRunInputIds(events);
     for (const event of events) {
       switch (event.type) {
         case "message": {
-          if (isDisplayOnlyMessageEvent(event)) break;
+          if (pending.has(event.id) || isDisplayOnlyMessageEvent(event)) break;
           const role = event.data.role as string;
           const content = modelContentOf(event, rewrites);
           messages.push({ role, content: Array.isArray(content) ? [...content] : content });
@@ -1242,14 +1277,20 @@ export class Transcript {
       throw new Error("Context range cannot use session metadata as a boundary");
     }
     // A hand-picked range carries the conversation, not the engine's context.
+    const pending = unadmittedRunInputIds(events);
     const selected = frozen.filter(
       (event) =>
         (options.includeTurnBoundaries && event.type === "turn_boundary") ||
         (CONTEXT_EVENT_TYPES.has(event.type) &&
+          !pending.has(event.id) &&
           !isContextMessageEvent(event) &&
           !isDisplayOnlyMessageEvent(event)),
     );
     const detached = structuredClone(prepareSelectedToolHistory(selected, options));
+    for (const event of detached) {
+      // The source admitted this input even if the selection excludes its marker.
+      if (isPendingRunInput(event)) delete event.data.pendingRunInput;
+    }
     return {
       events: detached,
       messages: Transcript.eventsToMessages(detached) as Message[],
@@ -1293,21 +1334,26 @@ export class Transcript {
     filePath: string,
     mutate: (transcript: Pick<Transcript, "appendMessage" | "hasClientMessageId">) => void,
     maxTailBytes = 4 * 1024 * 1024,
+    options?: { requireExisting?: boolean },
   ): void {
-    withVerifiedAppend(filePath, (fd, appendLine, assertOpen) => {
-      const transcript = new Transcript(filePath, (_, line) => appendLine(line), {
-        [openedTranscript]: true,
-      });
-      Transcript.readAppendTail(transcript, fd, maxTailBytes);
-      mutate({
-        hasClientMessageId: (id) => transcript.hasClientMessageId(id),
-        appendMessage: (...args) => {
-          assertOpen();
-          return transcript.appendMessage(...args);
-        },
-      });
-      if (transcript.dirty) throw Error("Transcript receipt write failed");
-    });
+    withVerifiedAppend(
+      filePath,
+      (fd, appendLine, assertOpen) => {
+        const transcript = new Transcript(filePath, (_, line) => appendLine(line), {
+          [openedTranscript]: true,
+        });
+        Transcript.readAppendTail(transcript, fd, maxTailBytes);
+        mutate({
+          hasClientMessageId: (id) => transcript.hasClientMessageId(id),
+          appendMessage: (...args) => {
+            assertOpen();
+            return transcript.appendMessage(...args);
+          },
+        });
+        if (transcript.dirty) throw Error("Transcript receipt write failed");
+      },
+      options,
+    );
   }
 
   private static readAppendTail(
@@ -1315,14 +1361,10 @@ export class Transcript {
     fd: number,
     maxTailBytes: number,
   ): Transcript {
-    const { events, complete } = readAppendEvents(fd, maxTailBytes);
+    const { events, complete, latestTurn } = readAppendEvents(fd, maxTailBytes);
     transcript.loadEvents(events);
     if (complete) transcript.repairToolResultPairs();
-    else
-      for (const event of events) {
-        if (typeof event.turnNumber === "number" && event.turnNumber > transcript.currentTurn)
-          transcript.currentTurn = event.turnNumber;
-      }
+    else transcript.currentTurn = Math.max(transcript.currentTurn, latestTurn);
     return transcript;
   }
 

@@ -13,7 +13,7 @@ export interface ExternalToolCompatibility {
    * controller (separate from a native Engine goal acknowledgement), or the
    * Mimi notice/report host (NotifyMe, ReportToMimi run in the Host process).
    */
-  requires?: "goal-controller" | "mimi-host";
+  requires?: "goal-controller" | "mimi-host" | "configured-mcp-host";
 }
 
 /** Checked-in approval of a specific declaration, schema and execution policy. */

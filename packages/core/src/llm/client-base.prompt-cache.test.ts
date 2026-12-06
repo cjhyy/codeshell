@@ -30,7 +30,7 @@ describe("LLMClientBase prompt-cache identity", () => {
       { name: "Read", description: "read", inputSchema: { type: "object" } },
     ]);
 
-    expect(first.version).toBe(1);
+    expect(first.version).toBe(2);
     expect(first.systemHash).not.toBe(second.systemHash);
     expect(first.toolsHash).toBe(second.toolsHash);
     expect(first.configHash).toBe(second.configHash);

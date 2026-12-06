@@ -45,10 +45,33 @@ export function reviewAvailabilityFromStatus(result: ReviewGitStatusResult): Rev
 export type ReviewGitDiffRequest =
   | { kind: "working"; mode: "unstaged" | "staged" | "all" }
   | { kind: "branch" }
-  | { kind: "committed"; rootId?: string; commitHash?: string };
+  | { kind: "committed"; rootId?: string; commitHash?: string }
+  | {
+      kind: "delivery";
+      childSessionId: string;
+      deliveryId: string;
+      includeArchivedEvidence?: boolean;
+    }
+  | {
+      kind: "drive-delivery";
+      jobId: string;
+      startedAt: number;
+      includeArchivedEvidence?: boolean;
+    };
+
+export interface ReviewDeliveryDetails {
+  worktree: string;
+  branch: string;
+  baseRef: string;
+  headRef: string;
+  hasUncommittedChanges: boolean;
+  totalFiles: number;
+  omittedArchivedEvidence: number;
+}
 
 export interface ReviewGitDiffRepository extends ReviewRepositoryIdentity {
   diff: string;
+  delivery?: ReviewDeliveryDetails;
 }
 
 export interface ReviewGitDiffResult {

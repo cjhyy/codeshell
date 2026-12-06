@@ -46,6 +46,7 @@ const PURPOSES = new Set([
   "context_package",
   "manual_compact",
   "subagent",
+  "plugin",
   "external",
 ]);
 const MIN_BUCKET_MS = 5 * 60_000;
@@ -289,6 +290,7 @@ export class UsageLedger {
       owner.ledger !== this ||
       ![identity.provider, identity.model].every(textId) ||
       (identity.providerKind !== undefined && !textId(identity.providerKind)) ||
+      (owner.source !== undefined && !textId(owner.source)) ||
       (physicalRequestId !== undefined && !/^[a-f0-9]{64}$/.test(physicalRequestId)) ||
       (external !== undefined && physicalRequestId !== undefined)
     )
@@ -318,7 +320,7 @@ export class UsageLedger {
       provider: identity.provider,
       model: identity.model,
       ...(identity.providerKind ? { providerKind: identity.providerKind } : {}),
-      source: external?.source ?? "provider",
+      source: external?.source ?? owner.source ?? "provider",
       startedAt: this.now(),
       outcome: "pending",
       usage: null,
