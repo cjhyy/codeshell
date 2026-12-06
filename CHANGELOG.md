@@ -24,6 +24,7 @@ breaking.
 - With a session-read grant, native plugin tools can list visible sessions in the current workspace and read their recent conversation text.
 - With a lifecycle-events grant, native plugins can subscribe to turn starts, turn ends, and explicit session closes.
 - With a session-injection grant, native plugins can record attributed conversation text or queue one follow-up turn in an authorized session.
+- Native plugin tools can discover panels and call explicitly granted Panel App tools through their owning session. Writable calls require session confirmation.
 - On iOS and Android, demo mode is available before pairing. Pairing help is available before granting camera access.
 
 ### Changed
