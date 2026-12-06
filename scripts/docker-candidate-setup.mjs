@@ -128,7 +128,29 @@ export function candidateChildPreloadMismatch(child, entries, rows) {
         : "error";
   const knownRoles = ["driver", "controller", "runtime", "worker", "installer", "model"];
   const role = knownRoles.includes(child.childRole) ? child.childRole : "unknown";
-  return `role=${role},proof=${proof},exit=${exit}`;
+  const summary = `role=${role},proof=${proof},exit=${exit}`;
+  if (!ordered) return summary;
+  // Bounded context for an ordered receipt: the starting process's own role,
+  // how it ended, and which runtime boot the start belongs to.
+  const label = (value) => (knownRoles.includes(value) ? value : "unknown");
+  const parentPreload = rows
+    .slice(0, start)
+    .findLast((entry) => entry.event === "pre-core" && entry.pid === child.pid);
+  const parentClosed = rows.find(
+    (entry) => entry.event === "child-closed" && entry.childPid === child.pid,
+  );
+  const parentExit = !parentClosed
+    ? "pending"
+    : parentClosed.code === 0
+      ? "success"
+      : parentClosed.signal
+        ? "signal"
+        : "error";
+  const boots = rows.filter((entry) => entry.event === "pre-core" && entry.role === "runtime");
+  const boot = rows
+    .slice(0, start)
+    .filter((entry) => entry.event === "pre-core" && entry.role === "runtime").length;
+  return `${summary},parent=${parentPreload ? label(parentPreload.role) : "unseen"},parentExit=${parentExit},boot=${boot}/${boots.length}`;
 }
 
 /** Whether a started Node child in one ordered guard file has neither preloaded nor closed. */
@@ -138,7 +160,7 @@ export function candidateChildPreloadsInFlight(rows) {
     (row) =>
       row.event === "child-started" &&
       row.isNode &&
-      candidateChildPreloadMismatch(row, entries, rows)?.endsWith(",proof=missing,exit=pending"),
+      candidateChildPreloadMismatch(row, entries, rows)?.includes(",proof=missing,exit=pending"),
   );
 }
 

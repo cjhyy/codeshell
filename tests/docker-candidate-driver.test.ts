@@ -95,7 +95,9 @@ test("ordered runtime receipts ignore PID numbers reused by an earlier or later 
     later,
   ];
   expect(check(rows, earlier)).toBeNull();
-  expect(check(rows, later)).toBe("role=installer,proof=missing,exit=pending");
+  expect(check(rows, later)).toBe(
+    "role=installer,proof=missing,exit=pending,parent=unseen,parentExit=pending,boot=2/2",
+  );
   expect(candidateChildPreloadsInFlight(rows)).toBe(true);
   const settled = [...rows, preCore(42, 30)];
   expect(check(settled, later)).toBeNull();
@@ -105,7 +107,9 @@ test("ordered runtime receipts ignore PID numbers reused by an earlier or later 
   // with the next generation's process that reuses its PID.
   const cut = started(41, 42);
   const restarted = [cut, preCore(1, 0, "runtime"), preCore(42, 9)];
-  expect(check(restarted, cut)).toBe("role=installer,proof=interrupted,exit=pending");
+  expect(check(restarted, cut)).toBe(
+    "role=installer,proof=interrupted,exit=pending,parent=unseen,parentExit=pending,boot=0/1",
+  );
   expect(candidateChildPreloadsInFlight(restarted)).toBe(false);
 
   // A closed child is not credited with a later process that reuses its PID.
@@ -115,7 +119,22 @@ test("ordered runtime receipts ignore PID numbers reused by an earlier or later 
     { event: "child-closed", pid: 41, childPid: 42, code: 1, signal: null },
     preCore(42, 41),
   ];
-  expect(check(reused, closed)).toBe("role=installer,proof=missing,exit=error");
+  expect(check(reused, closed)).toBe(
+    "role=installer,proof=missing,exit=error,parent=unseen,parentExit=pending,boot=0/0",
+  );
+
+  // A worker that started a child and was killed before the child preloaded.
+  const orphan = started(30, 42);
+  const killed = [
+    preCore(1, 0, "runtime"),
+    { ...preCore(30, 1), role: "worker" },
+    orphan,
+    { event: "child-closed", pid: 1, childPid: 30, code: null, signal: "SIGKILL" },
+    preCore(42, 1),
+  ];
+  expect(check(killed, orphan)).toBe(
+    "role=installer,proof=reparented,exit=pending,parent=worker,parentExit=signal,boot=1/1",
+  );
 });
 
 test("static Panel inventory accepts the frozen Video bundle size but remains bounded at 16 MiB", () => {
