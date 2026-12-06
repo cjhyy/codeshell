@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LLMClientBase } from "@cjhyy/code-shell-core/extension";
@@ -7,7 +7,7 @@ import { registerProvider } from "@cjhyy/code-shell-core/extension";
 import type { CreateMessageOptions } from "@cjhyy/code-shell-core/extension";
 import type { LLMResponse, Message, StreamEvent } from "@cjhyy/code-shell-core/extension";
 import type { ToolDefinition } from "@cjhyy/code-shell-core/extension";
-import { Engine } from "@cjhyy/code-shell-core";
+import { Engine, Transcript } from "@cjhyy/code-shell-core";
 import { createPetModule } from "./capability.js";
 import { PET_ALLOWED_TOOL_NAMES } from "./profile.js";
 // Rule 5 of the prompt-cache design: unregistered prefix changes fail (shared via globalThis).
@@ -273,8 +273,16 @@ describe("Engine pet behavior", () => {
       "session_continuation is required",
     );
     expect(engine.getSessionManager().readSessionKind("local-pet")).toBe("pet");
-    const transcript = readFileSync(join(cwd, "sessions", "local-pet", "transcript.jsonl"), "utf8");
-    expect(transcript).not.toContain("runtime-only-hunter2");
+    const transcript = Transcript.loadFromFile(join(cwd, "sessions", "local-pet", "transcript.jsonl"));
+    const reminders = transcript
+      .getEvents("message")
+      .filter((event) => String(event.data.content).includes("runtime-only-hunter2"));
+    expect(reminders).toHaveLength(1);
+    expect(reminders[0]?.data).toMatchObject({
+      injected: true,
+      hookReminder: { runContext: true, expiresWithRun: true },
+    });
+    expect(JSON.stringify(transcript.toConversationMessages())).not.toContain("runtime-only-hunter2");
   });
 
   test("restored pet identity keeps the safe profile and rejects kind rewrites", async () => {
