@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,6 +9,8 @@ import {
   validateCandidateDriverDocker,
 } from "../scripts/docker-candidate-driver.mjs";
 import {
+  candidateChildPreloadMismatch,
+  candidateChildPreloadsInFlight,
   candidatePanelEntryHashes,
   candidatePrivateEnvironment,
 } from "../scripts/docker-candidate-setup.mjs";
@@ -17,6 +20,103 @@ import {
   candidateMissingContainer,
 } from "../scripts/docker-candidate-adapter.mjs";
 import { validateCandidateNativeArguments } from "../scripts/docker-candidate-native-argv.mjs";
+import {
+  downloadFixtureInstaller,
+  downloadFixtureReceiptSource,
+} from "../scripts/smoke-cloud-download.mjs";
+
+test("child preload receipt diagnoses exact mismatches using only bounded labels", () => {
+  const child = {
+    pid: 41,
+    childPid: 42,
+    childRole: "installer",
+    childPolicyHash: "policy-private",
+    argvHash: "argv-private",
+  };
+  const exact = {
+    pid: 42,
+    ppid: 41,
+    role: "installer",
+    policyHash: "policy-private",
+    argvHash: "argv-private",
+  };
+  const exited = [{ event: "child-closed", pid: 41, childPid: 42, code: null, signal: "SIGTERM" }];
+  expect(candidateChildPreloadMismatch(child, [exact], [])).toBeNull();
+  expect(candidateChildPreloadMismatch(child, [exact, { ...exact, ppid: 1 }], [])).toBeNull();
+  expect(candidateChildPreloadMismatch(child, [], exited)).toBe(
+    "role=installer,proof=missing,exit=signal",
+  );
+  expect(candidateChildPreloadMismatch(child, [{ ...exact, ppid: 1 }], [])).toBe(
+    "role=installer,proof=reparented,exit=pending",
+  );
+  expect(candidateChildPreloadMismatch(child, [{ ...exact, ppid: 7 }], [])).toBe(
+    "role=installer,proof=parent,exit=pending",
+  );
+  expect(candidateChildPreloadMismatch(child, [{ ...exact, argvHash: "different" }], [])).toBe(
+    "role=installer,proof=argv,exit=pending",
+  );
+  expect(candidateChildPreloadMismatch({ ...child, childRole: "do not log" }, [exact], [])).toBe(
+    "role=unknown,proof=role,exit=pending",
+  );
+});
+
+test("ordered runtime receipts ignore PID numbers reused by an earlier or later generation", () => {
+  const started = (pid: number, childPid: number) => ({
+    event: "child-started",
+    pid,
+    childPid,
+    isNode: true,
+    childRole: "installer",
+    childPolicyHash: "policy",
+    argvHash: "argv",
+  });
+  const preCore = (pid: number, ppid: number, role = "installer") => ({
+    event: "pre-core",
+    pid,
+    ppid,
+    role,
+    policyHash: "policy",
+    argvHash: "argv",
+  });
+  const preload = (rows: Record<string, unknown>[]) =>
+    rows.filter((row) => row.event === "pre-core");
+  const check = (rows: Record<string, unknown>[], child: Record<string, unknown>) =>
+    candidateChildPreloadMismatch(child, preload(rows), rows);
+
+  // Generation 1 child 42 preloaded under 41; generation 2 reuses 42 under
+  // parent 30 and has not preloaded yet when the guard file is read.
+  const earlier = started(41, 42);
+  const later = started(30, 42);
+  const rows = [
+    preCore(1, 0, "runtime"),
+    earlier,
+    preCore(42, 41),
+    preCore(1, 0, "runtime"),
+    later,
+  ];
+  expect(check(rows, earlier)).toBeNull();
+  expect(check(rows, later)).toBe("role=installer,proof=missing,exit=pending");
+  expect(candidateChildPreloadsInFlight(rows)).toBe(true);
+  const settled = [...rows, preCore(42, 30)];
+  expect(check(settled, later)).toBeNull();
+  expect(candidateChildPreloadsInFlight(settled)).toBe(false);
+
+  // A child cut off by the project stop before its preload is not credited
+  // with the next generation's process that reuses its PID.
+  const cut = started(41, 42);
+  const restarted = [cut, preCore(1, 0, "runtime"), preCore(42, 9)];
+  expect(check(restarted, cut)).toBe("role=installer,proof=interrupted,exit=pending");
+  expect(candidateChildPreloadsInFlight(restarted)).toBe(false);
+
+  // A closed child is not credited with a later process that reuses its PID.
+  const closed = started(41, 42);
+  const reused = [
+    closed,
+    { event: "child-closed", pid: 41, childPid: 42, code: 1, signal: null },
+    preCore(42, 41),
+  ];
+  expect(check(reused, closed)).toBe("role=installer,proof=missing,exit=error");
+});
 
 test("static Panel inventory accepts the frozen Video bundle size but remains bounded at 16 MiB", () => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "candidate-panel-inventory-")));
@@ -86,6 +186,18 @@ test("driver Docker fixture rejects arbitrary targets, shell, config, privilege 
     validateCandidateDriverDocker(["exec", names.container, "node", "--input-type=module"], policy)
       .kind,
   ).toBe("exec");
+  expect(
+    validateCandidateDriverDocker(
+      ["exec", names.container, "node", "-e", downloadFixtureReceiptSource],
+      policy,
+    ).kind,
+  ).toBe("exec");
+  expect(
+    validateCandidateDriverDocker(
+      ["exec", "-i", names.container, ...downloadFixtureInstaller("a".repeat(64))],
+      policy,
+    ).kind,
+  ).toBe("exec");
   for (const args of [
     ["exec", "other", "node", "--input-type=module"],
     ["exec", names.container, "sh", "-c", "exit 0"],
@@ -96,6 +208,39 @@ test("driver Docker fixture rejects arbitrary targets, shell, config, privilege 
     ["exec", "--network", "host", names.container, "node", "-e", "0"],
   ])
     expect(() => validateCandidateDriverDocker(args, policy)).toThrow("refused");
+});
+
+test("download acceptance reads only the real panel service receipt for the fixture URL", () => {
+  const directory = mkdtempSync(join(tmpdir(), "candidate-download-service-"));
+  const match = "a1de6837-ce16-4d5c-a320-180b9cb38b58";
+  const other = "7fd72c35-cf18-498b-9bb7-f06705d59cca";
+  const source = downloadFixtureReceiptSource.replace(
+    '"/workspace/.mimi-download-cli/jobs"',
+    JSON.stringify(join(directory, "jobs")),
+  );
+  const read = () => JSON.parse(execFileSync("node", ["-e", source], { encoding: "utf8" }));
+  try {
+    expect(read()).toEqual([]);
+    const fixture = {
+      source: "panel",
+      url: "http://127.0.0.1:18793/first.mp4",
+      status: "running",
+      attempt: 1,
+      files: [],
+      privateData: "hidden",
+    };
+    for (const [id, record] of [
+      [match, fixture],
+      [other, { ...fixture, source: "cli" }],
+    ] as const) {
+      const jobPath = join(directory, "jobs", id);
+      mkdirSync(jobPath, { recursive: true });
+      writeFileSync(join(jobPath, "task.json"), JSON.stringify({ id, ...record }));
+    }
+    expect(read()).toEqual([{ id: match, status: "running", attempt: 1, files: [] }]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("private Docker environment does not inherit model, proxy, Docker registry or Node injection variables", () => {

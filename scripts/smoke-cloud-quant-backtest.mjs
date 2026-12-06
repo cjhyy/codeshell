@@ -1,13 +1,45 @@
 /* Installed Quant browser workflow in two isolated projects; synthetic data only. */
+/* global document */
 import assert from "node:assert/strict";
 import { assertDockerBrowserGuard } from "./docker-candidate-browser-guard.mjs";
 import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { panelLifecycleFailure } from "./smoke-project-diagnostics.mjs";
 const { chromium } = createRequire(new URL("../packages/desktop/package.json", import.meta.url))(
   "playwright",
 );
+
+/** Wait for the mounted project to activate Research and finish its lazy load. */
+export async function openCloudQuantResearch({ frame, until, setStep }) {
+  setStep("quant-project-context");
+  await frame.waitForFunction(
+    () =>
+      document.querySelector("#host-connection-state")?.textContent.startsWith("已连接 CodeShell"),
+    null,
+    { timeout: 30_000 },
+  );
+  const tab = frame.locator("#module-tab-research");
+  const research = frame.locator("#module-research");
+  const reload = research.locator("#backtest-storage-reload");
+  await until(async () => {
+    if ((await tab.getAttribute("aria-selected")) !== "true" || !(await research.isVisible())) {
+      // Initial project hydration can restore the saved tab after the first
+      // click. Retry only while Research is no longer selected.
+      setStep("quant-research-activate");
+      await tab.click({ timeout: 10_000, noWaitAfter: true });
+    }
+    setStep("quant-research-storage");
+    if (!(await research.isVisible())) return false;
+    if (await research.locator('#backtest-storage-status[data-tone="error"]').count()) {
+      throw new Error("Quant project configuration reported a load error");
+    }
+    return reload.isEnabled();
+  }, "Quant project configuration did not load");
+  setStep("quant-csv-controls");
+  await research.locator("#research-advanced-loader > summary").click({ timeout: 10_000 });
+}
 
 export async function verifyCloudQuantBacktest({
   browserGuard,
@@ -85,6 +117,10 @@ export async function verifyCloudQuantBacktest({
     const browser = await chromium.launch({ channel: "chromium", chromiumSandbox: true });
     const pages = [],
       errors = [];
+    let step = "quant-open-panel";
+    const setStep = (value) => {
+      step = value;
+    };
     let approving = false;
     const timer = setInterval(() => {
       if (approving) return;
@@ -105,6 +141,7 @@ export async function verifyCloudQuantBacktest({
         });
     }, 200);
     async function open(project) {
+      setStep("quant-open-panel");
       const context = await browserGuard.createContext(browser, {
         viewport: { width: 1440, height: 1000 },
       });
@@ -124,17 +161,12 @@ export async function verifyCloudQuantBacktest({
       const iframe = page.locator("iframe.panel-host-frame");
       await iframe.waitFor();
       const frame = await (await iframe.elementHandle()).contentFrame();
-      await frame.locator("#backtest-storage-reload").waitFor({ state: "attached" });
-      await until(
-        () => frame.locator("#backtest-storage-reload").isEnabled(),
-        "Quant project configuration did not load",
-      );
-      await frame.locator("#module-tab-research").click();
-      await frame.locator("#research-advanced-loader > summary").click();
-      return { context, page, frame };
+      await openCloudQuantResearch({ frame, until, setStep });
+      return { context, page, frame, setStep };
     }
     try {
       await action(open);
+      setStep("quant-page-errors");
       assert.deepEqual(errors, [], "Installed Quant must not raise page errors");
     } catch (error) {
       for (const [i, page] of pages.entries())
@@ -150,7 +182,7 @@ export async function verifyCloudQuantBacktest({
             await writeFile(join(evidenceDir, `cloud-quant-error-${i}-${j}.txt`), body);
           }
         }
-      throw error;
+      throw panelLifecycleFailure(error, "quant-lab", step);
     } finally {
       clearInterval(timer);
       await browser.close();
@@ -159,6 +191,7 @@ export async function verifyCloudQuantBacktest({
   let saved;
   await browserRun(async (open) => {
     const first = await open(projectA);
+    first.setStep("quant-local-backtest");
     await first.frame.locator("#initial-capital").fill("125000");
     await first.frame.locator("#data-path").fill(datasetPath);
     await first.frame.locator("#load-data").click();
@@ -168,6 +201,7 @@ export async function verifyCloudQuantBacktest({
         (await first.frame.locator("#run-state").innerText()) === "已完成",
       "Project CSV did not run in installed Quant",
     );
+    first.setStep("quant-save");
     await until(
       async () =>
         (await first.frame.locator("#backtest-storage-status").innerText()).includes(
@@ -219,6 +253,7 @@ export async function verifyCloudQuantBacktest({
       }
     await first.context.close();
     const second = await open(projectA);
+    second.setStep("quant-reopen");
     assert.equal(await second.frame.locator("#initial-capital").inputValue(), "125000");
     assert.equal(await second.frame.locator("#data-path").inputValue(), datasetPath);
     await second.frame.locator("#load-data").click();
@@ -231,6 +266,7 @@ export async function verifyCloudQuantBacktest({
       fullPage: true,
     });
     const other = await open(projectB);
+    other.setStep("quant-isolation");
     assert.equal(await other.frame.locator("#initial-capital").inputValue(), "100000");
     assert.notEqual(await other.frame.locator("#data-path").inputValue(), datasetPath);
   });
@@ -243,7 +279,8 @@ export async function verifyCloudQuantBacktest({
   );
   return async () => {
     await browserRun(async (open) => {
-      const { frame } = await open(projectA);
+      const { frame, setStep } = await open(projectA);
+      setStep("quant-restart");
       assert.equal(await frame.locator("#initial-capital").inputValue(), "125000");
       assert.equal(await frame.locator("#data-path").inputValue(), datasetPath);
       await frame.locator("#load-data").click();

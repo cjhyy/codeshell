@@ -182,6 +182,7 @@ export function createCandidateController(config) {
       return pin;
     };
     const actual = await inspect();
+    custody.record("bootstrap-inspected", {});
     let boot;
     const deadline = Date.now() + 15000;
     while (Date.now() < deadline) {
@@ -278,6 +279,7 @@ export function createCandidateController(config) {
         ],
       ])
         if (inventory.files.find((file) => file.path === path)?.sha256 !== expected) deny();
+      custody.record("bootstrap-firewall-confirmed", {});
       writeFileSync(
         join(config.home, ".candidate", `helper-${actual.id}.json`),
         JSON.stringify({ imageId: configured.helperImageId, ...receipt }) + "\n",

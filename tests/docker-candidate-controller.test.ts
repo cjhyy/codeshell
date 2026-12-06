@@ -82,6 +82,7 @@ function fixture(cut: string) {
     NetworkSettings: { Ports: { "8790/tcp": [{ HostIp: "127.0.0.1", HostPort: "32941" }] } },
   };
   const abort = new AbortController();
+  const trace: Array<{ event: string; phase?: string }> = [];
   const calls: { args: string[]; signal: AbortSignal | undefined }[] = [];
   let runtimeFile: string, helperPolicy: any;
   let releaseHelper: (() => void) | undefined;
@@ -189,13 +190,16 @@ function fixture(cut: string) {
         callback: (error, stdout) => (error ? reject(error) : resolveCall(stdout)),
         original: originalCall,
         allowOrigin() {},
-        record() {},
+        record(event, fields) {
+          trace.push({ event, ...fields });
+        },
       }),
     );
   return {
     home,
     calls,
     abort,
+    trace,
     original,
     call,
     helperReady,
@@ -219,6 +223,7 @@ test("controlled helper validates both rule hashes and exact boot, then writes A
     await value.start();
     expect(value.calls.some(({ args }) => args[0] === "exec" && args[2] === "node")).toBe(true);
     expect(value.calls.at(-1)!.args.slice(0, 2)).toEqual(["container", "inspect"]);
+    expect(value.trace.map((row) => row.event)).toContain("native-egress-ack");
   } finally {
     value.cleanup();
   }
@@ -235,6 +240,10 @@ for (const cut of [
     try {
       await value.create();
       await expect(value.start()).rejects.toThrow();
+      expect(value.trace.at(-1)).toMatchObject({
+        event: "docker-command-failed",
+        phase: "bootstrap",
+      });
       if (["wrong namespace", "abort after helper"].includes(cut))
         expect(value.calls.some(({ args }) => args[0] === "exec" && args[2] === "node")).toBe(
           false,

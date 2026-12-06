@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { verifyCloudSourcePlayback } from "./smoke-cloud-video-media.mjs";
+import { reopenCloudVideoPanel, verifyCloudSourcePlayback } from "./smoke-cloud-video-media.mjs";
 
 export async function verifyCloudVideoRecording({
   page,
@@ -70,16 +70,7 @@ export async function verifyCloudVideoRecording({
   assert.equal(resource.mimeType, "audio/webm");
   await assert.rejects(otherCall("resources.get", { id: resourceId }));
   setStep("video-record-reopen");
-  await page.getByRole("button", { name: "返回面板", exact: true }).click();
-  await page
-    .locator(".panels-card")
-    .filter({ has: page.locator("small", { hasText: /^video-studio$/ }) })
-    .getByRole("button", { name: "打开面板", exact: true })
-    .click();
-  const iframe = page.locator("iframe.panel-host-frame");
-  await iframe.waitFor();
-  frame = await (await iframe.elementHandle()).contentFrame();
-  await frame.locator("#editor-workspace").waitFor({ timeout: 150000 });
+  ({ frame, call } = await reopenCloudVideoPanel(page));
   await tab();
   await frame.locator('[data-action="rec-host-refresh"]').click();
   const recovered = frame.locator(`[data-recording-resource="${resourceId}"]`);
@@ -121,10 +112,6 @@ export async function verifyCloudVideoRecording({
     resourceId,
     assetId: asset.id,
     frame,
-    call: (method, params = {}) =>
-      frame.evaluate(({ method, params }) => window.codeshellPanel.call(method, params), {
-        method,
-        params,
-      }),
+    call,
   };
 }
