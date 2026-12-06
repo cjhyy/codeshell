@@ -2,6 +2,7 @@
  * Additional slash commands — /files, /release-notes, /security-review, /feedback
  */
 
+import { runCommandTurn } from "../run-command-turn.js";
 import type { SlashCommand } from "../registry.js";
 import { execSync } from "node:child_process";
 import { listFiles } from "./list-files.js";
@@ -114,8 +115,10 @@ For each finding provide: file:line, severity (HIGH/MEDIUM), description, exploi
 If no issues found, say so clearly.`;
 
         try {
-          const result = await ctx.client.run(prompt, ctx.sessionId);
-          ctx.setSessionId(result.sessionId);
+          await runCommandTurn(ctx, prompt, "/security-review", {
+            token: guardToken,
+            controller: ac,
+          });
         } catch (err) {
           ctx.addStatus(`Security review failed: ${(err as Error).message}`);
         } finally {

@@ -19,6 +19,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { runCommandTurn } from "../../run-command-turn.js";
 import type { SlashCommand } from "../../registry.js";
 import { detect, pickIntent, summarize, type Detection, type Intent } from "./detect.js";
 
@@ -110,8 +111,11 @@ export const initCommand: SlashCommand = {
     const ac = new AbortController();
     ctx.queryGuard.tryStart(ac, guardToken);
     try {
-      const result = await ctx.client.run(buildPrompt(intent, d, ctx.cwd), ctx.sessionId);
-      ctx.setSessionId(result.sessionId);
+      const result = await runCommandTurn(ctx, buildPrompt(intent, d, ctx.cwd), "/init", {
+        token: guardToken,
+        controller: ac,
+      });
+      if (!result) return;
 
       const targetPath = join(ctx.cwd, "CODESHELL.md");
       if (existsSync(targetPath)) {

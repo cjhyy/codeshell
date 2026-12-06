@@ -83,6 +83,23 @@ describe("TUI /review command with real Git scopes", () => {
     expect(ctx.queryGuard.getSnapshot()).toBe(false);
   });
 
+  test("hands the collected patch and its query slot to the interactive stream", async () => {
+    const { ctx, prompts } = context();
+    const turns: string[] = [];
+    ctx.runPreparedCommand = async (prompt, displayText, prepared) => {
+      expect(ctx.queryGuard.ownsLocalRun(prepared.token, prepared.controller)).toBe(true);
+      expect(ctx.queryGuard.reserve()).toBeNull();
+      expect(prompt).toContain("+STAGED_REVIEW_CONTENT");
+      expect(prompt).not.toContain("+UNSTAGED_REVIEW_CONTENT");
+      turns.push(displayText);
+      return undefined;
+    };
+    await reviewCommand.execute("--staged", ctx);
+    expect(turns).toEqual(["/review --staged"]);
+    expect(prompts).toEqual([]);
+    expect(ctx.queryGuard.getSnapshot()).toBe(false);
+  });
+
   test("--staged sends only the index patch, excluding unstaged and untracked contents", async () => {
     const { ctx, prompts, statuses } = context();
     await reviewCommand.execute("--staged --json --dimensions=security", ctx);
