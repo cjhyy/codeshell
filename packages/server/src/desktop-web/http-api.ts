@@ -36,6 +36,11 @@ export interface DesktopWebRequestContext {
 
 export interface DesktopWebApiOptions {
   mimi?: HubConfigurationOptions["mimi"];
+  usage?: {
+    listProviders(): unknown;
+    query(id: string): Promise<unknown>;
+    history(range: "24h" | "7d" | "30d" | "all", cancelled: () => boolean): Promise<unknown>;
+  };
   devices: TrustedDeviceStore;
   /** Desktop's existing title store directory: codeShellHome()/desktop. */
   dataDir: string;
@@ -531,14 +536,19 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
           return true;
         }
         const input = workspaceInput(request, url);
+        const usage = url.pathname.startsWith("/api/v1/usage/");
         const global =
+          usage ||
           url.pathname === GLOBAL_CONFIGURATION ||
           url.pathname.startsWith(GLOBAL_CONFIGURATION + "/");
         if (
           global &&
           (context.accessDeviceId || options.devices.isEphemeralDevice(current.device.id))
         )
-          throw new HubConfigurationError(403, "请直接配对本机以管理电脑的全局配置。");
+          throw new HubConfigurationError(
+            403,
+            usage ? "请直接配对这台电脑以查看本机用量。" : "请直接配对本机以管理电脑的全局配置。",
+          );
         const cwd = global ? "" : await options.resolveWorkspace(input, current.device.id);
         if (
           closed ||
@@ -559,6 +569,33 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
           isAccessAuthorized: context.isAccessAuthorized,
           isCapabilityAuthorized: context.isCapabilityAuthorized,
         });
+        if (usage) {
+          const service = options.usage;
+          if (!service) throw new HubConfigurationError(404, "桌面用量服务不可用。");
+          const revoked = () =>
+            response.destroyed ||
+            closed ||
+            generation !== requestGeneration ||
+            context.isAccessAuthorized?.() === false ||
+            principal(token)?.session !== current.session;
+          let result: unknown;
+          if (request.method === "GET" && url.pathname === "/api/v1/usage/providers") {
+            result = service.listProviders();
+          } else if (request.method === "GET" && url.pathname === "/api/v1/usage/history") {
+            const range = url.searchParams.get("range") ?? "30d";
+            if (range !== "24h" && range !== "7d" && range !== "30d" && range !== "all")
+              throw new HubConfigurationError(400, "用量时间范围无效。");
+            result = await service.history(range, revoked);
+          } else {
+            const match = /^\/api\/v1\/usage\/providers\/(cli:[a-z0-9-]+)$/.exec(url.pathname);
+            if (!match || request.method !== "POST")
+              throw new HubConfigurationError(404, "用量接口不存在。");
+            result = await service.query(match[1]!);
+          }
+          if (revoked()) throw new HubConfigurationError(401, "设备连接已失效，请重新连接桌面。");
+          json(response, 200, result);
+          return true;
+        }
         if (global) {
           globalConfiguration ??= createHubConfiguration({
             ...configurationOptions(""),

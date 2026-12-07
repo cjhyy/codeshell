@@ -110,6 +110,13 @@ export function workbenchApi(origin: string) {
         request(path, body, cwd, signal, "PUT"),
       );
     },
+    async queryQuota<T>(id: string): Promise<T> {
+      if (!/^cli:[a-z0-9-]+$/.test(id)) throw new Error("服务商不支持额度查询。");
+      await ready();
+      return withDeadline(45000, "等待额度查询超时。", (signal) =>
+        request("/api/v1/usage/providers/" + id, undefined, undefined, signal, "POST"),
+      );
+    },
     async chat(message: string): Promise<{ text: string; queued: boolean }> {
       await ready();
       return withDeadline(120000, "等待回复超时，消息可能已送达。", (signal) =>

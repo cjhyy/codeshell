@@ -6,10 +6,11 @@ import type { ReadCcRoom } from "../shared/cc-room-reads.js";
 import type { RoomHistoryAccess } from "../shared/room-history.js";
 import type { MobileRemoteOrchestrator } from "./mobile-remote-orchestrator.js";
 import { registerRoomHistoryIpc } from "./cc-room/linked-session-ipc.js";
-import { createDefaultUsageProviderService } from "./usage-provider-host.js";
+import type { createDefaultUsageProviderService } from "./usage-provider-host.js";
 import { registerQuotaIpc } from "./quota-ipc.js";
 
 export function registerRoomsIpc(deps: {
+  quota: ReturnType<typeof createDefaultUsageProviderService>;
   readCcRoom: ReadCcRoom;
   roomHistory: RoomHistoryAccess;
   mainWindows: Set<BrowserWindow>;
@@ -55,6 +56,6 @@ export function registerRoomsIpc(deps: {
     deps.readCcRoom("ccRoom/history", { kind: "codex", cwd, sessionId, limit }),
   );
 
-  const quota = createDefaultUsageProviderService();
+  const { quota } = deps;
   registerQuotaIpc(ipcMain, () => mainWindows, quota.service, quota.getLegacyQuota);
 }

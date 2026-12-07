@@ -1,4 +1,6 @@
 import { app, BrowserWindow, ipcMain, safeStorage, shell } from "electron";
+import { createDefaultUsageProviderService } from "../usage-provider-host.js";
+import { readUsageOverview, recordedUsageMetrics } from "../../shared/usageOverview.js";
 import { mobileWorkbench } from "../mobile-remote/workbench.js";
 import { listDiskSessions } from "@cjhyy/code-shell-server/storage";
 import { hostname } from "node:os";
@@ -75,6 +77,7 @@ type MobileShellOptions = Required<
 export function createMobileGatewayShell(options: MobileShellOptions) {
   const { host: desktopHost, mainWindows, getBridge } = options;
   const data = app.getPath("userData");
+  const quota = createDefaultUsageProviderService();
   const broadcastToWindows = (channel: string, payload: unknown) => {
     for (const window of BrowserWindow.getAllWindows())
       if (!window.isDestroyed()) window.webContents.send(channel, payload);
@@ -99,6 +102,19 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     uploads: mobileUploads,
     webApi: createDesktopWebService({
       mimi: options.mimi,
+      usage: {
+        listProviders: () => quota.service.listProviders(),
+        async query(id) {
+          const { provider, windows, planType, errorCode, error } = await quota.service.query(id);
+          return { provider, windows, planType, errorCode: errorCode ?? (error ? "request-failed" : undefined) };
+        },
+        async history(range, cancelled) {
+          const overview = await readUsageOverview(
+            (query) => desktopHost.callBusiness("activity/usage", { query }), range, cancelled,
+          );
+          return overview && recordedUsageMetrics(overview);
+        },
+      },
       workbench: mobileWorkbench({
         windows: mainWindows,
         list: options.listDiskSessions ?? listDiskSessions,
@@ -272,6 +288,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     captureLinkAccount,
     registerIpc() {
       registerRoomsIpc({
+        quota,
         readCcRoom: desktopHost.callBusiness,
         roomHistory,
         mainWindows,

@@ -233,6 +233,43 @@ test("directly paired global settings share the desktop user layer and keep proj
   }
 });
 
+test("paired phones read recorded usage without a project and query quotas only on explicit POST", async () => {
+  const queries: string[] = [];
+  const f = await fixture({
+    resolveWorkspace: () => undefined,
+    usage: {
+      listProviders: () => [{ id: "cli:codex" }],
+      query: async (id) => {
+        queries.push(id);
+        return { provider: "codex" };
+      },
+      history: async (range) => ({ range, totalTokens: 0 }),
+    },
+  });
+  const list = "/api/v1/usage/providers";
+  const path = list + "/cli:codex";
+  expect((await f.request(list)).status).toBe(401);
+  const cookie = await f.authenticate();
+  expect(await (await f.request(list, cookie)).json()).toEqual([{ id: "cli:codex" }]);
+  expect(await (await f.request("/api/v1/usage/history?range=24h", cookie)).json()).toEqual({
+    range: "24h",
+    totalTokens: 0,
+  });
+  expect((await f.request("/api/v1/usage/history?range=x", cookie)).status).toBe(400);
+  expect((await f.request(path, cookie)).status).toBe(404);
+  expect(
+    (
+      await f.request(path, cookie, {
+        method: "POST",
+        headers: { origin: "https://other.example" },
+      })
+    ).status,
+  ).toBe(403);
+  expect(queries).toEqual([]);
+  expect((await f.request(path, cookie, { method: "POST" })).status).toBe(200);
+  expect(queries).toEqual(["cli:codex"]);
+});
+
 test("Mimi is a direct-pair global resource and rechecks authorization before writing", async () => {
   let visible = false;
   let reads = 0;
