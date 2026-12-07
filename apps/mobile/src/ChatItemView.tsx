@@ -1,15 +1,17 @@
+import { usePhoneLanguage } from "./phone-language";
 import { memo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { ChatItem } from "@codeshell/web/lib/streamReducer";
 import { colors, ui } from "./theme";
+import { MarkdownBody } from "./MarkdownBody";
 
 const TOOL_RESULT_PREVIEW = 600;
 const TOOL_OUTCOME_LABELS = {
-  completed: "完成",
-  failed: "失败",
-  denied: "未获批准",
-  skipped: "已跳过",
-  cancelled: "已取消",
+  completed: "complete",
+  failed: "failed",
+  denied: "toolDenied",
+  skipped: "toolSkipped",
+  cancelled: "toolCancelled",
 } as const;
 
 function summarizeArgs(args: Record<string, unknown> | undefined): string {
@@ -23,10 +25,17 @@ function summarizeArgs(args: Record<string, unknown> | undefined): string {
 }
 
 function ToolCard({ item }: { item: Extract<ChatItem, { kind: "tool" }> }) {
+  const { t } = usePhoneLanguage();
   const [open, setOpen] = useState(false);
   const detail = item.summary || summarizeArgs(item.args);
   const outcomeLabel = item.executionOutcome && TOOL_OUTCOME_LABELS[item.executionOutcome];
-  const status = item.done ? (outcomeLabel ?? (item.error ? "失败" : "完成")) : "运行中";
+  const status = !item.done
+    ? t("running")
+    : outcomeLabel
+      ? t(outcomeLabel)
+      : item.error
+        ? t("failed")
+        : t("complete");
   const statusColor = !item.done ? colors.warn : item.error ? colors.err : colors.ok;
   const result = item.result ?? "";
   return (
@@ -34,7 +43,7 @@ function ToolCard({ item }: { item: Extract<ChatItem, { kind: "tool" }> }) {
       style={styles.tool}
       onPress={() => setOpen((v) => !v)}
       accessibilityRole="button"
-      accessibilityLabel={`工具 ${item.name} ${status}`}
+      accessibilityLabel={t("toolStatus", { name: item.name, status })}
     >
       <View style={ui.row}>
         <Text style={styles.toolName} numberOfLines={1}>
@@ -59,17 +68,19 @@ function ToolCard({ item }: { item: Extract<ChatItem, { kind: "tool" }> }) {
 }
 
 function Reasoning({ text }: { text: string }) {
+  const { t } = usePhoneLanguage();
   const [open, setOpen] = useState(false);
   return (
     <Pressable onPress={() => setOpen((v) => !v)} style={styles.reasoning}>
       <Text style={ui.muted} numberOfLines={open ? undefined : 1}>
-        {open ? text : `思考：${text.replace(/\s+/g, " ")}`}
+        {open ? text : t("reasoning", { text: text.replace(/\s+/g, " ") })}
       </Text>
     </Pressable>
   );
 }
 
 export const ChatItemView = memo(function ChatItemView({ item }: { item: ChatItem }) {
+  const { t } = usePhoneLanguage();
   switch (item.kind) {
     case "user":
       return (
@@ -79,7 +90,7 @@ export const ChatItemView = memo(function ChatItemView({ item }: { item: ChatIte
               {item.text}
             </Text>
             {item.attachments?.length ? (
-              <Text style={ui.muted}>{`📎 ${item.attachments.length} 个附件`}</Text>
+              <Text style={ui.muted}>{t("attachments", { count: item.attachments.length })}</Text>
             ) : null}
           </View>
         </View>
@@ -90,13 +101,9 @@ export const ChatItemView = memo(function ChatItemView({ item }: { item: ChatIte
       }
       return (
         <View style={styles.block}>
-          {item.agentId ? <Text style={styles.agentTag}>子任务</Text> : null}
+          {item.agentId ? <Text style={styles.agentTag}>{t("subtask")}</Text> : null}
           {item.reasoning ? <Reasoning text={item.reasoning} /> : null}
-          {item.text ? (
-            <Text style={ui.text} selectable>
-              {item.text}
-            </Text>
-          ) : null}
+          {item.text ? <MarkdownBody text={item.text} done={item.done} /> : null}
         </View>
       );
     case "tool":

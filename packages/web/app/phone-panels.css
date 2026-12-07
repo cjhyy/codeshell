@@ -1,0 +1,37 @@
+.phone-panels {
+  box-sizing: border-box;
+  color: var(--text);
+  padding: 0.75rem;
+  min-width: 0;
+  min-height: 100dvh;
+}
+
+.phone-panels h1 {
+  font-size: 1.125rem;
+  margin: 0 0 0.75rem;
+}
+
+.phone-panels ul {
+  display: grid;
+  gap: 0.5rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.phone-panels li button {
+  width: 100%;
+  padding: 0.75rem;
+  min-height: 44px;
+  text-align: start;
+}
+
+.phone-panels li button span {
+  display: block;
+  margin-top: 0.25rem;
+  font-weight: normal;
+}
+
+.phone-panels .panel-host {
+  min-height: calc(100dvh - 1.5rem);
+}
