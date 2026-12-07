@@ -1,3 +1,4 @@
+import { CHANNEL_MESSAGE_FORMATS, formatOutgoingMessage } from "./message-format.js";
 import type { ChannelRunLifecycle } from "./channel.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
@@ -116,7 +117,8 @@ export class DiscordAdapter implements ChannelAdapter {
     }
   }
 
-  async send(target: string, message: OutgoingMessage): Promise<void> {
+  async send(target: string, source: OutgoingMessage): Promise<void> {
+    const message = formatOutgoingMessage(source, CHANNEL_MESSAGE_FORMATS[this.channel]);
     const payload = toDiscordPayload(message);
     const interactionState = this.interactionContext.getStore();
     if (interactionState?.interaction.channelId === target) {

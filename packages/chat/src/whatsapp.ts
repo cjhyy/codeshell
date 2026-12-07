@@ -1,3 +1,4 @@
+import { CHANNEL_MESSAGE_FORMATS, formatOutgoingMessage } from "./message-format.js";
 import type { ChannelRunLifecycle } from "./channel.js";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -126,10 +127,11 @@ export class WhatsAppAdapter implements WebhookChannelAdapter {
     sendResponse(response, 200, "OK");
   }
 
-  async send(target: string, message: OutgoingMessage): Promise<void> {
+  async send(target: string, source: OutgoingMessage): Promise<void> {
+    const message = formatOutgoingMessage(source, CHANNEL_MESSAGE_FORMATS[this.channel]);
     const attachments = outgoingAttachments(message, this.capabilities.outbound.attachments);
     if (attachments.length > 0) {
-      await this.delivery.run(message, async () => {
+      await this.delivery.run(source, async () => {
         const uploaded = await Promise.all(
           attachments.map(async (attachment) => ({
             attachment,

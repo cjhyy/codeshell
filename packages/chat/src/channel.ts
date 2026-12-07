@@ -1,3 +1,4 @@
+import { CHANNEL_MESSAGE_FORMATS } from "./message-format.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 export type ChatAttachmentKind = "image" | "file" | "audio" | "video";
@@ -49,7 +50,7 @@ const ALL_ATTACHMENT_KINDS = ["image", "file", "audio", "video"] as const;
 const TEN_MIB = 10 * 1024 * 1024;
 
 function capabilities(
-  button: ChannelButtonCapability,
+  format: Pick<ChannelCapabilities["outbound"], "button" | "textFormat">,
   inboundAttachments: readonly ChatAttachmentKind[] = [],
   outboundAttachments: readonly ChatAttachmentKind[] = [],
   options: {
@@ -59,20 +60,19 @@ function capabilities(
     direct?: boolean;
     idempotentSend?: boolean;
     typing?: boolean;
-    textFormat?: "plain" | "markdown";
   } = {},
 ): ChannelCapabilities {
   return {
     inbound: { text: true, attachments: inboundAttachments },
     outbound: {
       text: true,
-      ...(options.textFormat && { textFormat: options.textFormat }),
+      ...(format.textFormat && { textFormat: format.textFormat }),
       proactive: options.proactive ?? true,
       direct: options.direct ?? false,
       ...(options.typing && { typing: true }),
       ...(options.idempotentSend ? { idempotentSend: true } : {}),
       maxTextLength: options.maxTextLength ?? 8_000,
-      button,
+      button: format.button,
       attachments: outboundAttachments,
       ...(outboundAttachments.length > 0
         ? { maxAttachments: 4, maxAttachmentBytes: options.maxAttachmentBytes ?? TEN_MIB }
@@ -83,34 +83,62 @@ function capabilities(
 
 /** Built-in adapter capability matrix; keep this aligned with adapter send/ingress tests. */
 export const BUILTIN_CHANNEL_CAPABILITIES = {
-  telegram: capabilities("native", ALL_ATTACHMENT_KINDS, ALL_ATTACHMENT_KINDS, { direct: true }),
-  discord: capabilities("native", ALL_ATTACHMENT_KINDS, ALL_ATTACHMENT_KINDS),
-  slack: capabilities("native", ALL_ATTACHMENT_KINDS, ALL_ATTACHMENT_KINDS, { direct: true }),
-  lark: capabilities("native", ALL_ATTACHMENT_KINDS, ALL_ATTACHMENT_KINDS, { direct: true }),
-  dingtalk: capabilities("native"),
-  wecom: capabilities("link", ["image", "file", "video"], ALL_ATTACHMENT_KINDS),
+  telegram: capabilities(
+    CHANNEL_MESSAGE_FORMATS.telegram,
+    ALL_ATTACHMENT_KINDS,
+    ALL_ATTACHMENT_KINDS,
+    { direct: true },
+  ),
+  discord: capabilities(
+    CHANNEL_MESSAGE_FORMATS.discord,
+    ALL_ATTACHMENT_KINDS,
+    ALL_ATTACHMENT_KINDS,
+  ),
+  slack: capabilities(CHANNEL_MESSAGE_FORMATS.slack, ALL_ATTACHMENT_KINDS, ALL_ATTACHMENT_KINDS, {
+    direct: true,
+  }),
+  lark: capabilities(CHANNEL_MESSAGE_FORMATS.lark, ALL_ATTACHMENT_KINDS, ALL_ATTACHMENT_KINDS, {
+    direct: true,
+  }),
+  dingtalk: capabilities(CHANNEL_MESSAGE_FORMATS.dingtalk),
+  wecom: capabilities(
+    CHANNEL_MESSAGE_FORMATS.wecom,
+    ["image", "file", "video"],
+    ALL_ATTACHMENT_KINDS,
+  ),
   // A fresh adapter can reuse a persisted inbound context_token. Stale tokens
   // are durably evicted; tokenless retry is best-effort, not a protocol promise.
   // Platform client_id deduplicates a resend that reuses it.
-  wechat: capabilities("link", ALL_ATTACHMENT_KINDS, ALL_ATTACHMENT_KINDS, {
+  wechat: capabilities(CHANNEL_MESSAGE_FORMATS.wechat, ALL_ATTACHMENT_KINDS, ALL_ATTACHMENT_KINDS, {
     direct: true,
     idempotentSend: true,
     typing: true,
-    textFormat: "markdown",
   }),
-  matrix: capabilities("link", ALL_ATTACHMENT_KINDS, ALL_ATTACHMENT_KINDS, { direct: true }),
-  mattermost: capabilities("link", ALL_ATTACHMENT_KINDS, ALL_ATTACHMENT_KINDS, { direct: true }),
-  line: capabilities("native", ALL_ATTACHMENT_KINDS, [], { direct: true }),
-  whatsapp: capabilities("native", ALL_ATTACHMENT_KINDS, ALL_ATTACHMENT_KINDS, { direct: true }),
+  matrix: capabilities(CHANNEL_MESSAGE_FORMATS.matrix, ALL_ATTACHMENT_KINDS, ALL_ATTACHMENT_KINDS, {
+    direct: true,
+  }),
+  mattermost: capabilities(
+    CHANNEL_MESSAGE_FORMATS.mattermost,
+    ALL_ATTACHMENT_KINDS,
+    ALL_ATTACHMENT_KINDS,
+    { direct: true },
+  ),
+  line: capabilities(CHANNEL_MESSAGE_FORMATS.line, ALL_ATTACHMENT_KINDS, [], { direct: true }),
+  whatsapp: capabilities(
+    CHANNEL_MESSAGE_FORMATS.whatsapp,
+    ALL_ATTACHMENT_KINDS,
+    ALL_ATTACHMENT_KINDS,
+    { direct: true },
+  ),
   // Bot Framework supports inline data-URI pictures. General file/audio/video
   // delivery needs a public URL or the Teams file-consent/Graph flow, neither
   // of which this credential shape currently configures.
-  teams: capabilities("link", ALL_ATTACHMENT_KINDS, ["image"], {
+  teams: capabilities(CHANNEL_MESSAGE_FORMATS.teams, ALL_ATTACHMENT_KINDS, ["image"], {
     maxAttachmentBytes: 1024 * 1024,
   }),
 } as const satisfies Readonly<Record<string, ChannelCapabilities>>;
 
-const DEFAULT_CHANNEL_CAPABILITIES = capabilities("link");
+const DEFAULT_CHANNEL_CAPABILITIES = capabilities({ button: "link" });
 
 /**
  * Lazy inbound attachment. Adapters expose metadata first; bytes are only
@@ -140,8 +168,8 @@ export interface ChannelMessage {
 
 export interface OutgoingMessage {
   text: string;
-  /** Complete text was rendered before transport chunking. Preserve code literals verbatim. */
-  textFormat?: "plain";
+  /** The complete body was already formatted for the target. Send its chunks verbatim. */
+  textFormat?: "plain" | "markdown";
   title?: string;
   button?: {
     text: string;
@@ -239,7 +267,7 @@ export function channelCapabilities(adapter: ChannelAdapter): ChannelCapabilitie
   // Preserve compatibility for third-party adapters built against the old
   // boolean contract. Built-in adapters always publish the granular shape.
   if (adapter.supportsOutgoingAttachments) {
-    return capabilities("link", [], ALL_ATTACHMENT_KINDS);
+    return capabilities({ button: "link" }, [], ALL_ATTACHMENT_KINDS);
   }
   return DEFAULT_CHANNEL_CAPABILITIES;
 }

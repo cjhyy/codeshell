@@ -1,3 +1,4 @@
+import { CHANNEL_MESSAGE_FORMATS, formatOutgoingMessage } from "./message-format.js";
 import type { ChannelRunLifecycle } from "./channel.js";
 import type {
   ChannelAdapter,
@@ -154,9 +155,10 @@ export class TelegramAdapter implements ChannelAdapter {
     }
   }
 
-  async send(target: string, message: OutgoingMessage): Promise<void> {
+  async send(target: string, source: OutgoingMessage): Promise<void> {
+    const message = formatOutgoingMessage(source, CHANNEL_MESSAGE_FORMATS[this.channel]);
     const attachments = outgoingAttachments(message, this.capabilities.outbound.attachments);
-    await this.delivery.run(message, () => [
+    await this.delivery.run(source, () => [
       ...(message.text || message.button
         ? [
             () =>
