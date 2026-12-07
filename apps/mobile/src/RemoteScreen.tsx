@@ -132,7 +132,7 @@ export function RemoteScreen({
   const [page, setPage] = useState<Page>({ kind: "home" });
   const tabHistory = useRef<WorkbenchTab[]>([]);
   const sessionOrigin = useRef<WorkbenchTab>("chat");
-  const [mimiTab, setMimiTab] = useState<"activity" | "chat">("activity");
+  const [mimiTab, setMimiTab] = useState<"activity" | "chat">("chat");
   const selectTab = (next: WorkbenchTab) => {
     if (next === tab) return;
     tabHistory.current = [
@@ -273,8 +273,8 @@ export function RemoteScreen({
       setSettingsSection(null);
       return true;
     }
-    if (tab === "mimi" && mimiTab === "chat") {
-      setMimiTab("activity");
+    if (tab === "mimi" && mimiTab === "activity") {
+      setMimiTab("chat");
       return true;
     }
     if (tab !== "chat") {
@@ -410,6 +410,11 @@ export function RemoteScreen({
     setSelection(undefined);
     setSheet(null);
   };
+  const returnToChatRoot = () => {
+    leaveChat();
+    sessionOrigin.current = "chat";
+    setPage({ kind: "home" });
+  };
 
   const roomId = app.activeRoomId;
   const roomDraft = roomId ? drafts.current.get("room:" + roomId) : undefined;
@@ -522,22 +527,8 @@ export function RemoteScreen({
               app={app}
             />
           </View>
-          {tab === "chat" && view !== "home" && (
-            <View style={[ui.row, { justifyContent: "space-between" }]}>
-              <Pressable
-                accessibilityRole="button"
-                style={{ paddingHorizontal: 16, paddingVertical: 8, alignSelf: "flex-start" }}
-                onPress={back}
-              >
-                <Text style={ui.muted}>
-                  ‹{" "}
-                  {view === "project"
-                    ? "项目列表"
-                    : view === "chat" && project
-                      ? project.name
-                      : "会话工作台"}
-                </Text>
-              </Pressable>
+          {tab === "chat" && view === "chat" && (
+            <View style={[ui.row, { justifyContent: "flex-end", paddingLeft: 16 }]}>
               {view === "chat" &&
                 app.status === "online" &&
                 sessionId &&
@@ -643,6 +634,7 @@ export function RemoteScreen({
           ) : (
             <ActivityIndicator accessibilityLabel="正在打开会话" color={colors.muted} />
           )}
+          {tab === "chat" && view !== "home" && !sheet && <EdgeBack onBack={back} />}
         </View>
       </View>
       {tab === "mimi" && roomId && roomDraft && (
@@ -666,6 +658,7 @@ export function RemoteScreen({
               bottomInset={insets.bottom}
               rememberScope
             />
+            <EdgeBack onBack={app.leaveRoom} />
           </View>
         </Modal>
       )}
@@ -684,6 +677,11 @@ export function RemoteScreen({
             accessibilityState={{ selected: place === "computer" && tab === item.kind }}
             accessibilityLabel={item.label}
             onPress={() => {
+              // Tapping the tab already shown returns it to its first page.
+              if (place === "computer" && tab === item.kind) {
+                if (item.kind === "chat") returnToChatRoot();
+                if (item.kind === "mimi") setMimiTab("chat");
+              }
               setPlace("computer");
               selectTab(item.kind);
               if (item.kind === "settings") setSettingsSection(null);

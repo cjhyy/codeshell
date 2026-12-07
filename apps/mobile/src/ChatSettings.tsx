@@ -64,7 +64,7 @@ export function ChatSettings({
     !!app.turnQueue?.entries.length ||
     app.loading.sessionHistory ||
     !!app.outputHistoryFailed;
-  const loadModels = !app.runtimeModels && !app.runtimeModelsLoading && online;
+  const loadModels = !app.runtimeModels?.length && !app.runtimeModelsLoading && online;
   useEffect(() => {
     if (loadModels) app.refreshRuntimeModels?.();
     // Ask once per opening; the refresh button retries explicitly.
