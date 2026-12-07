@@ -4384,6 +4384,11 @@ export class Engine {
     }
   }
 
+  /** Mirror a run-boundary transcript append into the loaded Session's next run. */
+  appendCachedSessionMessage(sessionId: string, message: Message): void {
+    this.compactedMessagesBySession.get(sessionId)?.push(message);
+  }
+
   private rebaseSessionToolCache(session: SessionBundle): void {
     if (!normalizeSessionToolSelection(session.state.toolSelection)) return;
     const sessionId = session.state.sessionId;

@@ -96,12 +96,16 @@ export interface RunBehaviorProfile {
   runtimeContextHeading?: string;
   /**
    * Build the model-visible status for this run. The profile owns projection
-   * and escaping. The engine persists it as an injected reminder, retains it
-   * through a within-run rollover, and drops it from the next run's history.
+   * and escaping. History is append-only: the engine persists the reminder
+   * after the run's user task, retains it through a within-run rollover, and
+   * leaves it there for later runs. A run whose `status` equals that of the
+   * latest reminder still in history sends nothing new, so `text` may carry
+   * what `status` leaves out (the time it was captured). A plain string is
+   * both text and status.
    */
   buildRunContextReminder?: (
     profileParams: Readonly<Record<string, unknown>>,
-  ) => string | undefined;
+  ) => string | { text: string; status: string } | undefined;
   /**
    * Per-run services injected into ToolContext.runScopedServices for tools
    * that share the profile's domain conventions. reportResult(key, value)
@@ -144,6 +148,8 @@ export interface EngineRunOptions {
     signal?: AbortSignal,
   ) => Promise<{ input: string } | { cancelled: true }> | undefined;
   prepareBackgroundPark?: import("../runtime/background-wait.js").PrepareBackgroundPark;
+  /** Park origin for a host-synthesized run that carries no user message id. */
+  backgroundParkOrigin?: string;
   /** Host-owned implementations discarded with this turn. */
   registeredRunTools?: readonly RunToolRegistration[];
   /** The top-level loop now accepts steering for this exact run. */

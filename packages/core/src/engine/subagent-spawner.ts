@@ -20,6 +20,7 @@ import {
 import { nanoid } from "nanoid";
 import {
   defaultSandboxConfig,
+  defaultSandboxTempRoots,
   type SandboxConfig,
   type SandboxMode,
 } from "../tool-system/sandbox/index.js";
@@ -310,6 +311,14 @@ class ChildRunSupervisor implements LiveChildControl {
   }
 }
 
+function worktreeCommitInstruction(worktree: { root: string; branch: string }): string {
+  return (
+    `You are working in an isolated Git worktree at ${worktree.root} on branch ${worktree.branch}. ` +
+    "Commit your changes on this branch (git add, then git commit) before you finish: " +
+    "only committed work is delivered to the parent for review."
+  );
+}
+
 export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgentSpawner {
   const worktreeCapability = deps.subAgentWorktree;
   const canIsolate = worktreeCapability && deps.parentConfig.projectTrusted !== false;
@@ -356,6 +365,15 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
       );
       const parentSessionId = deps.getParentSessionId?.() ?? deps.parentSessionId;
       const sandbox = resolveChildSandbox(request.sandboxMode, deps.parentSandbox);
+      // A worktree child writes only its checkout, the Git metadata its own
+      // commits need (kept in the main repository) and the temp roots.
+      const worktreeWritableRoots = worktree
+        ? [
+            worktree.root,
+            ...((await worktreeCapability?.commitPaths?.(worktree, request.signal)) ?? []),
+            ...defaultSandboxTempRoots(),
+          ]
+        : undefined;
       const childConfig: EngineConfig = {
         llm: resolveChildLlm(request.model, deps.modelPool, deps.parentConfig.llm),
         clientDefaults: {
@@ -376,7 +394,11 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
         documentParserExecutable: deps.parentConfig.documentParserExecutable,
         customSystemPrompt: deps.parentConfig.customSystemPrompt,
         appendSystemPrompt:
-          [deps.parentConfig.appendSystemPrompt, request.appendSystemPrompt]
+          [
+            deps.parentConfig.appendSystemPrompt,
+            request.appendSystemPrompt,
+            worktree && worktreeCommitInstruction(worktree),
+          ]
             .filter(Boolean)
             .join("\n\n") || undefined,
         responseLanguage: deps.parentConfig.responseLanguage,
@@ -396,7 +418,9 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
         approvalBackend: deps.parentConfig.approvalBackend,
         approvalRouter: deps.parentConfig.approvalRouter,
         skillAllowlist: request.skillAllowlist,
-        sandbox: worktree ? { ...sandbox, writableRoots: [worktree.root] } : sandbox,
+        sandbox: worktreeWritableRoots
+          ? { ...sandbox, writableRoots: worktreeWritableRoots }
+          : sandbox,
         mcpServers: resolveChildMcpServers(request.mcpAllowlist, deps.parentConfig.mcpServers),
         settingsScope: deps.parentConfig.settingsScope ?? "project",
         isSubAgent: true,
@@ -425,7 +449,11 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
             if (snapshot && !request.signal.aborted) {
               const id = nanoid();
               deps.recordDelivery(childSessionId, parentSessionId, worktree, { id, ...snapshot });
-              return { ...result, deliveryId: id };
+              return {
+                ...result,
+                deliveryId: id,
+                ...(snapshot.hasUncommittedChanges ? { uncommittedChanges: true } : {}),
+              };
             }
           } catch {
             logger.warn("agent.worktree_delivery_unavailable", { agentId: request.agentId });

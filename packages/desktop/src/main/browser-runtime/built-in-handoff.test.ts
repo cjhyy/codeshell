@@ -200,6 +200,32 @@ describe("BuiltInBrowserHandoffGrants", () => {
     expect(released).toEqual([42, 43]);
   });
 
+  test("a selection-end observer fires once when the user picks another tab or stops", () => {
+    const records = new Map([
+      [42, fakeRecord()],
+      [43, fakeRecord({ guestId: 43 })],
+    ]);
+    const grants = new BuiltInBrowserHandoffGrants({
+      guestRecordForId: (id) => records.get(id) ?? null,
+      bucketForSession: () => "task-bucket",
+      authorizeGuest: () => {},
+      releaseGuest: () => {},
+    });
+    const claim = { sessionId: "s", guestId: 42, sourceWindowId: 7, lifetime: "session" as const };
+    grants.grant(claim);
+    let ended = 0;
+    grants.onSelectionEnded("s", 42, () => ended++);
+    grants.grant(claim); // Reselecting the same tab keeps the selection.
+    expect(ended).toBe(0);
+    grants.grant({ ...claim, guestId: 43 });
+    expect(ended).toBe(1);
+    grants.revoke("s");
+    expect(ended).toBe(1);
+    // Observing a selection that already ended reports it at once.
+    grants.onSelectionEnded("s", 42, () => ended++);
+    expect(ended).toBe(2);
+  });
+
   test("a session grant is retired when its conversation bucket changes", async () => {
     const record = fakeRecord();
     let bucket = record.bucket;

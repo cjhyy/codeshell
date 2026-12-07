@@ -90,6 +90,8 @@ export interface CronJob {
   timezone?: string;
   /** Permission tier; defaults to read-only when unset. */
   permissionLevel?: CronPermissionLevel;
+  /** True = a standalone run gets its own isolated browser tools. Unset = no browser. */
+  browser?: boolean;
   /** Latest execution identity: RunStore run id, or the composing Host's receipt id. */
   lastRunId?: string;
   /** Host-owned durable checkpoint for the latest execution, not a replay instruction. */
@@ -160,6 +162,7 @@ export interface CreateJobOptions {
   rootId?: string;
   timezone?: string;
   permissionLevel?: CronPermissionLevel;
+  browser?: boolean;
   once?: boolean;
   resumeSessionId?: string;
   templateSource?: CronTemplateSource;
@@ -181,6 +184,7 @@ export interface UpdateJobPatch {
   projectId?: string | null;
   rootId?: string | null;
   permissionLevel?: CronPermissionLevel;
+  browser?: boolean;
   /** Existing Session to resume; null returns the job to standalone execution. */
   resumeSessionId?: string | null;
 }
@@ -202,6 +206,7 @@ function validateJobFields(input: {
   resumeSessionId?: unknown;
   timezone?: unknown;
   permissionLevel?: unknown;
+  browser?: unknown;
 }): void {
   if (
     input.name !== undefined &&
@@ -269,6 +274,9 @@ function validateJobFields(input: {
     input.permissionLevel !== "full"
   ) {
     throw new Error("invalid automation permission level");
+  }
+  if (input.browser !== undefined && typeof input.browser !== "boolean") {
+    throw new Error("automation browser must be a boolean");
   }
 }
 
@@ -698,6 +706,7 @@ export class CronScheduler {
           ...(opts?.rootId !== undefined ? { rootId: opts.rootId } : {}),
           ...(opts?.timezone !== undefined ? { timezone: opts.timezone } : {}),
           ...(opts?.permissionLevel !== undefined ? { permissionLevel: opts.permissionLevel } : {}),
+          ...(opts?.browser === true ? { browser: true } : {}),
           ...(opts?.once === true ? { once: true } : {}),
           ...(opts?.resumeSessionId !== undefined ? { resumeSessionId: opts.resumeSessionId } : {}),
           ...(opts?.templateSource !== undefined ? { templateSource: opts.templateSource } : {}),
@@ -731,6 +740,7 @@ export class CronScheduler {
       ...(opts?.rootId !== undefined ? { rootId: opts.rootId } : {}),
       ...(opts?.timezone !== undefined ? { timezone: opts.timezone } : {}),
       ...(opts?.permissionLevel !== undefined ? { permissionLevel: opts.permissionLevel } : {}),
+      ...(opts?.browser === true ? { browser: true } : {}),
       ...(opts?.once === true ? { once: true } : {}),
       ...(opts?.resumeSessionId !== undefined ? { resumeSessionId: opts.resumeSessionId } : {}),
       ...(opts?.templateSource !== undefined ? { templateSource: opts.templateSource } : {}),
@@ -922,6 +932,8 @@ export class CronScheduler {
           if (patch.resumeSessionId === null) delete job.resumeSessionId;
           else if (patch.resumeSessionId !== undefined) job.resumeSessionId = patch.resumeSessionId;
           if (patch.permissionLevel !== undefined) job.permissionLevel = patch.permissionLevel;
+          if (patch.browser === true) job.browser = true;
+          else if (patch.browser === false) delete job.browser;
           if (scheduleChanged) this.refreshNextRunForDisplay(job);
           updated = job;
           return job;
@@ -957,6 +969,8 @@ export class CronScheduler {
     if (patch.resumeSessionId === null) delete job.resumeSessionId;
     else if (patch.resumeSessionId !== undefined) job.resumeSessionId = patch.resumeSessionId;
     if (patch.permissionLevel !== undefined) job.permissionLevel = patch.permissionLevel;
+    if (patch.browser === true) job.browser = true;
+    else if (patch.browser === false) delete job.browser;
 
     // Re-arm only when the schedule definition changed, or when an enabled job
     // has no live timer to preserve. Ordinary field edits keep the absolute

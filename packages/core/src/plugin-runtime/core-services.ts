@@ -116,6 +116,8 @@ export async function callPluginBoundTool(
   request: unknown,
   assertCurrent: () => void,
   signal: AbortSignal,
+  /** Trusted label for approval prompts, e.g. the requesting plugin. */
+  origin?: string,
 ): Promise<PluginCoreToolResult> {
   const execute = parent.execute;
   if (!execute) throw new Error("SESSION_REQUIRED");
@@ -154,6 +156,7 @@ export async function callPluginBoundTool(
         assertAuthorized: check,
         requireReadOnly: parent.readOnly,
         requireConcurrencySafe: parent.concurrencySafe,
+        ...(origin ? { origin } : {}),
       },
     ),
   );

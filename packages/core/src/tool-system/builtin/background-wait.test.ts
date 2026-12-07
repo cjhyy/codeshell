@@ -287,6 +287,18 @@ test("park arms only an exact observe-only Shell from an identified native run",
       timeoutMs: 60_000,
     },
   ]);
+  // A host-synthesized wake turn has no user message id but carries its own origin.
+  const wake = await waitBackgroundTool(args, {
+    ...ctx,
+    backgroundParkOrigin: "background-wake:fixture",
+    permissionMode: "default",
+    armBackgroundPark: (request) => {
+      requests.push(request);
+      return "wake-wait";
+    },
+  });
+  expect(JSON.parse(wake)).toEqual({ status: "parked", wait_id: "wake-wait" });
+  expect(requests[1]).toMatchObject({ origin: "background-wake:fixture" });
   expect(shells.waitSnapshot(observed.shellId, sessionId)?.status).toBe("running");
 });
 

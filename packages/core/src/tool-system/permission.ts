@@ -1967,6 +1967,11 @@ export class PermissionClassifier {
     }
   }
 
+  /** The decision of the first explicit rule matching this call, if any. */
+  ruleDecision(toolName: string, args: Record<string, unknown>): PermissionDecision | undefined {
+    return this.rules.find((rule) => this.matchesRule(rule, toolName, args))?.decision;
+  }
+
   async handleAsk(
     toolName: string,
     args: Record<string, unknown>,
@@ -1984,6 +1989,8 @@ export class PermissionClassifier {
       sessionId?: string;
       signal?: AbortSignal;
       clientTool?: { route: ApprovalRouteTarget; router: ApprovalRouter | undefined };
+      /** Not auto-approved by full-access mode (for example standing automations). */
+      requireExplicitApproval?: boolean;
     },
   ): Promise<ApprovalResult> {
     if (this.defaultMode === "dontAsk") {
@@ -1998,7 +2005,11 @@ export class PermissionClassifier {
         reason: "permission policy does not allow prompting",
       };
     }
-    if (this.defaultMode === "bypassPermissions" && !opts?.clientTool) {
+    if (
+      this.defaultMode === "bypassPermissions" &&
+      !opts?.clientTool &&
+      !opts?.requireExplicitApproval
+    ) {
       this.log.info("permission.auto_allow", {
         cat: "permission",
         tool: toolName,

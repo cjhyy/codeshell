@@ -197,7 +197,11 @@ export function openRunSession(
       clientMessageId: options?.clientMessageId,
       displayText: options?.displayText?.trim() || undefined,
       ...(options?.nativePluginId
-        ? { source: "native-plugin" as const, nativePluginId: options.nativePluginId }
+        ? {
+            authority: "agent" as const,
+            source: "native-plugin" as const,
+            nativePluginId: options.nativePluginId,
+          }
         : {}),
       ...(options?.agentDirection
         ? {
@@ -238,7 +242,11 @@ export function openRunSession(
       clientMessageId: options?.clientMessageId,
       displayText: options?.displayText?.trim() || undefined,
       ...(options?.nativePluginId
-        ? { source: "native-plugin" as const, nativePluginId: options.nativePluginId }
+        ? {
+            authority: "agent" as const,
+            source: "native-plugin" as const,
+            nativePluginId: options.nativePluginId,
+          }
         : {}),
       ...(options?.agentDirection
         ? {

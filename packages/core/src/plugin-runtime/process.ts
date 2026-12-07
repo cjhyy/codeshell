@@ -481,7 +481,8 @@ export class PluginProcess {
   private pump(): void {
     while (this.queue.length > 0) {
       // A plugin awaiting a nested execution can also receive that execution's
-      // hooks. Reserve bounded slots for those callbacks and nested tools.
+      // hooks. Reserve bounded slots for those callbacks and nested tools; a
+      // call blocked on its own nested tool lends its slot to that descendant.
       const index = this.active < MAX_IN_FLIGHT_CALLS ? 0 : this.nestedQueueIndex();
       if (index < 0) return;
       const [call] = this.queue.splice(index, 1);
@@ -501,7 +502,8 @@ export class PluginProcess {
   }
 
   private nestedQueueIndex(): number {
-    if (this.active >= MAX_IN_FLIGHT_CALLS + MAX_PLUGIN_NESTED_TOOL_DEPTH + 1) return -1;
+    const running = this.active - this.activeCoreCalls;
+    if (running >= MAX_IN_FLIGHT_CALLS + MAX_PLUGIN_NESTED_TOOL_DEPTH + 1) return -1;
     return this.queue.findIndex(
       (call) =>
         this.calls.has(call.id) &&
@@ -679,7 +681,13 @@ export class PluginProcess {
             break;
           }
           case "tools.call":
-            result = await this.callNestedTool(parent, raw.input, check, lifetime.signal);
+            result = await this.callNestedTool(
+              parent,
+              raw.input,
+              check,
+              lifetime.signal,
+              `Native plugin ${this.spec.plugin} · via ${parent.chain.at(-1)}`,
+            );
             break;
         }
         this.post({ t: "core-call-result", id: raw.id, result });

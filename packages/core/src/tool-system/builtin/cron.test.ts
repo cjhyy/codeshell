@@ -45,6 +45,14 @@ describe("CronCreate tool — conversational config", () => {
     expect(job!.permissionLevel).toBe("read-only");
   });
 
+  test("a job gets a browser only when the model asks for one", async () => {
+    await cronCreateTool({ name: "no-web", schedule: "1h", prompt: "check" });
+    await cronCreateTool({ name: "web", schedule: "1h", prompt: "read page", browser: true });
+    const jobs = cronScheduler.list();
+    expect(jobs.find((j) => j.name === "no-web")!.browser).toBeUndefined();
+    expect(jobs.find((j) => j.name === "web")!.browser).toBe(true);
+  });
+
   test("still accepts a plain interval schedule (back-compat)", async () => {
     const out = await cronCreateTool({ name: "poll", schedule: "1h", prompt: "check CI" });
     expect(out).toContain("poll");

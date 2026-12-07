@@ -35,7 +35,11 @@ export async function preparePluginAutomationCall(
   const decision = await requestDelegatedToolApproval({
     toolName: "PluginCreateAutomation",
     args: { ...job },
-    reason: `Native plugin ${installKey} requested a scheduled automation for this Session.`,
+    reason:
+      `Native plugin ${installKey} requested a scheduled automation for this Session. ` +
+      `It runs unattended with "${job.permissionLevel}" permission.`,
+    // Full-access mode approves this turn's calls, not a standing job created by a plugin.
+    requireExplicitApproval: true,
     signal,
   });
   check();

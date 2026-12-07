@@ -38,7 +38,10 @@ import {
   type SessionToolPolicyOptions,
 } from "./session-tool-policy.js";
 import { prepareToolPolicySnapshot, snapshotMcpToolPolicies } from "./prepare-tool-policy.js";
-import { ConfiguredSessionMcp } from "./session-configured-mcp.js";
+import {
+  ConfiguredMcpPermissionClassifier,
+  ConfiguredSessionMcp,
+} from "./session-configured-mcp.js";
 import { resolveToolPolicySnapshot } from "./tool-policy-snapshot.js";
 
 /**
@@ -324,7 +327,9 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
   // cannot drift. In particular this is what pulls in the user's own
   // `settings.permissions.rules` — a deny the user wrote must bind an external
   // runtime exactly as it binds the Native Engine.
-  const permission = new PermissionClassifier(
+  // A configured MCPTool call is decided like the inner MCP tool it reaches.
+  const Classifier = configuredMcp ? ConfiguredMcpPermissionClassifier : PermissionClassifier;
+  const permission = new Classifier(
     composePermissionRules({
       mode: options.permissionMode,
       cwd: options.cwd,

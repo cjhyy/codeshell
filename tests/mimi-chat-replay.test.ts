@@ -68,26 +68,36 @@ function messageText(message: CreateMessageOptions["messages"][number] | undefin
 }
 
 /**
- * Mimi's per-turn world rides the trailing volatile context message, never the
- * cacheable system prompt or earlier model history. Returns the world text only
- * when it sits in that final message.
+ * Mimi's per-turn world rides marked context messages after the user task,
+ * never the cacheable system prompt. History is append-only: a run appends a
+ * world only when it changed, so the latest one in the request is in effect.
  */
 function petWorld(request: CreateMessageOptions): string {
-  const text = messageText(request.messages.at(-1));
-  const start = text.indexOf("<pet-world>");
-  const end = text.lastIndexOf("</pet-world>");
-  return start >= 0 && end > start ? text.slice(start, end) : "";
+  for (let index = request.messages.length - 1; index >= 0; index -= 1) {
+    const text = messageText(request.messages[index]);
+    const start = text.indexOf("<pet-world>");
+    const end = text.lastIndexOf("</pet-world>");
+    if (start >= 0 && end > start) return text.slice(start, end);
+  }
+  return "";
 }
 
 function transcriptEvents(transcript: string): TranscriptEvent[] {
-  return transcript.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  return transcript
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
 }
 
-/** A host fact must reach the model through the volatile world only. */
+/** A host fact must reach the model through a world message only. */
 function expectWorldFact(request: CreateMessageOptions, fact: string): void {
   expect(petWorld(request)).toContain(fact);
   expect(request.systemPrompt).not.toContain(fact);
-  expect(JSON.stringify(request.messages.slice(0, -1))).not.toContain(fact);
+  for (const message of request.messages) {
+    const text = JSON.stringify(message.content);
+    if (text.includes(fact)) expect(text).toContain("<pet-world>");
+  }
 }
 
 class ReplayClient extends LLMClientBase {
@@ -986,19 +996,28 @@ describe("Mimi historical chat replay through the real manager stack", () => {
     expect(h.replyActions).toBe(100);
     expect(h.sent).toHaveLength(100);
     expect(h.launches).toHaveLength(0);
-    // Each turn carries only its own world in model history. The transcript
-    // retains marked reminders for replay while excluding them from exports.
+    // Earlier worlds stay where they were sent, so every request extends the
+    // previous one and the provider's cached prefix survives each turn. The
+    // transcript retains marked reminders for replay while excluding them
+    // from exports.
     const last = h.script.requests.at(-1)!;
     expect(petWorld(last)).not.toBe("");
-    expect(JSON.stringify(last.messages.slice(0, -1))).not.toContain("<pet-world>");
-    expect(JSON.stringify(last.messages).split("<pet-world>")).toHaveLength(2);
+    for (let index = 1; index < h.script.requests.length; index += 1) {
+      const earlier = h.script.requests[index - 1]!.messages;
+      expect(h.script.requests[index]!.messages.slice(0, earlier.length)).toEqual(earlier);
+    }
     const events = transcriptEvents(h.transcript());
     const reminders = events.filter(
       (event) => event.type === "message" && String(event.data.content).includes("<pet-world>"),
     );
-    expect(reminders).toHaveLength(100);
+    expect(reminders.length).toBeGreaterThan(0);
+    expect(reminders.length).toBeLessThanOrEqual(100);
+    expect(JSON.stringify(last.messages).split("<pet-world>")).toHaveLength(reminders.length + 1);
     for (const reminder of reminders) {
-      expect(readHookReminderData(reminder)).toEqual({ runContext: true, expiresWithRun: true });
+      expect(readHookReminderData(reminder)).toEqual({
+        runContext: true,
+        runContextStatus: expect.any(String),
+      });
     }
     expect(JSON.stringify(withoutContextEvents(events))).not.toContain("<pet-world>");
     expect(h.script.summaries).toBe(0);

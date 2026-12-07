@@ -95,6 +95,7 @@ import {
 import { clearSessionPathApprovals, openSessionPathApprovals } from "../tool-system/path-policy.js";
 import { backgroundShellManager } from "../runtime/background-shell.js";
 import { backgroundJobRegistry } from "../tool-system/builtin/background-jobs.js";
+import { reattachBrowserWork } from "../tool-system/builtin/browser-takeover.js";
 import {
   closeIdleOutputHistorySession,
   validCloseSessionRequest,
@@ -971,7 +972,10 @@ export class AgentServer {
     session.engine.setAskUserAsync?.((question, opts) =>
       this.requestAskUserAsyncForSession(session, sid, question, opts),
     );
-    session.engine.setBrowserBridge(this.makeBrowserBridge(session, sid));
+    const browserBridge = this.makeBrowserBridge(session, sid);
+    session.engine.setBrowserBridge(browserBridge);
+    // A worker that exited left Host-held handoffs/downloads of this session behind.
+    void reattachBrowserWork(browserBridge, sid);
     session.engine.setInjectCredential((credentialId, credentialScope, expectedApprovalIdentity) =>
       this.requestCredentialInjectForSession(
         session,
@@ -1216,9 +1220,13 @@ export class AgentServer {
         this.notify(Methods.StreamEvent, { sessionId: targetId, event });
       });
     if (plugin && !plugin.wake) {
-      recordNativePluginSessionMessage(targetSession.engine.getSessionManager(), input, messageId);
-      publishMessage();
-      return { messageId, status: "completed" };
+      const recorded = targetSession.atRunBoundary(() => {
+        if (manager.isUnavailable(targetId)) throw new Error("SESSION_UNAVAILABLE");
+        plugin.assertTarget();
+        recordNativePluginSessionMessage(targetSession.engine, input, messageId);
+        publishMessage();
+      });
+      return { messageId, status: recorded ? "completed" : "queued" };
     }
     const wake =
       plugin &&

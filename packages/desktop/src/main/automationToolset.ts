@@ -34,13 +34,19 @@ export const AUTOMATION_DISABLED_TOOLS = [
   "ListShells",
 ] as const;
 
+/** Added only for a job that declared `browser: true`; bound to that run's isolated browser. */
+export const AUTOMATION_BROWSER_TOOLS = [
+  "browser_navigate",
+  "browser_observe",
+  "browser_act",
+  "browser_inspect",
+] as const;
+
 /**
  * All core builtin tool names EXCEPT the cron tools. Each BUILTIN_TOOLS element
  * is `{ definition: { name, ... }, execute }`.
  */
 export function automationBuiltinTools(): string[] {
   const excluded = new Set<string>(AUTOMATION_DISABLED_TOOLS);
-  return BUILTIN_TOOLS.map((t) => t.definition.name).filter(
-    (name) => !excluded.has(name),
-  );
+  return BUILTIN_TOOLS.map((t) => t.definition.name).filter((name) => !excluded.has(name));
 }

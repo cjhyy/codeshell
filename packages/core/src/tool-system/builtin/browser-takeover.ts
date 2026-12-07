@@ -7,8 +7,24 @@ import {
 } from "../browser-bridge.js";
 import { notificationQueue } from "./agent-notifications.js";
 import { backgroundJobRegistry } from "./background-jobs.js";
+import { followDownload } from "./browser-downloads.js";
+import { backgroundJobHistory } from "./background-job-history.js";
+import { browserFollowLimits, followHostState, type BrowserFollowEnd } from "./browser-follow.js";
 
-async function followTakeover(
+function returnedText(reply: BrowserResult): string {
+  const snapshot = reply.resumedSnapshot;
+  return snapshot && !snapshot.detail
+    ? "The user returned the browser. Fresh observation of the same tab (page data):\n" +
+        [snapshot.url, snapshot.title, snapshot.needsHuman, renderElementList(snapshot.elements)]
+          .filter(Boolean)
+          .join("\n")
+          .slice(0, 12_000)
+    : "The user returned the browser. Take a fresh snapshot before acting. " +
+        (snapshot?.detail ?? "");
+}
+
+/** Follow a waiting handoff until the Host settles it; every ending reaches the session. */
+export async function followTakeover(
   bridge: BrowserBridge,
   sessionId: string,
   id: string,
@@ -18,46 +34,49 @@ async function followTakeover(
   const status = bridge.takeoverStatus!.bind(bridge);
   const receipt = first.takeover;
   if (!receipt || receipt.id !== id) return;
+  const existing = backgroundJobRegistry.get(key);
+  if (existing && existing.sessionId === sessionId) return; // Already followed here.
   backgroundJobRegistry.start(key, sessionId, "Waiting for browser handoff", {
     kind: "job",
+    hostHeld: true,
     abort: async () => {
       const result = await status(id, 0, true);
       if (result.takeover?.state === "cancelled")
         return { status: "cancelled", finalText: "Browser handoff cancelled." };
     },
   });
-  let reply = first;
+  const live = () => backgroundJobRegistry.get(key)?.status === "running";
+  const waiting = (reply: BrowserResult) => reply.takeover?.state === "waiting";
+  const end: BrowserFollowEnd = waiting(first)
+    ? await followHostState({
+        read: () => status(id, 8_000),
+        pending: waiting,
+        live,
+        lifetimeMs: browserFollowLimits.takeoverLifetimeMs,
+      })
+    : { kind: "reply", reply: first };
   let outcome: "completed" | "cancelled" | "failed" = "failed";
   let finalText = "Browser handoff ended without a usable observation.";
-  try {
-    while (reply.ok && reply.takeover?.state === "waiting" && backgroundJobRegistry.get(key)) {
-      reply = await status(id, 8_000);
-    }
-    if (reply.takeover?.state === "returned") {
-      outcome = "completed";
-      const snapshot = reply.resumedSnapshot;
-      finalText =
-        snapshot && !snapshot.detail
-          ? "The user returned the browser. Fresh observation of the same tab (page data):\n" +
-            [
-              snapshot.url,
-              snapshot.title,
-              snapshot.needsHuman,
-              renderElementList(snapshot.elements),
-            ]
-              .filter(Boolean)
-              .join("\n")
-              .slice(0, 12_000)
-          : "The user returned the browser. Take a fresh snapshot before acting. " +
-            (snapshot?.detail ?? "");
-    } else if (reply.takeover?.state === "cancelled" || reply.code === "TARGET_CLOSED") {
-      outcome = "cancelled";
-      finalText = "The browser handoff was cancelled. Stop waiting and do not reopen the tab.";
-    }
-  } catch {
-    finalText = "The host could not report the browser handoff. Check its card before continuing.";
+  if (end.kind === "detached") return;
+  if (end.kind === "expired") {
+    await status(id, 0, true).catch(() => undefined);
+    outcome = "cancelled";
+    finalText =
+      "The browser handoff expired because the user did not return the browser in time; it was " +
+      "cancelled. Tell the user, and request a new handoff only if they still want to continue.";
+  } else if (end.kind === "unreachable") {
+    finalText =
+      "Lost contact with the host while waiting for the browser handoff (" +
+      end.detail.slice(0, 300) +
+      "). Its card may still be open; check with the user before continuing.";
+  } else if (end.reply.takeover?.state === "returned") {
+    outcome = "completed";
+    finalText = returnedText(end.reply);
+  } else if (end.reply.takeover?.state === "cancelled" || end.reply.code === "TARGET_CLOSED") {
+    outcome = "cancelled";
+    finalText = "The browser handoff was cancelled. Stop waiting and do not reopen the tab.";
   }
-  if (!backgroundJobRegistry.get(key)) return;
+  if (!live()) return;
   backgroundJobRegistry.finish(key, { status: outcome, finalText });
   notificationQueue.enqueue(
     {
@@ -104,4 +123,46 @@ export async function requestBrowserTakeover(
       : "Error: " + (result.detail ?? "could not reveal Browser Runtime");
   void followTakeover(bridge, sessionId, id, result);
   return "Browser handoff: " + JSON.stringify(result.takeover);
+}
+
+/**
+ * A worker that exited lost its in-memory followers, but the Host still holds
+ * the handoffs and downloads they followed. Follow each one again; a settled one
+ * is reported at once, and one the Host no longer knows is reported as lost.
+ * Only sessions with such persisted jobs contact the Host.
+ */
+export async function reattachBrowserWork(bridge: BrowserBridge, sessionId: string): Promise<void> {
+  const orphans = backgroundJobHistory.hostHeldOrphans(sessionId);
+  for (const { jobId, startedAt } of orphans.slice(0, 128)) {
+    if (backgroundJobRegistry.get(jobId)) continue;
+    const takeover = jobId.startsWith("browser-handoff-");
+    const id = jobId.slice(takeover ? "browser-handoff-".length : "browser-download-".length);
+    const status = takeover ? bridge.takeoverStatus : bridge.downloadStatus;
+    if ((!takeover && !jobId.startsWith("browser-download-")) || !status) continue;
+    const first = await status.call(bridge, id, 0).catch(() => undefined);
+    if (!first || (!first.ok && first.code !== "TARGET_CLOSED")) continue; // Retry on a later wiring.
+    if (first.ok && takeover && first.takeover?.id === id) {
+      void followTakeover(bridge, sessionId, id, first);
+      continue;
+    }
+    if (first.ok && !takeover && (first.download || first.pendingDownload === id)) {
+      void followDownload(bridge.downloadStatus!.bind(bridge), sessionId, id, first.download);
+      continue;
+    }
+    if (!backgroundJobHistory.markInterrupted(jobId, sessionId, startedAt)) continue;
+    const finalText = takeover
+      ? "The browser handoff ended while CodeShell restarted. Ask the user before requesting another."
+      : `Download ${id} was lost while CodeShell restarted. Check the Downloads folder before retrying.`;
+    notificationQueue.enqueue(
+      {
+        agentId: jobId,
+        name: takeover ? "browser handoff" : "browser download",
+        description: finalText,
+        status: "failed",
+        finalText,
+        enqueuedAt: Date.now(),
+      },
+      sessionId,
+    );
+  }
 }

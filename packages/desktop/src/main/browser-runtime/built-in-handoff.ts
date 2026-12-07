@@ -29,6 +29,8 @@ interface HandoffGrant {
   removeDestroyedListener?: () => void;
   /** Main-owned caller/Session authority, rechecked before every action. */
   assertCurrent?: () => void;
+  /** Called once when this exact selection ends (another tab, stop, close, expiry). */
+  ended?: Set<() => void>;
 }
 
 export interface BuiltInBrowserHandoffStatus {
@@ -190,7 +192,20 @@ export class BuiltInTabClaimBackend {
     if (grant.expiryTimer) clearTimeout(grant.expiryTimer);
     grant.removeDestroyedListener?.();
     this.deps.releaseGuest(grant.guestId);
+    for (const listener of grant.ended ?? []) listener();
+    grant.ended?.clear();
     return true;
+  }
+
+  /** Observe the end of the current selection of `guestId`; fires at once if it already ended. */
+  onSelectionEnded(sessionId: string, guestId: number, listener: () => void): () => void {
+    const grant = this.grants.get(sessionId);
+    if (!grant || grant.guestId !== guestId) {
+      listener();
+      return () => {};
+    }
+    (grant.ended ??= new Set()).add(listener);
+    return () => grant.ended?.delete(listener);
   }
 
   /** Final session cleanup or an explicit switch to another authorized source. */
