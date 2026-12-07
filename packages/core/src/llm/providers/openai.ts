@@ -1029,6 +1029,12 @@ export class OpenAIClient extends LLMClientBase {
 
         if (delta.tool_calls) {
           for (const tc of delta.tool_calls) {
+            if (tc.type === "custom") {
+              throw new LLMError(
+                "Provider returned a free-form tool call. CodeShell requires JSON function arguments.",
+                this.provider,
+              );
+            }
             const idx = tc.index;
             if (!toolCallsMap.has(idx)) {
               const id = tc.id ?? "";
@@ -1185,6 +1191,12 @@ export class OpenAIClient extends LLMClientBase {
 
     if (choice.message.tool_calls) {
       for (const tc of choice.message.tool_calls) {
+        if (tc.type === "custom") {
+          throw new LLMError(
+            "Provider returned a free-form tool call. CodeShell requires JSON function arguments.",
+            this.provider,
+          );
+        }
         let args: Record<string, unknown> = {};
         let invalidArguments: true | undefined;
         try {
