@@ -856,8 +856,8 @@ describe("Mimi historical chat replay through the real manager stack", () => {
     release.resolve();
     await Promise.all([first, second]);
     expect(h.sent).toEqual([
-      { target: "chat-a", message: { text: "会话 A 的回复", textFormat: "plain" } },
-      { target: "chat-b", message: { text: "会话 B 的回复", textFormat: "plain" } },
+      { target: "chat-a", message: { text: "会话 A 的回复" } },
+      { target: "chat-b", message: { text: "会话 B 的回复" } },
     ]);
     expect(h.script.requests).toHaveLength(2);
     expect(h.events.some((event) => event.type === "steer_injected")).toBe(false);

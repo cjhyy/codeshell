@@ -229,7 +229,10 @@ export function createDesktopNotificationHandler(
         const supportedEventAttachments = (event.attachments ?? []).filter((attachment) =>
           capabilities.outbound.attachments.includes(attachment.kind),
         );
-        const plain = capabilities.outbound.textFormat === "plain";
+        // A saved chunk index refers to the bytes produced by that event's formatter.
+        const plain =
+          capabilities.outbound.textFormat === "plain" ||
+          (channel === "wechat" && progress.formatsPlainText(eventKey, 1));
         const body =
           plain && progress.formatsPlainText(eventKey)
             ? markdownToPlainText(event.text)

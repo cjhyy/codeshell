@@ -1,5 +1,5 @@
 import { createWechatTyping, type WechatTyping } from "./wechat-typing.js";
-import { markdownToPlainText } from "./plain-text.js";
+import { formatWechatMessage } from "./wechat-format.js";
 import { fetchMediaHop } from "./media-transport.js";
 import { decodeWechatAesKey, readBoundedWechatResponse, safeWechatFileName } from "./wechat-media.js";
 import type { ChannelRunLifecycle } from "./channel.js";
@@ -401,10 +401,7 @@ export class WechatAdapter implements ChannelAdapter {
     callerClientId?: string,
   ): Promise<void> {
     await this.ensureState();
-    const body = message.textFormat === "plain" ? message.text : markdownToPlainText(message.text);
-    const text = message.button
-      ? `${body}\n\n${markdownToPlainText(message.button.text)}: ${message.button.url}`
-      : body;
+    const text = formatWechatMessage(message);
     const attachments = outgoingAttachments(message, this.capabilities.outbound.attachments);
     const textChunks = splitWechatText(text, this.capabilities.outbound.maxTextLength ?? 8_000);
     if (textChunks.length === 0 && attachments.length === 0) {

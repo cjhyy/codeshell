@@ -96,7 +96,7 @@ export const BUILTIN_CHANNEL_CAPABILITIES = {
     direct: true,
     idempotentSend: true,
     typing: true,
-    textFormat: "plain",
+    textFormat: "markdown",
   }),
   matrix: capabilities("link", ALL_ATTACHMENT_KINDS, ALL_ATTACHMENT_KINDS, { direct: true }),
   mattermost: capabilities("link", ALL_ATTACHMENT_KINDS, ALL_ATTACHMENT_KINDS, { direct: true }),
