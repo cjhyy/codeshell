@@ -13,7 +13,7 @@ afterEach(() => {
   for (const dir of cleanup.splice(0)) rmSync(dir, { force: true, recursive: true });
 });
 
-for (const variant of ["verified", "empty", "wrong-range", "lost-reply"] as const) {
+for (const variant of ["verified", "below-range", "empty", "wrong-range", "lost-reply"] as const) {
   test("Feishu append " + variant + " keeps durable evidence and sends once", async () => {
     const dir = mkdtempSync(join(tmpdir(), "feishu-sheet-"));
     cleanup.push(dir);
@@ -52,6 +52,8 @@ for (const variant of ["verified", "empty", "wrong-range", "lost-reply"] as cons
       execute: async () => {
         sends++;
         if (variant === "lost-reply") throw new Error("fixture dropped reply after sending");
+        // values_append writes to the first empty row, which can lie below the requested range.
+        if (variant === "below-range") return { range: "abc123!A12:B12" };
         return { range: variant === "wrong-range" ? "other!A5:B5" : "abc123!A5:B5" };
       },
     };
@@ -63,6 +65,10 @@ for (const variant of ["verified", "empty", "wrong-range", "lost-reply"] as cons
       expect(replay.receipt.state).toBe("verified");
       expect(replay.data).toEqual({ range: "abc123!A5:B5" });
       expect(reads).toEqual(["abc123!A1:B4", "abc123!A5:B5"]);
+    } else if (variant === "below-range") {
+      expect(replay.receipt.state).toBe("verified");
+      expect(replay.data).toEqual({ range: "abc123!A12:B12" });
+      expect(reads).toEqual(["abc123!A1:B4", "abc123!A12:B12"]);
     } else {
       expect(replay.receipt.state).toBe(variant === "empty" ? "succeeded" : "unknown");
       expect(replay.data).toBeUndefined();

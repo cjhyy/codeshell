@@ -6,7 +6,7 @@ import {
 } from "@cjhyy/code-shell-core/extension";
 import {
   FEISHU_SHEET_ACTIONS,
-  feishuCell,
+  feishuReadCell,
   feishuSheetRange,
   feishuSpreadsheetToken,
   feishuWriteRange,
@@ -79,8 +79,7 @@ async function execute(action: Action, context: LocalLinkActionContext) {
         const cells = rows[row];
         return Array.from({ length: target.columns }, (_, column) => {
           const cell = Array.isArray(cells) ? (cells[column] ?? null) : null;
-          if (typeof cell === "string" && cell.startsWith("=")) return cell;
-          return feishuCell(cell);
+          return feishuReadCell(cell);
         });
       }),
     };
@@ -103,9 +102,9 @@ async function execute(action: Action, context: LocalLinkActionContext) {
     written.left !== target.left ||
     written.right !== target.right ||
     written.rows !== 1 ||
-    (append
-      ? written.top < target.top || written.top > target.bottom + 1
-      : written.top !== target.top)
+    // values_append writes to the first empty row at or below the range start,
+    // which can lie past the requested rows; later reads verify that exact row.
+    (append ? written.top < target.top : written.top !== target.top)
   )
     throw new Error("Feishu did not acknowledge the exact sheet and columns");
   return { range: written.range };

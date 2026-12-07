@@ -54,6 +54,31 @@ export function feishuCell(value: unknown): FeishuCell {
   throw new Error("Feishu writes accept plain text, finite numbers, booleans, and null cells");
 }
 
+/**
+ * A cell read back from Feishu. Rich text (links, mentions) arrives as segment
+ * objects; their visible text is what a plain write is compared against.
+ */
+export function feishuReadCell(value: unknown): FeishuCell {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value))
+  )
+    return value;
+  const segments = Array.isArray(value) ? value : [value];
+  const texts = segments.map((segment) =>
+    segment &&
+    typeof segment === "object" &&
+    typeof (segment as { text?: unknown }).text === "string"
+      ? (segment as { text: string }).text
+      : undefined,
+  );
+  if (texts.length > 0 && texts.every((text) => text !== undefined)) return texts.join("");
+  // Unknown structured values never compare equal to a written plain cell.
+  return JSON.stringify(value)?.slice(0, 4096) ?? "";
+}
+
 export function feishuWriteRange(
   params: Record<string, unknown>,
   action: "update_cell" | "append_row",

@@ -146,6 +146,7 @@ export {
 export {
   FEISHU_SHEET_ACTIONS,
   feishuCell,
+  feishuReadCell,
   feishuSheetRange,
   feishuSpreadsheetToken,
   feishuWriteRange,

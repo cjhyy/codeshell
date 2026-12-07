@@ -68,9 +68,8 @@ export async function verifiedFeishuSheetWrite({
       written.left !== target.left ||
       written.right !== target.right ||
       written.rows !== 1 ||
-      (action === "append_row"
-        ? written.top < target.top || written.top > target.bottom + 1
-        : written.top !== target.top)
+      // values_append may land on the first empty row below the requested range.
+      (action === "append_row" ? written.top < target.top : written.top !== target.top)
     )
       throw new OperationFailure("validation");
     return written.range;
