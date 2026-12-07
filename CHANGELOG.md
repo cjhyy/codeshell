@@ -8,7 +8,7 @@ breaking.
 
 ## [Unreleased]
 
-## [0.12.0]
+## [0.12.0-rc.7] - 2026-12-07
 
 ### Added
 
@@ -33,6 +33,7 @@ breaking.
 - The iOS and Android apps can choose the model and permission mode, send images, render Markdown replies, answer timed questions, open Claude Code and Codex sessions, open workspace Panels (also over account relay), and follow the phone's language.
 - The Web workbench can mention skills, files and directories in the composer, compact the current session, and dock a Panel beside the conversation. Its interface follows the account's language and appearance, with a per-device override.
 - Desktop and Web can review the changes a native sub-agent or DriveAgent task delivered from its worktree.
+- Desktop Account settings can set or rotate the computer passcode and show a pairing QR. The iPhone app can sign in, verify that passcode with the account service and remember the computer.
 - Mimi replies to the user first and folds the completion report of the same task into that reply, and starts delegated work immediately with a launch receipt.
 - Desktop can fork a session into a one-shot cloud sandbox.
 - Feishu sheet writes and GitHub writes are read back and verified against the original sheet or repository.
