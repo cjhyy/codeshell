@@ -12,7 +12,13 @@ import {
 } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { Choice, contextSize, Section } from "./ChatSettings";
-import { connectionLabel, useHostConfiguration } from "./host-configuration";
+import { ModelConnectionEditor } from "./ModelConnectionEditor";
+import {
+  connectionLabel,
+  useHostConfiguration,
+  type HostConnection,
+  type HostConfiguration,
+} from "./host-configuration";
 import type { WorkbenchApi } from "./workbench-api";
 import { WorkbenchSheet } from "./WorkbenchSheet";
 import { SkillInstructions } from "./SkillInstructions";
@@ -155,6 +161,10 @@ export function SettingsPanel({
   const global = target.kind === "global";
   const cwd = target.kind === "project" ? target.cwd : undefined;
   const config = useHostConfiguration(api, cwd, online, global);
+  const [modelEditor, setModelEditor] = useState<{
+    initial: HostConnection | null;
+    config: HostConfiguration;
+  } | null>(null);
   const [choosing, setChoosing] = useState(false);
   const select = (next: SettingsTarget) => {
     setChoosing(false);
@@ -219,6 +229,17 @@ export function SettingsPanel({
           </View>
           <Feather name="chevron-down" color={colors.text} size={18} />
         </Pressable>
+      )}
+      {modelEditor && (
+        <ModelConnectionEditor
+          {...modelEditor}
+          online={online}
+          saving={config.saving}
+          error={config.error}
+          onClose={() => setModelEditor(null)}
+          onReload={config.refresh}
+          onSave={(change) => config.write({ resource: "connections", ...change })}
+        />
       )}
       {choosing && (
         <WorkbenchSheet
@@ -397,7 +418,20 @@ export function SettingsPanel({
                   )}
                 </Section>
 
-                <Section title={`模型连接 · ${value.connections.length}`}>
+                <Section
+                  title={`模型连接 · ${value.connections.length}`}
+                  action={
+                    value.canEditModelConnections &&
+                    value.catalog.length > 0 && (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => setModelEditor({ initial: null, config: value })}
+                      >
+                        <Text style={styles.link}>添加连接</Text>
+                      </Pressable>
+                    )
+                  }
+                >
                   {value.connections.map((c) => {
                     const { provider, preset } = connectionLabel(value, c);
                     const open = expanded === c.id;
@@ -440,6 +474,15 @@ export function SettingsPanel({
                         </Pressable>
                         {open ? (
                           <View style={styles.details}>
+                            {c.tag === "text" && c.revision && value.canEditModelConnections && (
+                              <Pressable
+                                accessibilityRole="button"
+                                onPress={() => setModelEditor({ initial: c, config: value })}
+                                style={ui.ghostButton}
+                              >
+                                <Text style={ui.ghostText}>编辑连接与参数</Text>
+                              </Pressable>
+                            )}
                             <Detail label="连接 ID" value={c.id} />
                             <Detail label="服务商" value={provider} />
                             <Detail label="模型" value={c.model} />
@@ -474,12 +517,14 @@ export function SettingsPanel({
                     );
                   })}
                   {!value.connections.length && (
-                    <Text style={[ui.muted, styles.item]}>还没有模型连接，请在电脑上添加。</Text>
+                    <Text style={[ui.muted, styles.item]}>还没有模型连接。</Text>
                   )}
                 </Section>
-                <Text style={[ui.muted, styles.note]}>
-                  连接地址和密钥可在桌面端的模型设置中修改。
-                </Text>
+                {!value.canEditModelConnections && (
+                  <Text style={[ui.muted, styles.note]}>
+                    更新电脑端后，可在手机上编辑连接和模型参数。
+                  </Text>
+                )}
               </>
             )}
 

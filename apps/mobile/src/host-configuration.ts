@@ -5,7 +5,20 @@ import type { WorkbenchApi } from "./workbench-api";
  * The subset of the Host's `/api/v1/configuration` snapshot the App shows.
  * The Desktop web client reads the same resource; credentials never appear.
  */
+export type ParameterValue = string | number | boolean;
+export interface ConnectionEdit {
+  id: string;
+  catalogId: string;
+  model: string;
+  expectedRevision: string | null;
+  baseUrl?: string;
+  apiKey?: string;
+  paramValues?: Record<string, ParameterValue | null>;
+}
 export interface HostConnection {
+  revision?: string;
+  paramValues?: Record<string, ParameterValue>;
+  unavailableParameters?: string[];
   id: string;
   catalogId: string;
   tag: string;
@@ -20,13 +33,29 @@ export interface HostModelPreset {
   label: string;
   maxContextTokens?: number;
   supportsVision?: boolean;
+  parameters?: Array<{
+    name: string;
+    label: string;
+    control: "enum" | "number" | "toggle";
+    options?: string[];
+    min?: number;
+    max?: number;
+    default?: ParameterValue;
+  }>;
 }
 
 export interface HostConfiguration {
   workspace: { path: string; settingsScope?: "local" | "user"; skillDirectories: string[] };
   defaults: { text?: string; auxText?: string };
   connections: HostConnection[];
-  catalog: Array<{ id: string; displayName: string; modelPresets?: HostModelPreset[] }>;
+  catalog: Array<{
+    id: string;
+    displayName: string;
+    defaultBaseUrl?: string;
+    needsKey?: boolean;
+    modelPresets?: HostModelPreset[];
+  }>;
+  canEditModelConnections?: boolean;
   /** Older Desktop hosts can still edit skills and defaults without a plugin inventory. */
   plugins?: Array<{ name: string; enabled: boolean }>;
   skills: Array<{
@@ -91,7 +120,10 @@ export function useHostConfiguration(
     setError("");
     try {
       const next = valid(await api.read<HostConfiguration>(path, cwd), global);
-      if (id === request.current) setValue(next);
+      if (id === request.current) {
+        setValue(next);
+        return next;
+      }
     } catch (cause) {
       if (id === request.current)
         setError(cause instanceof Error ? cause.message : "无法读取电脑设置。");
@@ -114,6 +146,7 @@ export function useHostConfiguration(
   const write = useCallback(
     async (
       change:
+        | ({ resource: "connections" } & ConnectionEdit)
         | { resource: "defaults"; text?: string; auxText?: string | null }
         | { resource: "skills" | "plugins" | "mcp"; name: string; enabled: boolean },
     ) => {

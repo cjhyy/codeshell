@@ -199,7 +199,34 @@ test("directly paired global settings share the desktop user layer and keep proj
       ).enabled;
     expect(await enabled("/api/v1/configuration")).toBe(true);
     expect(await enabled(global)).toBe(false);
-    expect((await f.put(global + "/connections", cookie, {})).status).toBe(404);
+    expect((await f.put(global + "/connections", cookie, {})).status).toBe(400);
+    const create = {
+      id: "phone-model",
+      catalogId: "openai",
+      model: "test-model",
+      expectedRevision: null,
+      apiKey: "test-key-private",
+    };
+    const written = await f.put(global + "/connections", cookie, create);
+    expect(written.status).toBe(200);
+    const redacted = await written.text();
+    expect(redacted).not.toContain("test-key-private");
+    const conn = JSON.parse(redacted).connections.find((c: { id: string }) => c.id === create.id);
+    expect(conn.hasApiKey).toBe(true);
+    expect((await f.put(global + "/connections", cookie, create)).status).toBe(409);
+    expect(
+      (
+        await f.put(global + "/connections", cookie, {
+          ...create,
+          model: "replacement",
+          expectedRevision: conn.revision,
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).modelConnections[0].model,
+    ).toBe("replacement");
+    expect((await f.request(global + "/connections", cookie)).status).toBe(404);
   } finally {
     if (previous === undefined) delete process.env.HOME;
     else process.env.HOME = previous;

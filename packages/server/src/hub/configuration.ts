@@ -235,6 +235,7 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
         transport: String(server.transport ?? (server.url ? "streamable-http" : "stdio")),
         enabled: server.enabled !== false,
       })),
+      canEditModelConnections: true,
       restartRequired: false,
     };
   }
@@ -299,7 +300,9 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
       (entry) => entry.id === catalogId && entry.tag === "text",
     );
     if (!template) throw new HubConfigurationError(400, "unknown text provider");
-    settingsManager().mutateSettingsForScope("local", options.cwd, (current) => {
+    if (options.userScope && input.expectedRevision === undefined)
+      throw new HubConfigurationError(400, "请先读取连接的最新版本。");
+    settingsManager().mutateSettingsForScope(scope, cwd, (current) => {
       const effective = settingsManager().get();
       checkConnectionRevision(input, id, effective);
       const existing = effective.modelConnections.find((entry) => entry.id === id);
@@ -348,11 +351,19 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
         // A private credential per update prevents changing keys on other connections
         // that intentionally share the previous user-level credential.
         credentialId = `hub-${randomUUID()}`;
-        credentials.push({ id: credentialId, catalogId, apiKey });
-        current.credentials = credentials;
+        const layerCredentials =
+          options.userScope && Array.isArray(current.credentials)
+            ? current.credentials
+            : credentials;
+        current.credentials = [...layerCredentials, { id: credentialId, catalogId, apiKey }];
       }
+      const layerConnections =
+        options.userScope && Array.isArray(current.modelConnections)
+          ? current.modelConnections
+          : effective.modelConnections;
       const connection = {
         ...existing,
+        ...objectOrEmpty(layerConnections.find((entry) => entry?.id === id)),
         id,
         catalogId,
         tag: "text" as const,
@@ -361,10 +372,11 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
         ...(baseUrl !== undefined ? { baseUrl: baseUrl || template.defaultBaseUrl } : {}),
         ...(parameters !== undefined ? { paramValues: mergedParameters } : {}),
       };
-      current.modelConnections = [
-        ...effective.modelConnections.filter((entry) => entry.id !== id),
-        connection,
-      ];
+      const index = layerConnections.findIndex((entry) => entry?.id === id);
+      const next = [...layerConnections];
+      if (index === -1) next.push(connection);
+      else next[index] = connection;
+      current.modelConnections = next;
     });
   }
 
@@ -486,6 +498,7 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
         if (
           ![
             ROOT,
+            ...(req.method === "PUT" ? [ROOT + "/connections"] : []),
             ...["defaults", "plugins", "skills", "mcp", "skill", "mimi"].map(
               (name) => ROOT + "/" + name,
             ),
