@@ -560,15 +560,27 @@ describe("native plugin runtime", () => {
       name,
       `
       export default { setup(ctx) {
-        let occupied = 0;
-        let release;
-        const allStarted = new Promise((resolve) => { release = resolve; });
+        const groups = new Map();
         async function invoke({ input }) {
           if (input.saturation) {
-            if (++occupied === ${MAX_IN_FLIGHT_CALLS}) release();
-            await allStarted;
+            let group = groups.get(input.saturation);
+            if (!group) {
+              group = { occupied: 0, finished: 0 };
+              group.allStarted = new Promise((resolve) => { group.release = resolve; });
+              group.nestedDone = new Promise((resolve) => { group.finish = resolve; });
+              groups.set(input.saturation, group);
+            }
+            if (++group.occupied === ${MAX_IN_FLIGHT_CALLS}) group.release();
+            await group.allStarted;
+          }
+          const group = groups.get(input.saturation);
+          if (input.target === undefined) {
+            // Hold the slot until the nested calls finish (or give up).
+            await Promise.race([group.nestedDone, new Promise((done) => setTimeout(done, 8_000))]);
+            return { content: "idle" };
           }
           const result = await ctx.core.tools.call(input.target, input.args ?? { value: input.value ?? "fixture" });
+          if (group && ++group.finished === input.holdUntil) group.finish();
           return { content: result.content, isError: result.isError };
         }
         ctx.tools.register({ name: "lookup", description: "Nested fixture",
@@ -755,6 +767,33 @@ describe("native plugin runtime", () => {
     expect(saturated.map((result) => result.result)).toEqual(
       Array(MAX_IN_FLIGHT_CALLS).fill("read fixture"),
     );
+    // Saturate every slot, then let several calls wait on a nested plugin tool
+    // whose own nested call needs this plugin's pre_tool_use hook. A call
+    // blocked on its nested tool must lend its slot rather than starve it.
+    const deep = 8;
+    const startedDeep = performance.now();
+    const saturatedDeep = await Promise.all(
+      Array.from({ length: MAX_IN_FLIGHT_CALLS }, (_, index) =>
+        executor.executeSingle({
+          id: `saturated-deep-fixture-${index}`,
+          toolName: outer!,
+          args:
+            index < deep
+              ? {
+                  target: readOnly,
+                  args: { target: "SyntheticRead" },
+                  saturation: "deep",
+                  holdUntil: deep,
+                }
+              : { saturation: "deep" },
+        }),
+      ),
+    );
+    expect(saturatedDeep.map((result) => result.result)).toEqual([
+      ...Array(deep).fill("read fixture"),
+      ...Array(MAX_IN_FLIGHT_CALLS - deep).fill("idle"),
+    ]);
+    expect(performance.now() - startedDeep).toBeLessThan(4_000);
     decision = "revoke";
     expect((await invoke("SyntheticFixture", "revoked")).error).toContain("PERMISSION_DENIED");
     setNativePluginCoreCapability(key, "tools.call", true);
