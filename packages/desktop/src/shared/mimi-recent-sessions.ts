@@ -31,6 +31,13 @@ export interface MimiRecentSessionsSnapshot {
   sessions: MimiRecentExternalSession[];
 }
 
+export interface MobileRecentActivitySnapshot {
+  nativeSessions: import("@cjhyy/code-shell-core").MobileSessionMeta[];
+  external: MimiRecentSessionsSnapshot | null;
+  refreshedAt: number;
+  errors: string[];
+}
+
 export type MimiRecentSummarySource = "codeshell" | MimiRecentSource;
 
 /** One visible workbench row, as the user sees it, sent to the summary model. */

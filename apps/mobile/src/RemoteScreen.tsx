@@ -28,7 +28,8 @@ import { projectForCwd } from "@codeshell/web/lib/format";
 import { remotePlatform } from "@codeshell/web/lib/platform";
 import { HostHome, Row, ProjectList, useTerminalList } from "./HostHome";
 import { WorkbenchSheet } from "./WorkbenchSheet";
-import { Catalog, Mimi } from "./WorkspaceTools";
+import { Catalog } from "./WorkspaceTools";
+import { MimiWorkspace } from "./MimiWorkspace";
 import { workbenchApi } from "./workbench-api";
 import { PanelsTool } from "./PanelsTool";
 import { NativeTerminal } from "./NativeTerminal";
@@ -149,6 +150,7 @@ export function RemoteScreen({
   const terminals = useTerminalList(app.terminal, app.status);
   const project =
     page.kind === "project" ? app.projects.find((p) => (p.id ?? p.path) === page.key) : undefined;
+  const mimiVisible = place === "computer" && tab === "mimi" && !sheet;
   const view = selection ? "chat" : page.kind;
   const sessionId = selection?.id ?? app.activeSessionId;
   const draft = sessionId ? drafts.current.get(sessionId) : undefined;
@@ -247,7 +249,7 @@ export function RemoteScreen({
   }, [app.status]);
 
   useEffect(() => {
-    if (view !== "home" || sheet || app.status !== "online") return;
+    if (view !== "home" || tab !== "chat" || sheet || app.status !== "online") return;
     const refresh = () => {
       if (AppState.currentState !== "background" && AppState.currentState !== "inactive")
         app.refreshSessions([]);
@@ -255,7 +257,7 @@ export function RemoteScreen({
     refresh();
     const timer = setInterval(refresh, 15000);
     return () => clearInterval(timer);
-  }, [view, sheet, app.status, app.refreshSessions]);
+  }, [view, tab, sheet, app.status, app.refreshSessions]);
   const leaving = useRef(false);
   const [endingRelay, setEndingRelay] = useState(false);
   const logout = async () => {
@@ -386,11 +388,11 @@ export function RemoteScreen({
         <View style={{ flex: 1, display: place === "computer" ? "flex" : "none" }}>
           {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
           <View style={{ flex: 1, display: tab === "mimi" ? "flex" : "none" }}>
-            <Mimi
+            <MimiWorkspace
               api={api}
               onOpen={openSession}
-              visible={tab === "mimi" && app.status === "online"}
-              online={app.status === "online"}
+              visible={mimiVisible}
+              app={app}
             />
           </View>
           {tab === "chat" && view !== "home" && (

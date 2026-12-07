@@ -5,6 +5,25 @@ class SessionExpired extends Error {}
 
 export function workbenchApi(origin: string) {
   let auth: Promise<void> | undefined;
+  async function withDeadline<T>(
+    ms: number,
+    timeoutMessage: string,
+    run: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(timeoutMessage));
+        controller.abort();
+      }, ms);
+    });
+    try {
+      return await Promise.race([run(controller.signal), timeout]);
+    } finally {
+      clearTimeout(timer!);
+    }
+  }
   const request = async (
     path: string,
     body?: object,
@@ -49,7 +68,9 @@ export function workbenchApi(origin: string) {
     return response.json();
   };
   async function ready() {
-    auth ??= request("/api/v1/desktop/session", remoteDeviceCredential()).then(
+    auth ??= withDeadline(10000, "连接电脑超时，请重试。", (signal) =>
+      request("/api/v1/desktop/session", remoteDeviceCredential(), undefined, signal),
+    ).then(
       () => {},
       (e) => {
         auth = undefined;
@@ -77,7 +98,9 @@ export function workbenchApi(origin: string) {
     },
     async chat(message: string): Promise<{ text: string; queued: boolean }> {
       await ready();
-      return request("/api/v1/mobile-workbench/mimi", { message });
+      return withDeadline(120000, "等待回复超时，消息可能已送达。", (signal) =>
+        request("/api/v1/mobile-workbench/mimi", { message }, undefined, signal),
+      );
     },
   };
 }

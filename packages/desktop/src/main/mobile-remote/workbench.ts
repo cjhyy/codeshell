@@ -3,10 +3,13 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DesktopWebRequestContext } from "@cjhyy/code-shell-server/desktop-web";
 import { listPlugins } from "../plugins-service.js";
 import type { ListSessions } from "../../shared/disk-session-query.js";
+import { readMobileRecentActivity } from "./recent-activity.js";
+import type { MimiRecentSessionsSnapshot } from "../../shared/mimi-recent-sessions.js";
 
 export function mobileWorkbench(options: {
   windows: Set<BrowserWindow>;
   list: ListSessions;
+  recentSessions: () => Promise<MimiRecentSessionsSnapshot>;
   chat: (message: string) => Promise<{ text: string; suppressReply?: boolean }>;
 }) {
   return async (req: IncomingMessage, res: ServerResponse, ctx: DesktopWebRequestContext) => {
@@ -30,6 +33,8 @@ export function mobileWorkbench(options: {
           }),
         ),
       };
+    } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/recent-sessions") {
+      result = await readMobileRecentActivity(options.list, options.recentSessions);
     } else if (req.method === "GET" && url.pathname.endsWith("/activity")) {
       const live = new Map<string, string[]>();
       const snapshots = await Promise.all(

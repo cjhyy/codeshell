@@ -358,6 +358,8 @@ const business = new HostBusinessCalls({
   "mimi/tasks": (command, grant) => mimiTasks.run(command, grant),
   ...attention.methods,
   ...segments,
+  "mimi/recentSessions": (input) =>
+    historyWorker.mimiRecentSessions(parseMimiRecentSessionsParams(input)),
   "mimi/proactiveState":async(call,grant)=>{
     const db=await storage;grant.assertCurrent();
     const reply=await db.request<import("../../shared/mimi-proactive-state.js").MimiProactiveReply>("mimi/proactiveState",{call,permit:grant.permit});

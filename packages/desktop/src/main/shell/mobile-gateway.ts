@@ -97,7 +97,12 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     devices: mobileDevices,
     uploads: mobileUploads,
     webApi: createDesktopWebService({
-      workbench: mobileWorkbench({windows:mainWindows,list:options.listDiskSessions ?? listDiskSessions,chat:options.mimiChat}),
+      workbench: mobileWorkbench({
+        windows: mainWindows,
+        list: options.listDiskSessions ?? listDiskSessions,
+        recentSessions: () => desktopHost.callBusiness("mimi/recentSessions", { sinceDays: 1 }),
+        chat: options.mimiChat,
+      }),
       devices: mobileDevices,
       automations: options.automations,
       sharedToolJobs: options.panel.sharedToolJobs(),

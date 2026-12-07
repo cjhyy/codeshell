@@ -195,6 +195,14 @@ async function readBody(request: import("node:http").IncomingMessage) {
   for await (const chunk of request) text += chunk;
   return text ? JSON.parse(text) : {};
 }
+const sampleClaudeSession = {
+  source: "claude",
+  sessionId: "demo-claude-layout",
+  title: "检查移动端布局",
+  cwd: "/Users/dev/projects/web-app",
+  lastActiveAt: Date.now() - 12 * 60_000,
+  latest: { role: "assistant", text: "登录页在窄屏下的按钮间距已调整。" },
+};
 const webApi = {
   start() {},
   async close() {},
@@ -210,6 +218,27 @@ const webApi = {
       return true;
     };
     if (path === "/api/v1/desktop/session" && request.method === "POST") return send({ ok: true });
+    if (path === "/api/v1/mobile-workbench/recent-sessions" && request.method === "GET") {
+      const refreshedAt = Date.now();
+      return send({
+        nativeSessions: sessionList().slice(0, 30),
+        external: {
+          sinceDays: 1,
+          refreshedAt,
+          sources: { claude: { enabled: true }, codex: { enabled: true } },
+          sessions: [sampleClaudeSession],
+        },
+        refreshedAt,
+        errors: [],
+      });
+    }
+    if (path === "/api/v1/mobile-workbench/mimi" && request.method === "POST") {
+      const { message } = await readBody(request);
+      return send({
+        text: "演示电脑收到了你的消息：" + String(message).slice(0, 200),
+        queued: false,
+      });
+    }
     if (path === "/api/v1/configuration" && request.method === "GET") return send(configuration);
     if (path === "/api/v1/configuration/defaults" && request.method === "PUT") {
       const body = await readBody(request);

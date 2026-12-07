@@ -58,6 +58,7 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
   "mimi/rules": { input: import("./mimi-rules.js").MimiRuleCall; result: import("./mimi-rules.js").MimiRuleReply };
   "mimi/turnStorage":{input:import("./mimi-turn-storage.js").MimiTurnStorageCommand;result:unknown};
   "mimi/tasks": {input: import("./mimi-tasks.js").MimiTaskCommand;result:unknown};
+  "mimi/recentSessions": Operation<import("../main/activity-history-worker-client.js").ActivityHistoryWorker["mimiRecentSessions"]>;
   "mimi/extractionAllowed": { input: Record<string,never>; result:boolean };
   "mimi/closeSegment": Operation<import("../main/pet/pet-segment-closure-service.js").PetSegmentClosureService["close"]>;
   "mimi/backfillSegments": {input:{segments:readonly import("../main/pet/pet-segment-closure-service.js").ClosedSegmentDescriptor[];now:number};result:void};
