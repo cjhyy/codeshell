@@ -690,7 +690,9 @@ export function modelTraceFetch(underlying: typeof globalThis.fetch): typeof glo
       },
       async cancel(reason) {
         settled = true;
-        attempt.status = "cancelled";
+        // SDKs discard an error response's body before retrying; that attempt
+        // failed at the provider and must not look like a user cancellation.
+        attempt.status = response.ok ? "cancelled" : "failed";
         attempt.endedAt = Date.now();
         persist(call, true);
         await reader.cancel(reason);
