@@ -19,6 +19,7 @@ export interface DesktopRelayStatus {
   name?: string;
   accountId?: string;
   remoteAccessEnabled?: boolean;
+  computerPasscodeEnabled?: boolean;
   environmentId?: string;
   message?: string;
 }
@@ -43,6 +44,7 @@ export interface DesktopRelayEnrollment {
   name: string;
 }
 export interface DesktopRelayApi {
+  configureComputerPasscode?(passcode: string | null): Promise<void>;
   status(): Promise<DesktopRelayStatus>;
   enroll(input: DesktopRelayEnrollment): Promise<DesktopRelayStatus>;
   forget(): Promise<void>;

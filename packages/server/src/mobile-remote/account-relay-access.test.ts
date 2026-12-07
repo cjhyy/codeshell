@@ -28,7 +28,10 @@ function directoryBinding(expiresAt: number): AccountRelayBinding {
   };
 }
 
-function fixture(redeem?: (handoff: string) => Promise<AccountRelayBinding>) {
+function fixture(
+  redeem?: (handoff: string) => Promise<AccountRelayBinding>,
+  acceptsComputerPasscode?: (version: string) => boolean,
+) {
   const root = mkdtempSync(join(tmpdir(), "account-relay-gate-"));
   roots.push(root);
   const path = join(root, "devices.json");
@@ -36,6 +39,7 @@ function fixture(redeem?: (handoff: string) => Promise<AccountRelayBinding>) {
   const revoked: string[] = [];
   const gate = new AccountRelayAccessGate(devices, (id) => revoked.push(id));
   gate.setProvider({
+    acceptsComputerPasscode,
     hostId: "host-a",
     environmentId: "env-a",
     accountId: "account-a",
@@ -59,6 +63,33 @@ function fixture(redeem?: (handoff: string) => Promise<AccountRelayBinding>) {
     ({ headers: { "x-codeshell-host-access": token } }) as IncomingMessage;
   return { gate, devices, revoked, path, request };
 }
+
+test("computer passcode requires an opted-in host and is invalid after rotation", async () => {
+  const version = "01".repeat(16);
+  const redeem = async (): Promise<AccountRelayBinding> => ({
+    ...directoryBinding(Date.now() + 60000),
+    sourceKind: "browser",
+    sourceHostId: undefined,
+    authorizationKind: "computer-passcode",
+    passcodeVersion: version,
+  });
+  const closed = fixture(redeem);
+  let current = version;
+  const open = fixture(redeem, (value) => value === current);
+  try {
+    await expect(closed.gate.exchange("closed")).rejects.toThrow();
+    const grant = await open.gate.exchange("enabled");
+    const access = open.gate.capture(open.request(grant.hostAccessToken))!;
+    expect(access.isAuthorized()).toBe(true);
+    current = "02".repeat(16);
+    expect(access.isAuthorized()).toBe(false);
+    expect(access.isCapabilityAuthorized()).toBe(false);
+    expect(open.gate.capture(open.request(grant.hostAccessToken))).toBeUndefined();
+  } finally {
+    closed.gate.clear();
+    open.gate.clear();
+  }
+});
 
 test("account handoff is single use and creates only an in-memory target-bound device", async () => {
   const f = fixture();

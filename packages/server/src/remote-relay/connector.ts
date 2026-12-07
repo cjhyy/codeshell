@@ -38,7 +38,7 @@ export interface DeviceRelayConnectorOptions {
   localHost: RelayLocalTarget;
   /** Additional trusted CA for private installations; TLS verification stays enabled. */
   ca?: ConnectionOptions["ca"];
-  onState?: (state: DeviceRelayState) => void;
+  onState?: (state: DeviceRelayState, leaseId?: string) => void;
   /**
    * Opt-in: lets the directory mint a one-time phone pairing token for its
    * owner. Omitted, the feature is neither advertised nor accepted.
@@ -93,9 +93,9 @@ export function createDeviceRelayConnector(
   let credentialAttempt: AbortController | undefined;
   const pending = new Set<Promise<void>>();
   const streams = new Set<RelayLocalStream>();
-  const state = (value: DeviceRelayState) => {
+  const state = (value: DeviceRelayState, leaseId?: string) => {
     try {
-      config.onState?.(value);
+      config.onState?.(value, leaseId);
     } catch {
       /* Observers cannot retain live transports. */
     }
@@ -237,7 +237,7 @@ export function createDeviceRelayConnector(
         clearTimeout(deadline);
         ws.send(JSON.stringify({ type: "ready", v: 1, leaseId }));
         failures = 0;
-        state("ready");
+        state("ready", leaseId);
         return;
       }
       if (message.type === "pair") {

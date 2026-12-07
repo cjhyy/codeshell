@@ -8,6 +8,8 @@ export function registerDeviceRelayIpc(options: {
     MobileRemoteController,
     "status" | "relayStatus" | "stop" | "forget" | "pairingUrl"
   > & {
+    configureComputerPasscode?: (passcode: string | null, document?: AbortSignal) => Promise<void>;
+  } & {
     start(
       opts?: Parameters<MobileRemoteController["start"]>[0],
       document?: AbortSignal,
@@ -52,6 +54,15 @@ export function registerDeviceRelayIpc(options: {
   ipcMain.handle("mobileRemote:relayEnroll", (event, input: DesktopRelayEnrollment) => {
     requireOwner(event);
     return controller.enroll(input, () => allowed(event), options.documentSignal?.(event));
+  });
+  ipcMain.handle("mobileRemote:computerPasscode", (event, passcode: unknown) => {
+    requireOwner(event);
+    if (
+      !controller.configureComputerPasscode ||
+      (passcode !== null && typeof passcode !== "string")
+    )
+      throw new Error("电脑口令设置不可用。");
+    return controller.configureComputerPasscode(passcode, options.documentSignal?.(event));
   });
   ipcMain.handle("mobileRemote:relayForget", (event) => {
     requireOwner(event);

@@ -106,6 +106,7 @@ let remoteStatus = {
   accountId: "account",
   relayOrigin: "https://account.example",
   remoteAccessEnabled: false,
+  computerPasscodeEnabled: false,
 };
 let cloudResolve!: (result: unknown) => void;
 const cloudLate = new Promise((resolve) => {
@@ -159,6 +160,12 @@ window.codeshell = {
     relay: {
       ...(scenario === "remote-access"
         ? {
+            configureComputerPasscode: async (value: string | null) => {
+              assert.equal(remoteStatus.state, "ready");
+              remoteCalls.push(value === null ? "disable-passcode" : "save-passcode");
+              remoteStatus = { ...remoteStatus, computerPasscodeEnabled: value !== null };
+              remoteListener?.(remoteStatus);
+            },
             status: async () => remoteStatus,
             onStatus: (listener: (next: any) => void) => {
               remoteListener = listener;
@@ -333,6 +340,27 @@ try {
     await update(() => props(control()).onClick());
     assert.equal(props(control())["aria-checked"], false);
     assert.deepEqual(remoteCalls, ["start", "stop"]);
+    const input = () =>
+      nodes(container).find((n) => n.tagName === "INPUT" && props(n).type === "password");
+    const form = () => nodes(container).find((n) => n.tagName === "FORM");
+    assert.equal(props(button("开启电脑口令")).disabled, true);
+    await update(() => props(input()).onChange({ target: { value: "fixture-1" } }));
+    await update(() => props(form()).onSubmit({ preventDefault() {} }));
+    assert.equal(props(control())["aria-checked"], true);
+    assert.equal(props(input()).value, "");
+    assert.ok(button("更换电脑口令"));
+    await update(() => props(input()).onChange({ target: { value: "fixture-2" } }));
+    await update(() => props(form()).onSubmit({ preventDefault() {} }));
+    await update(() => props(button("关闭电脑口令")).onClick());
+    assert.ok(button("开启电脑口令"));
+    assert.deepEqual(remoteCalls, [
+      "start",
+      "stop",
+      "start",
+      "save-passcode",
+      "save-passcode",
+      "disable-passcode",
+    ]);
     assert.equal(enrolled, 0);
     assert.equal(resumed, 0);
   } else if (scenario.startsWith("late-")) {
@@ -450,18 +478,19 @@ try {
       if (pendingReason === "relay_connecting") assert.ok(text(gated).includes("正在连接"));
       if (scenario === "phone") {
         assert.equal(button("通过当前账号登记电脑"), undefined);
-        assert.equal(props(button("重试连接")).disabled, false);
-        assert.equal(enrolled, 0, "Account binding is automatic, not a form submission");
-        retryOrder.length = 0;
-        await update(() => props(button("重试连接")).onClick());
-        assert.equal(resumed, 1);
-        assert.deepEqual(retryOrder, ["resume"]);
+        await update(() => props(button("在账号设置中管理远程访问")).onClick());
+        assert.equal(signIns, 1);
+        assert.equal(enrolled, 0);
       }
     } else if (scenario === "remote")
       assert.ok(nodes(container).some((n) => props(n)["data-link-runtime"] === "server"));
     else if (scenario === "phone") {
-      assert.ok(nodes(container).some((n) => n.tagName === "IMG"));
-      assert.deepEqual(qrValues, ["https://account.example/devices"]);
+      assert.ok(text(container).includes("https://account.example/devices"));
+      assert.equal(
+        nodes(container).some((n) => n.tagName === "IMG"),
+        false,
+      );
+      assert.deepEqual(qrValues, []);
     } else {
       assert.ok(button(label));
       assert.equal(props(button(label)).disabled, false);
