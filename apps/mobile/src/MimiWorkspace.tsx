@@ -17,6 +17,7 @@ import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { basename, groupByProject, projectForCwd, relativeTime } from "@codeshell/web/lib/format";
 import type { MobileRecentActivitySnapshot } from "../../../packages/desktop/src/shared/mimi-recent-sessions";
 import { ACTIVITY_LIMIT, recentActivity, type ActivityRow } from "./mimi-activity";
+import { MarkdownBody } from "./MarkdownBody";
 import { colors, ui } from "./theme";
 import type { WorkbenchApi } from "./workbench-api";
 
@@ -178,9 +179,13 @@ function ActivityList({ api, app, visible, onOpen }: WorkspaceProps) {
             <Text selectable style={ui.muted}>
               {row.cwd || "无项目"}
             </Text>
-            <Text selectable style={ui.text}>
-              {row.external.latest?.text || "暂无消息预览"}
-            </Text>
+            {row.external.latest?.role === "assistant" ? (
+              <MarkdownBody text={row.external.latest.text} done />
+            ) : (
+              <Text selectable style={ui.text}>
+                {row.external.latest?.text || "暂无消息预览"}
+              </Text>
+            )}
           </View>
         )}
       </View>
@@ -320,9 +325,13 @@ function MimiChat({ api, online }: { api: WorkbenchApi; online: boolean }) {
         {messages.map((message, index) => (
           <View key={index} style={message.role === "user" ? styles.userBubble : styles.reply}>
             {message.role === "mimi" && <Text style={ui.muted}>Mimi</Text>}
-            <Text selectable style={message.role === "status" ? ui.muted : ui.text}>
-              {message.text}
-            </Text>
+            {message.role === "mimi" ? (
+              <MarkdownBody text={message.text} done />
+            ) : (
+              <Text selectable style={message.role === "status" ? ui.muted : ui.text}>
+                {message.text}
+              </Text>
+            )}
           </View>
         ))}
         {busy && (

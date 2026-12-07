@@ -1,0 +1,237 @@
+import { memo, useDeferredValue, useMemo, type ReactNode } from "react";
+import { Linking, Platform, ScrollView, StyleSheet, Text, View } from "react-native";
+import type { PhrasingContent, RootContent } from "mdast";
+import { parsePhoneMarkdown, phoneMarkdownLink } from "./markdown";
+import { colors, ui } from "./theme";
+
+const STREAM_PARSE_LIMIT = 24_000;
+const TABLE_CELL_WIDTH = 156;
+type Definitions = ReadonlyMap<string, string>;
+
+function phrases(children: PhrasingContent[], definitions: Definitions): ReactNode[] {
+  return children.map((node, index) => {
+    switch (node.type) {
+      case "text":
+      case "html":
+        return node.value;
+      case "break":
+        return "\n";
+      case "inlineCode":
+        return (
+          <Text key={index} style={styles.inlineCode}>
+            {node.value}
+          </Text>
+        );
+      case "strong":
+      case "emphasis":
+      case "delete":
+        return (
+          <Text key={index} style={styles[node.type]}>
+            {phrases(node.children, definitions)}
+          </Text>
+        );
+      case "link":
+      case "linkReference": {
+        const href = phoneMarkdownLink(
+          node.type === "link" ? node.url : definitions.get(node.identifier),
+        );
+        return (
+          <Text
+            key={index}
+            style={href ? styles.link : undefined}
+            accessibilityRole={href ? "link" : undefined}
+            onPress={
+              href
+                ? () => {
+                    void Linking.openURL(href).catch(() => {});
+                  }
+                : undefined
+            }
+          >
+            {phrases(node.children, definitions)}
+          </Text>
+        );
+      }
+      case "image":
+      case "imageReference":
+        return node.alt || "图片";
+      case "footnoteReference":
+        return "[" + node.identifier + "]";
+    }
+  });
+}
+
+function blocks(children: RootContent[], definitions: Definitions): ReactNode[] {
+  return children.map((node, index) => {
+    switch (node.type) {
+      case "paragraph":
+        return (
+          <Text selectable key={index} style={ui.text}>
+            {phrases(node.children, definitions)}
+          </Text>
+        );
+      case "heading":
+        return (
+          <Text
+            selectable
+            key={index}
+            accessibilityRole="header"
+            style={[styles.heading, { fontSize: node.depth <= 2 ? 19 : 16 }]}
+          >
+            {phrases(node.children, definitions)}
+          </Text>
+        );
+      case "blockquote":
+        return (
+          <View key={index} style={styles.quote}>
+            {blocks(node.children, definitions)}
+          </View>
+        );
+      case "list":
+        return (
+          <View key={index} style={styles.blocks}>
+            {node.children.map((item, itemIndex) => (
+              <View key={itemIndex} style={styles.listRow}>
+                <Text selectable style={styles.marker}>
+                  {item.checked != null
+                    ? item.checked
+                      ? "☑"
+                      : "☐"
+                    : node.ordered
+                      ? (node.start ?? 1) + itemIndex + "."
+                      : "•"}
+                </Text>
+                <View style={[styles.blocks, styles.listBody]}>
+                  {blocks(item.children, definitions)}
+                </View>
+              </View>
+            ))}
+          </View>
+        );
+      case "code":
+        return (
+          <View key={index} style={styles.codeBlock}>
+            {node.lang ? <Text style={styles.language}>{node.lang}</Text> : null}
+            <ScrollView
+              horizontal
+              nestedScrollEnabled
+              accessibilityLabel="代码块"
+              contentContainerStyle={styles.codeContent}
+            >
+              <Text selectable style={styles.code}>
+                {node.value}
+              </Text>
+            </ScrollView>
+          </View>
+        );
+      case "table":
+        return (
+          <ScrollView
+            key={index}
+            horizontal
+            nestedScrollEnabled
+            accessibilityLabel="表格"
+            style={styles.table}
+          >
+            <View>
+              {node.children.map((row, rowIndex) => (
+                <View key={rowIndex} style={styles.tableRow}>
+                  {row.children.map((cell, columnIndex) => (
+                    <Text
+                      key={columnIndex}
+                      selectable
+                      style={[
+                        ui.text,
+                        styles.cell,
+                        rowIndex === 0 && styles.tableHeading,
+                        { textAlign: node.align?.[columnIndex] ?? "left" },
+                      ]}
+                    >
+                      {phrases(cell.children, definitions)}
+                    </Text>
+                  ))}
+                </View>
+              ))}
+            </View>
+          </ScrollView>
+        );
+      case "footnoteDefinition":
+        return (
+          <View key={index} style={styles.listRow}>
+            <Text selectable style={styles.marker}>
+              [{node.identifier}]
+            </Text>
+            <View style={[styles.blocks, styles.listBody]}>
+              {blocks(node.children, definitions)}
+            </View>
+          </View>
+        );
+      case "thematicBreak":
+        return <View key={index} style={styles.divider} />;
+      case "html":
+        return (
+          <Text selectable key={index} style={ui.text}>
+            {node.value}
+          </Text>
+        );
+      case "definition":
+        return null;
+    }
+  });
+}
+
+export const MarkdownBody = memo(function MarkdownBody({
+  text,
+  done,
+}: {
+  text: string;
+  done: boolean;
+}) {
+  const deferred = useDeferredValue(text);
+  const source = done ? text : deferred;
+  // Long live output stays readable without reparsing its entire prefix on each frame.
+  const document = useMemo(
+    () => (done || source.length <= STREAM_PARSE_LIMIT ? parsePhoneMarkdown(source) : null),
+    [done, source],
+  );
+  if (!document)
+    return (
+      <Text selectable style={ui.text}>
+        {source}
+      </Text>
+    );
+  return <View style={styles.blocks}>{blocks(document.root.children, document.definitions)}</View>;
+});
+
+const mono = Platform.select({ ios: "Menlo", default: "monospace" });
+const styles = StyleSheet.create({
+  blocks: { gap: 7, minWidth: 0 },
+  strong: { fontWeight: "700" },
+  emphasis: { fontStyle: "italic" },
+  delete: { textDecorationLine: "line-through" },
+  heading: { color: colors.text, fontWeight: "700", marginTop: 3 },
+  inlineCode: { fontFamily: mono, color: colors.text, backgroundColor: colors.panelAlt },
+  link: { color: colors.accent, textDecorationLine: "underline" },
+  quote: { borderLeftWidth: 2, borderColor: colors.border, paddingLeft: 10, gap: 6 },
+  listRow: { flexDirection: "row", gap: 8 },
+  marker: { ...ui.text, flexShrink: 0 },
+  listBody: { flex: 1 },
+  codeBlock: {
+    backgroundColor: colors.panel,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    borderRadius: 8,
+  },
+  codeContent: { padding: 10 },
+  code: { fontFamily: mono, fontSize: 13, lineHeight: 20, flexShrink: 0, color: colors.text },
+  language: { color: colors.muted, paddingHorizontal: 10, paddingTop: 6, fontSize: 12 },
+  table: { borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, borderRadius: 8 },
+  tableRow: {
+    flexDirection: "row",
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  cell: { width: TABLE_CELL_WIDTH, padding: 8 },
+  tableHeading: { fontWeight: "700", backgroundColor: colors.panelAlt },
+  divider: { backgroundColor: colors.border, height: StyleSheet.hairlineWidth, marginVertical: 3 },
+});

@@ -35,7 +35,7 @@ import { MimiWorkspace } from "./MimiWorkspace";
 import { workbenchApi } from "./workbench-api";
 import { PanelsTool } from "./PanelsTool";
 import { NativeTerminal } from "./NativeTerminal";
-import { ChatItemView } from "./ChatItemView";
+import { ChatItemView, transcriptRows, type TranscriptRow } from "./ChatItemView";
 import { AccountScreen } from "./AccountScreen";
 import { ChatSettings, modelRoute, NATIVE_PREFIX } from "./ChatSettings";
 import { SettingsPanel, type SettingsSection, type SettingsTarget } from "./SettingsPanel";
@@ -94,6 +94,7 @@ export function RemoteScreen({
   const app = useRemoteApp();
   const insets = useSafeAreaInsets();
   const [selection, setSelection] = useState<{ id?: string; creationFailures: number }>();
+  const chatList = useRef<FlatList<TranscriptRow>>(null);
   const drafts = useRef(new Map<string, MobileMessageDraft>());
   const [, refreshDraft] = useReducer((revision: number) => revision + 1, 0);
   const [page, setPage] = useState<Page>({ kind: "home" });
@@ -271,6 +272,7 @@ export function RemoteScreen({
           target?.id ? { projectId: target.id } : (target?.path ?? { projectId: null }),
         );
     if (opened) {
+      if (id && id === app.activeSessionId && !app.loading.sessionHistory) app.reloadHistory?.();
       sessionOrigin.current = tab;
       setSettingsTarget(null);
       setPlace("computer");
@@ -449,20 +451,43 @@ export function RemoteScreen({
             />
           </View>
           {tab === "chat" && view !== "home" && (
-            <Pressable
-              accessibilityRole="button"
-              style={{ paddingHorizontal: 16, paddingVertical: 8, alignSelf: "flex-start" }}
-              onPress={back}
-            >
-              <Text style={ui.muted}>
-                ‹{" "}
-                {view === "project"
-                  ? "项目列表"
-                  : view === "chat" && project
-                    ? project.name
-                    : "会话工作台"}
-              </Text>
-            </Pressable>
+            <View style={[ui.row, { justifyContent: "space-between" }]}>
+              <Pressable
+                accessibilityRole="button"
+                style={{ paddingHorizontal: 16, paddingVertical: 8, alignSelf: "flex-start" }}
+                onPress={back}
+              >
+                <Text style={ui.muted}>
+                  ‹{" "}
+                  {view === "project"
+                    ? "项目列表"
+                    : view === "chat" && project
+                      ? project.name
+                      : "会话工作台"}
+                </Text>
+              </Pressable>
+              {view === "chat" &&
+                sessionId &&
+                sessionId === app.activeSessionId &&
+                app.subagents?.view?.kind !== "session" && (
+                  <Pressable
+                    accessibilityRole="button"
+                    style={[ui.row, { paddingHorizontal: 16, paddingVertical: 8, gap: 6 }]}
+                    disabled={
+                      app.status !== "online" ||
+                      app.loading.sessionHistory ||
+                      app.historyLoadingEarlier
+                    }
+                    onPress={() => {
+                      chatList.current?.scrollToOffset({ offset: 0, animated: false });
+                      app.reloadHistory?.();
+                    }}
+                  >
+                    <Feather name="refresh-cw" size={13} color={colors.muted} />
+                    <Text style={ui.muted}>加载最新内容</Text>
+                  </Pressable>
+                )}
+            </View>
           )}
           {tab === "mimi" ? null : tab === "chat" && view === "home" ? (
             <HostHome
@@ -511,6 +536,7 @@ export function RemoteScreen({
             />
           ) : sessionId && sessionId === app.activeSessionId && draft ? (
             <ChatView
+              list={chatList}
               key={sessionId}
               app={app}
               sessionId={sessionId}
@@ -987,6 +1013,7 @@ function SessionList({
 }
 
 function ChatView({
+  list,
   app,
   sessionId,
   composer,
@@ -1004,9 +1031,10 @@ function ChatView({
   model: string;
   modelName?: string;
   onSettings: () => void;
+  list: React.RefObject<FlatList<TranscriptRow> | null>;
 }) {
-  const list = useRef<FlatList>(null);
-  const atBottom = useRef(true);
+  // Offset zero is the live tail, even before variable-height Markdown rows are measured.
+  const rows = useMemo(() => transcriptRows(app.chat.items).reverse(), [app.chat.items]);
   const [showJump, setShowJump] = useState(false);
   const session = app.sessions.find((item) => item.id === sessionId);
   const modelLabel = !model ? session?.model || "默认模型" : modelName || model;
@@ -1041,21 +1069,17 @@ function ChatView({
   }, [composer, app.chat, app.turnQueue, app.activeSessionId, sessionId, refreshDraft, sending]);
 
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-    atBottom.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 80;
-    // Only re-render when the button actually appears or disappears.
-    const far = contentOffset.y + layoutMeasurement.height < contentSize.height - 400;
-    setShowJump((shown) => (shown === far ? shown : far));
+    setShowJump(e.nativeEvent.contentOffset.y > 80);
   };
   const renderItem = useCallback(
-    ({ item }: { item: (typeof app.chat.items)[number] }) => (
+    ({ item }: { item: TranscriptRow }) => (
       <ChatItemView item={item} load={app.loadHistoryDetail} />
     ),
     [app.loadHistoryDetail],
   );
 
   const send = () => {
-    atBottom.current = true;
+    list.current?.scrollToOffset({ offset: 0, animated: false });
     return composer.send(app.sendChat, sessionId, refreshDraft, {
       ...modelRoute(model),
       permissionMode: app.permissionMode,
@@ -1079,33 +1103,43 @@ function ChatView({
           <Text style={[ui.muted, { marginLeft: 8 }]}>正在载入会话…</Text>
         </View>
       ) : null}
+      {app.outputHistoryFailed && !app.loading.sessionHistory && (
+        <Text style={[ui.muted, styles.loading]} accessibilityRole="alert">
+          未能同步最新消息，点「加载最新内容」可重试。
+        </Text>
+      )}
       <FlatList
         ref={list}
+        inverted
+        maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 80 }}
         style={{ flex: 1 }}
-        data={app.chat.items}
+        data={rows}
         keyExtractor={(item) => item.id}
         renderItem={renderItem}
         contentContainerStyle={{ paddingTop: 8, paddingBottom: 12 }}
         onScroll={onScroll}
         scrollEventThrottle={64}
-        onContentSizeChange={() => {
-          if (atBottom.current) list.current?.scrollToEnd({ animated: false });
-        }}
-        ListHeaderComponent={
-          app.historyHasEarlier ? (
+        ListFooterComponent={
+          app.historyHasEarlier || app.historyEarlierError ? (
             <Pressable
               style={[ui.ghostButton, { margin: 12 }]}
-              onPress={() => void app.loadEarlierHistory?.()}
-              disabled={app.historyLoadingEarlier}
+              onPress={() => void app.loadEarlierHistory?.().catch(() => {})}
+              disabled={
+                app.historyLoadingEarlier || app.loading.sessionHistory || app.status !== "online"
+              }
             >
               <Text style={ui.ghostText}>
-                {app.historyLoadingEarlier ? "载入中…" : "载入更早的消息"}
+                {app.historyLoadingEarlier
+                  ? "载入中…"
+                  : app.historyEarlierError
+                    ? "载入失败，重试更早的消息"
+                    : "载入更早的消息"}
               </Text>
             </Pressable>
           ) : undefined
         }
         ListEmptyComponent={
-          app.loading.sessionHistory ? undefined : (
+          app.loading.sessionHistory || app.outputHistoryFailed ? undefined : (
             <Text style={[ui.muted, styles.centerText]}>发一条消息开始</Text>
           )
         }
@@ -1117,12 +1151,11 @@ function ChatView({
           accessibilityLabel="回到最新消息"
           style={styles.jump}
           onPress={() => {
-            atBottom.current = true;
-            setShowJump(false);
-            list.current?.scrollToEnd({ animated: true });
+            list.current?.scrollToOffset({ offset: 0, animated: true });
           }}
         >
-          <Feather name="arrow-down" size={18} color={colors.text} />
+          <Feather name="arrow-down" size={15} color={colors.text} />
+          <Text style={ui.ghostText}>回到最新</Text>
         </Pressable>
       ) : null}
       {approvals.map((approval) => (
@@ -1493,7 +1526,9 @@ const styles = StyleSheet.create({
     position: "absolute",
     alignSelf: "center",
     bottom: 110,
-    width: 38,
+    flexDirection: "row",
+    gap: 6,
+    paddingHorizontal: 14,
     height: 38,
     borderRadius: 19,
     alignItems: "center",

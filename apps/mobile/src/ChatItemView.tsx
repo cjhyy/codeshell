@@ -4,6 +4,14 @@ import Feather from "@expo/vector-icons/Feather";
 import type { MobileHistoryDetail } from "@cjhyy/code-shell-core";
 import type { ChatItem } from "@codeshell/web/lib/streamReducer";
 import { colors, ui } from "./theme";
+import { MarkdownBody } from "./MarkdownBody";
+import { groupToolActivity } from "@codeshell/account-ui/toolActivityGroups";
+import { foldToolDisplayRecords } from "@codeshell/account-ui/toolDisplayRecords";
+
+export function transcriptRows(items: ChatItem[]) {
+  return foldToolDisplayRecords(groupToolActivity(items));
+}
+export type TranscriptRow = ReturnType<typeof transcriptRows>[number];
 
 type Loader = (reference: string) => Promise<MobileHistoryDetail>;
 
@@ -59,13 +67,25 @@ function Detail({
   );
 }
 
-function LongText({ text, code = false }: { text: string; code?: boolean }) {
+function LongText({
+  text,
+  code = false,
+  markdown,
+}: {
+  text: string;
+  code?: boolean;
+  markdown?: boolean;
+}) {
   const [length, setLength] = useState(4800);
   return (
     <>
-      <Text selectable style={code ? styles.toolResult : ui.text}>
-        {text.slice(0, length)}
-      </Text>
+      {markdown !== undefined ? (
+        <MarkdownBody text={text.slice(0, length)} done={markdown} />
+      ) : (
+        <Text selectable style={code ? styles.toolResult : ui.text}>
+          {text.slice(0, length)}
+        </Text>
+      )}
       {text.length > length && (
         <Pressable accessibilityRole="button" onPress={() => setLength((n) => n + 4800)}>
           <Text style={styles.action}>显示更多</Text>
@@ -139,26 +159,27 @@ function CollapsedText({
   reference,
   load,
   reasoning = false,
+  markdown,
 }: {
   text: string;
   reference?: string;
   load?: Loader;
   reasoning?: boolean;
+  markdown?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  if (!reference && !reasoning)
-    return (
+  const body =
+    markdown !== undefined ? (
+      <MarkdownBody text={text} done={markdown} />
+    ) : (
       <Text style={ui.text} selectable>
         {text}
       </Text>
     );
+  if (!reference && !reasoning) return body;
   return (
     <View>
-      {!reasoning && !open && (
-        <Text style={ui.text} selectable>
-          {text}
-        </Text>
-      )}
+      {!reasoning && !open && body}
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
@@ -170,9 +191,36 @@ function CollapsedText({
       </Pressable>
       {open && (
         <Detail key={reference ?? "inline"} reference={reference} load={load}>
-          {(d) => <LongText text={(reasoning ? d?.reasoning : d?.text) ?? text} />}
+          {(d) => (
+            <LongText text={(reasoning ? d?.reasoning : d?.text) ?? text} markdown={markdown} />
+          )}
         </Detail>
       )}
+    </View>
+  );
+}
+
+function ToolGroup({
+  items,
+  load,
+}: {
+  items: Extract<ChatItem, { kind: "tool" }>[];
+  load?: Loader;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <View>
+      <Pressable
+        style={[ui.row, styles.group]}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen(!open)}
+      >
+        <Feather name="layers" size={15} color={colors.muted} />
+        <Text style={[ui.muted, { flex: 1 }]}>已完成 {items.length} 次工具调用</Text>
+        <Feather name={open ? "chevron-up" : "chevron-down"} size={15} color={colors.muted} />
+      </Pressable>
+      {open && items.map((item) => <ToolCard key={item.id} item={item} load={load} />)}
     </View>
   );
 }
@@ -181,10 +229,13 @@ export const ChatItemView = memo(function ChatItemView({
   item,
   load,
 }: {
-  item: ChatItem;
+  item: TranscriptRow;
   load?: Loader;
 }) {
   switch (item.kind) {
+    case "tool_group":
+    case "tool_records":
+      return <ToolGroup items={item.items} load={load} />;
     case "user":
       return (
         <View style={styles.userWrap}>
@@ -217,7 +268,12 @@ export const ChatItemView = memo(function ChatItemView({
             />
           ) : null}
           {item.text || item.textDetailRef ? (
-            <CollapsedText text={item.text} reference={item.textDetailRef} load={load} />
+            <CollapsedText
+              markdown={item.done}
+              text={item.text}
+              reference={item.textDetailRef}
+              load={load}
+            />
           ) : null}
         </View>
       );
@@ -267,6 +323,7 @@ const styles = StyleSheet.create({
     marginVertical: 1,
     gap: 4,
   },
+  group: { minHeight: 44, marginHorizontal: 16, gap: 8 },
   toolIcon: { width: 16 },
   toolSummary: { flex: 1, fontFamily: "Menlo", fontSize: 12 },
   toolName: { color: colors.text, fontSize: 14, fontWeight: "600", flex: 1 },

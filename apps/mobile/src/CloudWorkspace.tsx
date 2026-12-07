@@ -24,6 +24,7 @@ import {
   type CloudMode,
   type CloudTurn,
 } from "./cloud-conversations";
+import { MarkdownBody } from "./MarkdownBody";
 import { colors, ui } from "./theme";
 
 interface Selection {
@@ -411,9 +412,7 @@ function Conversation({
             <Text selectable style={[ui.text, styles.bubble]}>
               {turn.prompt}
             </Text>
-            <Text selectable style={ui.text}>
-              {turn.reply}
-            </Text>
+            <MarkdownBody text={turn.reply} done />
             {turn.sandboxUsed && <Text style={ui.muted}>已使用代码沙箱</Text>}
           </View>
         ))}
