@@ -21,6 +21,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ToolRegistry } from "@cjhyy/code-shell-core";
 import { startExternalRuntimeSession } from "./session-factory.js";
+import { parseExternalRuntimeDescriptor } from "./registry/descriptor.js";
+import {
+  ExternalRuntimeRegistry,
+  createBuiltinExternalRuntimeRegistry,
+} from "./registry/registry.js";
 import { BUILTIN_TOOLS, FIRST_PHASE_EXPOSURE } from "@cjhyy/code-shell-core/extension";
 
 const dirs: string[] = [];
@@ -937,5 +942,87 @@ input.on("line", (line) => {
     for (const field of ["projectTrusted", "presetRules", "planMode"]) {
       expect(new RegExp(`options\\.${field}\\s*(\\?\\?|\\|\\|)`).test(body)).toBe(false);
     }
+  });
+});
+
+describe("runtime registry", () => {
+  /** A descriptor as it would sit in a JSON file: no code, only data. */
+  const added = (overrides: Record<string, unknown> = {}) =>
+    parseExternalRuntimeDescriptor(
+      JSON.parse(
+        JSON.stringify({
+          id: "house-agent",
+          aliases: ["house"],
+          displayName: "House Agent",
+          protocol: "codex-app-server",
+          launch: { command: process.execPath, args: fakeCodex() },
+          capabilities: { toolResultImages: false },
+          ...overrides,
+        }),
+      ),
+    );
+
+  test("a runtime added by descriptor alone starts through its protocol's adapter", async () => {
+    const runtimes = createBuiltinExternalRuntimeRegistry();
+    runtimes.register(added());
+    const session = await startExternalRuntimeSession({
+      ...BASE,
+      kind: "house-agent",
+      runtimes,
+      registry: registry(),
+    });
+    sessions.push(session);
+    expect(session.kind).toBe("house-agent");
+    expect(session.runtimeSessionId).toBe("t-fake");
+  });
+
+  test("an alias starts the runtime and the session reports the registered id", async () => {
+    const runtimes = new ExternalRuntimeRegistry([added()]);
+    const session = await startExternalRuntimeSession({
+      ...BASE,
+      kind: "house",
+      runtimes,
+      registry: registry(),
+    });
+    sessions.push(session);
+    expect(session.kind).toBe("house-agent");
+    expect(createBuiltinExternalRuntimeRegistry().get("claude")?.id).toBe("claude-code");
+  });
+
+  test("an unknown runtime or an unspoken protocol is refused by name", async () => {
+    await expect(
+      startExternalRuntimeSession({ ...BASE, kind: "nobody", registry: registry() }),
+    ).rejects.toThrow('Unknown external runtime "nobody"');
+    await expect(
+      startExternalRuntimeSession({
+        ...BASE,
+        kind: "house-agent",
+        runtimes: new ExternalRuntimeRegistry([added({ protocol: "telepathy" })]),
+        registry: registry(),
+      }),
+    ).rejects.toThrow('protocol "telepathy"');
+  });
+
+  test("a name is never taken over by a second runtime", () => {
+    const runtimes = createBuiltinExternalRuntimeRegistry();
+    expect(() => runtimes.register(added({ aliases: ["claude"] }))).toThrow(
+      'already used by "claude-code"',
+    );
+    expect(() => runtimes.register(added({ id: "codex", aliases: [] }))).toThrow(
+      'already used by "codex"',
+    );
+    expect(runtimes.list().map((descriptor) => descriptor.id)).toEqual(["codex", "claude-code"]);
+  });
+
+  test("a malformed descriptor is rejected with the offending key", () => {
+    expect(() => added({ id: "House Agent" })).toThrow("id must be lowercase");
+    expect(() => added({ launch: { args: [] } })).toThrow("launch.command must be a string");
+    expect(() => added({ protocol: "" })).toThrow("protocol must be a string");
+    expect(() => added({ capabilities: { toolResultImages: "yes" } })).toThrow(
+      "capabilities.toolResultImages must be a boolean",
+    );
+    expect(added({ capabilities: undefined, futureField: 1 }).capabilities).toEqual({
+      toolResultImages: false,
+    });
   });
 });

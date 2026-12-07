@@ -87,3 +87,15 @@ export type {
   CodexProvider,
   ClaudeProvider,
 } from "./session-factory.js";
+export { parseExternalRuntimeDescriptor } from "./registry/descriptor.js";
+export type {
+  ExternalRuntimeCapabilities,
+  ExternalRuntimeDescriptor,
+  ExternalRuntimeId,
+} from "./registry/descriptor.js";
+export { BUILTIN_EXTERNAL_RUNTIME_DESCRIPTORS } from "./registry/builtin.js";
+export {
+  ExternalRuntimeRegistry,
+  createBuiltinExternalRuntimeRegistry,
+} from "./registry/registry.js";
+export type { ProtocolAdapter, RuntimeConnection } from "./adapters/index.js";
