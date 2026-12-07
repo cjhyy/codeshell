@@ -50,6 +50,7 @@ test("WAL shares committed batches between hosts, isolates sibling roots, and ro
     { version: 3 },
     { version: 4 },
     { version: 5 },
+    { version: 6 },
   ]);
   await a.close();
   expect(await sql(peer, "SELECT id FROM sessions")).toEqual([{ id: "committed" }]);
@@ -85,6 +86,7 @@ test("quarantines corruption and unknown schemas with their sidecars, keeps a ne
     { version: 3 },
     { version: 4 },
     { version: 5 },
+    { version: 6 },
   ]);
   expect(await quarantines()).toHaveLength(2);
   expect(await readFile(facts, "utf8")).toBe('{"title":"preserved"}');
@@ -92,7 +94,7 @@ test("quarantines corruption and unknown schemas with their sidecars, keeps a ne
   // A later release's next migration is valid data this version cannot read:
   // fall back to scanning sources and leave the index where it is.
   const newer = sqliteDriver()!(file);
-  newer.run("INSERT INTO schema_migrations VALUES (?,?)", [6, 0]);
+  newer.run("INSERT INTO schema_migrations VALUES (?,?)", [7, 0]);
   newer.close();
   const older = await open(root);
   expect(older.mode).toBe("json");
@@ -106,6 +108,7 @@ test("quarantines corruption and unknown schemas with their sidecars, keeps a ne
     { version: 4 },
     { version: 5 },
     { version: 6 },
+    { version: 7 },
   ]);
   kept.close();
 });
@@ -146,6 +149,7 @@ test("an incompatible live peer falls back without renaming another process's op
     { version: 3 },
     { version: 4 },
     { version: 5 },
+    { version: 6 },
     { version: 99 },
   ]);
   await owner.close();

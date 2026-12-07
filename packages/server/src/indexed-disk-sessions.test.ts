@@ -21,7 +21,8 @@ const storage = {
 };
 beforeEach(() => {
   db = new Database(":memory:");
-  db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY,dir_mtime REAL NOT NULL,metadata_json TEXT,origin TEXT,parent_session_id TEXT,archived_at REAL);
+  db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY,dir_mtime REAL NOT NULL,metadata_json TEXT,origin TEXT,parent_session_id TEXT,archived_at REAL,last_activity_at REAL);
+     CREATE INDEX sessions_activity_order ON sessions(COALESCE(last_activity_at,0) DESC,id);
      CREATE INDEX sessions_directory_order ON sessions(dir_mtime DESC,id);
      CREATE INDEX sessions_parent ON sessions(parent_session_id,dir_mtime DESC,id);
      CREATE INDEX sessions_archived ON sessions(archived_at);`);
@@ -47,13 +48,14 @@ function persist(id: string, mtime: number, state: Record<string, unknown> | nul
     mtime = statSync(dir).mtimeMs;
     if (row) row.updatedAt = mtime;
   }
-  db.query("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?)").run(
+  db.query("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?)").run(
     id,
     mtime,
     row && JSON.stringify(row),
     row?.origin ?? null,
     row?.parentSessionId ?? null,
     row?.archivedAt ?? null,
+    typeof state?.runActivityAt === "number" ? state.runActivityAt : (row?.createdAt ?? null),
   );
 }
 
@@ -178,4 +180,29 @@ test("a page seeks the ordered index without fetching metadata from unrelated di
     ),
   ).toEqual(["s-child"]);
   expect(reads.find((r) => r.sql.includes("metadata_json AS metadata"))?.rows).toBe(1);
+});
+
+test("activity pages use run times through directory rewrites and page legacy sessions by creation", async () => {
+  const state = { origin: "desktop", parentSessionId: null, cwd: project, startedAt: 1_000 };
+  persist("older", 99_000, { ...state, provider: "claude-code", runActivityAt: 2_000 });
+  persist("newer", 10_000, { ...state, provider: "codex", runActivityAt: 5_000 });
+  persist("legacy", 99_000, state);
+  writeFileSync(join(root, "legacy", "transcript.jsonl"), "");
+  utimesSync(join(root, "legacy", "transcript.jsonl"), 4, 4);
+  persist("unknown", 99_000, { ...state, startedAt: undefined });
+  let cursor: string | undefined;
+  const seen: Array<[string, number]> = [];
+  do {
+    const opts = { limit: 1, orderBy: "activity" as const, cwds: [project], cursor };
+    const file = await listDiskSessions(opts, root);
+    expect(await listIndexedDiskSessions(storage, opts)).toEqual(file);
+    seen.push(...file.sessions.map((row): [string, number] => [row.id, row.updatedAt]));
+    cursor = file.nextCursor ?? undefined;
+  } while (cursor);
+  expect(seen).toEqual([
+    ["newer", 5_000],
+    ["older", 2_000],
+    ["legacy", 1_000],
+    ["unknown", 0],
+  ]);
 });

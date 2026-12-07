@@ -865,6 +865,9 @@ export interface RoomPublic {
 export interface MobileSessionMeta {
   /** The full approval is replayed by the Host on session selection. */
   awaitingApproval?: boolean;
+  /** Durable activity clock. Legacy sessions can supply only their creation time. */
+  lastActivityAt?: number;
+  createdAt?: number;
   id: string;
   title: string;
   cwd: string;

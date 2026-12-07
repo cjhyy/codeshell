@@ -994,6 +994,7 @@ export async function handleClientEvent(
     // Filter before paging so busy projects cannot hide another project's history.
     const { sessions, nextCursor } = await (ctx.listDiskSessions ?? listDiskSessions)({
       limit: 100,
+      orderBy: "activity",
       cursor: event.cursor,
       cwds: event.cwds,
     });
@@ -1017,6 +1018,8 @@ export async function handleClientEvent(
                 title: s.title,
                 cwd: s.cwd,
                 updatedAt: s.updatedAt,
+                lastActivityAt: s.updatedAt,
+                createdAt: s.createdAt,
                 origin: s.origin,
                 ...(awaitingApproval.has(s.id) ? { awaitingApproval: true } : {}),
                 ...(s.model ? { model: s.model } : {}),
