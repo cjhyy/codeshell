@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { codeShellHome, SettingsManager } from "@cjhyy/code-shell-core";
+import { join } from "node:path";
+import { SettingsManager } from "@cjhyy/code-shell-core";
 import {
   listCapabilities,
   setCapabilityEnabled,
@@ -11,7 +11,7 @@ import {
 
 describe("desktop capability service", () => {
   let cwd: string;
-  const userSettingsPath = join(codeShellHome(), "settings.json");
+  const userSettingsPath = join(process.env.HOME!, ".code-shell", "settings.json");
   let previousUserSettings: Buffer | undefined;
 
   beforeEach(() => {
@@ -39,7 +39,7 @@ describe("desktop capability service", () => {
   });
 
   test("a revoked document cannot update user or project settings", () => {
-    mkdirSync(dirname(userSettingsPath), { recursive: true });
+    mkdirSync(join(process.env.HOME!, ".code-shell"), { recursive: true });
     writeFileSync(userSettingsPath, JSON.stringify({ disabledBuiltinTools: [] }));
     const projectPath = join(cwd, ".code-shell", "settings.json");
     const userBefore = readFileSync(userSettingsPath);
