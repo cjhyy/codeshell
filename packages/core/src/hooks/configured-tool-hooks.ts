@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import type { SettingsManager, SettingsScope } from "../settings/manager.js";
-import { userHome } from "../utils/paths.js";
+import { codeShellHome } from "../utils/paths.js";
 import { listPluginHooksForHost, matcherAccepts } from "../plugins/loadPluginHooks.js";
 import type { PluginHookSource } from "../plugins/loadPluginHooks.js";
 import type { SettingsHookOrigin } from "../settings/hook-provenance.js";
@@ -107,7 +107,7 @@ export function prepareConfiguredToolHooks(options: {
     });
   }
   const stateRoots = [
-    ...(options.settingsScope === "full" ? [join(userHome(), ".code-shell")] : []),
+    ...(options.settingsScope === "full" ? [codeShellHome()] : []),
     ...(options.settingsScope !== "isolated" ? [join(options.cwd, ".code-shell")] : []),
   ];
   const files = [

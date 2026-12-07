@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 /**
  * Configured tool hooks must bind an external Agent Runtime exactly as they bind
  * the Native Engine.
@@ -23,11 +24,11 @@ import { pluginHooksDigest } from "../plugins/pluginHookIntegrity.js";
 import { computePluginTreeDigest } from "../plugins/pluginTreeDigest.js";
 import type { BuiltinTool } from "./builtin/index.js";
 
-const originalHome = process.env.HOME;
+let restoreHome: (() => void) | undefined;
 const dirs: string[] = [];
 afterEach(() => {
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  restoreHome?.();
+  restoreHome = undefined;
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -40,7 +41,7 @@ function tempDir(prefix: string): string {
 /** A fresh HOME so user-layer settings and installed plugins are fixture-owned. */
 function isolatedHome(): string {
   const home = tempDir("cs-hooks-home-");
-  process.env.HOME = home;
+  restoreHome = setTestHome(home);
   return home;
 }
 

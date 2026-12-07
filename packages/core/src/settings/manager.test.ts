@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import {
   mkdtempSync,
@@ -78,8 +79,8 @@ describe("isProtectedSettingKey", () => {
 });
 
 /**
- * Scope isolation tests. We point HOME at a temp dir (userHome() reads
- * process.env.HOME first) and use a separate temp cwd, then seed each of the
+ * Scope isolation tests. A temporary home holds the fixture profile, with a
+ * separate temporary project cwd. Each test seeds the
  * four disk layers with a uniquely-named mcpServers entry. mcpServers is a
  * record merged key-by-key, so every layer that was actually read leaves its
  * own key in the merged result — letting us detect which layers were read
@@ -88,7 +89,7 @@ describe("isProtectedSettingKey", () => {
 describe("SettingsManager scope", () => {
   let home: string;
   let cwd: string;
-  let prevHome: string | undefined;
+  let restoreHome: () => void;
 
   function serverFor(tag: string) {
     return { [tag]: { name: tag, command: "echo", transport: "stdio" as const } };
@@ -106,10 +107,9 @@ describe("SettingsManager scope", () => {
   }
 
   beforeEach(() => {
-    prevHome = process.env.HOME;
     home = mkdtempSync(join(tmpdir(), "cs-home-"));
     cwd = mkdtempSync(join(tmpdir(), "cs-cwd-"));
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
     writeSettings(home, "settings.managed.json", "MANAGED");
     writeSettings(home, "settings.json", "USER");
     writeSettings(cwd, "settings.json", "PROJECT");
@@ -117,7 +117,7 @@ describe("SettingsManager scope", () => {
   });
 
   afterEach(() => {
-    process.env.HOME = prevHome;
+    restoreHome();
     rmSync(home, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
   });
@@ -215,7 +215,7 @@ describe("SettingsManager scope", () => {
 describe("SettingsManager project trust gating", () => {
   let home: string;
   let cwd: string;
-  let prevHome: string | undefined;
+  let restoreHome: () => void;
 
   // A settings blob that mixes a dangerous field (env / permissions / hooks /
   // mcpServers / localEnvironment) with a benign one (model) so we can assert
@@ -226,14 +226,13 @@ describe("SettingsManager project trust gating", () => {
   }
 
   beforeEach(() => {
-    prevHome = process.env.HOME;
     home = mkdtempSync(join(tmpdir(), "cs-home-"));
     cwd = mkdtempSync(join(tmpdir(), "cs-cwd-"));
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
   });
 
   afterEach(() => {
-    process.env.HOME = prevHome;
+    restoreHome();
     rmSync(home, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
   });
@@ -338,16 +337,15 @@ describe("SettingsManager project trust gating", () => {
 describe("SettingsManager project writes", () => {
   let home: string;
   let cwd: string;
-  let prevHome: string | undefined;
+  let restoreHome: () => void;
 
   beforeEach(() => {
-    prevHome = process.env.HOME;
     home = mkdtempSync(join(tmpdir(), "cs-home-"));
     cwd = mkdtempSync(join(tmpdir(), "cs-cwd-"));
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
   });
   afterEach(() => {
-    process.env.HOME = prevHome;
+    restoreHome();
     rmSync(home, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
   });
@@ -568,17 +566,16 @@ describe("SettingsManager project writes", () => {
 describe("SettingsManager config migration wiring", () => {
   let home: string;
   let cwd: string;
-  let prevHome: string | undefined;
+  let restoreHome: () => void;
 
   beforeEach(() => {
-    prevHome = process.env.HOME;
     home = mkdtempSync(join(tmpdir(), "cs-mig-home-"));
     cwd = mkdtempSync(join(tmpdir(), "cs-mig-cwd-"));
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
   });
 
   afterEach(() => {
-    process.env.HOME = prevHome;
+    restoreHome();
     rmSync(home, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
   });
@@ -693,17 +690,16 @@ describe("SettingsManager config migration wiring", () => {
 describe("SettingsManager hooks cross-layer concat", () => {
   let home: string;
   let cwd: string;
-  let prevHome: string | undefined;
+  let restoreHome: () => void;
 
   beforeEach(() => {
-    prevHome = process.env.HOME;
     home = mkdtempSync(join(tmpdir(), "cs-hooks-home-"));
     cwd = mkdtempSync(join(tmpdir(), "cs-hooks-cwd-"));
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
   });
 
   afterEach(() => {
-    process.env.HOME = prevHome;
+    restoreHome();
     rmSync(home, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
   });

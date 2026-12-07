@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,7 +19,7 @@ describe("Engine no-repo whitelist (default-all-off + opt-in)", () => {
   let home: string;
   let noRepo: string;
   let proj: string;
-  let prevHome: string | undefined;
+  let restoreHome: () => void;
 
   function noRepoOf(h: string): string {
     return join(h, ".code-shell", "no-repo");
@@ -79,9 +80,7 @@ describe("Engine no-repo whitelist (default-all-off + opt-in)", () => {
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), "norepo-home-"));
-    process.env.CODE_SHELL_HOME = home;
-    prevHome = process.env.HOME;
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
     noRepo = noRepoOf(home);
     mkdirSync(noRepo, { recursive: true });
     proj = mkdtempSync(join(tmpdir(), "norepo-proj-"));
@@ -89,9 +88,7 @@ describe("Engine no-repo whitelist (default-all-off + opt-in)", () => {
   });
 
   afterEach(() => {
-    delete process.env.CODE_SHELL_HOME;
-    if (prevHome === undefined) delete process.env.HOME;
-    else process.env.HOME = prevHome;
+    restoreHome();
     rmSync(home, { recursive: true, force: true });
     rmSync(proj, { recursive: true, force: true });
     invalidateSkillCache();

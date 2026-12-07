@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
@@ -60,7 +61,7 @@ describe("Settings executable Hook RAW provenance", () => {
   let directory: string;
   let home: string;
   let cwd: string;
-  let previousHome: string | undefined;
+  let restoreHome: () => void;
 
   beforeEach(() => {
     directory = realpathSync(mkdtempSync(join(tmpdir(), "codeshell-settings-origin-")));
@@ -68,13 +69,11 @@ describe("Settings executable Hook RAW provenance", () => {
     cwd = join(directory, "project");
     mkdirSync(join(home, ".code-shell"), { recursive: true });
     mkdirSync(join(cwd, ".code-shell"), { recursive: true });
-    previousHome = process.env.HOME;
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
   });
 
   afterEach(() => {
-    if (previousHome === undefined) delete process.env.HOME;
-    else process.env.HOME = previousHome;
+    restoreHome();
     rmSync(directory, { recursive: true, force: true });
   });
 

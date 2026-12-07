@@ -1,6 +1,6 @@
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { homedir } from "node:os";
+import { codeShellHome } from "@cjhyy/code-shell-core";
 import { getProjectStore, type LocalProject, type LocalProjectRoot } from "./project-store.js";
 import { requireMountedProjectRoot, validateMountedProjectRoot } from "./mounted-project-root.js";
 
@@ -122,9 +122,7 @@ export async function requireRendererProjectPath(
   const requested = await canonicalDirectory(input);
   if (!requested) throw new Error("project path must be an existing absolute directory");
 
-  const noRepo = await canonicalDirectory(
-    options.noRepoPath ?? join(homedir(), ".code-shell", "no-repo"),
-  );
+  const noRepo = await canonicalDirectory(options.noRepoPath ?? join(codeShellHome(), "no-repo"));
   if (requested === noRepo) return requested;
 
   if ((await registeredRootPaths(options)).includes(requested)) return requested;
@@ -148,9 +146,7 @@ export async function requireRendererLinkedSessionPath(
   const requested = await canonicalDirectory(input);
   if (!requested) throw new Error("project path must be an existing absolute directory");
 
-  const noRepo = await canonicalDirectory(
-    options.noRepoPath ?? join(homedir(), ".code-shell", "no-repo"),
-  );
+  const noRepo = await canonicalDirectory(options.noRepoPath ?? join(codeShellHome(), "no-repo"));
   if (requested === noRepo) return requested;
 
   const roots = await registeredRootPaths(options);

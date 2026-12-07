@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -174,8 +175,7 @@ async function fixture(overrides: Partial<DesktopWebApiOptions> = {}) {
 
 test("directly paired global settings share the desktop user layer and keep project overrides", async () => {
   const f = await fixture();
-  const previous = process.env.HOME;
-  process.env.HOME = f.root;
+  const restoreHome = setTestHome(f.root);
   try {
     const dir = join(f.root, ".code-shell");
     mkdirSync(join(dir, "skills", "phone-sync"), { recursive: true });
@@ -236,8 +236,7 @@ test("directly paired global settings share the desktop user layer and keep proj
     ).toBe("replacement");
     expect((await f.request(global + "/connections", cookie)).status).toBe(404);
   } finally {
-    if (previous === undefined) delete process.env.HOME;
-    else process.env.HOME = previous;
+    restoreHome();
   }
 });
 

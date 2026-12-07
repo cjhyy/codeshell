@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../../tests/helpers/test-home.js";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   appendFileSync,
@@ -21,11 +22,10 @@ const minute = 60_000;
 const week = 7 * 24 * 60 * minute;
 let directory: string, storage: string, project: string, trustFile: string, userSettings: string;
 let sessions: SessionManager;
-let previousHome: string | undefined;
+let restoreHome: () => void;
 beforeEach(() => {
-  previousHome = process.env.HOME;
   directory = mkdtempSync(join(tmpdir(), "startup-memory-"));
-  process.env.HOME = directory;
+  restoreHome = setTestHome(directory);
   storage = join(directory, "sessions");
   project = join(directory, "project");
   trustFile = join(directory, "trust.json");
@@ -37,8 +37,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   __setTrustFileForTest(null);
-  if (previousHome === undefined) delete process.env.HOME;
-  else process.env.HOME = previousHome;
+  restoreHome();
   rmSync(directory, { recursive: true, force: true });
 });
 
