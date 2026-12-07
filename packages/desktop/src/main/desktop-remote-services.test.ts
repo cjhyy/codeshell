@@ -172,6 +172,12 @@ test("remote composition scopes IPC and reads the computer directory without loc
     );
     expect(dispatch).toContain("尚未准备好");
     expect(directoryReads).toBe(1);
+    await remote.settleAccountRefresh();
+    const resumeError = await services.cloudAccountManager.resume().then(
+      () => undefined,
+      (error: Error) => error.message,
+    );
+    expect(resumeError).toContain("已关闭");
     expect(starts).toBe(0);
   } finally {
     hostReady.resolve();
