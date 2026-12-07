@@ -96,8 +96,9 @@ function assistant(chat: ChatState, text: string): ChatState {
   };
 }
 function room(id: string, title: string, t: PhoneTranslate): DemoRoom {
+  const now = Date.now();
   return {
-    meta: { id, title, cwd: t("demoPath"), updatedAt: Date.now(), origin: "desktop" },
+    meta: { id, title, cwd: t("demoPath"), updatedAt: now, lastActivityAt: now, origin: "desktop" },
     chat: { ...initialChatState(), title },
   };
 }
@@ -180,12 +181,14 @@ export function useDemoApp(): PhoneApp {
         return false;
       const id = current.meta.id;
       const text = input.text.trim();
+      const now = Date.now();
       update(id, (r) => ({
         ...r,
         meta: {
           ...r.meta,
           title: r.chat.items.length ? r.meta.title : text.slice(0, 32),
-          updatedAt: Date.now(),
+          updatedAt: now,
+          lastActivityAt: now,
         },
         chat: {
           ...appendUserMessage(r.chat, text, []),
