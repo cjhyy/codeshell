@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   SettingsManager,
   invalidateSkillCache,
+  loadPluginCatalog,
   mergePluginMcpServers,
   scanSkills,
   userHome,
@@ -203,6 +204,11 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
           needsKey: entry.needsKey !== false,
           modelPresets: publicModelPresets(entry),
         })),
+      // Runtime overrides use the plugin name even for installs from different marketplaces.
+      plugins: [...new Set(loadPluginCatalog().map((plugin) => plugin.name))].map((name) => ({
+        name,
+        enabled: !disabled.disabledPlugins.includes(name),
+      })),
       skills: allSkills.map((skill) => ({
         name: skill.name,
         description: skill.description,
@@ -210,7 +216,7 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
         enabled: enabledSkills.has(skill.name),
         ...(skill.source === "plugin" &&
         disabled.disabledPlugins.includes(skill.name.split(":", 1)[0]!)
-          ? { disabledReason: "所属插件已停用，请先在服务端启用插件。" }
+          ? { disabledReason: "所属插件已停用，请先在插件设置中启用。" }
           : {}),
       })),
       mcpServers: Object.entries(mcpServers).map(([name, server]) => ({
@@ -395,28 +401,33 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
     });
   }
 
-  function updateSkill(input: JsonObject): void {
+  function updateCapability(kind: "plugins" | "skills", input: JsonObject): void {
     knownFields(input, ["name", "enabled"]);
     const name = boundedString(input.name, "name", 256);
     if (typeof input.enabled !== "boolean")
       throw new HubConfigurationError(400, "enabled must be boolean");
     const enabled = input.enabled;
     settingsManager().mutateSettingsForScope("local", options.cwd, (current) => {
-      invalidateSkillCache();
-      const skill = scanSkills(options.cwd).find((entry) => entry.name === name);
-      if (!skill) throw new HubConfigurationError(404, "skill not found");
-      const disabled = computeEffectiveDisabledLists(settingsManager(), options.cwd);
-      if (
-        enabled &&
-        skill.source === "plugin" &&
-        disabled.disabledPlugins.includes(name.split(":", 1)[0]!)
-      ) {
-        throw new HubConfigurationError(400, "enable the owning plugin on the server first");
+      if (kind === "plugins") {
+        if (!loadPluginCatalog().some((plugin) => plugin.name === name))
+          throw new HubConfigurationError(404, "插件已不存在，请刷新列表。");
+      } else {
+        invalidateSkillCache();
+        const skill = scanSkills(options.cwd).find((entry) => entry.name === name);
+        if (!skill) throw new HubConfigurationError(404, "skill not found");
+        if (
+          enabled &&
+          skill.source === "plugin" &&
+          computeEffectiveDisabledLists(settingsManager(), options.cwd).disabledPlugins.includes(
+            name.split(":", 1)[0]!,
+          )
+        )
+          throw new HubConfigurationError(400, "请先启用所属插件。");
       }
       const overrides = objectOrEmpty(current.capabilityOverrides);
       current.capabilityOverrides = {
         ...overrides,
-        skills: { ...objectOrEmpty(overrides.skills), [name]: enabled ? "on" : "off" },
+        [kind]: { ...objectOrEmpty(overrides[kind]), [name]: enabled ? "on" : "off" },
       };
     });
     invalidateSkillCache();
@@ -510,8 +521,10 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
                 ? deleteConnection
                 : updateConnection
               : url.pathname === `${ROOT}/skills`
-                ? updateSkill
-                : undefined;
+                ? (input: JsonObject) => updateCapability("skills", input)
+                : url.pathname === `${ROOT}/plugins`
+                  ? (input: JsonObject) => updateCapability("plugins", input)
+                  : undefined;
         if (!update) throw new HubConfigurationError(404, "configuration endpoint not found");
         if (
           req.method !== "PUT" &&

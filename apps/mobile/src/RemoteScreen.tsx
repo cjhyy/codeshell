@@ -36,7 +36,7 @@ import { NativeTerminal } from "./NativeTerminal";
 import { ChatItemView } from "./ChatItemView";
 import { AccountScreen } from "./AccountScreen";
 import { ChatSettings, modelRoute, NATIVE_PREFIX } from "./ChatSettings";
-import { SettingsPanel } from "./SettingsPanel";
+import { SettingsPanel, type SettingsSection } from "./SettingsPanel";
 import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
 import { MobileMessageDraft } from "./message-draft";
@@ -95,6 +95,7 @@ export function RemoteScreen({
   const [, refreshDraft] = useReducer((revision: number) => revision + 1, 0);
   const [page, setPage] = useState<Page>({ kind: "home" });
   const [tab, setTab] = useState<"chat" | "mimi" | "settings">("chat");
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
   // Where tasks run. Switching only changes the visible surface: the computer
   // workbench stays mounted, so its session, scroll position and draft survive.
   const [place, setPlaceState] = useState<Place>("computer");
@@ -200,6 +201,10 @@ export function RemoteScreen({
       setPlace("computer");
       return true;
     }
+    if (tab === "settings" && settingsSection) {
+      setSettingsSection(null);
+      return true;
+    }
     if (tab !== "chat") {
       setTab("chat");
       return true;
@@ -213,7 +218,16 @@ export function RemoteScreen({
       app.refreshSessions([]);
     } else setPage({ kind: "home" });
     return true;
-  }, [place, setPlace, tab, selection, page.kind, app.refreshSessions, app.subagents]);
+  }, [
+    place,
+    setPlace,
+    tab,
+    settingsSection,
+    selection,
+    page.kind,
+    app.refreshSessions,
+    app.subagents,
+  ]);
 
   useEffect(() => {
     const listener = BackHandler.addEventListener("hardwareBackPress", back);
@@ -421,6 +435,9 @@ export function RemoteScreen({
             />
           ) : tab === "settings" ? (
             <SettingsPanel
+              key={currentProject?.path ?? app.activeCwd ?? origin}
+              section={settingsSection}
+              onSection={setSettingsSection}
               app={app}
               api={api}
               cwd={currentProject?.path ?? app.activeCwd ?? undefined}
@@ -485,6 +502,7 @@ export function RemoteScreen({
             onPress={() => {
               setPlace("computer");
               setTab(item.kind);
+              if (item.kind === "settings") setSettingsSection(null);
             }}
           >
             <Feather
@@ -574,7 +592,18 @@ export function RemoteScreen({
                 ))}
               </View>
               {sheet === "plugins" || sheet === "skills" ? (
-                <Catalog key={sheet} api={api} kind={sheet} cwd={currentProject?.path} />
+                <Catalog
+                  key={sheet}
+                  api={api}
+                  kind={sheet}
+                  cwd={currentProject?.path ?? app.activeCwd ?? undefined}
+                  onManage={() => {
+                    setSettingsSection(sheet);
+                    closeSheet();
+                    setPlace("computer");
+                    setTab("settings");
+                  }}
+                />
               ) : sheet === "projects" ? (
                 <ProjectList
                   projects={app.projects}

@@ -15,10 +15,12 @@ export function Catalog({
   api,
   kind,
   cwd,
+  onManage,
 }: {
   api: WorkbenchApi;
   kind: "skills" | "plugins";
   cwd?: string;
+  onManage: () => void;
 }) {
   const [rows, setRows] = useState<CatalogEntry[]>(),
     [error, setError] = useState(""),
@@ -49,6 +51,7 @@ export function Catalog({
   }, [api, kind, cwd, attempt, selected]);
   return (
     <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }}>
+      <Row title={kind === "plugins" ? "管理插件" : "管理 Skill"} onPress={onManage} />
       {selected && <Row title="返回列表" onPress={() => select(undefined)} />}
       {error ? (
         <Row title={error} detail="点按重试" onPress={() => retry((n) => n + 1)} />

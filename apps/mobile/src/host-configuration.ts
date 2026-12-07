@@ -27,6 +27,8 @@ export interface HostConfiguration {
   defaults: { text?: string; auxText?: string };
   connections: HostConnection[];
   catalog: Array<{ id: string; displayName: string; modelPresets?: HostModelPreset[] }>;
+  /** Older Desktop hosts can still edit skills and defaults without a plugin inventory. */
+  plugins?: Array<{ name: string; enabled: boolean }>;
   skills: Array<{
     name: string;
     description: string;
@@ -43,10 +45,12 @@ const PATH = "/api/v1/configuration";
 function valid(value: HostConfiguration): HostConfiguration {
   if (
     !value ||
+    !value.workspace?.path ||
     !value.defaults ||
     !Array.isArray(value.connections) ||
     !Array.isArray(value.catalog) ||
     !Array.isArray(value.skills) ||
+    (value.plugins !== undefined && !Array.isArray(value.plugins)) ||
     !Array.isArray(value.mcpServers)
   )
     throw new Error("电脑返回了无效的设置，请刷新后重试。");
@@ -69,8 +73,10 @@ export function useHostConfiguration(api: WorkbenchApi, cwd: string | undefined,
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const request = useRef(0);
+  const writing = useRef(false);
 
   const refresh = useCallback(async () => {
+    if (!enabled || writing.current) return;
     const id = ++request.current;
     setLoading(true);
     setError("");
@@ -83,10 +89,13 @@ export function useHostConfiguration(api: WorkbenchApi, cwd: string | undefined,
     } finally {
       if (id === request.current) setLoading(false);
     }
-  }, [api, cwd]);
+  }, [api, cwd, enabled]);
 
   useEffect(() => {
     setValue(null);
+    setSaving(false);
+    setLoading(false);
+    writing.current = false;
     if (enabled) void refresh();
     return () => {
       request.current++;
@@ -94,22 +103,59 @@ export function useHostConfiguration(api: WorkbenchApi, cwd: string | undefined,
   }, [enabled, refresh]);
 
   const write = useCallback(
-    async (resource: "defaults" | "skills", body: object) => {
+    async (
+      change:
+        | { resource: "defaults"; text?: string; auxText?: string | null }
+        | { resource: "skills" | "plugins" | "mcp"; name: string; enabled: boolean },
+    ) => {
+      if (!enabled || !value || writing.current) return false;
+      const workspace = value.workspace.path;
+      const id = ++request.current;
+      writing.current = true;
+      setLoading(false);
       setSaving(true);
       setError("");
       try {
-        const next = valid(await api.put<HostConfiguration>(`${PATH}/${resource}`, body, cwd));
-        request.current++;
+        let next: HostConfiguration;
+        if (change.resource === "mcp") {
+          const result = await api.put<{
+            workspacePath: string;
+            servers: HostConfiguration["mcpServers"];
+          }>(
+            `/api/v1/mcp/servers/${encodeURIComponent(change.name)}/enabled`,
+            { enabled: change.enabled },
+            workspace,
+          );
+          if (result.workspacePath !== workspace || !Array.isArray(result.servers))
+            throw new Error("电脑返回的 MCP 设置无效，请刷新。");
+          const server = result.servers.find((item) => item.name === change.name);
+          if (!server || server.enabled !== change.enabled)
+            throw new Error("电脑未应用此更改，请刷新后查看服务状态。");
+          next = {
+            ...value,
+            mcpServers: value.mcpServers.map((item) =>
+              item.name === server.name ? { ...item, enabled: server.enabled } : item,
+            ),
+          };
+        } else {
+          const { resource, ...body } = change;
+          next = valid(await api.put<HostConfiguration>(`${PATH}/${resource}`, body, workspace));
+        }
+        if (id !== request.current) return false;
+        if (next.workspace.path !== workspace) throw new Error("项目已切换，请刷新设置。");
         setValue(next);
         return true;
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "保存失败。");
+        if (id === request.current) setError(cause instanceof Error ? cause.message : "保存失败。");
         return false;
       } finally {
-        setSaving(false);
+        if (id === request.current) {
+          writing.current = false;
+          setSaving(false);
+        }
       }
     },
-    [api, cwd],
+    [api, enabled, value],
   );
 
   return { value, error, loading, saving, refresh, write };

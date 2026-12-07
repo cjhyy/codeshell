@@ -175,6 +175,7 @@ const configuration = {
     },
     { id: "openrouter", displayName: "OpenRouter", modelPresets: [] },
   ],
+  plugins: [{ name: "design-kit", enabled: true }],
   skills: [
     { name: "frontend-design", description: "界面设计与样式指导", source: "user", enabled: true },
     {
@@ -189,6 +190,10 @@ const configuration = {
     { name: "figma", transport: "http", enabled: false },
   ],
   restartRequired: false,
+};
+const projectSkill = {
+  content: "---\ndescription: 根据提交生成发布说明\n---\n整理本次发布的主要更改。",
+  revision: "1",
 };
 async function readBody(request: import("node:http").IncomingMessage) {
   let text = "";
@@ -245,6 +250,51 @@ const webApi = {
       if (typeof body.text === "string") configuration.defaults.text = body.text;
       if ("auxText" in body) configuration.defaults.auxText = body.auxText ?? "";
       return send(configuration);
+    }
+    if (path === "/api/v1/mobile-workbench/plugins")
+      return send({ plugins: configuration.plugins });
+    if (path === "/api/v1/skills") return send({ skills: configuration.skills, directories: [] });
+    if (path === "/api/v1/skills/detail") {
+      const name = new URL(request.url!, "http://localhost").searchParams.get("name");
+      return send(
+        name === "release-notes"
+          ? { name, ...projectSkill, editable: true }
+          : {
+              name,
+              content: configuration.skills.find((item) => item.name === name)?.description,
+              editable: false,
+              revision: "1",
+            },
+      );
+    }
+    if (path === "/api/v1/skills/local" && request.method === "PUT") {
+      const body = await readBody(request);
+      if (body.name === "release-notes" && body.revision === projectSkill.revision) {
+        projectSkill.content = body.content;
+        projectSkill.revision = String(Number(projectSkill.revision) + 1);
+        return send({ ok: true, name: body.name });
+      }
+      response.writeHead(409);
+      response.end(JSON.stringify({ error: "Skill 已更改，请重新打开。" }));
+      return true;
+    }
+    if (path === "/api/v1/configuration/plugins" && request.method === "PUT") {
+      const body = await readBody(request);
+      const plugin = configuration.plugins.find((item) => item.name === body.name);
+      if (plugin) plugin.enabled = body.enabled === true;
+      return send(configuration);
+    }
+    const mcp = /^\/api\/v1\/mcp\/servers\/([^/]+)\/enabled$/.exec(path);
+    if (mcp && request.method === "PUT") {
+      const body = await readBody(request);
+      const server = configuration.mcpServers.find(
+        (item) => item.name === decodeURIComponent(mcp[1]!),
+      );
+      if (server) server.enabled = body.enabled === true;
+      return send({
+        workspacePath: configuration.workspace.path,
+        servers: configuration.mcpServers,
+      });
     }
     if (path === "/api/v1/configuration/skills" && request.method === "PUT") {
       const body = await readBody(request);
