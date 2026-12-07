@@ -100,6 +100,7 @@ const messages = {
   workspaceFiles: ["工作区文件", "Workspace files"],
   executionTraces: ["执行观测", "Execution traces"],
   history: ["历史对话", "Conversation history"],
+  taskHistory: ["历史任务", "Task history"],
   terminal: ["终端", "Terminal"],
   panels: ["面板", "Panels"],
   settings: ["设置", "Settings"],

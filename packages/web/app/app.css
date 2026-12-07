@@ -957,6 +957,9 @@ button.workspace-button:hover {
   font-size: 11px;
   cursor: pointer;
 }
+.model-button.cloud-model-button {
+  max-width: 100%;
+}
 .model-button:hover {
   background: var(--panel);
   color: var(--text);
