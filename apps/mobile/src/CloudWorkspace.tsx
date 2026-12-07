@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+import { EdgeBack } from "./EdgeBack";
 import Feather from "@expo/vector-icons/Feather";
 import { randomUUID } from "expo-crypto";
 import { type ComponentRef, useEffect, useRef, useState } from "react";
@@ -54,6 +56,15 @@ function Button({
     >
       <Text style={primary ? ui.buttonText : ui.ghostText}>{title}</Text>
     </Pressable>
+  );
+}
+
+function withEdgeBack(onBack: (() => void) | undefined, page: ReactNode) {
+  return (
+    <View style={{ flex: 1 }}>
+      {page}
+      {onBack && <EdgeBack onBack={onBack} />}
+    </View>
   );
 }
 
@@ -145,7 +156,7 @@ export function CloudWorkspace({
         }}
       />
     );
-  return (
+  return withEdgeBack(onBack,
     <ScrollView contentContainerStyle={styles.page}>
       <View style={styles.heading}>
         <View style={{ flex: 1 }}>
@@ -264,7 +275,7 @@ function Projects({
     stopping: "停止中",
     error: "异常",
   };
-  return (
+  return withEdgeBack(onBack,
     <ScrollView contentContainerStyle={styles.page}>
       <View style={styles.heading}>
         <Button title="返回列表" onPress={onBack} />
@@ -378,7 +389,7 @@ function Conversation({
       active.current = null;
     }
   }
-  return (
+  return withEdgeBack(sending ? undefined : onBack,
     <KeyboardAvoidingView
       behavior={Platform.OS === "ios" ? "padding" : undefined}
       style={styles.flexPage}
@@ -480,7 +491,7 @@ function CloudModel({
       if (!request.signal.aborted) setBusy(false);
     }
   }
-  return (
+  return withEdgeBack(busy ? undefined : onBack,
     <ScrollView
       keyboardShouldPersistTaps="handled"
       automaticallyAdjustKeyboardInsets

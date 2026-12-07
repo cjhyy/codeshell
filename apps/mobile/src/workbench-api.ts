@@ -9,8 +9,12 @@ export function workbenchApi(origin: string) {
     ms: number,
     timeoutMessage: string,
     run: (signal: AbortSignal) => Promise<T>,
+    parent?: AbortSignal,
   ): Promise<T> {
     const controller = new AbortController();
+    const cancel = () => controller.abort();
+    if (parent?.aborted) cancel();
+    else parent?.addEventListener("abort", cancel, { once: true });
     let timer: ReturnType<typeof setTimeout>;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
@@ -22,6 +26,7 @@ export function workbenchApi(origin: string) {
       return await Promise.race([run(controller.signal), timeout]);
     } finally {
       clearTimeout(timer!);
+      parent?.removeEventListener("abort", cancel);
     }
   }
   const request = async (
@@ -83,18 +88,27 @@ export function workbenchApi(origin: string) {
     ready,
     async read<T>(path: string, cwd?: string, signal?: AbortSignal): Promise<T> {
       await ready();
+      const read = () =>
+        withDeadline(
+          20000,
+          "读取电脑数据超时，请刷新重试。",
+          (s) => request(path, undefined, cwd, s),
+          signal,
+        );
       try {
-        return await request(path, undefined, cwd, signal);
+        return await read();
       } catch (error) {
         if (!(error instanceof SessionExpired) || signal?.aborted) throw error;
         await ready();
-        return request(path, undefined, cwd, signal);
+        return read();
       }
     },
     /** Writes a configuration resource; the Host answers with the new snapshot. */
     async put<T>(path: string, body: object, cwd?: string): Promise<T> {
       await ready();
-      return request(path, body, cwd, undefined, "PUT");
+      return withDeadline(45000, "等待电脑保存超时，请刷新确认结果。", (signal) =>
+        request(path, body, cwd, signal, "PUT"),
+      );
     },
     async chat(message: string): Promise<{ text: string; queued: boolean }> {
       await ready();

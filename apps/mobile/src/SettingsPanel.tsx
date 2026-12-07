@@ -135,6 +135,7 @@ export function SettingsPanel({
   section,
   onSection,
   onSwitchComputer,
+  onMimiSettings,
   onLogout,
 }: {
   app: RemoteApp;
@@ -147,6 +148,7 @@ export function SettingsPanel({
   section: SettingsSection | null;
   onSection: (value: SettingsSection | null) => void;
   onSwitchComputer: () => void;
+  onMimiSettings: () => void;
   onLogout: () => void;
 }) {
   const online = app.status === "online";
@@ -561,6 +563,11 @@ export function SettingsPanel({
         ))}
       {!section && (
         <>
+          {!relay && (
+            <Section title="电脑偏好">
+              <Line icon="smile" title="Mimi 设置" value="全局" onPress={onMimiSettings} />
+            </Section>
+          )}
           <Section title="会话设置">
             <Line
               icon="shield"

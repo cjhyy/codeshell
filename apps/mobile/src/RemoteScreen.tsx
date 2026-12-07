@@ -27,6 +27,8 @@ import type { MobileProjectMeta, MobileSessionMeta } from "@cjhyy/code-shell-cor
 import { projectForCwd } from "@codeshell/web/lib/format";
 import { remotePlatform } from "@codeshell/web/lib/platform";
 import { HostHome, Row, ProjectList, useTerminalList } from "./HostHome";
+import { EdgeBack } from "./EdgeBack";
+import { MimiSettings } from "./MimiSettings";
 import { WorkbenchSheet } from "./WorkbenchSheet";
 import { Catalog } from "./WorkspaceTools";
 import { MimiWorkspace } from "./MimiWorkspace";
@@ -65,6 +67,7 @@ function projectName(cwd: string | null | undefined): string {
 }
 
 type Place = "computer" | "cloud";
+type WorkbenchTab = "chat" | "mimi" | "settings";
 
 const EXTERNAL_MODEL = /^(codex|claude-code)\//;
 
@@ -94,8 +97,20 @@ export function RemoteScreen({
   const drafts = useRef(new Map<string, MobileMessageDraft>());
   const [, refreshDraft] = useReducer((revision: number) => revision + 1, 0);
   const [page, setPage] = useState<Page>({ kind: "home" });
-  const [tab, setTab] = useState<"chat" | "mimi" | "settings">("chat");
+  const [tab, setTab] = useState<WorkbenchTab>("chat");
+  const tabHistory = useRef<WorkbenchTab[]>([]);
+  const sessionOrigin = useRef<WorkbenchTab>("chat");
+  const [mimiTab, setMimiTab] = useState<"activity" | "chat">("activity");
+  const selectTab = (next: WorkbenchTab) => {
+    if (next === tab) return;
+    tabHistory.current = [
+      ...tabHistory.current.filter((item) => item !== next && item !== tab),
+      tab,
+    ];
+    setTab(next);
+  };
   const [settingsTarget, setSettingsTarget] = useState<SettingsTarget | null>(null);
+  const [mimiSettings, setMimiSettings] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
   // Where tasks run. Switching only changes the visible surface: the computer
   // workbench stays mounted, so its session, scroll position and draft survive.
@@ -152,7 +167,7 @@ export function RemoteScreen({
   const terminals = useTerminalList(app.terminal, app.status);
   const project =
     page.kind === "project" ? app.projects.find((p) => (p.id ?? p.path) === page.key) : undefined;
-  const mimiVisible = place === "computer" && tab === "mimi" && !sheet;
+  const mimiVisible = place === "computer" && tab === "mimi" && !sheet && !mimiSettings;
   const view = selection ? "chat" : page.kind;
   const sessionId = selection?.id ?? app.activeSessionId;
   const draft = sessionId ? drafts.current.get(sessionId) : undefined;
@@ -206,15 +221,27 @@ export function RemoteScreen({
       setSettingsSection(null);
       return true;
     }
+    if (tab === "mimi" && mimiTab === "chat") {
+      setMimiTab("activity");
+      return true;
+    }
     if (tab !== "chat") {
-      setTab("chat");
+      setTab(tabHistory.current.pop() ?? "chat");
+      return true;
+    }
+    if (app.subagents?.view?.kind === "session") {
+      app.subagents.close();
       return true;
     }
     if (selection) {
-      app.subagents?.close();
       setSelection(undefined);
-    } else if (page.kind === "home") return false;
-    else if (page.kind === "project") {
+      if (sessionOrigin.current !== "chat") setTab(sessionOrigin.current);
+      sessionOrigin.current = "chat";
+    } else if (page.kind === "home") {
+      const previous = tabHistory.current.pop();
+      if (!previous) return false;
+      setTab(previous);
+    } else if (page.kind === "project") {
       setPage({ kind: "projects" });
       app.refreshSessions([]);
     } else setPage({ kind: "home" });
@@ -224,6 +251,7 @@ export function RemoteScreen({
     setPlace,
     tab,
     settingsSection,
+    mimiTab,
     selection,
     page.kind,
     app.refreshSessions,
@@ -243,6 +271,7 @@ export function RemoteScreen({
           target?.id ? { projectId: target.id } : (target?.path ?? { projectId: null }),
         );
     if (opened) {
+      sessionOrigin.current = tab;
       setSettingsTarget(null);
       setPlace("computer");
       setTab("chat");
@@ -410,6 +439,9 @@ export function RemoteScreen({
           {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
           <View style={{ flex: 1, display: tab === "mimi" ? "flex" : "none" }}>
             <MimiWorkspace
+              tab={mimiTab}
+              onTab={setMimiTab}
+              onSettings={target.relay ? undefined : () => setMimiSettings(true)}
               api={api}
               onOpen={openSession}
               visible={mimiVisible}
@@ -442,6 +474,7 @@ export function RemoteScreen({
             />
           ) : tab === "settings" ? (
             <SettingsPanel
+              onMimiSettings={() => setMimiSettings(true)}
               key={targetScope.kind === "global" ? "global" : "project-" + (targetScope.cwd ?? "")}
               target={targetScope}
               onTarget={setSettingsTarget}
@@ -509,7 +542,7 @@ export function RemoteScreen({
             accessibilityLabel={item.label}
             onPress={() => {
               setPlace("computer");
-              setTab(item.kind);
+              selectTab(item.kind);
               if (item.kind === "settings") setSettingsSection(null);
             }}
           >
@@ -610,7 +643,7 @@ export function RemoteScreen({
                     setSettingsSection(sheet);
                     closeSheet();
                     setPlace("computer");
-                    setTab("settings");
+                    selectTab("settings");
                   }}
                 />
               ) : sheet === "projects" ? (
@@ -717,6 +750,14 @@ export function RemoteScreen({
           )}
         </WorkbenchSheet>
       )}
+      {mimiSettings && <MimiSettings api={api} app={app} onClose={() => setMimiSettings(false)} />}
+      {place === "computer" &&
+        !sheet &&
+        !mimiSettings &&
+        (tab !== "chat" ||
+          !!selection ||
+          page.kind !== "home" ||
+          tabHistory.current.length > 0) && <EdgeBack onBack={back} />}
     </View>
   );
 }

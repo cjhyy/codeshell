@@ -206,6 +206,32 @@ test("directly paired global settings share the desktop user layer and keep proj
   }
 });
 
+test("Mimi is a direct-pair global resource and rechecks authorization before writing", async () => {
+  let visible = false;
+  let reads = 0;
+  const f = await fixture({
+    mimi: {
+      async read() {
+        reads++;
+        return { visible };
+      },
+      async update(input, authorize) {
+        await authorize();
+        if (typeof input.visible !== "boolean") return { error: "invalid visibility", status: 400 };
+        visible = input.visible;
+      },
+    },
+  });
+  const path = "/api/v1/configuration/global/mimi";
+  expect((await f.request(path)).status).toBe(401);
+  const cookie = await f.authenticate();
+  expect((await f.request("/api/v1/configuration/mimi", cookie)).status).toBe(404);
+  expect(reads).toBe(0);
+  expect(await (await f.request(path, cookie)).json()).toEqual({ visible: false });
+  expect((await f.put(path, cookie, {})).status).toBe(400);
+  expect(await (await f.put(path, cookie, { visible: true })).json()).toEqual({ visible: true });
+});
+
 test("paired credentials exchange a private cookie without creating a Hub account; logout preserves pairing", async () => {
   const f = await fixture();
   expect(await (await f.request("/api/v1/auth/status")).json()).toEqual({

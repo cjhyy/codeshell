@@ -1,6 +1,8 @@
+import { EdgeBack } from "./EdgeBack";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -95,14 +97,16 @@ export function SkillInstructions({
     }
   }
   const dirty = detail?.editable && draft !== detail.content;
+  const close = () => {
+    if (writing.current) return;
+    if (!dirty) return onClose();
+    Alert.alert("放弃未保存的修改？", name, [
+      { text: "继续编辑", style: "cancel" },
+      { text: "放弃修改", style: "destructive", onPress: onClose },
+    ]);
+  };
   return (
-    <Modal
-      visible
-      animationType="slide"
-      onRequestClose={() => {
-        if (!writing.current) onClose();
-      }}
-    >
+    <Modal visible animationType="slide" onRequestClose={close}>
       <SafeAreaView style={ui.screen}>
         <KeyboardAvoidingView
           style={{ flex: 1, padding: 16, gap: 14 }}
@@ -113,7 +117,7 @@ export function SkillInstructions({
               accessibilityRole="button"
               disabled={saving}
               style={ui.ghostButton}
-              onPress={onClose}
+              onPress={close}
             >
               <Text style={ui.ghostText}>{dirty ? "取消编辑" : "关闭"}</Text>
             </Pressable>
@@ -168,6 +172,7 @@ export function SkillInstructions({
             </ScrollView>
           )}
         </KeyboardAvoidingView>
+        <EdgeBack onBack={close} />
       </SafeAreaView>
     </Modal>
   );

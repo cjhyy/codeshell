@@ -77,6 +77,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
   let petRuntimeReady = false;
   let petHostActionReceiptService: PetHostActionReceiptRecorder | null = null;
   let readNotice: ReturnType<typeof wireMimiNoticeTools>["readNotice"] | undefined;
+  let petNoticeControls: PetNoticeControls | undefined;
   let petNotices: PetNoticeWiring | null = null;
   let petWorkInboxStore: ReturnType<typeof nativeMimiRecords>["workInbox"] | null = null;
   let petImDecisions: PetImDecisions | null = null;
@@ -254,7 +255,6 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       lastUserMessage,
     });
     petNotices = notices;
-    let petNoticeControls: PetNoticeControls | undefined;
     const writePetNotificationSettings = async (notifications: Record<string, unknown>) => {
       await desktopHost.callBusiness(
         "settings/patch",
@@ -609,6 +609,9 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     },
     get readNotice() {
       return readNotice;
+    },
+    get noticeControls() {
+      return petRuntimeReady ? petNoticeControls : undefined;
     },
     get notices() {
       return petNotices;

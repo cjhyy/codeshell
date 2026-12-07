@@ -1,3 +1,4 @@
+import { EdgeBack } from "./EdgeBack";
 import Feather from "@expo/vector-icons/Feather";
 import type { ReactNode } from "react";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
@@ -11,6 +12,7 @@ export function WorkbenchSheet({
   children,
   onClose,
   onBack,
+  backLabel = "返回 Dot",
 }: {
   title: string;
   subtitle: string;
@@ -18,6 +20,7 @@ export function WorkbenchSheet({
   children: ReactNode;
   onClose: () => void;
   onBack?: () => void;
+  backLabel?: string;
 }) {
   const inset = useSafeAreaInsets();
   return (
@@ -40,7 +43,7 @@ export function WorkbenchSheet({
             {onBack && (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="返回 Dot"
+                accessibilityLabel={backLabel}
                 onPress={onBack}
                 style={styles.icon}
               >
@@ -66,6 +69,7 @@ export function WorkbenchSheet({
           </View>
           {children}
         </View>
+        <EdgeBack onBack={onBack ?? onClose} />
       </View>
     </Modal>
   );

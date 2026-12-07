@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { SimpleSelect } from "@/components/ui/simple-select";
 import { useT } from "../../i18n";
-import { writeSettings } from "../../settingsBus";
+import { onRemoteSettingsChange, writeSettings } from "../../settingsBus";
 import {
   PET_DELEGATED_PERMISSION_MODES,
   petDelegatedPermissionFromSettings,
@@ -35,12 +35,16 @@ export function useDelegatedPermissionSetting(api: DelegatedPermissionApi = defa
 
   useEffect(() => {
     alive.current = true;
-    api
-      .readUserSettings()
-      .then((settings) => alive.current && setMode(petDelegatedPermissionFromSettings(settings)))
-      // Main treats an unreadable file as the default; show the same.
-      .catch(() => alive.current && setMode("inherit"));
+    const refresh = () =>
+      api
+        .readUserSettings()
+        .then((settings) => alive.current && setMode(petDelegatedPermissionFromSettings(settings)))
+        // Main treats an unreadable file as the default; show the same.
+        .catch(() => alive.current && setMode("inherit"));
+    refresh();
+    const unsubscribe = onRemoteSettingsChange(refresh);
     return () => {
+      unsubscribe();
       alive.current = false;
     };
   }, [api]);

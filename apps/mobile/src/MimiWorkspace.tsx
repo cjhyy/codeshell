@@ -358,23 +358,43 @@ function MimiChat({ api, online }: { api: WorkbenchApi; online: boolean }) {
   );
 }
 
-export function MimiWorkspace(props: WorkspaceProps) {
-  const [tab, setTab] = useState<"activity" | "chat">("activity");
+export function MimiWorkspace(
+  props: WorkspaceProps & {
+    onSettings?: () => void;
+    tab: "activity" | "chat";
+    onTab: (tab: "activity" | "chat") => void;
+  },
+) {
+  const { tab, onTab } = props;
   const wide = useWindowDimensions().width >= 760;
   return (
     <View style={styles.pane}>
-      {!wide && (
+      {(!wide || props.onSettings) && (
         <View style={styles.tabs}>
-          <Toggle
-            options={
-              [
-                ["activity", "活动"],
-                ["chat", "Mimi Chat"],
-              ] as const
-            }
-            value={tab}
-            onChange={setTab}
-          />
+          {!wide && (
+            <View style={{ flex: 1 }}>
+              <Toggle
+                options={
+                  [
+                    ["activity", "活动"],
+                    ["chat", "Mimi Chat"],
+                  ] as const
+                }
+                value={tab}
+                onChange={onTab}
+              />
+            </View>
+          )}
+          {props.onSettings && (
+            <Pressable
+              style={styles.gear}
+              accessibilityRole="button"
+              accessibilityLabel="Mimi 设置"
+              onPress={props.onSettings}
+            >
+              <Feather name="settings" size={20} color={colors.text} />
+            </Pressable>
+          )}
         </View>
       )}
       <View style={[styles.pane, wide && { flexDirection: "row" }]}>
@@ -396,7 +416,15 @@ export function MimiWorkspace(props: WorkspaceProps) {
 const styles = StyleSheet.create({
   pane: { flex: 1, minHeight: 0, minWidth: 0 },
   hidden: { display: "none" },
-  tabs: { paddingHorizontal: 16, paddingTop: 12 },
+  tabs: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: 8,
+  },
+  gear: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   toggle: {
     flexDirection: "row",
     alignItems: "center",

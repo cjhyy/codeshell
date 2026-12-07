@@ -1,3 +1,4 @@
+import { EdgeBack } from "./EdgeBack";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -557,6 +558,7 @@ export function AccountScreen({
             )}
           </ScrollView>
         </KeyboardAvoidingView>
+        <EdgeBack onBack={onBack} />
       </SafeAreaView>
     </View>
   );

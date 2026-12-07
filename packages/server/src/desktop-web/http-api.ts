@@ -8,6 +8,7 @@ import type { ModelTraceListQuery } from "@cjhyy/code-shell-core/internal";
 import {
   createHubConfiguration,
   GLOBAL_CONFIGURATION,
+  type HubConfigurationOptions,
   HubConfigurationError,
 } from "../hub/configuration.js";
 import { createHubFiles, HTML_PREVIEW_ASSETS } from "../hub/files.js";
@@ -34,6 +35,7 @@ export interface DesktopWebRequestContext {
 }
 
 export interface DesktopWebApiOptions {
+  mimi?: HubConfigurationOptions["mimi"];
   devices: TrustedDeviceStore;
   /** Desktop's existing title store directory: codeShellHome()/desktop. */
   dataDir: string;
@@ -561,6 +563,7 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
           globalConfiguration ??= createHubConfiguration({
             ...configurationOptions(""),
             userScope: true,
+            mimi: options.mimi,
           });
           return await globalConfiguration.handle(request, response);
         }

@@ -10,6 +10,7 @@ import {
 import {
   createDesktopWebApi,
   type DesktopWebRequestContext,
+  type DesktopWebApiOptions,
 } from "@cjhyy/code-shell-server/desktop-web";
 import { createLinkHttp, remoteLinkFromEnvironment } from "@cjhyy/code-shell-server/links";
 import {
@@ -46,6 +47,7 @@ export function deploymentRemoteLink(
 
 /** Host wiring only. Pages and management services live in shared packages. */
 export function createDesktopWebService(options: {
+  mimi?: DesktopWebApiOptions["mimi"];
   workbench?: (req:IncomingMessage,res:ServerResponse,ctx:DesktopWebRequestContext)=>Promise<boolean>;
   devices: TrustedDeviceStore;
   sharedToolJobs: SharedPanelToolHost;
@@ -85,6 +87,7 @@ export function createDesktopWebService(options: {
   };
   const api = createDesktopWebApi({
     devices: options.devices,
+    mimi: options.mimi,
     dataDir: join(codeShellHome(), "desktop"),
     sessionRootDir: sessionsRoot(),
     resolveWorkspace: options.resolveWorkspace,

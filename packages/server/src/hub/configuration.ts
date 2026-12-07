@@ -48,6 +48,13 @@ export interface HubConfigurationOptions {
   /** Recheck the device after reading its request body, before writing settings. */
   isAuthorized?: (request: IncomingMessage) => Promise<boolean>;
   ownerId?: (request: IncomingMessage) => Promise<string | undefined>;
+  mimi?: {
+    read(): Promise<unknown>;
+    update(
+      input: Record<string, unknown>,
+      authorize: () => Promise<void>,
+    ): Promise<{ error: string; status: 400 | 409 | 503 } | void>;
+  };
   /** Test seam; production always uses the shared Core client. */
   probe?: typeof probeConfiguredModel;
   /** Trusted Host route for auxiliary connection probes; never browser-selected. */
@@ -479,12 +486,31 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
         if (
           ![
             ROOT,
-            ...["defaults", "plugins", "skills", "mcp", "skill"].map((name) => ROOT + "/" + name),
+            ...["defaults", "plugins", "skills", "mcp", "skill", "mimi"].map(
+              (name) => ROOT + "/" + name,
+            ),
           ].includes(url.pathname)
         )
           throw new HubConfigurationError(404, "global configuration endpoint not found");
       }
-      if (req.method === "GET" && url.pathname === ROOT) {
+      if (options.userScope && url.pathname === ROOT + "/mimi") {
+        const mimi = options.mimi;
+        if (!mimi) throw new HubConfigurationError(404, "此电脑暂未提供 Mimi 设置。");
+        if (req.method === "PUT") {
+          const input = await readJson(req);
+          const write = async () => {
+            await authorize(req);
+            const result = await mimi.update(input, () => authorize(req));
+            if (result) throw new HubConfigurationError(result.status, result.error);
+          };
+          if (options.withMutation) await options.withMutation(write);
+          else await write();
+        } else if (req.method !== "GET") throw new HubConfigurationError(405, "method not allowed");
+        await authorize(req);
+        const result = await mimi.read();
+        await authorize(req);
+        json(res, 200, result);
+      } else if (req.method === "GET" && url.pathname === ROOT) {
         json(res, 200, snapshot());
       } else if (req.method === "GET" && url.pathname === `${ROOT}/skill`) {
         json(res, 200, readSkill(url.searchParams.get("name")));

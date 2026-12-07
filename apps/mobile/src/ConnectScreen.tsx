@@ -1,3 +1,4 @@
+import { EdgeBack } from "./EdgeBack";
 import Feather from "@expo/vector-icons/Feather";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { recentComputers, type RecentComputer } from "./recent-computers";
@@ -112,6 +113,12 @@ export function ConnectScreen({
           </Pressable>
           {helpLink}
         </View>
+        <EdgeBack
+          onBack={() => {
+            scanningActive.current = false;
+            setScanning(false);
+          }}
+        />
       </View>
     );
   }
@@ -252,6 +259,7 @@ export function ConnectScreen({
         )}
         {helpLink}
       </ScrollView>
+      {(manual || onBack) && <EdgeBack onBack={() => (manual ? setManual(false) : onBack?.())} />}
     </SafeAreaView>
   );
 }

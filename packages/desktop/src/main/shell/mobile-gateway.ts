@@ -59,6 +59,7 @@ type MobileShellOptions = Required<
     ReturnType<typeof createDesktopHost>,
     "remote" | "im" | "callBusiness" | "documentSignal" | "setRemoteTerminals"
   >;
+  mimi?: WebService["mimi"];
   mimiChat: (message:string)=>Promise<{text:string; suppressReply?:boolean}>;
   mainDirectory: string;
   mainWindows: Set<BrowserWindow>;
@@ -97,6 +98,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     devices: mobileDevices,
     uploads: mobileUploads,
     webApi: createDesktopWebService({
+      mimi: options.mimi,
       workbench: mobileWorkbench({
         windows: mainWindows,
         list: options.listDiskSessions ?? listDiskSessions,
