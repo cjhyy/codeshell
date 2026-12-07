@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { act } from "react";
+import { ensureMiniDom, renderHook } from "../src/test-utils/renderHook.js";
+import { usePanelDock } from "./usePanelDock.js";
 import { submitWorkbenchPanelPrompt } from "./Workbench.js";
 import type { WorkbenchController } from "./workbench-types.js";
 
@@ -101,4 +104,28 @@ test("confirmed Panel source is forwarded as observation metadata to the current
   });
   submitWorkbenchPanelPrompt(controller, { ...request, modelTraceSource: "panel:design-studio" });
   expect(options).toEqual({ modelTraceSource: "panel:design-studio" });
+});
+
+test("expanding one docked Panel does not carry over to the next Panel", async () => {
+  ensureMiniDom();
+  const media = { matches: true, addEventListener() {}, removeEventListener() {} };
+  const previous = Object.getOwnPropertyDescriptor(window, "matchMedia");
+  Object.defineProperty(window, "matchMedia", { configurable: true, value: () => media });
+  let panel = "workspace:first";
+  const view = await renderHook(() => usePanelDock(true, false, panel));
+  try {
+    expect(view.result.current.docked).toBe(true);
+    await act(async () => view.result.current.toggle());
+    expect(view.result.current.docked).toBe(false);
+    panel = "workspace:second";
+    await view.rerender();
+    expect(view.result.current.docked).toBe(true);
+    panel = "workspace:first";
+    await view.rerender();
+    expect(view.result.current.docked).toBe(true);
+  } finally {
+    await view.unmount();
+    if (previous) Object.defineProperty(window, "matchMedia", previous);
+    else delete (window as { matchMedia?: unknown }).matchMedia;
+  }
 });

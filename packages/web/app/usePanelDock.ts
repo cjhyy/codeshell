@@ -12,13 +12,20 @@ function subscribe(onChange: () => void) {
   return () => media.removeEventListener("change", onChange);
 }
 
-export function usePanelDock(visible: boolean, previewing: boolean) {
+/** `panel` identifies the opened Panel; each newly opened Panel starts docked. */
+export function usePanelDock(visible: boolean, previewing: boolean, panel?: string) {
   const wide = React.useSyncExternalStore(subscribe, canDockPanel, () => false);
   const [expanded, setExpanded] = React.useState(false);
+  const [shown, setShown] = React.useState(panel);
+  if (shown !== panel) {
+    // Adjust during render so the next Panel never paints with the previous expansion.
+    setShown(panel);
+    setExpanded(false);
+  }
   const available = visible && wide && !previewing;
   return {
     available,
-    docked: available && !expanded,
+    docked: available && !(expanded && shown === panel),
     toggle: () => setExpanded((current) => !current),
   };
 }
