@@ -5,6 +5,7 @@ import type { UsagePurpose } from "../cost-ledger/types.js";
 import { logger } from "../logging/logger.js";
 import type { LLMResponse, LLMStreamChunk } from "../types.js";
 import type { CreateMessageOptions } from "./types.js";
+import { attemptBudgetOf, type ModelAttemptBudget } from "./model-attempt-budget.js";
 
 interface TimePoint {
   at: number;
@@ -35,7 +36,7 @@ interface RequestTiming {
   provider: string;
   purpose: UsagePurpose;
   prepared: TimePoint;
-  budget?: CreateMessageOptions["attemptBudget"];
+  budget?: ModelAttemptBudget;
   attemptCount: number;
   attempt?: Attempt;
 }
@@ -100,11 +101,11 @@ export function observeRequestTiming(
 ): Promise<LLMResponse> {
   const scope: RequestTiming = {
     logicalRequestId:
-      options.attemptBudget?.logicalRequestId ?? options.requestBoundaryId ?? randomUUID(),
+      attemptBudgetOf(options)?.logicalRequestId ?? options.requestBoundaryId ?? randomUUID(),
     provider,
     purpose: options.usagePurpose ?? currentUsageOwner()?.purpose ?? "main",
     prepared: now(),
-    budget: options.attemptBudget,
+    budget: attemptBudgetOf(options),
     attemptCount: 0,
   };
   const onChunk = options.onChunk;

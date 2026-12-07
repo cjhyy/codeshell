@@ -15,6 +15,10 @@ type Message =
   | { type: "notice"; method: string; input: unknown }
   | { type: "abort"; id: number }
   | { type: "reply"; id: number; value?: unknown; error?: string };
+/** A posted request lost its reply with this generation of the private port. */
+export class PrivateHostReplyLost extends Error {
+  constructor() { super("Private Host service disconnected"); }
+}
 export class PrivateHostPeer {
   private seq = 0;
   private closed = false;
@@ -102,7 +106,7 @@ export class PrivateHostPeer {
     if (this.closed) return;
     this.closed = true;
     for (const entry of this.waiting.values())
-      entry.reject(Error("Private Host service disconnected"));
+      entry.reject(new PrivateHostReplyLost());
     this.waiting.clear();
     for (const c of this.active.values()) c.abort();
     this.active.clear();

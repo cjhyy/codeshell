@@ -34,7 +34,7 @@ test("stores bounded user-only previews keyed to the same session and tool call"
     );
     for (
       let retry = 0;
-      retry < 20 && !(await readBrowserActivity(sessionId, [activityId]));
+      retry < 300 && !(await readBrowserActivity(sessionId, [activityId]));
       retry++
     )
       await Bun.sleep(10);

@@ -35,8 +35,8 @@ describe("Link provider catalog", () => {
     expect(FIGMA_MCP_ACTION_IDS).not.toContain("create_new_file");
   });
   test("contains ten unique providers with usable local and independent server methods", () => {
-    expect(LINK_PROVIDER_MANIFESTS).toHaveLength(10);
-    expect(new Set(LINK_PROVIDER_MANIFESTS.map((provider) => provider.id)).size).toBe(10);
+    expect(LINK_PROVIDER_MANIFESTS).toHaveLength(11);
+    expect(new Set(LINK_PROVIDER_MANIFESTS.map((provider) => provider.id)).size).toBe(11);
     for (const provider of LINK_PROVIDER_MANIFESTS) {
       const local = provider.connectionMethods.find(
         (method) => method.executionRuntime === "local",

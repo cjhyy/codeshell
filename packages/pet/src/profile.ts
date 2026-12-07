@@ -1,3 +1,4 @@
+import type { ImmediateDelegationRequest } from "./immediate-delegation.js";
 /**
  * The desktop Pet (Mimi) manager behavior, expressed as a generic
  * RunBehaviorProfile. Pet semantics stay in this package; core applies them
@@ -42,6 +43,7 @@ import {
   NOTIFICATION_SETTINGS_TOOL_NAME,
   TRIGGERS_TOOL_NAME,
 } from "./notice-tools.js";
+import { receiptKey, taskReceiptChoiceDef, type PetReceiptChoice } from "./task-receipt-choice.js";
 import { petRunOptionsFrom } from "./run-params.js";
 import {
   createPendingDelegationList,
@@ -134,6 +136,7 @@ Use <mimi_persona> and owner-authored personalization for tone, language, wordin
 
 export const PET_ALLOWED_TOOL_NAMES = new Set<string>([
   DELEGATE_WORK_TOOL_NAME,
+  taskReceiptChoiceDef.name,
   MOBILE_REMOTE_TOOL_NAME,
   CONTROL_LONG_TASK_TOOL_NAME,
   MEMORY_TOOL_NAME,
@@ -159,8 +162,13 @@ export const PET_ALLOWED_TOOL_NAMES = new Set<string>([
 
 /** Shared key convention between the pet profile and its catalog tools. */
 export interface PetRunScopedServices {
+  immediateDelegationToken?: string;
+  immediateDelegationRequest?: ImmediateDelegationRequest;
+  recordImmediateDelegation?(callId: string): void;
   petWorkspaces: readonly PetWorkspaceOption[];
   petReusableSessions: readonly PetReusableSessionOption[];
+  chooseTaskReceipt?: (choice: PetReceiptChoice) => boolean;
+  releaseTaskReceipt?: () => void;
   petGateway?: PetGatewayCatalog;
   petGatewayReply?: PetGatewayReplyCapability;
   petFollowUps: readonly PetFollowUpItem[];
@@ -205,7 +213,9 @@ export const PET_BEHAVIOR_PROFILE: RunBehaviorProfile = {
   stableContextTag: "mimi_persona",
   activateForSessionKinds: ["pet"],
   onUserInputChanged: (services) => {
-    (services as unknown as PetRunScopedServices).invalidatePetGatewayReply();
+    const pet = services as unknown as PetRunScopedServices;
+    pet.releaseTaskReceipt?.();
+    pet.invalidatePetGatewayReply();
   },
   buildVisibilityMeta: (profileParams) => {
     const options = petRunOptionsFrom(profileParams);
@@ -246,7 +256,33 @@ export const PET_BEHAVIOR_PROFILE: RunBehaviorProfile = {
       const decision = pending.apply({ ...operation, delegation: normalized.delegation });
       return decision.ok ? { ...decision, sessionDecision: normalized.sessionDecision } : decision;
     };
+    const key = receiptKey(profileParams.closureReceiptKey);
+    let receiptOwned = !!key;
+    const immediateCalls = new Set<string>();
     const services: PetRunScopedServices = {
+      ...(typeof profileParams.immediateDelegationToken === "string" && {
+        immediateDelegationToken: profileParams.immediateDelegationToken,
+        recordImmediateDelegation(callId: string) {
+          immediateCalls.add(callId);
+          reportResult("immediateDelegations", { version: 1, calls: [...immediateCalls] });
+        },
+      }),
+      ...(key && {
+        releaseTaskReceipt: () => {
+          receiptOwned = false;
+          reportResult("closureChoice", undefined);
+        },
+        chooseTaskReceipt: (choice: PetReceiptChoice) => {
+          if (
+            !receiptOwned ||
+            choice.key !== key ||
+            (choice.action === "continue" && profileParams.closureCanContinue !== true)
+          )
+            return false;
+          reportResult("closureChoice", choice);
+          return true;
+        },
+      }),
       petWorkspaces: options.workspaces,
       petReusableSessions: options.reusableSessions,
       ...(options.gateway ? { petGateway: options.gateway } : {}),

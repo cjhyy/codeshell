@@ -104,7 +104,7 @@ export async function preparePetDelegationAttachments(input: {
   cwd: string;
   sessionId: string;
   inputAttachments?: PetDelegationAttachmentInput;
-}): Promise<{ task: string; attachments: InputAttachmentMeta[] }> {
+}): Promise<{ task: string; objectiveLength?: number; attachments: InputAttachmentMeta[] }> {
   const source = input.inputAttachments;
   if (!source) return { task: input.task, attachments: [] };
   assertSafeSessionId(source.sessionId);
@@ -179,6 +179,7 @@ export async function preparePetDelegationAttachments(input: {
     ...(originalName ? { originalName } : {}),
   }));
   return {
+    objectiveLength: task.length,
     task: [
       task,
       "<host-transferred-input-images>",

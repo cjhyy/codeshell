@@ -1145,7 +1145,7 @@ describe("Link directory loading presentation", () => {
             },
     });
     const initialCards = providerCards(fixture.container);
-    expect(initialCards).toHaveLength(10);
+    expect(initialCards).toHaveLength(11);
     const assertStable = () => {
       const cards = providerCards(fixture.container);
       expect(cards).toHaveLength(initialCards.length);
@@ -1228,11 +1228,11 @@ describe("LinkTab integrations", () => {
       await projectedCatalog(["github", "figma"]),
       credentials,
     );
-    expect(providerCards(container)).toHaveLength(10);
+    expect(providerCards(container)).toHaveLength(11);
     expect(
       new Set(providerCards(container).map((card) => reactPropsOf(card)["data-link-provider-card"]))
         .size,
-    ).toBe(10);
+    ).toBe(11);
     expect(
       findElements(container, "SECTION").some(
         (node) => reactPropsOf(node)["data-link-runtime-section"],
@@ -1302,7 +1302,7 @@ describe("LinkTab integrations", () => {
 
   test("partial remote catalogs never duplicate providers or render coming-soon account fallbacks", async () => {
     const container = await renderProjectedCatalog(await projectedCatalog(["github"]));
-    expect(providerCards(container)).toHaveLength(10);
+    expect(providerCards(container)).toHaveLength(11);
     await expandProvider(container, "github");
     expect(methodRows(container, "github", "server")).toHaveLength(1);
     expect(

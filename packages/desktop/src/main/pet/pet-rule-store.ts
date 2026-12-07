@@ -20,6 +20,7 @@ import {
   quarantineCorruptJson,
   readBoundedJson,
   writeOwnerJsonAtomic,
+  canonicalJson,
 } from "./bounded-json-store.js";
 import {
   dueAt,
@@ -278,19 +279,6 @@ function isEvents(value: unknown): value is NoticeEvent[] {
   return parseNoticeEvents(value) !== null;
 }
 
-/** JSON with object keys sorted, so equality ignores key order from hand-edited files. */
-function canonicalJson(value: unknown): string {
-  return JSON.stringify(value, (_key, item: unknown) =>
-    isRecord(item)
-      ? Object.fromEntries(
-          Object.keys(item)
-            .sort()
-            .map((key) => [key, item[key]]),
-        )
-      : item,
-  );
-}
-
 /**
  * Normalise an incoming target with the long-task route normaliser, so field
  * limits live in one place. Undefined when the route is not addressable.
@@ -318,7 +306,11 @@ function isTarget(value: unknown): value is NoticeRule["target"] {
 export function noticeTargetKey(target: NoticeRule["target"]): string {
   if (target.kind === "owner") return "owner";
   const route = target.route;
-  return imConversationRouteKey(route) ?? JSON.stringify(["im", route.channel, route.target, null]);
+  const key = imConversationRouteKey(route);
+  if (key) return key;
+  return JSON.stringify(route.accountId || route.threadId
+    ? ["im", route.channel, route.target, null, route.accountId, route.threadId]
+    : ["im", route.channel, route.target, null]);
 }
 
 /**

@@ -38,6 +38,22 @@ class PetBehaviorClient extends LLMClientBase {
       systemPrompt: options.systemPrompt,
       messages: structuredClone(options.messages),
     });
+    if (this.model.startsWith("pet-resume-") && modelCalls.length === 1) {
+      const response: LLMResponse = {
+        text: "",
+        toolCalls: [
+          {
+            id: "receipt-choice",
+            toolName: "DecideTaskReceipt",
+            args: { key: "task-1:2:completed", action: "report" },
+          },
+        ],
+        stopReason: "tool_use",
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+      };
+      this.recordUsage(response.usage!, options);
+      return response;
+    }
     const gatewayReplyRound = modelCalls.filter((call) =>
       call.tools.includes("GatewayReply"),
     ).length;
@@ -306,10 +322,22 @@ describe("Engine pet behavior", () => {
       maxTurns: 3,
     });
     (engine as any).hooks.clear();
-    await engine.run("first", { sessionId: "pet", kind: "pet" });
+    const withReceipt = await engine.run("first", {
+      sessionId: "pet",
+      kind: "pet",
+      profileParams: { closureReceiptKey: "task-1:2:completed" },
+    });
+    expect(withReceipt.extensions?.pet?.closureChoice).toEqual({
+      key: "task-1:2:completed",
+      action: "report",
+    });
+    const firstTools = calls.get(model)![0]!.tools;
 
     calls.set(model, []);
-    await engine.run("second", { sessionId: "pet" });
+    const restored = await engine.run("second", { sessionId: "pet" });
+    expect(calls.get(model)![0]!.tools).toEqual(firstTools);
+    expect(restored.extensions?.pet).not.toHaveProperty("closureChoice");
+    expect(JSON.stringify(calls.get(model)![1]!.messages)).toContain("does not own that receipt");
     expect(calls.get(model)![0]!.tools).not.toContain("Write");
     // Sessions stays in Mimi's tool table; without a host sessions root on this
     // turn its handler refuses the call.

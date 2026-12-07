@@ -18,6 +18,8 @@ const RUN_ELSEWHERE: Array<[RegExp, string]> = [
   // ci.yml selects these at run time: node:test suites under `node --test`, the rest with Bun.
   [/^packages\/desktop\/scripts\/[^/]+\.test\.mjs$/, "Desktop script suites step"],
   [/^scripts\/.+\.test\.mjs$/, "root script suites step (node:test)"],
+  // They import the phone app's own npm dependencies, which the root install does not have.
+  [/^apps\/mobile\/tests\//, "mobile-native.yml `npm test` step"],
   // Audit and review evidence: dated records of what was reproduced, not suites.
   [/^docs\//, "dated evidence, not a suite"],
 ];

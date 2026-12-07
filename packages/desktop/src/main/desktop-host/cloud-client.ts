@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type {
   CloudAccountStatus,
+  NativeContextRequest,
+  NativeContextResult,
   CloudAccountOverview,
   CloudAccountLogin,
   CloudAccountGitHubLogin,
@@ -152,6 +154,21 @@ export class NativeCloudAccount {
       this.flows.delete(flow);
     }
   }
+  preferenceAuthority() {
+    const view = this.view;
+    if (
+      !view?.rootSessionId ||
+      !view.status.origin ||
+      !view.status.account ||
+      view.status.state !== "signed-in"
+    )
+      return;
+    return {
+      subject: { accountOrigin: view.status.origin, accountId: view.status.account.id },
+      root: view.rootSessionId,
+      generation: view.generation,
+    };
+  }
   deviceAuthority() {
     if (!this.view || this.view.status.state !== "signed-in") throw Error("请先登录账号。");
     return { generation: this.view.generation, status: this.status() };
@@ -167,6 +184,9 @@ export class NativeCloudAccount {
   }
   capabilities(origin: string, signal?: AbortSignal) {
     return this.call<CloudAccountCapabilities>({ op: "capabilities", origin }, undefined, signal);
+  }
+  context(input: NativeContextRequest, authorized?: () => boolean, signal?: AbortSignal) {
+    return this.call<NativeContextResult>({ op: "context", input }, authorized, signal);
   }
   overview(identity: AccountIdentity, authorized?: () => boolean, signal?: AbortSignal) {
     return this.call<CloudAccountOverview>({ op: "overview", identity }, authorized, signal);

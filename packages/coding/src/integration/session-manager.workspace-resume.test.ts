@@ -99,6 +99,24 @@ describe("SessionManager workspace resume resolution", () => {
     expect(restarted.getSessionWorkspace("child-01")?.root).toBe(worktree.root);
   });
 
+  test("removes only a native child worktree that was never changed", async () => {
+    const capability = createCodingModule().engine!.sessionWorkspace!.subAgentWorktree!;
+    const unused = await capability.create(repo, "unused01");
+    expect(await capability.discardUnused!(repo, unused)).toBe(true);
+    expect(existsSync(unused.root)).toBe(false);
+    expect(git(repo, ["branch", "--list", unused.branch])).toBe("");
+
+    const edited = await capability.create(repo, "edited01");
+    writeFileSync(join(edited.root, "new.txt"), "untracked\n");
+    expect(await capability.discardUnused!(repo, edited)).toBe(false);
+    expect(existsSync(join(edited.root, "new.txt"))).toBe(true);
+
+    const committed = await capability.create(repo, "commit01");
+    git(committed.root, ["commit", "--allow-empty", "-qm", "child work"]);
+    expect(await capability.discardUnused!(repo, committed)).toBe(false);
+    expect(git(repo, ["branch", "--list", committed.branch])).toContain(committed.branch);
+  }, 30_000);
+
   test("restores cwd to the persisted worktree when the directory exists", async () => {
     sm.create(repo, "m", "p", "resume-ok");
     const wt = await createWorktree(repo, "resume-ok", "resume-ok");

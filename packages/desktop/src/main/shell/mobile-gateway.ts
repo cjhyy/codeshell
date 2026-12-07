@@ -71,6 +71,7 @@ type MobileShellOptions = Required<
   mimiChat: (message: string) => Promise<{ text: string; suppressReply?: boolean }>;
   mainDirectory: string;
   mainWindows: Set<BrowserWindow>;
+  displayWindows: () => BrowserWindow[];
   panel: Pick<PanelAppBridge, "sharedToolJobs" | "authorizePanelDirectory">;
   automations: WebService["automations"];
   resolveProjectScope: WebService["resolveProjectScope"];
@@ -196,6 +197,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
         }),
       safeStorage,
       windows: () => mainWindows,
+      displayWindows: options.displayWindows,
       openExternal: (url) => shell.openExternal(url),
       prepareGitHubLink: options.prepareGitHubLink,
       host: mobileRemote,

@@ -21,7 +21,7 @@ import {
 import type { ComputerActivityBus } from "./computer-activity-bus.js";
 import type { ApplicationGrants } from "./app-grants.js";
 import type { InputGate } from "./input-gate.js";
-import { onRunInterrupted } from "../run-stop-signals.js";
+import { isSessionWideStop, onRunInterrupted } from "../run-stop-signals.js";
 
 let host: CuaDriverHost | undefined;
 
@@ -142,7 +142,7 @@ export function observeComputerUseRunControl(
   if (!current) return;
   const sessionId = sessionIdOf(message.params);
   if (!sessionId) return;
-  if (message.method === "agent/cancel") {
+  if (isSessionWideStop(message)) {
     current.gate.cancelSession(sessionId);
     current.grants?.cancel(sessionId);
   } else if (message.method === "agent/run") {

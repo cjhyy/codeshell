@@ -14,6 +14,17 @@ computer. System Passkey verification requires a native build with the associate
 domain configured. Expo Go supports the LAN demo. A computer that enables the
 account access passcode also offers that verification method in the app.
 
+Version 1.0.1. LAN pairing, session list, history, new chat,
+streamed replies, tool cards, approvals / AskUser options, stop, reconnect and
+resume after restart. Add images from Photos or Files. Each turn supports up to
+four images, with a 10 MiB limit per image and a 20 MiB total. Assistant replies
+render Markdown with selectable text, code blocks, and tables.
+
+Open Claude Code and Codex transcripts by project. You can review a read-only
+transcript, confirm takeover, and continue in the original CLI session. Choose
+Chinese, English, or the system language. Open Web-compatible workspace Panels
+from Dot inside a CodeShell session over LAN or account relay. A one-use app connection link from the account website is also supported.
+
 ## Approval and reminder notifications
 
 On an enrolled Host, use the switch on the phone's settings to receive generic background notices. The phone registers its native token after OS permission and pairing. Tapping a notice authenticates the active Host connection before refreshing. The switch is unavailable when the Host has no push gateway. The Host operator provisions the gateway origin and its private credential file. [Gateway setup](https://github.com/cjhyy/codeshell-services/blob/main/docs/mobile-push.md)

@@ -62,9 +62,11 @@ export function transcriptUserDisplay(
       : `${options.cwd.replace(/[\\/]$/, "")}/${path}`;
   const imagePaths: string[] = [];
   let raw = textContent(data.content);
-  raw = raw.replace(
-    /<attached-file\s+path="([^"]*)">\s*([\s\S]*?)<\/attached-file>/g,
-    (match, path: string, metadata: string) => {
+  raw = replaceTagBlocks(
+    raw,
+    "attached-file",
+    (head) => pathAttribute(head, false),
+    (match, path, metadata) => {
       if (!/^absolutePath:\s*.+$/m.test(metadata) || !/^origin:\s*.+$/m.test(metadata)) {
         return match;
       }
@@ -81,9 +83,11 @@ export function transcriptUserDisplay(
       return "";
     },
   );
-  raw = raw.replace(
-    /<attached-directory\s+path="([^"]*)"[^>]*>[\s\S]*?<\/attached-directory>/g,
-    (_match, path: string) => {
+  raw = replaceTagBlocks(
+    raw,
+    "attached-directory",
+    (head) => pathAttribute(head, true),
+    (_match, path) => {
       attachments.push({
         name: `${attachmentName(unescapeAttribute(path))}/`,
         path: unescapeAttribute(path),
@@ -93,9 +97,11 @@ export function transcriptUserDisplay(
       return "";
     },
   );
-  raw = raw.replace(
-    /<attached-image-paths>\s*([\s\S]*?)<\/attached-image-paths>\s*(?:\(上面附带的图片在工作区的真实路径[^\n]*\))?/g,
-    (_match, paths: string) => {
+  raw = replaceTagBlocks(
+    raw,
+    "attached-image-paths",
+    (head) => (head === "" ? "" : undefined),
+    (_match, _attribute, paths) => {
       imagePaths.push(
         ...paths
           .split("\n")
@@ -104,6 +110,7 @@ export function transcriptUserDisplay(
       );
       return "";
     },
+    imagePathNoteEnd,
   );
   const imageBlocks = contentBlocks(data.content).filter((block) => block.type === "image");
   for (let index = 0; index < Math.max(imageBlocks.length, imagePaths.length); index++) {
@@ -116,10 +123,7 @@ export function transcriptUserDisplay(
         ? { absPath: absolutePath(imagePaths[index]) }
         : {}),
       size: encoded
-        ? Math.max(
-            0,
-            Math.floor((encoded.length * 3) / 4) - (encoded.match(/=+$/)?.[0].length ?? 0),
-          )
+        ? Math.max(0, Math.floor((encoded.length * 3) / 4) - trailingPadding(encoded))
         : byteSize(source?.byteLength),
       ...(typeof source?.media_type === "string" ? { mime: source.media_type } : {}),
     });
@@ -161,4 +165,78 @@ export function projectOutputUserEvent<T extends { type?: unknown; transcriptMes
         }),
       }
     : event;
+}
+
+/** Count the base64 padding characters at the end of `encoded`. */
+function trailingPadding(encoded: string): number {
+  let count = 0;
+  while (count < encoded.length && encoded[encoded.length - 1 - count] === "=") count += 1;
+  return count;
+}
+
+/**
+ * Replace each `<tag…>inner</tag>` block with the callback's result, closing at
+ * the first `</tag>` after the opening tag as a lazy pattern would, in one
+ * linear scan. `readHead` returns the path attribute of an accepted opening tag
+ * (the text between the tag name and `>`), or undefined to skip it. `suffixEnd`
+ * may extend the replaced range past the closing tag.
+ */
+function replaceTagBlocks(
+  raw: string,
+  tag: string,
+  readHead: (head: string) => string | undefined,
+  replace: (match: string, attribute: string, inner: string) => string,
+  suffixEnd?: (raw: string, at: number) => number,
+): string {
+  const open = `<${tag}`;
+  const close = `</${tag}>`;
+  let out = "";
+  let from = 0;
+  let search = 0;
+  for (;;) {
+    const start = raw.indexOf(open, search);
+    if (start < 0) break;
+    const headEnd = raw.indexOf(">", start + open.length);
+    if (headEnd < 0) break;
+    const attribute = readHead(raw.slice(start + open.length, headEnd));
+    if (attribute === undefined) {
+      search = start + 1;
+      continue;
+    }
+    const end = raw.indexOf(close, headEnd + 1);
+    if (end < 0) break;
+    let after = end + close.length;
+    if (suffixEnd) after = suffixEnd(raw, after);
+    out +=
+      raw.slice(from, start) +
+      replace(raw.slice(start, after), attribute, raw.slice(headEnd + 1, end));
+    from = after;
+    search = after;
+  }
+  return out + raw.slice(from);
+}
+
+/** ` path="…"` exactly, or with further attributes when `extra` is set. */
+function pathAttribute(head: string, extra: boolean): string | undefined {
+  let index = 0;
+  while (index < head.length && /\s/.test(head[index]!)) index += 1;
+  if (index === 0 || !head.startsWith('path="', index)) return undefined;
+  const valueStart = index + 'path="'.length;
+  const valueEnd = head.indexOf('"', valueStart);
+  if (valueEnd < 0) return undefined;
+  if (!extra && valueEnd !== head.length - 1) return undefined;
+  return head.slice(valueStart, valueEnd);
+}
+
+const IMAGE_PATH_NOTE = "(上面附带的图片在工作区的真实路径";
+
+/** Whitespace, then the optional one-line image path note, after the block. */
+function imagePathNoteEnd(raw: string, at: number): number {
+  let index = at;
+  while (index < raw.length && /\s/.test(raw[index]!)) index += 1;
+  if (!raw.startsWith(IMAGE_PATH_NOTE, index)) return index;
+  const lineEnd = raw.indexOf("\n", index);
+  const line = raw.slice(index, lineEnd < 0 ? raw.length : lineEnd);
+  const closing = line.lastIndexOf(")");
+  return closing >= IMAGE_PATH_NOTE.length ? index + closing + 1 : index;
 }

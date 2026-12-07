@@ -2,43 +2,46 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   RefreshControl,
   StyleSheet,
   Text,
-  TextInput,
   View,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { MobileSessionMeta } from "@cjhyy/code-shell-core";
 import { useDemoApp, type PhoneApp } from "./demo-app";
-import { ChatItemView } from "./ChatItemView";
-import { ApprovalCard } from "./ApprovalCard";
+import { PhoneLanguageControl, usePhoneLanguage } from "./phone-language";
+import type { PhoneTranslate } from "./phone-messages";
+import { PhoneConversation } from "./PhoneConversation";
 import { MobileMessageDraft } from "./message-draft";
 import { colors, ui } from "./theme";
 
-function relativeTime(ms: number): string {
+function relativeTime(ms: number, t: PhoneTranslate): string {
   const diff = Date.now() - ms;
-  if (diff < 60_000) return "刚刚";
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
-  return `${Math.floor(diff / 86_400_000)} 天前`;
+  if (diff < 60_000) return t("justNow");
+  if (diff < 3_600_000) return t("minutesAgo", { count: Math.floor(diff / 60_000) });
+  if (diff < 86_400_000) return t("hoursAgo", { count: Math.floor(diff / 3_600_000) });
+  return t("daysAgo", { count: Math.floor(diff / 86_400_000) });
 }
 
-function projectName(cwd: string | null | undefined): string {
-  if (!cwd) return "无项目";
+function projectName(cwd: string | null | undefined, t: PhoneTranslate): string {
+  if (!cwd) return t("noProject");
   return cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
 }
 
 export function DemoScreen({ onExit }: { onExit: () => void }) {
   const app = useDemoApp();
+  const { t } = usePhoneLanguage();
   const insets = useSafeAreaInsets();
   const [selection, setSelection] = useState<{ id?: string; creationFailures: number }>();
   const drafts = useRef(new Map<string, MobileMessageDraft>());
+  useEffect(() => {
+    const entries = drafts.current;
+    return () => {
+      for (const draft of entries.values()) draft.dispose();
+    };
+  }, []);
   const [, refreshDraft] = useReducer((revision: number) => revision + 1, 0);
   const view = selection ? "chat" : "sessions";
   const sessionId = selection?.id ?? app.activeSessionId;
@@ -89,7 +92,8 @@ export function DemoScreen({ onExit }: { onExit: () => void }) {
           }}
         />
       ) : sessionId && sessionId === app.activeSessionId && draft ? (
-        <ChatView
+        <PhoneConversation
+          rememberScope={false}
           key={sessionId}
           app={app}
           sessionId={sessionId}
@@ -98,7 +102,7 @@ export function DemoScreen({ onExit }: { onExit: () => void }) {
           bottomInset={insets.bottom}
         />
       ) : (
-        <ActivityIndicator accessibilityLabel="正在打开会话" color={colors.muted} />
+        <ActivityIndicator accessibilityLabel={t("openingSession")} color={colors.muted} />
       )}
     </View>
   );
@@ -115,36 +119,32 @@ function Header({
   onBack: () => void;
   onExit: () => void;
 }) {
-  const online = app.status === "online";
+  const { t } = usePhoneLanguage();
   const active = app.sessions.find((s) => s.id === app.activeSessionId);
-  const title =
-    view === "chat" ? app.chat.title || active?.title || "新对话" : app.deviceName || "CodeShell";
   return (
     <View style={styles.header}>
-      {view === "chat" ? (
-        <Pressable onPress={onBack} hitSlop={12} accessibilityLabel="返回会话列表">
-          <Text style={styles.headerAction}>‹ 会话</Text>
+      {view === "chat" && (
+        <Pressable onPress={onBack} hitSlop={12} accessibilityLabel={t("backToSessions")}>
+          <Text style={styles.headerAction}>{t("sessionsBack")}</Text>
         </Pressable>
-      ) : null}
+      )}
       <View style={{ flex: 1, marginHorizontal: 8 }}>
         <Text style={ui.title} numberOfLines={1}>
-          {title}
+          {view === "chat"
+            ? app.chat.title || active?.title || t("newChat")
+            : app.deviceName || "CodeShell"}
         </Text>
-        <View style={ui.row}>
-          <View style={[styles.dot, { backgroundColor: online ? colors.ok : colors.warn }]} />
-          <Text style={ui.muted} numberOfLines={1}>
-            本地演示 · 示例数据
-          </Text>
-        </View>
+        <Text style={ui.muted}>{t("localDemo")}</Text>
       </View>
-      <Pressable onPress={onExit} hitSlop={8} accessibilityRole="button">
-        <Text style={styles.headerAction}>退出演示</Text>
+      <Pressable accessibilityRole="button" onPress={onExit} hitSlop={8}>
+        <Text style={styles.headerAction}>{t("exitDemo")}</Text>
       </Pressable>
+      <PhoneLanguageControl />
     </View>
   );
 }
-
 function SessionList({ app, onOpen }: { app: PhoneApp; onOpen: (id?: string) => void }) {
+  const { t } = usePhoneLanguage();
   const renderItem = useCallback(
     ({ item }: { item: MobileSessionMeta }) => {
       const unread = app.unreadSessionIds.has(item.id);
@@ -158,12 +158,12 @@ function SessionList({ app, onOpen }: { app: PhoneApp; onOpen: (id?: string) => 
           <View style={ui.row}>
             {unread ? <View style={[styles.dot, { backgroundColor: colors.accent }]} /> : null}
             <Text style={[ui.text, { flex: 1, fontWeight: "500" }]} numberOfLines={1}>
-              {item.title || "未命名会话"}
+              {item.title || t("untitledSession")}
             </Text>
-            <Text style={ui.muted}>{relativeTime(item.updatedAt)}</Text>
+            <Text style={ui.muted}>{relativeTime(item.updatedAt, t)}</Text>
           </View>
           <Text style={[ui.muted, { marginTop: 2 }]} numberOfLines={1}>
-            {projectName(item.cwd)}
+            {projectName(item.cwd, t)}
             {item.model ? ` · ${item.model}` : ""}
           </Text>
         </Pressable>
@@ -179,7 +179,7 @@ function SessionList({ app, onOpen }: { app: PhoneApp; onOpen: (id?: string) => 
         onPress={() => onOpen()}
         disabled={app.status !== "online"}
       >
-        <Text style={ui.buttonText}>新对话</Text>
+        <Text style={ui.buttonText}>{t("newChat")}</Text>
       </Pressable>
       <FlatList
         data={app.sessions}
@@ -197,163 +197,13 @@ function SessionList({ app, onOpen }: { app: PhoneApp; onOpen: (id?: string) => 
           <Text style={[ui.muted, styles.centerText]}>
             {app.status === "online"
               ? app.loading.sessions
-                ? "正在读取会话…"
-                : "还没有会话"
-              : "连接后显示电脑上的会话"}
+                ? t("loadingSessions")
+                : t("noSessions")
+              : t("sessionsAfterConnect")}
           </Text>
         }
       />
     </View>
-  );
-}
-
-function ChatView({
-  app,
-  sessionId,
-  composer,
-  refreshDraft,
-  bottomInset,
-}: {
-  app: PhoneApp;
-  sessionId: string;
-  composer: MobileMessageDraft;
-  refreshDraft: () => void;
-  bottomInset: number;
-}) {
-  const list = useRef<FlatList>(null);
-  const atBottom = useRef(true);
-  const { text: draft, sending } = composer;
-  const running = app.chat.run === "running" || app.chat.run === "waiting";
-  const approvals = app.approvals.filter(
-    (a) => !a.sessionId || !app.activeSessionId || a.sessionId === app.activeSessionId,
-  );
-
-  useEffect(() => {
-    if (composer.reconcile(app, sessionId)) refreshDraft();
-  }, [composer, app.chat, app.turnQueue, app.activeSessionId, sessionId, refreshDraft, sending]);
-
-  const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-    atBottom.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 80;
-  };
-
-  const send = () => {
-    atBottom.current = true;
-    return composer.send(app.sendChat, sessionId, refreshDraft);
-  };
-
-  return (
-    <KeyboardAvoidingView
-      style={{ flex: 1 }}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-      keyboardVerticalOffset={0}
-    >
-      {app.chat.goal ? (
-        <Text style={styles.goal} numberOfLines={2}>
-          🎯 {app.chat.goal}
-        </Text>
-      ) : null}
-      {app.loading.sessionHistory ? (
-        <View style={[ui.row, styles.loading]}>
-          <ActivityIndicator color={colors.muted} />
-          <Text style={[ui.muted, { marginLeft: 8 }]}>正在载入会话…</Text>
-        </View>
-      ) : null}
-      <FlatList
-        ref={list}
-        style={{ flex: 1 }}
-        data={app.chat.items}
-        keyExtractor={(item) => item.id}
-        renderItem={({ item }) => <ChatItemView item={item} />}
-        onScroll={onScroll}
-        scrollEventThrottle={64}
-        onContentSizeChange={() => {
-          if (atBottom.current) list.current?.scrollToEnd({ animated: false });
-        }}
-        ListHeaderComponent={
-          app.historyHasEarlier ? (
-            <Pressable
-              style={[ui.ghostButton, { margin: 12 }]}
-              onPress={() => void app.loadEarlierHistory?.()}
-              disabled={app.historyLoadingEarlier}
-            >
-              <Text style={ui.ghostText}>
-                {app.historyLoadingEarlier ? "载入中…" : "载入更早的消息"}
-              </Text>
-            </Pressable>
-          ) : undefined
-        }
-        ListEmptyComponent={
-          app.loading.sessionHistory ? undefined : (
-            <Text style={[ui.muted, styles.centerText]}>发一条消息开始</Text>
-          )
-        }
-        keyboardDismissMode="interactive"
-      />
-      {approvals.map((approval) => (
-        <ApprovalCard key={approval.requestId} approval={approval} respond={app.respondApproval} />
-      ))}
-      {app.turnQueue?.target.kind === "session" &&
-        app.turnQueue.target.sessionId === sessionId &&
-        app.turnQueue.entries
-          .filter(
-            (entry) =>
-              entry.ownDevice && (entry.status === "draft" || entry.status === "uncertain"),
-          )
-          .map((entry) => (
-            <View key={entry.id} style={{ paddingHorizontal: 12, paddingVertical: 6 }}>
-              <Text style={ui.muted} numberOfLines={2}>
-                {entry.status === "draft" ? "待重发的草稿" : "等待核对送达记录"} ·{" "}
-                {entry.text || "图片"}
-              </Text>
-              {entry.status === "draft" && (
-                <Pressable
-                  accessibilityRole="button"
-                  style={ui.ghostButton}
-                  disabled={app.status !== "online"}
-                  onPress={() => app.retryQueuedTurn?.(entry.id)}
-                >
-                  <Text style={ui.ghostText}>重新发送</Text>
-                </Pressable>
-              )}
-            </View>
-          ))}
-      <View style={[styles.composer, { paddingBottom: Math.max(bottomInset, 8) }]}>
-        <TextInput
-          style={[ui.input, styles.composerInput]}
-          value={draft}
-          onChangeText={(text) => {
-            composer.edit(text);
-            refreshDraft();
-          }}
-          placeholder={app.status === "online" ? "给 CodeShell 发消息" : "连接恢复后可发送"}
-          placeholderTextColor={colors.muted}
-          multiline
-          accessibilityLabel="消息输入框"
-        />
-        {running && !draft.trim() ? (
-          <Pressable
-            style={[ui.button, styles.sendButton, { backgroundColor: colors.err }]}
-            onPress={app.stopRun}
-          >
-            <Text style={ui.buttonText}>停止</Text>
-          </Pressable>
-        ) : (
-          <Pressable
-            style={[
-              ui.button,
-              styles.sendButton,
-              (!draft.trim() || app.status !== "online") && { opacity: 0.5 },
-            ]}
-            onPress={send}
-            disabled={!draft.trim() || app.status !== "online" || sending}
-            accessibilityLabel="发送"
-          >
-            <Text style={ui.buttonText}>{sending ? "…" : "发送"}</Text>
-          </Pressable>
-        )}
-      </View>
-    </KeyboardAvoidingView>
   );
 }
 
@@ -383,24 +233,4 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
   },
-  goal: {
-    color: colors.text,
-    backgroundColor: colors.panel,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    fontSize: 13,
-  },
-  loading: { paddingHorizontal: 14, paddingVertical: 8 },
-  composer: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    gap: 8,
-    paddingHorizontal: 10,
-    paddingTop: 8,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-    backgroundColor: colors.bg,
-  },
-  composerInput: { flex: 1, maxHeight: 140 },
-  sendButton: { minWidth: 64 },
 });

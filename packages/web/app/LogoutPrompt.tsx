@@ -1,4 +1,5 @@
 import React from "react";
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 
 /** The paired-device card looks informational, so signing out must be a deliberate second step. */
 export function LogoutPrompt({
@@ -14,6 +15,7 @@ export function LogoutPrompt({
   onStay: () => void;
   onLogout: () => void;
 }) {
+  const { translate } = useWorkbenchLanguage();
   const dialog = React.useRef<HTMLDialogElement>(null);
   React.useEffect(() => {
     const modal = dialog.current;
@@ -38,15 +40,15 @@ export function LogoutPrompt({
     >
       <h2 id="logout-prompt-title">{deviceName}</h2>
       <p>
-        {connected ? `已连接到${hostLabel}。` : `与${hostLabel}的连接已断开。`}
-        退出后，这台设备需要在电脑上重新扫码配对才能再次使用。
+        {translate(connected ? "deviceConnected" : "deviceDisconnected", { host: hostLabel })}
+        {translate("devicePairAgain")}
       </p>
       <div className="library-actions">
         <button className="library-button primary" onClick={onStay} autoFocus>
-          取消
+          {translate("cancel")}
         </button>
         <button className="library-button danger" onClick={onLogout}>
-          退出此设备
+          {translate("signOutDevice")}
         </button>
       </div>
     </dialog>

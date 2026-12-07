@@ -1,3 +1,4 @@
+/* global document, localStorage */
 /** Production website UI with owned Account responses in an isolated browser.
  * No Host, provider, native account, persistent credentials or real service is used.
  * Run: node scripts/run-isolated-node-smoke.mjs packages/web/scripts/test-account-features-browser.mjs
@@ -15,7 +16,7 @@ const { build } = require("esbuild");
 const { chromium } = require("playwright");
 const output = await build({
   stdin: {
-    contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {WebsiteEntry} from './WebsiteShell.js';createRoot(document.getElementById('root')).render(<WebsiteEntry setupToken=""/>);`,
+    contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {WebsiteEntry} from './WebsiteShell.js';import {initWebsiteLanguage} from './website-language.js';initWebsiteLanguage();createRoot(document.getElementById('root')).render(<WebsiteEntry setupToken=""/>);`,
     resolveDir: path.join(repo, "packages/web/app"),
     loader: "tsx",
   },
@@ -63,7 +64,16 @@ async function mount({
   await context?.close();
   context = await browser.newContext({ serviceWorkers: "block" });
   const calls = [];
-  const state = { signedIn, registrationAllowed, features, statusFeatures, offline: false };
+  const state = {
+    signedIn,
+    registrationAllowed,
+    features,
+    statusFeatures,
+    offline: false,
+    preferences: { themeMode: "dark" },
+    revision: 1,
+    writes: 0,
+  };
   const session = () => ({
     authenticated: state.signedIn,
     refreshRequired: false,
@@ -107,7 +117,7 @@ async function mount({
     if (pathname === "/fixture.js")
       return route.fulfill({ contentType: "text/javascript", body: js });
     if (pathname === "/fixture.css") return route.fulfill({ contentType: "text/css", body: css });
-    if (pathname === "/" || pathname === "/register")
+    if (pathname === "/" || pathname === "/register" || pathname === "/settings/account/profile")
       return route.fulfill({
         contentType: "text/html; charset=utf-8",
         body: '<div id="root"></div><link rel="stylesheet" href="/fixture.css"><script src="/fixture.js"></script>',
@@ -131,6 +141,35 @@ async function mount({
     if (pathname === "/api/v1/account/web/session") {
       if (state.offline) return route.abort();
       return json(session());
+    }
+    const prefs = () => ({
+      schemaVersion: 1,
+      scope: { kind: "account" },
+      revision: String(state.revision).padStart(64, "0"),
+      status: "ready",
+      data: state.preferences,
+    });
+    if (pathname === "/api/v1/account/web/context")
+      return json({
+        version: 1,
+        subject: { accountOrigin: origin, accountId: account.id },
+        contextRevision: prefs().revision,
+        modules: { "codeshell.ui.preferences": prefs() },
+      });
+    if (pathname === "/api/v1/account/web/context/modules/codeshell.ui.preferences") {
+      const input = request.postDataJSON();
+      assert.equal(request.method(), "PATCH");
+      assert.equal(request.headers()["if-match"], '"' + prefs().revision + '"');
+      assert.equal(input.expectedAccountId, account.id);
+      assert.equal(input.expectedRootSessionId, session().session.id);
+      state.writes++;
+      state.revision++;
+      state.preferences = Object.fromEntries(
+        Object.entries({ ...state.preferences, ...input.patch }).filter(
+          ([, value]) => value !== null,
+        ),
+      );
+      return json({ module: prefs() });
     }
     if (pathname === "/api/v1/account/web/overview") return json(session().overview);
     if (pathname === "/api/v1/account/web/cloud-tickets")
@@ -238,6 +277,66 @@ try {
   );
   assert.equal(fixture.calls.filter((call) => call.path.endsWith("/cloud-tickets")).length, 1);
   results.push("known features become pending on service loss and do not start cloud requests");
+  fixture = await mount({
+    features: { ...available, "sync.preferences": { version: 1, enabled: true } },
+  });
+  await fixture.page.goto(origin + "/settings/account/profile");
+  const section = fixture.page.getByRole("region", { name: "外观偏好" });
+  await section.waitFor();
+  await fixture.page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+  assert.equal(
+    await fixture.page.evaluate(() => localStorage.getItem("codeshell.web.theme")),
+    null,
+  );
+  await section.getByLabel("仅此设备").selectOption("system");
+  assert.equal(
+    await fixture.page.evaluate(() => document.documentElement.dataset.theme),
+    undefined,
+  );
+  await section.getByLabel("同步到账号").selectOption("light");
+  await fixture.page.waitForFunction(
+    () => document.querySelector(".account-preferences select")?.value === "light",
+  );
+  assert.equal(fixture.state.writes, 1);
+  assert.equal(
+    await fixture.page.evaluate(() => localStorage.getItem("codeshell.web.theme")),
+    "system",
+  );
+  await section.getByLabel("仅此设备").selectOption("");
+  await fixture.page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+  assert.equal(
+    await fixture.page.evaluate(() => localStorage.getItem("codeshell.web.theme")),
+    null,
+  );
+  results.push("account theme sync and explicit device overrides survive settings changes");
+  const languageZh = fixture.page.getByRole("region", { name: "界面语言" });
+  await languageZh.getByLabel("同步到账号").selectOption("en");
+  const languageEn = fixture.page.getByRole("region", { name: "Interface language" });
+  await languageEn.waitFor();
+  await fixture.page.getByRole("heading", { name: "Account profile", exact: true }).waitFor();
+  assert.equal(await fixture.page.locator("html").getAttribute("lang"), "en-US");
+  assert.equal(
+    await fixture.page.evaluate(() => localStorage.getItem("codeshell.uiLanguage")),
+    null,
+  );
+  await languageEn.getByLabel("This device only").selectOption("zh");
+  await languageZh.waitFor();
+  assert.equal(await languageZh.getByLabel("同步到账号").inputValue(), "en");
+  assert.equal(await fixture.page.locator("html").getAttribute("lang"), "zh-CN");
+  await fixture.page.reload();
+  await languageZh.getByLabel("仅此设备").selectOption("");
+  await languageEn.waitFor();
+  await languageEn.getByLabel("Sync to account").selectOption("");
+  await languageZh.waitFor();
+  assert.equal(
+    await fixture.page.evaluate(() => localStorage.getItem("codeshell.uiLanguage")),
+    null,
+  );
+  assert.equal(fixture.state.preferences.uiLanguage, undefined);
+  assert.equal(fixture.state.preferences.themeMode, "light");
+  results.push(
+    "account and device language immediately update profile strings, persist on reload, and reset independently of theme",
+  );
   assert.deepEqual(errors, []);
   assert.deepEqual(blocked, []);
   console.log(JSON.stringify({ passed: results, errors, blocked }, null, 2));

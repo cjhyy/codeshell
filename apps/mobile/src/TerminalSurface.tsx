@@ -13,7 +13,7 @@ import "./terminal-surface.css";
 
 export type TerminalSurfaceHandle = {
   receive: (frame: unknown) => void;
-  open: (id?: string) => void;
+  open: (id?: unknown) => void;
 };
 
 /** Only the terminal emulator lives in the local DOM view. The native shell owns the socket. */
@@ -37,7 +37,7 @@ export default function TerminalSurface({
   const opener = useRef<{ open: (id?: string) => void }>(null);
   const sender = useRef(send);
   sender.current = send;
-  useDOMImperativeHandle(
+  useDOMImperativeHandle<TerminalSurfaceHandle>(
     ref ?? null,
     () => ({
       open(id?: unknown) {

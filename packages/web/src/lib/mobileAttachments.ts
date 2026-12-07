@@ -17,9 +17,24 @@ const SUPPORTED_MIMES = new Set<MobileImageMime>([
   "image/gif",
 ]);
 
+/** An already-normalized image from the native picker. Its URI stays on device. */
+export interface MobileNativeImage {
+  kind: "native-image";
+  name: string;
+  type: MobileImageMime;
+  size: number;
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+type MobileImageInput = File | MobileNativeImage;
+
 export interface MobileComposerAttachment {
   clientId: string;
-  file: File;
+  file: MobileImageInput;
+}
+
+function nativeImage(file: MobileImageInput): file is MobileNativeImage {
+  return "kind" in file && file.kind === "native-image";
 }
 
 export interface MobileUploadTicket {
@@ -104,8 +119,14 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function dataUrl(file: File): Promise<string> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
+async function readBytes(file: MobileImageInput): Promise<ArrayBuffer> {
+  const bytes = await file.arrayBuffer();
+  if (bytes.byteLength !== file.size) throw new Error("Image changed after selection");
+  return bytes;
+}
+
+async function dataUrl(file: MobileImageInput): Promise<string> {
+  const bytes = new Uint8Array(await readBytes(file));
   return `data:${file.type};base64,${bytesToBase64(bytes)}`;
 }
 
@@ -116,12 +137,16 @@ export async function prepareMobileAttachments(
   if (attachments.length > MOBILE_MAX_ATTACHMENTS) {
     throw new Error(`At most ${MOBILE_MAX_ATTACHMENTS} images can be sent`);
   }
-  const normalized: Array<{ clientId: string; file: File; mime: MobileImageMime }> = [];
+  const normalized: Array<{ clientId: string; file: MobileImageInput; mime: MobileImageMime }> = [];
   let total = 0;
   for (const attachment of attachments) {
-    const file = await normalizeMobileImage(attachment.file);
+    const file = nativeImage(attachment.file)
+      ? attachment.file
+      : await normalizeMobileImage(attachment.file);
     const mime = file.type.toLowerCase() as MobileImageMime;
     if (!SUPPORTED_MIMES.has(mime)) throw new Error(`Unsupported image format: ${file.type}`);
+    if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > MOBILE_MAX_IMAGE_BYTES)
+      throw new Error("Image size must be between 1 byte and 10 MiB");
     total += file.size;
     normalized.push({ clientId: attachment.clientId, file, mime });
   }
@@ -150,7 +175,7 @@ export async function prepareMobileAttachments(
     const response = await options.fetch(ticket.putUrl, {
       method: "PUT",
       headers: { "Content-Type": mime },
-      body: file,
+      body: nativeImage(file) ? await readBytes(file) : file,
       credentials: "same-origin",
       ...(options.signal ? { signal: options.signal } : {}),
     });

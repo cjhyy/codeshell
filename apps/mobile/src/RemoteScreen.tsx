@@ -10,7 +10,7 @@ import {
   AppState,
   BackHandler,
   FlatList,
-  Image,
+  Modal,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -44,8 +44,13 @@ import { SettingsPanel, type SettingsSection, type SettingsTarget } from "./Sett
 import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
 import { formatSessionActivity } from "./session-activity";
-import { MobileMessageDraft } from "./message-draft";
-import { pickImages } from "./image-attachments";
+import { MobileMessageDraft, type PhoneModelChoice } from "./message-draft";
+import { ImageAttachments } from "./ImageAttachments";
+import { SessionChatControls } from "./SessionChatControls";
+import { PhoneLanguageControl, usePhoneLanguage } from "./phone-language";
+import { PhonePanelBrowser } from "./PhonePanelBrowser";
+import { CliSessionBrowser } from "./CliSessionBrowser";
+import { PhoneConversation } from "./PhoneConversation";
 import { colors, ui } from "./theme";
 
 const STATUS_LABEL: Record<RemoteApp["status"], string> = {
@@ -56,6 +61,12 @@ const STATUS_LABEL: Record<RemoteApp["status"], string> = {
   offline: "已断开，正在重连…",
 };
 
+function modelChoice(choice: string, label: string): PhoneModelChoice | undefined {
+  if (!choice) return undefined;
+  return choice.startsWith(NATIVE_PREFIX)
+    ? { kind: "native", id: choice.slice(NATIVE_PREFIX.length), label }
+    : { kind: "external", id: choice, label };
+}
 function projectName(cwd: string | null | undefined): string {
   if (!cwd) return "无项目";
   return cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
@@ -98,13 +109,25 @@ export function RemoteScreen({
   onDisconnect: (reason?: string) => void;
 }) {
   const [tab, setTab] = useState<WorkbenchTab>("chat");
-  const app = useRemoteApp({ externalCliSessions: false, externalRoomApprovals: tab === "mimi" });
+  const { t } = usePhoneLanguage();
+  const [browseCli, setBrowseCli] = useState(false);
+  const app = useRemoteApp({
+    sessionCatalog: "all",
+    externalCliSessions: tab === "mimi" && browseCli,
+    externalRoomApprovals: tab === "mimi",
+  });
   useNotificationOpen(app.reauthenticate ?? app.reconnectNow);
   const relay = !!(target.relay || target.accountRelay);
   const insets = useSafeAreaInsets();
   const [selection, setSelection] = useState<{ id?: string; creationFailures: number }>();
   const chatList = useRef<FlatList<TranscriptRow>>(null);
   const drafts = useRef(new Map<string, MobileMessageDraft>());
+  useEffect(() => {
+    const attached = drafts.current;
+    return () => {
+      for (const draft of attached.values()) draft.dispose();
+    };
+  }, []);
   const [, refreshDraft] = useReducer((revision: number) => revision + 1, 0);
   const [page, setPage] = useState<Page>({ kind: "home" });
   const tabHistory = useRef<WorkbenchTab[]>([]);
@@ -116,6 +139,7 @@ export function RemoteScreen({
       ...tabHistory.current.filter((item) => item !== next && item !== tab),
       tab,
     ];
+    if (next !== "mimi") setBrowseCli(false);
     setTab(next);
   };
   const [settingsTarget, setSettingsTarget] = useState<SettingsTarget | null>(null);
@@ -132,7 +156,7 @@ export function RemoteScreen({
   const [requestedSheet, setSheet] = useState<Sheet | null>(null);
   // Per-session model choice for the next message; "" keeps the session's model.
   const pendingModel = useRef<{ choice: string; label: string; text: string }>(undefined);
-  const [models, setModels] = useState<Record<string, { choice: string; label: string }>>({});
+
   const { origin } = target;
   const api = useMemo(() => workbenchApi(origin), [origin]);
   const environmentId = target.relay?.environmentId ?? app.hostIdentity?.environmentId;
@@ -219,16 +243,16 @@ export function RemoteScreen({
         // The native session created by a model switch inherits the draft.
         pendingModel.current = undefined;
         next.edit(carried.text);
-        setModels((current) => ({
-          ...current,
-          [sessionId]: { choice: carried.choice, label: carried.label },
-        }));
+        next.model = modelChoice(carried.choice, carried.label);
       }
       drafts.current.set(sessionId, next);
       refreshDraft();
     }
   }, [selection, sessionId, app.activeSessionId, app.sessionCreationFailures]);
 
+  const selectedModel = draft?.model
+    ? (draft.model.kind === "native" ? NATIVE_PREFIX : "") + draft.model.id
+    : "";
   const selectedTitle = app.sessions.find((s) => s.id === selection?.id)?.title ?? app.chat.title;
   useEffect(() => {
     if (selection?.id && selection.id === app.activeSessionId && app.status === "online") {
@@ -387,6 +411,15 @@ export function RemoteScreen({
     setSheet(null);
   };
 
+  const roomId = app.activeRoomId;
+  const roomDraft = roomId ? drafts.current.get("room:" + roomId) : undefined;
+  useEffect(() => {
+    if (roomId && !drafts.current.has("room:" + roomId)) {
+      drafts.current.set("room:" + roomId, new MobileMessageDraft());
+      refreshDraft();
+    }
+  }, [roomId]);
+
   if (place === "computer" && relay && (app.accountAccessRequired || app.status === "unpaired")) {
     return (
       <View style={[ui.screen, styles.center]}>
@@ -476,6 +509,9 @@ export function RemoteScreen({
         <View style={{ flex: 1, display: place === "computer" ? "flex" : "none" }}>
           {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
           <View style={{ flex: 1, display: tab === "mimi" ? "flex" : "none" }}>
+            {tab === "mimi" && mimiTab === "activity" && (
+              <CliSessionBrowser app={app} onBrowse={() => setBrowseCli(true)} />
+            )}
             <MimiWorkspace
               tab={mimiTab}
               onTab={setMimiTab}
@@ -594,8 +630,14 @@ export function RemoteScreen({
               composer={draft}
               refreshDraft={refreshDraft}
               bottomInset={0}
-              model={models[sessionId]?.choice ?? ""}
-              modelName={models[sessionId]?.label}
+              onNewNativeSession={(model) => {
+                pendingModel.current = {
+                  choice: model ? NATIVE_PREFIX + model.id : "",
+                  label: model?.label ?? "",
+                  text: draft.text,
+                };
+                openSession(undefined, currentProject);
+              }}
               onSettings={() => setSheet("chat-settings")}
             />
           ) : (
@@ -603,6 +645,30 @@ export function RemoteScreen({
           )}
         </View>
       </View>
+      {tab === "mimi" && roomId && roomDraft && (
+        <Modal visible onRequestClose={app.leaveRoom} animationType="slide">
+          <View style={[ui.screen, { paddingTop: insets.top }]}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("backToSessions")}
+              style={ui.ghostButton}
+              onPress={app.leaveRoom}
+            >
+              <Text style={ui.ghostText}>{t("sessionsBack")}</Text>
+            </Pressable>
+            <PhoneConversation
+              key={roomId}
+              app={app}
+              sessionId={roomId}
+              roomId={roomId}
+              composer={roomDraft}
+              refreshDraft={refreshDraft}
+              bottomInset={insets.bottom}
+              rememberScope
+            />
+          </View>
+        </Modal>
+      )}
       <View style={[styles.tabs, { paddingBottom: Math.max(6, insets.bottom) }]}>
         {(
           [
@@ -670,11 +736,12 @@ export function RemoteScreen({
               api={api}
               cwd={currentProject?.path}
               sessionId={sessionId}
-              model={(sessionId && models[sessionId]?.choice) || ""}
+              model={selectedModel}
+              draftLocked={!!draft?.sending || !!draft?.deliveryUncertain}
               onModel={(choice, label) => {
                 if (!sessionId) return;
                 const session = app.sessions.find((item) => item.id === sessionId);
-                const previous = models[sessionId]?.choice ?? "";
+                const previous = selectedModel;
                 // "" on a CLI session keeps that CLI model; only a native pick leaves it.
                 // A native session that already ran on a CLI override leaves it for "" too.
                 const leavesCli = usesCliProvider(session)
@@ -691,7 +758,8 @@ export function RemoteScreen({
                   openSession(undefined, currentProject);
                   return;
                 }
-                setModels((current) => ({ ...current, [sessionId]: { choice, label } }));
+                if (draft) draft.model = modelChoice(choice, label);
+                refreshDraft();
               }}
             />
           ) : picker ? (
@@ -797,7 +865,7 @@ export function RemoteScreen({
                   attachments: [],
                   expectedSessionId: panelSessionId,
                   modelTraceSource: request.modelTraceSource,
-                  ...modelRoute(models[panelSessionId]?.choice),
+                  ...modelRoute(selectedModel),
                   permissionMode: app.permissionMode,
                 });
                 if (!accepted) throw new Error("未确认送达，请先在当前会话查看发送结果。");
@@ -805,6 +873,7 @@ export function RemoteScreen({
             />
           ) : (
             <ScrollView contentContainerStyle={{ padding: 16, gap: 10 }}>
+              <PhonePanelBrowser origin={origin} workspace={panelCwd} />
               <Row
                 icon="layers"
                 title="面板"
@@ -913,6 +982,7 @@ function Header({
             );
           })}
         </View>
+        <PhoneLanguageControl />
         {onDot ? (
           <Pressable
             accessibilityRole="button"
@@ -1081,8 +1151,7 @@ function ChatView({
   composer,
   refreshDraft,
   bottomInset,
-  model,
-  modelName,
+  onNewNativeSession,
   onSettings,
 }: {
   app: RemoteApp;
@@ -1090,40 +1159,20 @@ function ChatView({
   composer: MobileMessageDraft;
   refreshDraft: () => void;
   bottomInset: number;
-  model: string;
-  modelName?: string;
+  onNewNativeSession: (model?: PhoneModelChoice) => void;
   onSettings: () => void;
   list: React.RefObject<FlatList<TranscriptRow> | null>;
 }) {
   // Offset zero is the live tail, even before variable-height Markdown rows are measured.
   const rows = useMemo(() => transcriptRows(app.chat.items).reverse(), [app.chat.items]);
   const [showJump, setShowJump] = useState(false);
-  const session = app.sessions.find((item) => item.id === sessionId);
-  const modelLabel = !model ? session?.model || "默认模型" : modelName || model;
-  const permissionLabel =
-    app.permissionMode === "bypassPermissions"
-      ? "全部放行"
-      : app.permissionMode === "acceptEdits"
-        ? "自动编辑"
-        : "每次询问";
-  const { text: draft, sending, images } = composer;
-  const canSend = !composer.empty;
-  const [imageError, setImageError] = useState("");
-  const addImages = async () => {
-    setImageError("");
-    try {
-      const picked = await pickImages(composer.images.length);
-      if (picked.length) {
-        composer.setImages([...composer.images, ...picked]);
-        refreshDraft();
-      }
-    } catch (cause) {
-      setImageError(cause instanceof Error ? cause.message : "无法添加图片。");
-    }
-  };
+  const { t } = usePhoneLanguage();
+  const { text: draft, sending } = composer;
+  const online = app.status === "online" && !app.loading.sessionHistory && !app.outputHistoryFailed;
+  const canSend = !composer.empty && online;
   const running = app.chat.run === "running" || app.chat.run === "waiting";
   const approvals = app.approvals.filter(
-    (a) => !a.sessionId || !app.activeSessionId || a.sessionId === app.activeSessionId,
+    (a) => !a.roomId && (!a.sessionId || a.sessionId === sessionId),
   );
 
   useEffect(() => {
@@ -1142,10 +1191,7 @@ function ChatView({
 
   const send = () => {
     list.current?.scrollToOffset({ offset: 0, animated: false });
-    return composer.send(app.sendChat, sessionId, refreshDraft, {
-      ...modelRoute(model),
-      permissionMode: app.permissionMode,
-    });
+    return composer.send(app.sendChat, sessionId, refreshDraft, app.permissionMode);
   };
 
   return (
@@ -1221,7 +1267,14 @@ function ChatView({
         </Pressable>
       ) : null}
       {approvals.map((approval) => (
-        <ApprovalCard key={approval.requestId} approval={approval} respond={app.respondApproval} />
+        <ApprovalCard
+          key={approval.requestId}
+          approval={approval}
+          online={online}
+          keepWaiting={app.keepWaitingApproval}
+          rememberScope
+          respond={app.respondApproval}
+        />
       ))}
       {app.turnQueue?.target.kind === "session" &&
         app.turnQueue.target.sessionId === sessionId &&
@@ -1250,89 +1303,19 @@ function ChatView({
           ))}
       <View style={[styles.composer, { paddingBottom: Math.max(bottomInset, 8) }]}>
         <View style={styles.chips}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={"模型：" + modelLabel + "，打开对话设置"}
-            style={styles.chip}
-            onPress={onSettings}
-          >
-            <Feather name="cpu" size={13} color={colors.muted} />
-            <Text style={styles.chipText} numberOfLines={1}>
-              {modelLabel}
-            </Text>
-            <Feather name="chevron-down" size={13} color={colors.muted} />
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={"权限：" + permissionLabel + "，打开对话设置"}
-            style={[styles.chip, app.permissionMode === "bypassPermissions" && styles.chipDanger]}
-            onPress={onSettings}
-          >
-            <Feather
-              name="shield"
-              size={13}
-              color={app.permissionMode === "bypassPermissions" ? colors.err : colors.muted}
-            />
-            <Text
-              style={[
-                styles.chipText,
-                app.permissionMode === "bypassPermissions" && { color: colors.err },
-              ]}
-              numberOfLines={1}
-            >
-              {permissionLabel}
-            </Text>
+          <SessionChatControls
+            app={app}
+            sessionId={sessionId}
+            composer={composer}
+            onChange={refreshDraft}
+            onNewNativeSession={onNewNativeSession}
+          />
+          <Pressable accessibilityRole="button" style={styles.chip} onPress={onSettings}>
+            <Text style={styles.chipText}>{t("conversationDetails")}</Text>
           </Pressable>
         </View>
-        {images.length || imageError ? (
-          <ScrollView
-            horizontal
-            contentContainerStyle={styles.thumbs}
-            keyboardShouldPersistTaps="handled"
-          >
-            {images.map((image) => (
-              <View key={image.clientId}>
-                <Image
-                  source={{ uri: image.uri }}
-                  style={styles.thumb}
-                  accessibilityLabel="待发送的图片"
-                />
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="移除图片"
-                  hitSlop={6}
-                  disabled={sending}
-                  style={styles.thumbRemove}
-                  onPress={() => {
-                    composer.setImages(composer.images.filter((item) => item !== image));
-                    refreshDraft();
-                  }}
-                >
-                  <Feather name="x" size={12} color={colors.text} />
-                </Pressable>
-              </View>
-            ))}
-            {imageError ? (
-              <Text style={[ui.muted, { color: colors.err, alignSelf: "center" }]}>
-                {imageError}
-              </Text>
-            ) : null}
-          </ScrollView>
-        ) : null}
+        <ImageAttachments draft={composer} online={online} onChange={refreshDraft} />
         <View style={styles.composerBox}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="添加图片"
-            style={styles.attachButton}
-            disabled={sending || images.length >= 4}
-            onPress={() => void addImages()}
-          >
-            <Feather
-              name="plus"
-              size={20}
-              color={images.length >= 4 ? colors.border : colors.muted}
-            />
-          </Pressable>
           <TextInput
             style={styles.composerInput}
             value={draft}
@@ -1340,17 +1323,17 @@ function ChatView({
               composer.edit(text);
               refreshDraft();
             }}
-            placeholder={app.status === "online" ? "给 CodeShell 发消息" : "连接恢复后可发送"}
+            placeholder={t(app.status === "online" ? "messageCodeshell" : "sendAfterReconnect")}
             placeholderTextColor={colors.muted}
             multiline
-            accessibilityLabel="消息输入框"
+            accessibilityLabel={t("messageInput")}
           />
           {running && !canSend ? (
             <Pressable
               style={[styles.sendButton, { backgroundColor: colors.text }]}
               onPress={app.stopRun}
               accessibilityRole="button"
-              accessibilityLabel="停止"
+              accessibilityLabel={t("stop")}
             >
               <View style={styles.stopGlyph} />
             </Pressable>
@@ -1363,7 +1346,7 @@ function ChatView({
               onPress={send}
               disabled={!canSend || app.status !== "online" || sending}
               accessibilityRole="button"
-              accessibilityLabel="发送"
+              accessibilityLabel={t("send")}
             >
               {sending ? (
                 <ActivityIndicator size="small" color={colors.accentText} />

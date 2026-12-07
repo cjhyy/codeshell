@@ -40,6 +40,43 @@ describe("Pet long-task state machine", () => {
     expect(parsePetLongTask(created())?.requestClientMessageId).toBeUndefined();
   });
 
+  test("queued input receipts preserve the most recent accepted revision across reload", () => {
+    const initial = created();
+    const original = transitionPetLongTask(initial, {
+      kind: "run-prepared",
+      clientMessageId: "original",
+      at: 102,
+    });
+    const revised = transitionPetLongTask(original, {
+      kind: "queued-input-revised",
+      attempt: 1,
+      clientMessageId: "original",
+      version: 2,
+      objective: "revised task",
+      at: 103,
+    });
+    const loaded = parsePetLongTask(JSON.parse(JSON.stringify(revised)))!;
+    expect(loaded).toMatchObject({ objective: "revised task", queuedInputVersion: 2 });
+    expect(
+      transitionPetLongTask(loaded, {
+        kind: "queued-input-revised",
+        attempt: 1,
+        clientMessageId: "original",
+        version: 1,
+        objective: "older receipt",
+        at: 104,
+      }),
+    ).toBe(loaded);
+    expect(
+      transitionPetLongTask(loaded, {
+        kind: "cancelled",
+        attempt: 2,
+        clientMessageId: "different",
+        at: 105,
+      }),
+    ).toBe(loaded);
+  });
+
   test("rejects an old queued start after a new launch was prepared without a run id", () => {
     const prepared = transitionPetLongTask(created(), {
       kind: "run-prepared",
@@ -161,6 +198,48 @@ describe("Pet long-task state machine", () => {
       at: 200,
       summary: "Implementation finished",
     });
+    const claim = {
+      key: "task-closure:1:completed",
+      userMessageId: "incoming-one",
+      managerSessionId: "manager",
+      holder: "boot-a",
+    };
+    const acquire = { kind: "closure-claimed" as const, at: 201, claim };
+    const leased = transitionPetLongTask(completed, acquire);
+    expect(parsePetLongTask(JSON.parse(JSON.stringify(leased)))?.closureClaim).toEqual(claim);
+    expect(
+      transitionPetLongTask(leased, { ...acquire, claim: { ...claim, userMessageId: "other" } }),
+    ).toBe(leased);
+    expect(
+      transitionPetLongTask(leased, {
+        kind: "closure-released",
+        at: 202,
+        claim: { ...claim, holder: "boot-b" },
+      }),
+    ).toBe(leased);
+    const draft = {
+      kind: "closure-decided" as const,
+      at: 203,
+      key: claim.key,
+      text: "one joint reply",
+    };
+    expect(transitionPetLongTask(leased, draft)).toBe(leased);
+    const released = transitionPetLongTask(leased, { kind: "closure-released", at: 204, claim });
+    expect(released.closureClaim).toBeUndefined();
+    expect(transitionPetLongTask(released, { ...draft, claim })).toBe(released);
+    const merged = transitionPetLongTask(leased, { ...draft, claim });
+    expect(parsePetLongTask(JSON.parse(JSON.stringify(merged)))?.closureDecision?.replyTo).toEqual({
+      userMessageId: "incoming-one",
+      managerSessionId: "manager",
+    });
+    expect(merged.closureClaim).toBeUndefined();
+    expect(transitionPetLongTask(merged, acquire)).toBe(merged);
+    const stale = {
+      kind: "closure-decided" as const, at: 209, key: "task-closure:1:failed", text: "earlier failure",
+    };
+    expect(transitionPetLongTask(created, stale)).toBe(created);
+    expect(transitionPetLongTask(completed, stale)).toBe(completed);
+    expect(transitionPetLongTask(completed, { ...stale, key: "task-closure:2:completed" })).toBe(completed);
     const decided = transitionPetLongTask(completed, {
       kind: "closure-decided",
       at: 210,

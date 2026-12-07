@@ -18,12 +18,17 @@ function topLevelEvent(value: unknown): (RunIdentity & { type?: string }) | unde
 export class WorkerRunOwnership {
   private readonly running = new Map<string, RunIdentity & { pending?: boolean }>();
 
+  // A queued admission replaces the pending bookkeeping, not the input currently owning native effects.
+  private readonly observed = new Map<string, RunIdentity>();
+
   beginWorker(): void {
+    this.observed.clear();
     this.running.clear();
   }
 
   endWorker(): string[] {
     const sessionIds = this.sessionIds();
+    this.observed.clear();
     this.running.clear();
     return sessionIds;
   }
@@ -38,6 +43,7 @@ export class WorkerRunOwnership {
     if (!event) return;
     const current = this.running.get(sessionId);
     if (event.type === "session_started") {
+      this.observed.set(sessionId, { runId: event.runId, clientMessageId: event.clientMessageId });
       if (
         current?.pending &&
         current.clientMessageId &&
@@ -50,6 +56,13 @@ export class WorkerRunOwnership {
         clientMessageId: event.clientMessageId ?? current?.clientMessageId,
       });
     } else if (event.type === "turn_complete" || event.type === "error") {
+      const observed = this.observed.get(sessionId);
+      if (
+        observed &&
+        (!observed.runId || event.runId === observed.runId) &&
+        (!observed.clientMessageId || event.clientMessageId === observed.clientMessageId)
+      )
+        this.observed.delete(sessionId);
       if (
         current?.pending &&
         current.clientMessageId &&
@@ -69,7 +82,37 @@ export class WorkerRunOwnership {
 
   /** A new Main/external run owns this Session even if its old worker is still alive. */
   observeExternal(sessionId: string, value: unknown): void {
-    if (topLevelEvent(value)?.type === "session_started") this.running.delete(sessionId);
+    if (topLevelEvent(value)?.type === "session_started") {
+      this.running.delete(sessionId);
+      this.observed.delete(sessionId);
+    }
+  }
+
+  /** Consume the private worker receipt even when its original turn has already ended. */
+  consumeScopedStop(
+    message: { method?: unknown; params?: unknown; id?: unknown } | undefined,
+    interrupt: (sessionId: string) => void,
+  ): boolean {
+    if (message?.method !== "host/scopedRunStopped") return false;
+    const receipt = message.params as
+      | { sessionId?: unknown; clientMessageId?: unknown; runId?: unknown }
+      | undefined;
+    if (
+      message.id === undefined &&
+      typeof receipt?.sessionId === "string" &&
+      typeof receipt.clientMessageId === "string" &&
+      (receipt.runId === undefined || typeof receipt.runId === "string") &&
+      this.matches(receipt.sessionId, receipt.clientMessageId, receipt.runId)
+    )
+      interrupt(receipt.sessionId);
+    return true;
+  }
+
+  matches(sessionId: string, clientMessageId: string, runId?: string): boolean {
+    const active = this.observed.get(sessionId);
+    return (
+      !!active && active.clientMessageId === clientMessageId && (!runId || active.runId === runId)
+    );
   }
 
   sessionIds(): string[] {

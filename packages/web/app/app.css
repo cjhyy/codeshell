@@ -487,6 +487,26 @@ button.workspace-button:hover {
 .workbench-panel-slot[hidden] {
   display: none;
 }
+.workbench-chrome {
+  display: contents;
+}
+.workbench-dock-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(22rem, 2fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.workbench-dock-layout > .workbench-chrome {
+  display: block;
+  grid-column: 1 / -1;
+}
+.workbench-dock-layout > .chat {
+  grid-area: 2 / 1;
+}
+.workbench-dock-layout > .workbench-panel-slot {
+  grid-area: 2 / 2;
+  min-width: 0;
+  border-inline-start: 1px solid var(--border);
+}
 .panel-session-context {
   flex-shrink: 0;
   padding: 6px 20px;
@@ -936,6 +956,9 @@ button.workspace-button:hover {
   color: var(--muted);
   font-size: 11px;
   cursor: pointer;
+}
+.model-button.cloud-model-button {
+  max-width: 100%;
 }
 .model-button:hover {
   background: var(--panel);
@@ -1581,4 +1604,40 @@ button.ghost:hover:not(:disabled) {
 .command-dialog [role="option"][aria-selected="true"],
 .command-dialog [role="option"]:hover {
   background: var(--hover);
+}
+
+.composer:has(.composer-mentions) {
+  position: relative;
+}
+.composer-mentions {
+  position: absolute;
+  z-index: 3;
+  inset: auto 0 calc(100% + 4px);
+  overflow-y: auto;
+  max-height: min(32vh, 18rem);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  padding: 4px;
+}
+.composer-mentions button {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.composer-mentions button[aria-selected="true"],
+.composer-mentions button:hover {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+.composer-mentions button span {
+  color: var(--muted);
+  font-size: 0.85em;
 }

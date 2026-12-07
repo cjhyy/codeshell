@@ -59,6 +59,14 @@ export function createPetRuntimeControlWorker(options: {
         let result: unknown;
         switch (method) {
           case "agent/cancel":
+            if (
+              params.expectedClientMessageId !== undefined ||
+              params.expectedRunId !== undefined
+            ) {
+              // The external owner has the recording identity. Main cannot turn a stale scoped request into Stop Session.
+              result = { stopped: false };
+              break;
+            }
             await service.stop(sessionId);
             result = { cancelled: true };
             break;

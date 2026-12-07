@@ -5,6 +5,12 @@ import {
   takeoverStates,
 } from "../src/lib/browser-takeover.js";
 import React from "react";
+import {
+  currentWorkbenchText,
+  useWorkbenchLanguage,
+  type WorkbenchMessage,
+  type WorkbenchText,
+} from "./workbench-i18n.js";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { ChatItem } from "../src/lib/streamReducer.js";
@@ -60,19 +66,29 @@ async function copyText(value: string): Promise<void> {
   const previous = document.activeElement;
   const input = document.createElement("textarea");
   input.value = value;
-  input.setAttribute("aria-label", "复制内容");
+  input.setAttribute("aria-label", currentWorkbenchText("copyContent"));
   input.style.cssText = "position:fixed;left:-10000px;top:0";
   document.body.append(input);
   try {
     input.select();
-    if (!document.execCommand("copy")) throw new Error("复制不可用");
+    if (!document.execCommand("copy")) throw new Error(currentWorkbenchText("copyUnavailable"));
   } finally {
     input.remove();
     if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
   }
 }
 
-export function MessageCopyButton({ text, label = "复制" }: { text: string; label?: string }) {
+export function MessageCopyButton({
+  text,
+  label,
+  labelMessage = "copy",
+}: {
+  text: string;
+  label?: string;
+  labelMessage?: WorkbenchMessage;
+}) {
+  const { translate } = useWorkbenchLanguage();
+  const copyLabel = label ?? translate(labelMessage);
   const [status, setStatus] = React.useState<"idle" | "copied" | "error">("idle");
   const mounted = React.useRef(true);
   const timer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -94,7 +110,12 @@ export function MessageCopyButton({ text, label = "复制" }: { text: string; la
     if (mounted.current) timer.current = setTimeout(() => setStatus("idle"), 2_500);
   };
   return (
-    <button className="message-copy" onClick={() => void copy()} aria-label={label} title={label}>
+    <button
+      className="message-copy"
+      onClick={() => void copy()}
+      aria-label={copyLabel}
+      title={copyLabel}
+    >
       <svg
         width="13"
         height="13"
@@ -113,7 +134,13 @@ export function MessageCopyButton({ text, label = "复制" }: { text: string; la
           </>
         )}
       </svg>
-      <span>{status === "copied" ? "已复制" : status === "error" ? "复制失败" : label}</span>
+      <span>
+        {status === "copied"
+          ? translate("copied")
+          : status === "error"
+            ? translate("copyFailed")
+            : copyLabel}
+      </span>
     </button>
   );
 }
@@ -136,6 +163,7 @@ const HighlightCode = React.lazy(() =>
 const maxHighlightLength = 32 * 1024;
 
 function CodeBlock({ children }: { children?: React.ReactNode }) {
+  const { translate } = useWorkbenchLanguage();
   const code = React.Children.toArray(children).find((child) => React.isValidElement(child));
   const className = React.isValidElement<{ className?: string }>(code)
     ? (code.props.className ?? "")
@@ -146,8 +174,8 @@ function CodeBlock({ children }: { children?: React.ReactNode }) {
   return (
     <div className="message-code-block">
       <div className="message-code-heading">
-        <span>{language ?? "代码"}</span>
-        <MessageCopyButton text={source} label="复制代码" />
+        <span>{language ?? translate("code")}</span>
+        <MessageCopyButton text={source} label={translate("copyCode")} />
       </div>
       <pre tabIndex={0}>
         {language && text.length <= maxHighlightLength ? (
@@ -158,6 +186,25 @@ function CodeBlock({ children }: { children?: React.ReactNode }) {
           children
         )}
       </pre>
+    </div>
+  );
+}
+
+function MarkdownText({ message }: { message: WorkbenchMessage }) {
+  const { translate } = useWorkbenchLanguage();
+  return translate(message);
+}
+
+function MarkdownTable({ children }: { children?: React.ReactNode }) {
+  const { translate } = useWorkbenchLanguage();
+  return (
+    <div
+      className="message-table-scroll"
+      role="region"
+      aria-label={translate("table")}
+      tabIndex={0}
+    >
+      <table>{children}</table>
     </div>
   );
 }
@@ -189,7 +236,7 @@ function markdownComponents(onOpenFile?: (path: string) => void): Components {
             ) : (
               children
             )}
-            <MessageCopyButton text={file} label="复制路径" />
+            <MessageCopyButton text={file} labelMessage="copyPath" />
           </span>
         );
       return <span>{children}</span>;
@@ -205,27 +252,29 @@ function markdownComponents(onOpenFile?: (path: string) => void): Components {
           rel="noopener noreferrer"
           referrerPolicy="no-referrer"
         >
-          {alt || "图片"}
-          <span>打开图片 ↗</span>
+          {alt || <MarkdownText message="image" />}
+          <span>
+            <MarkdownText message="openImage" />
+          </span>
         </a>
       ) : file && onOpenFile ? (
         <button className="message-image-reference" title={file} onClick={() => onOpenFile(file)}>
-          {alt || "图片"}
-          <span>查看图片</span>
+          {alt || <MarkdownText message="image" />}
+          <span>
+            <MarkdownText message="viewImage" />
+          </span>
         </button>
       ) : (
         <span className="message-image-reference">
-          {alt || "图片"}
-          <span>图片路径不可直接访问</span>
+          {alt || <MarkdownText message="image" />}
+          <span>
+            <MarkdownText message="imagePathUnavailable" />
+          </span>
         </span>
       );
     },
     pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
-    table: ({ children }) => (
-      <div className="message-table-scroll" role="region" aria-label="表格" tabIndex={0}>
-        <table>{children}</table>
-      </div>
-    ),
+    table: ({ children }) => <MarkdownTable>{children}</MarkdownTable>,
   };
 }
 
@@ -280,6 +329,7 @@ export const MessageContent = React.memo(function MessageContent({
   onVisibleTextChange?: (body?: VisibleReplyText) => void;
   onReasoningOpen?: () => void;
 }) {
+  const { translate } = useWorkbenchLanguage();
   const components = React.useMemo(() => markdownComponents(onOpenFile), [onOpenFile]);
   const [reasoningOpen, setReasoningOpen] = React.useState(false);
   return (
@@ -292,7 +342,7 @@ export const MessageContent = React.memo(function MessageContent({
             if (event.currentTarget.open) onReasoningOpen?.();
           }}
         >
-          <summary>{streaming && !text ? "思考中…" : "思考过程"}</summary>
+          <summary>{streaming && !text ? translate("thinking") : translate("reasoning")}</summary>
           {reasoningOpen && (
             <HistoryDetailBody
               key={`${detailScope}:${reasoningDetailRef ?? "local"}`}
@@ -302,7 +352,9 @@ export const MessageContent = React.memo(function MessageContent({
             >
               {(detail) => (
                 <pre>
-                  {reasoningDetailRef ? detail?.reasoning || "没有保存思考记录。" : reasoning}
+                  {reasoningDetailRef
+                    ? detail?.reasoning || translate("reasoningNotSaved")
+                    : reasoning}
                 </pre>
               )}
             </HistoryDetailBody>
@@ -320,7 +372,7 @@ export const MessageContent = React.memo(function MessageContent({
           <VisibleReplyBody text={body} complete={complete} onChange={onVisibleTextChange}>
             {streaming ? (
               <div className="message-streaming">
-                {body || (!reasoning ? "正在思考…" : "")}
+                {body || (!reasoning ? translate("thinkingReply") : "")}
                 <span className="cursor" aria-hidden="true">
                   ▍
                 </span>
@@ -339,7 +391,10 @@ export const MessageContent = React.memo(function MessageContent({
             ) : null}
             {showCopy && !streaming && body ? (
               <div className="message-actions">
-                <MessageCopyButton text={body} label={complete ? "复制回复" : "复制已显示内容"} />
+                <MessageCopyButton
+                  text={body}
+                  label={complete ? translate("copyReply") : translate("copyVisibleReply")}
+                />
               </div>
             ) : null}
           </VisibleReplyBody>
@@ -375,6 +430,7 @@ export const ToolMessage = React.memo(function ToolMessage({
   onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = React.useState(false);
+  const { translate } = useWorkbenchLanguage();
   const handoff =
     item.browserTakeover ??
     ((item.name === "browser_observe" ||
@@ -399,7 +455,13 @@ export const ToolMessage = React.memo(function ToolMessage({
     );
 
   const summary = toolDisplaySummary(item);
-  const status = item.done ? (item.error ? "失败" : "已完成") : running ? "执行中" : "未完成";
+  const status = item.done
+    ? item.error
+      ? translate("toolFailed")
+      : translate("complete")
+    : running
+      ? translate("toolRunning")
+      : translate("toolIncomplete");
   return (
     <details
       className={`message-tool-card${item.error ? " message-tool-error" : ""}`}
@@ -431,7 +493,7 @@ export const ToolMessage = React.memo(function ToolMessage({
               <>
                 {Object.keys(rest).length ? (
                   <div className="message-tool-section">
-                    <strong>参数</strong>
+                    <strong>{translate("toolArguments")}</strong>
                     <pre tabIndex={0}>{JSON.stringify(rest, null, 2)}</pre>
                   </div>
                 ) : null}
@@ -448,16 +510,18 @@ export const ToolMessage = React.memo(function ToolMessage({
                 ))}
                 <div className="message-tool-section">
                   <div className="message-tool-result-heading">
-                    <strong>结果</strong>
-                    {result ? <MessageCopyButton text={result} label="复制结果" /> : null}
+                    <strong>{translate("toolResult")}</strong>
+                    {result ? (
+                      <MessageCopyButton text={result} label={translate("copyResult")} />
+                    ) : null}
                   </div>
                   <pre tabIndex={0}>
                     {result ??
                       (item.done
-                        ? "工具没有返回文本内容。"
+                        ? translate("emptyToolResult")
                         : running
-                          ? "等待工具返回结果…"
-                          : "这次工具调用没有保存结果。")}
+                          ? translate("waitingToolResult")
+                          : translate("toolResultNotSaved"))}
                   </pre>
                 </div>
               </>
@@ -469,13 +533,20 @@ export const ToolMessage = React.memo(function ToolMessage({
   );
 });
 
-export function subagentStatusLabel(status: string): string {
-  return (
-    (
-      { running: "运行中", completed: "已完成", error: "失败", recorded: "历史记录" } as Record<
-        string,
-        string
-      >
-    )[status] ?? status
-  );
+export function subagentStatusLabel(
+  status: string,
+  translate: WorkbenchText = currentWorkbenchText,
+): string {
+  switch (status) {
+    case "running":
+      return translate("agentRunning");
+    case "completed":
+      return translate("complete");
+    case "error":
+      return translate("toolFailed");
+    case "recorded":
+      return translate("agentHistory");
+    default:
+      return status;
+  }
 }

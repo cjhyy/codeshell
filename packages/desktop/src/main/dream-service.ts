@@ -67,7 +67,7 @@ async function runDreamPass(
 
   dlog("desktop-host", "start", { level, cwd, projectDir });
 
-  // ─── Seed Engine — same bootstrap the agent worker uses ───────────
+  // Seed the four memory tools used by the consolidation loop.
   // Read settings to derive the seed llm config, exactly like
   // cli/agent-server-stdio.ts. Engine's constructor then calls
   // populateModelPoolFromSettings() which resolves the active model from the
@@ -89,8 +89,8 @@ async function runDreamPass(
     llm: llmConfig,
     cwd: seedCwd,
     settingsScope: "full",
-    // The dream loop used to inherit coding from the process-global registry
-    // (default preset terminal-coding); keep that composition explicitly.
+    // Keep the existing preset for memory bootstrap. The consolidation loop
+    // advertises and dispatches only its four explicitly allowed memory tools.
     modules: [createCodingModule()],
     // Memory tools aren't in the default agent preset, so a plain seed Engine's
     // registry lacks them and runDreamConsolidation would bail with "缺少记忆

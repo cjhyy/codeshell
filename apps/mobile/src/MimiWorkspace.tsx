@@ -356,7 +356,7 @@ function MimiChat({ api, online }: { api: WorkbenchApi; online: boolean }) {
         />
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="发送"
+          accessibilityLabel="发送给 Mimi"
           accessibilityState={{ disabled: !canSend }}
           disabled={!canSend}
           onPress={send}

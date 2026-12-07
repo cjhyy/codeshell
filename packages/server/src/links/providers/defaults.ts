@@ -1,3 +1,4 @@
+import { feishuSheetProvider } from "./feishu.js";
 import { executeLinkOperation } from "../runtime/operation.js";
 import {
   FIGMA_MCP_ACTION_IDS,
@@ -1181,6 +1182,7 @@ export function createDefaultLinkProviders(
     airtable,
     todoist,
     vercel,
+    feishuSheetProvider,
   ];
 
   return DEFAULT_LINK_PROVIDERS.map((provider) => ({

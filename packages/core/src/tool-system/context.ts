@@ -195,6 +195,8 @@ export interface SubAgentSpawner {
     agentId: string,
     signal?: AbortSignal,
   ): Promise<import("../types.js").SubAgentWorktree>;
+  /** Remove a prepared worktree the child never ran in; resolves true when removed. */
+  discardUnusedWorktree?(worktree: import("../types.js").SubAgentWorktree): Promise<boolean>;
   /**
    * Run a sub-agent synchronously. Returns its text output and the child's
    * session id. The session id equals the request's `agentId` on a cold start

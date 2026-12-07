@@ -1,3 +1,4 @@
+import { PhoneLanguageControl, usePhoneLanguage } from "./phone-language";
 import { EdgeBack } from "./EdgeBack";
 import Feather from "@expo/vector-icons/Feather";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
@@ -35,6 +36,7 @@ export function ConnectScreen({
   lastOrigin?: string;
   onConnect: (target: HostTarget) => void;
 }) {
+  const { t } = usePhoneLanguage();
   const [recent, setRecent] = useState<RecentComputer[]>([]);
   const [manual, setManual] = useState(false);
   const [showOtherAddresses, setShowOtherAddresses] = useState(false);
@@ -64,7 +66,7 @@ export function ConnectScreen({
   const submit = (value: string) => {
     const target = parseHostInput(value);
     if (!target) {
-      setError("请使用桌面配对链接或账号页生成的 App 连接链接。公网地址需要 HTTPS。");
+      setError(t("invalidPairing"));
       return;
     }
     setError(undefined);
@@ -75,7 +77,7 @@ export function ConnectScreen({
     if (!permission?.granted) {
       const next = await requestPermission();
       if (!next.granted) {
-        setError("没有相机权限，可以改为粘贴配对链接。");
+        setError(t("noCamera"));
         return;
       }
     }
@@ -91,12 +93,12 @@ export function ConnectScreen({
         void Linking.openURL("https://codeshell.site/help/mobile/").catch(() => {
           scanningActive.current = false;
           setScanning(false);
-          setError("使用说明暂时无法打开，请访问 codeshell.site/help/mobile/。");
+          setError(t("helpFailed"));
         })
       }
     >
       <Feather name="help-circle" size={15} color={colors.muted} />
-      <Text style={ui.muted}>使用说明、隐私与支持</Text>
+      <Text style={ui.muted}>{t("help")}</Text>
     </Pressable>
   );
 
@@ -115,7 +117,7 @@ export function ConnectScreen({
           }}
         />
         <View style={styles.scanFooter}>
-          <Text style={[ui.text, { marginBottom: 12 }]}>对准桌面端「手机遥控」里的二维码</Text>
+          <Text style={[ui.text, { marginBottom: 12 }]}>{t("scanPrompt")}</Text>
           <Pressable
             style={ui.ghostButton}
             onPress={() => {
@@ -123,7 +125,7 @@ export function ConnectScreen({
               setScanning(false);
             }}
           >
-            <Text style={ui.ghostText}>取消</Text>
+            <Text style={ui.ghostText}>{t("cancel")}</Text>
           </Pressable>
           {helpLink}
         </View>
@@ -181,12 +183,13 @@ export function ConnectScreen({
       >
         <View style={styles.heading}>
           <Text accessibilityRole="header" style={styles.title}>
-            {current ? "切换电脑" : "我的电脑"}
+            {current ? t("changeHost") : t("myComputer")}
           </Text>
+          <PhoneLanguageControl />
           {onBack && (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="关闭电脑选择"
+              accessibilityLabel={t("closePicker")}
               onPress={onBack}
               style={styles.close}
             >
@@ -196,7 +199,7 @@ export function ConnectScreen({
         </View>
         {computers.current && current && onBack && (
           <View style={styles.section}>
-            <Text style={styles.label}>当前电脑</Text>
+            <Text style={styles.label}>{t("currentComputer")}</Text>
             <View style={styles.group}>
               <Choice
                 icon="monitor"
@@ -213,15 +216,15 @@ export function ConnectScreen({
         {(computers.visible.length > 0 || computers.others.length > 0) && (
           <View style={styles.section}>
             <View style={styles.sectionHeading}>
-              <Text style={styles.label}>最近直连</Text>
+              <Text style={styles.label}>{t("recentDirect")}</Text>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="重新检测直连地址"
+                accessibilityLabel={t("checkAddresses")}
                 disabled={checking}
                 onPress={refresh}
                 hitSlop={8}
               >
-                <Text style={styles.detail}>{checking ? "检测中…" : "重新检测"}</Text>
+                <Text style={styles.detail}>{checking ? t("checkingNow") : t("checkAgain")}</Text>
               </Pressable>
             </View>
             <View style={styles.group}>
@@ -250,28 +253,26 @@ export function ConnectScreen({
           </View>
         )}
         <View style={styles.section}>
-          <Text style={styles.label}>连接电脑</Text>
+          <Text style={styles.label}>{t("connectHost")}</Text>
           <View style={styles.group}>
             <Choice
               icon="users"
-              title="账号里的电脑"
-              detail="通过中继连接，可使用蜂窝网络"
+              title={t("accountComputers")}
+              detail={t("relayCellular")}
               onPress={onAccount}
             />
             <Choice
               divider
               icon="maximize"
-              title="扫码配对"
-              detail="扫描电脑端「手机遥控」的二维码"
-              onPress={() =>
-                void startScan().catch(() => setError("相机暂时不可用，可以粘贴配对链接。"))
-              }
+              title={t("scan")}
+              detail={t("scanDesktop")}
+              onPress={() => void startScan().catch(() => setError(t("cameraUnavailable")))}
             />
             <Choice
               divider
               icon="link"
-              title="粘贴配对链接"
-              detail="也可以输入电脑地址"
+              title={t("pasteLink")}
+              detail={t("alsoAddress")}
               expanded={manual}
               onPress={() => {
                 setManual(!manual);
@@ -282,7 +283,7 @@ export function ConnectScreen({
               <View style={styles.form}>
                 <TextInput
                   style={ui.input}
-                  accessibilityLabel="配对链接或电脑地址"
+                  accessibilityLabel={t("pairAddress")}
                   placeholder="https://…"
                   placeholderTextColor={colors.muted}
                   autoFocus
@@ -301,7 +302,7 @@ export function ConnectScreen({
                   style={[ui.button, !text.trim() && { opacity: 0.45 }]}
                   onPress={() => submit(text)}
                 >
-                  <Text style={ui.buttonText}>连接电脑</Text>
+                  <Text style={ui.buttonText}>{t("connectHost")}</Text>
                 </Pressable>
               </View>
             )}
@@ -314,12 +315,12 @@ export function ConnectScreen({
         )}
         {onCloud && (
           <View style={styles.section}>
-            <Text style={styles.label}>云端</Text>
+            <Text style={styles.label}>{t("cloudHeading")}</Text>
             <View style={styles.group}>
               <Choice
                 icon="cloud"
-                title="云端工作区"
-                detail="登录账号，继续云端对话和任务"
+                title={t("cloudWorkspace")}
+                detail={t("cloudDescription")}
                 onPress={onCloud}
               />
             </View>
@@ -327,7 +328,7 @@ export function ConnectScreen({
         )}
         {onDemo && (
           <Pressable accessibilityRole="button" onPress={onDemo} style={ui.ghostButton}>
-            <Text style={ui.ghostText}>体验本地演示</Text>
+            <Text style={ui.ghostText}>{t("demoStart")}</Text>
           </Pressable>
         )}
         {helpLink}

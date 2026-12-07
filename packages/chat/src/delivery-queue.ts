@@ -202,10 +202,19 @@ export class DeliveryQueue {
     };
   }
 
-  async enqueue(adapterId: string, message: ChannelMessage): Promise<"queued" | "duplicate"> {
+  async enqueue(adapterId: string, message: ChannelMessage, legacyAdapterId?: string): Promise<"queued" | "duplicate"> {
     if (this.stopped) throw new Error("Chat Gateway inbox is stopped");
     const dedupeKey = deliveryDedupeKey(adapterId, message);
     const legacyDedupeKey = legacyDeliveryDedupeKey(message);
+    // Old completions cannot distinguish topics. Honour their original TTL,
+    // including a sole adapter's former ordinal when it gains an account id.
+    const compatibleKeys = new Set([dedupeKey, legacyDedupeKey,
+      legacyDedupeKey && `${adapterId}\0${legacyDedupeKey}`,
+      legacyAdapterId && legacyDedupeKey && `${legacyAdapterId}\0${legacyDedupeKey}`,
+      legacyAdapterId && deliveryDedupeKey(legacyAdapterId, message),
+    ].filter((key): key is string => key !== undefined));
+    const matchesDedupeKey = (entry: { dedupeKey?: string }) =>
+      entry.dedupeKey !== undefined && compatibleKeys.has(entry.dedupeKey);
     const id = randomUUID();
     const target = targetKey(message);
     let previousPreparation: Promise<void> | undefined;
@@ -218,12 +227,9 @@ export class DeliveryQueue {
       this.pruneCompleted();
       if (
         dedupeKey &&
-        (this.completed.has(dedupeKey) ||
-          this.deadLetters.some((entry) => entry.dedupeKey === dedupeKey) ||
-          // Completed keys persisted before keys named the account cannot say
-          // which account accepted them; stay conservative until they expire.
-          (legacyDedupeKey !== undefined && this.completed.has(legacyDedupeKey)) ||
-          this.pending.some((entry) => entry.dedupeKey === dedupeKey))
+        ([...compatibleKeys].some((key) => this.completed.has(key)) ||
+          this.pending.some(matchesDedupeKey) ||
+          this.deadLetters.some(matchesDedupeKey))
       ) {
         return false;
       }
@@ -681,7 +687,8 @@ export class DeliveryQueue {
           // Records persisted before dedupe keys named the account carry the
           // legacy key; the stored adapterId lets them join the new namespace.
           ...(entry.dedupeKey !== undefined &&
-          entry.dedupeKey === legacyDeliveryDedupeKey(entry.message)
+          (entry.dedupeKey === legacyDeliveryDedupeKey(entry.message) ||
+            entry.dedupeKey === `${entry.adapterId}\0${legacyDeliveryDedupeKey(entry.message)}`)
             ? { dedupeKey: deliveryDedupeKey(entry.adapterId, entry.message) }
             : {}),
           message: restored ? { ...entry.message, attachments: restored } : entry.message,
@@ -799,8 +806,16 @@ export class DeliveryQueue {
  * the key.
  */
 function deliveryDedupeKey(adapterId: string, message: ChannelMessage): string | undefined {
-  const legacy = legacyDeliveryDedupeKey(message);
-  return legacy === undefined ? undefined : `${adapterId}\0${legacy}`;
+  if (!message.messageId) return undefined;
+  return JSON.stringify([
+    "route",
+    adapterId,
+    message.channel,
+    message.target,
+    message.senderId,
+    message.threadId ?? null,
+    message.messageId,
+  ]);
 }
 
 /** Account-less key written by earlier versions; read-only compatibility. */

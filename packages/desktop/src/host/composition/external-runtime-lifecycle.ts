@@ -22,10 +22,12 @@ export function createHostedExternalRuntime(
   readMemoryIndex: NonNullable<
     import("../../main/external-runtime-service-deps.js").ExternalRuntimeServiceDeps["readMemoryIndex"]
   >,
+  immediateDelegation?: import("@cjhyy/code-shell-pet/protocol").ImmediateDelegationRequest,
 ) {
   return new ExternalRuntimeLifecycle(
     {
       featureFlags,
+      immediateDelegation,
       readMemoryIndex,
       mainCallbacks: callbacks,
       memory: new ExternalRuntimeMemory(),

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { MobileApprovalAccess } from "../../shared/pending-approvals.js";
 import { readMobileSnapshot } from "./read-snapshot.js";
 import {
@@ -221,7 +222,12 @@ export function injectAndAwaitResult(
     assertGoalAuthority && typeof params.sessionId === "string"
       ? openGoalControlAdmission(
           b,
-          { requestId: id, method, sessionId: params.sessionId, assertCurrent: assertGoalAuthority },
+          {
+            requestId: id,
+            method,
+            sessionId: params.sessionId,
+            assertCurrent: assertGoalAuthority,
+          },
           timeoutMs,
         )
       : undefined;
@@ -539,7 +545,7 @@ export async function handleClientEvent(
         resolveProjectRoot: ctx.resolveMobileProjectRoot,
         isLegacyCwdAllowed: ctx.validateMobileSessionCwd,
       });
-      const sessionId = `mobile-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      const sessionId = `mobile-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
       nextState = {
         ...st,
         permissionMode: event.permissionMode ?? st.permissionMode ?? "default",
@@ -717,7 +723,7 @@ export async function handleClientEvent(
       ctx.mobilePermissionModes.set(sessionId, permissionMode);
       ctx.broadcastDesktopSessionSettings({ sessionId, permissionMode });
       const text = typeof event.text === "string" ? event.text.trim() : "";
-      const runId = `mobile-run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      const runId = `mobile-run-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
       const dispatched = await dispatchMobileChatTurn({
         deviceId: deviceId ?? "",
         sessionId,

@@ -451,6 +451,12 @@ const mobileShell = createMobileGatewayShell({
     },
   }),
   mimiChat: message => mobileMimiChat({message}),
+  displayWindows: () => [
+    ...mimiShell.windows(),
+    ...BrowserWindow.getAllWindows().filter(
+      (win) => !win.isDestroyed() && browserWindows.isBrowserPopout(win.webContents),
+    ),
+  ],
   host: desktopHost,
   mainDirectory: __dirname,
   mainWindows,

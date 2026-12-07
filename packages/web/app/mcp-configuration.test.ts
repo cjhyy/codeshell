@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { setAccountUILanguage } from "../src/lib/uiLanguage.js";
 import { ApiError } from "./auth.js";
 import {
   cancelMcpProbe,
   makeMcpDraft,
   mcpDraftPayload,
+  mcpRowsPayload,
   needsMcpSecretReuse,
   readMcpConfiguration,
   saveMcpServer,
@@ -36,6 +38,28 @@ const server: HubMcpServer = {
 };
 
 describe("Hub MCP browser configuration", () => {
+  test("changing the display language preserves environment and header case rules", () => {
+    const entries = ["TOKEN", "token"].map((name) => ({
+      id: name,
+      name,
+      value: "test",
+      stored: false,
+      removed: false,
+    }));
+    const original = { TOKEN: "test", token: "test" };
+    try {
+      setAccountUILanguage("en");
+      expect(mcpRowsPayload(entries, "env")).toEqual(original);
+      expect(() => mcpRowsPayload(entries, "headers")).toThrow("must be unique");
+      expect(() => mcpRowsPayload(entries, "envHeaders")).toThrow("must be unique");
+      setAccountUILanguage("zh");
+      expect(mcpRowsPayload(entries, "env")).toEqual(original);
+      expect(() => mcpRowsPayload(entries, "headers")).toThrow("名称不能重复");
+    } finally {
+      setAccountUILanguage(undefined);
+    }
+  });
+
   test("never places stored secrets or arguments into editable values", () => {
     const draft = makeMcpDraft(server);
     expect(draft.args).toBe("");

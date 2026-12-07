@@ -18,22 +18,6 @@ export function modelRoute(choice: string | undefined) {
     : { modelKey: choice };
 }
 
-const PERMISSION_MODES: Array<{
-  mode: RemoteApp["permissionMode"];
-  title: string;
-  detail: string;
-  danger?: boolean;
-}> = [
-  { mode: "default", title: "每次询问", detail: "写文件和运行命令前都等你确认" },
-  { mode: "acceptEdits", title: "自动接受编辑", detail: "改文件不再询问，命令仍需确认" },
-  {
-    mode: "bypassPermissions",
-    title: "全部放行",
-    detail: "不再询问任何操作，只在信任的项目里使用",
-    danger: true,
-  },
-];
-
 export function Section({
   title,
   action,
@@ -61,17 +45,25 @@ export function ChatSettings({
   sessionId,
   model,
   onModel,
+  draftLocked,
 }: {
   app: RemoteApp;
   api: WorkbenchApi;
   cwd?: string;
   sessionId?: string;
   model: string;
+  draftLocked: boolean;
   onModel: (choice: string, label: string) => void;
 }) {
   const online = app.status === "online";
   const running = app.chat.run === "running" || app.chat.run === "waiting";
-  const locked = !online || running;
+  const locked =
+    !online ||
+    running ||
+    draftLocked ||
+    !!app.turnQueue?.entries.length ||
+    app.loading.sessionHistory ||
+    !!app.outputHistoryFailed;
   const loadModels = !app.runtimeModels && !app.runtimeModelsLoading && online;
   useEffect(() => {
     if (loadModels) app.refreshRuntimeModels?.();
@@ -132,20 +124,6 @@ export function ChatSettings({
           ? "当前回复结束后才能切换模型。"
           : "选择的模型从下一条消息开始使用。从 Codex / Claude Code 切回原生模型会新建会话，草稿会带过去。"}
       </Text>
-
-      <Section title="权限">
-        {PERMISSION_MODES.map((item) => (
-          <Choice
-            key={item.mode}
-            title={item.title}
-            detail={item.detail}
-            danger={item.danger}
-            selected={app.permissionMode === item.mode}
-            disabled={!online}
-            onPress={() => app.setPermissionMode(item.mode)}
-          />
-        ))}
-      </Section>
 
       {app.chat.goal && sessionId ? (
         <Section title="目标">

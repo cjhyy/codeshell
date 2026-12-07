@@ -1364,6 +1364,9 @@ function App() {
 
   const [handleAddProject, newProjectDialog] = useNewProjectDialog(handleAddLocalProject, {
     cloudBindings: projectRuntime.bindings,
+    sandboxSource: !cloudSelected && activeEngineSessionId
+      ? { sessionId: activeEngineSessionId, messages: state.messages }
+      : undefined,
     onOpenCloudProject: async (binding) => {
       await projectRuntime.select(binding.id);
       setViewMode("chat");

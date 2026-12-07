@@ -8,6 +8,7 @@ import {
   findWorktreeForBranch,
   isGitWorktreeRoot,
 } from "./query.js";
+import { isManagedWorktreeBranch } from "./slug.js";
 
 async function create(cwd: string, agentId: string, signal?: AbortSignal) {
   if (!/^[\w-]{8}$/.test(agentId)) throw new Error("Invalid Agent worktree identity");
@@ -104,4 +105,32 @@ async function commitPaths(
   ];
 }
 
-export const subAgentWorktree = { create, validate, captureDelivery, commitPaths };
+/**
+ * Remove a child's worktree and branch when the child never changed it: no
+ * commit past its base and no working-tree change. Used for a child that
+ * stopped before it ran, so nothing can still refer to the checkout. Anything
+ * else is kept, and so is a checkout that no longer matches its record.
+ */
+async function discardUnused(
+  cwd: string,
+  worktree: Awaited<ReturnType<typeof create>>,
+): Promise<boolean> {
+  if (!isManagedWorktreeBranch(worktree.branch) || !(await validate(cwd, worktree))) return false;
+  const [head, status] = await Promise.all([
+    execGit(worktree.root, ["rev-parse", "--verify", "HEAD^{commit}"], 5000),
+    execGit(worktree.root, ["--no-optional-locks", "status", "--porcelain=v1", "-z"], 10000),
+  ]);
+  if (head.trim() !== worktree.baseRef || status.length > 0) return false;
+  // Without --force Git itself refuses a checkout that changed since the check.
+  await execGit(worktree.repositoryRoot, ["worktree", "remove", worktree.root], 30000);
+  await execGit(worktree.repositoryRoot, ["branch", "-D", worktree.branch], 10000);
+  return true;
+}
+
+export const subAgentWorktree = {
+  create,
+  validate,
+  captureDelivery,
+  commitPaths,
+  discardUnused,
+};

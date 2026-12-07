@@ -265,7 +265,7 @@ describe("Link status", () => {
         },
       },
     );
-    expect(result.providers).toHaveLength(10);
+    expect(result.providers).toHaveLength(11);
     expect(checks).toBe(0);
     expect(result.providers.find((provider) => provider.id === "github")?.cli).toMatchObject({
       state: "skipped",

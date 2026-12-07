@@ -163,7 +163,7 @@ export function delegationLaunchIds(
   return { clientMessageId: `${requestId}:${index}:work`, requestClientMessageId: requestId };
 }
 
-function parsePetWorkDelegation(value: unknown): PetWorkDelegation | null {
+export function parsePetWorkDelegation(value: unknown): PetWorkDelegation | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   if (

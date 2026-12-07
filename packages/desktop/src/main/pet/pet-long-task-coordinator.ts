@@ -1,8 +1,17 @@
+import {
+  interruptReasonForCompletionKind,
+  isWaitingForBackgroundResult,
+  wasClosedWhileWaitingForBackgroundResult,
+} from "./pet-long-task-background.js";
+import { immediateWorkPrefix, stopImmediateTask } from "./pet-long-task-stop.js";
+import { canonicalJson } from "./bounded-json-store.js";
 import { createHash } from "node:crypto";
 import {
   buildPetLongTaskContext,
   petLongTaskResumePrompt,
+  petLongTaskClosureKey,
   type PetLongTask,
+  type PetClosureClaim,
   type PetLongTaskClosureDecision,
   type PetLongTaskCompletionTarget,
   type PetLongTaskContinuationDecision,
@@ -16,6 +25,7 @@ import {
 import type { PetAutoDelegation } from "./pet-dispatch-service.js";
 import type { PetWorkDelegationLaunch } from "./pet-work-delegation-host.js";
 import {
+  petDelegationTaskId,
   petDelegationClientMessageId,
   petDelegationSessionId,
 } from "./pet-work-delegation-host.js";
@@ -48,6 +58,7 @@ export interface PetLongTaskCoordinatorOptions {
     getSnapshot(): DesktopPetProjectionSnapshot | Promise<DesktopPetProjectionSnapshot>;
   };
   worker: PetLongTaskWorker;
+  externalWork?: Parameters<typeof stopImmediateTask>[1];
   launcher: { start(delegation: PetAutoDelegation): Promise<PetWorkDelegationLaunch> };
   now?: () => number;
   onTaskClosed?: (task: PetLongTask) => Promise<void>;
@@ -79,10 +90,6 @@ export interface PetSessionWatchResult {
   alreadyWatching: boolean;
 }
 
-function taskIdFor(clientMessageId: string): string {
-  return `pet-task-${createHash("sha256").update(clientMessageId).digest("hex").slice(0, 24)}`;
-}
-
 function watchTaskIdFor(clientMessageId: string, sessionId: string): string {
   return `pet-watch-${createHash("sha256")
     .update(clientMessageId)
@@ -94,68 +101,6 @@ function watchTaskIdFor(clientMessageId: string, sessionId: string): string {
 
 function isTerminal(task: PetLongTask): boolean {
   return task.status === "completed" || task.status === "failed" || task.status === "cancelled";
-}
-
-/**
- * One authoritative completionKind → interruption reason mapping shared by the
- * worker-stream and projection observation paths, so the two can never drift.
- */
-function interruptReasonForCompletionKind(kind: string): string {
-  switch (kind) {
-    case "background_wait":
-      return "The work session yielded until its background result notification arrives";
-    case "goal_control_stop":
-      return "Goal driving stopped; the durable Work Session can continue without it";
-    default:
-      return "The work session reached its run limit before a final response";
-  }
-}
-
-function isWaitingForBackgroundResult(task: PetLongTask): boolean {
-  const latest = task.events.at(-1);
-  return (
-    task.status === "waiting" &&
-    task.phase === "waiting-worker" &&
-    latest?.kind === "waiting" &&
-    latest.phase === "waiting-worker"
-  );
-}
-
-function wasClosedWhileWaitingForBackgroundResult(task: PetLongTask): boolean {
-  if (task.status !== "completed" || task.resultSummary) return false;
-  let completedIndex = -1;
-  for (let index = task.events.length - 1; index >= 0; index -= 1) {
-    if (task.events[index]?.kind === "completed") {
-      completedIndex = index;
-      break;
-    }
-  }
-  if (completedIndex < 1) return false;
-  let priorLifecycle: PetLongTask["events"][number] | undefined;
-  for (let index = completedIndex - 1; index >= 0; index -= 1) {
-    const event = task.events[index];
-    if (
-      event &&
-      [
-        "started",
-        "progress",
-        "waiting",
-        "resumed",
-        "interrupted",
-        "completed",
-        "failed",
-        "cancelled",
-      ].includes(event.kind)
-    ) {
-      priorLifecycle = event;
-      break;
-    }
-  }
-  return (
-    (priorLifecycle?.kind === "interrupted" &&
-      priorLifecycle.completionKind === "background_wait") ||
-    (priorLifecycle?.kind === "waiting" && priorLifecycle.phase === "waiting-worker")
-  );
 }
 
 function isControllable(task: PetLongTask): boolean {
@@ -228,19 +173,51 @@ export class PetLongTaskCoordinator {
   private readonly now: () => number;
   private unsubscribeProjection?: () => void;
   private started = false;
+  private startupClosures?: Map<string, string>;
+  private restoreGeneration = 0;
   private readonly lastProgressAt = new Map<string, number>();
   private readonly closedNotifications = new Map<string, Promise<void>>();
   private readonly workMemoryNotifications = new Map<string, Promise<void>>();
+  private readonly launches = new Map<
+    string,
+    { digest: string; result: Promise<PetLongTaskLaunch> }
+  >();
   private readonly sessionEventQueues = new Map<string, Promise<void>>();
 
   constructor(private readonly options: PetLongTaskCoordinatorOptions) {
     this.now = options.now ?? Date.now;
   }
 
-  async start(options?: { alreadyLoaded: boolean }): Promise<void> {
+  async start(options?: { alreadyLoaded: boolean; backgroundReports?: boolean }): Promise<void> {
     if (this.started) return;
     this.started = true;
-    if (!options?.alreadyLoaded) await this.options.store.load();
+    const generation = ++this.restoreGeneration;
+    const pending = options?.backgroundReports ? new Map<string, string>() : undefined;
+    this.startupClosures = pending;
+    try {
+      await this.restore(options?.alreadyLoaded === true);
+    } finally {
+      if (this.startupClosures === pending) this.startupClosures = undefined;
+    }
+    if (pending) {
+      // The window can accept input once its durable state and live projection
+      // agree. A historical report can take an entire model turn.
+      void this.replayClosures(pending, generation).catch((error) =>
+        this.options.onBackgroundError?.("startup-reports", error),
+      );
+    }
+  }
+
+  private async replayClosures(pending: Map<string, string>, generation: number): Promise<void> {
+    for (const [taskId, key] of pending) {
+      if (!this.started || generation !== this.restoreGeneration) return;
+      const latest = this.options.store.get(taskId);
+      if (latest && petLongTaskClosureKey(latest) === key) await this.notifyClosed(latest);
+    }
+  }
+
+  private async restore(alreadyLoaded: boolean): Promise<void> {
+    if (!alreadyLoaded) await this.options.store.load();
     for (const task of this.options.store.getSnapshot().tasks) {
       if (!wasClosedWhileWaitingForBackgroundResult(task)) continue;
       const completedAt = task.completedAt ?? task.updatedAt;
@@ -285,9 +262,20 @@ export class PetLongTaskCoordinator {
     await this.reconcile(await this.options.projection.getSnapshot());
   }
 
+  async changeClosureClaim(
+    taskId: string,
+    kind: "closure-claimed" | "closure-released",
+    claim: PetClosureClaim,
+    expectedRevision?: number,
+  ): Promise<PetLongTask> {
+    return this.options.store.transition(taskId, { kind, claim, expectedRevision, at: this.now() });
+  }
+
   async recordClosureDecision(
     taskId: string,
     decision: Pick<PetLongTaskClosureDecision, "key" | "text"> & {
+      claim?: PetClosureClaim;
+      expectedRevision?: number;
       replyAttachmentPaths?: string[];
       replyButton?: { text: string; url: string };
       continuation?: PetLongTaskContinuationDecision;
@@ -314,25 +302,27 @@ export class PetLongTaskCoordinator {
   }
 
   async startDelegation(delegation: PetAutoDelegation): Promise<PetLongTaskLaunch> {
-    const existing = this.options.store.findByOriginClientMessageId(delegation.clientMessageId);
-    if (existing) {
-      // A persisted pre-acceptance failure is not a successful launch receipt.
-      // In particular, replaying a missing original Session must not turn a
-      // refused continuation into a claimed success after a host restart.
-      if (existing.status === "failed" && !existing.startedAt && !existing.runId) {
-        throw new Error(existing.lastError ?? "The original delegation was not accepted");
-      }
-      return {
-        taskId: existing.id,
-        sessionId: existing.sessionId,
-        cwd: existing.workspacePath ?? "",
-      };
+    const id = delegation.clientMessageId;
+    const digest = createHash("sha256").update(canonicalJson(delegation)).digest("hex");
+    const pending = this.launches.get(id);
+    if (pending) {
+      if (pending.digest !== digest)
+        throw new Error("The delegation id is already bound to a different request");
+      return pending.result;
     }
+    const result = this.launch(delegation, digest).finally(() => this.launches.delete(id));
+    this.launches.set(id, { digest, result });
+    return result;
+  }
+
+  private async launch(delegation: PetAutoDelegation, digest: string): Promise<PetLongTaskLaunch> {
     const sessionId =
       delegation.targetSessionId ?? petDelegationSessionId(delegation.clientMessageId);
-    const task = await this.options.store.create({
-      id: taskIdFor(delegation.clientMessageId),
+    const { task, created } = await this.options.store.claimCreation({
+      id: petDelegationTaskId(delegation.clientMessageId),
       originClientMessageId: delegation.clientMessageId,
+      launchDigest: digest,
+      executionBackend: delegation.executionBackend === "codex" ? "codex" : undefined,
       estimatedMinutes: delegation.estimatedMinutes,
       requestClientMessageId: delegation.requestClientMessageId,
       objective: delegation.originalObjective ?? delegation.goalObjective ?? delegation.task,
@@ -344,24 +334,37 @@ export class PetLongTaskCoordinator {
       ...(delegation.continuationDepth ? { continuationDepth: delegation.continuationDepth } : {}),
       at: this.now(),
     });
+    if (!created) {
+      if (task.status === "failed" && !task.startedAt && !task.runId)
+        throw new Error(task.lastError ?? "The original delegation was not accepted");
+      if (task.launchDigest && !task.startedAt && !task.runId && task.status === "queued")
+        throw new Error(`Delegation ${task.id} is awaiting its original launch receipt`);
+      return { taskId: task.id, sessionId: task.sessionId, cwd: task.workspacePath ?? "" };
+    }
+    let launch: PetWorkDelegationLaunch;
     try {
-      const launch = await this.options.launcher.start(delegation);
-      const running = await this.options.store.transition(task.id, {
-        kind: "started",
-        at: this.now(),
-        message: "The worker accepted the long-running task",
-      });
-      await this.delegationStarted(running);
-      return { ...launch, taskId: running.id };
+      launch = await this.options.launcher.start(delegation);
     } catch (error) {
       const failed = await this.options.store.transition(task.id, {
         kind: "failed",
+        ...(delegation.clientMessageId.startsWith(immediateWorkPrefix) && {
+          refusedBeforeAdmission: true as const,
+        }),
         at: this.now(),
         error: error instanceof Error ? error.message : String(error),
       });
       await this.notifyClosed(failed);
       throw error;
     }
+    if (launch.uncertain)
+      throw new Error(`Delegation ${task.id} is awaiting its original launch receipt`);
+    const running = await this.options.store.transition(task.id, {
+      kind: "started",
+      at: this.now(),
+      message: "The worker accepted the long-running task",
+    });
+    await this.delegationStarted(running);
+    return { ...launch, taskId: running.id };
   }
 
   /** The worker owns the run now; a hook failure must not turn into a failed launch. */
@@ -449,11 +452,55 @@ export class PetLongTaskCoordinator {
     return { task, alreadyWatching: false };
   }
 
+  async recordQueuedInput(
+    id: string,
+    attempt: number,
+    clientMessageId: string,
+    version: number,
+    objective?: string,
+  ) {
+    const task = await this.options.store.transition(
+      id,
+      objective === undefined
+        ? {
+            kind: "cancelled",
+            at: this.now(),
+            attempt,
+            clientMessageId,
+            reason: "Withdrawn before execution",
+          }
+        : {
+            kind: "queued-input-revised",
+            at: this.now(),
+            attempt,
+            clientMessageId,
+            version,
+            objective,
+          },
+    );
+    if (
+      objective === undefined &&
+      task.status === "cancelled" &&
+      task.attempt === attempt &&
+      task.clientMessageId === clientMessageId
+    ) {
+      // The foreground manager holds the delivery slot until it can return this receipt.
+      void this.notifyClosed(task).catch((error) =>
+        this.options.onBackgroundError?.("queued-withdrawal", error),
+      );
+    }
+  }
+
   async control(request: PetLongTaskControlRequest): Promise<PetLongTaskControlResult> {
     const task = this.options.store.get(request.taskId);
     if (!task) {
       return { ok: false, code: "not-found", message: "The Pet task no longer exists" };
     }
+    if (
+      task.originClientMessageId.startsWith(immediateWorkPrefix) &&
+      (request.action === "cancel" || request.action === "pause")
+    )
+      return this.stopImmediate(task, request.action);
     switch (request.action) {
       case "pause":
         return this.pause(task);
@@ -522,9 +569,7 @@ export class PetLongTaskCoordinator {
     // outcome → task-state mapping is tabulated in session-outcome.ts.
     const closing = closingOutcome(outcomes);
     const running = runningOutcome(outcomes);
-    const task =
-      this.options.store.activeForSession(sessionId) ??
-      this.options.store.latestForSession(sessionId);
+    const task = this.options.store.forObservedRun(sessionId, event);
     if (!task || task.status === "paused" || task.status === "cancelled") return;
     const at = this.now();
     if (event.type === "session_started") {
@@ -823,7 +868,11 @@ export class PetLongTaskCoordinator {
     }
     if (event.kind === "pending-upsert") {
       const task = this.options.store.activeForSession(event.pending.agentSessionId);
-      if (task && task.status !== "paused") {
+      if (
+        task &&
+        task.status !== "paused" &&
+        !(task.launchDigest && !task.startedAt && !task.runId)
+      ) {
         await this.options.store.transition(task.id, {
           kind: "waiting",
           at: event.observedAt,
@@ -847,9 +896,7 @@ export class PetLongTaskCoordinator {
     if (event.kind !== "session-upsert") return;
     if (event.session.runState !== "running" && event.session.runState !== "queued")
       await this.sessionEventQueues.get(event.session.agentSessionId);
-    const task =
-      this.options.store.activeForSession(event.session.agentSessionId) ??
-      this.options.store.latestForSession(event.session.agentSessionId);
+    const task = this.options.store.forObservedRun(event.session.agentSessionId, event.session);
     if (!task || task.status === "paused") return;
     // Disk reconciliation can replay the terminal/completion marker of a
     // previous attempt that reused this Session. It is historical evidence,
@@ -976,6 +1023,7 @@ export class PetLongTaskCoordinator {
         continue;
       }
       if (projectionPredatesCurrentAttempt(task, session)) continue;
+      if (task.launchDigest && !matchesRun(task, session)) continue;
       if (session.terminal || session.completionKind) {
         await this.observeProjectionEvent({
           kind: "session-upsert",
@@ -1030,6 +1078,49 @@ export class PetLongTaskCoordinator {
       summary,
       ...runFence(task),
     });
+  }
+
+  private async stopImmediate(
+    task: PetLongTask,
+    action: "cancel" | "pause",
+  ): Promise<PetLongTaskControlResult> {
+    if (isTerminal(task) || (action === "pause" && task.status === "paused"))
+      return { ok: false, code: "invalid-state", message: "This task is already stopped" };
+    if (task.status !== "paused") {
+      try {
+        if (!(await stopImmediateTask(this.options.worker, this.options.externalWork, task)))
+          return {
+            ok: false,
+            code: "invalid-state",
+            message: "The original Work input is no longer active or queued",
+          };
+      } catch (error) {
+        return {
+          ok: false,
+          code: "worker-error",
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
+    }
+    const kind = action === "pause" ? "paused" : "cancelled";
+    const updated = await this.options.store.transition(task.id, {
+      kind,
+      at: this.now(),
+      reason: action === "pause" ? "Paused by user" : "Cancelled by user",
+      ...runFence(task),
+    });
+    if (
+      updated.status !== kind ||
+      updated.attempt !== task.attempt ||
+      updated.clientMessageId !== task.clientMessageId
+    )
+      return {
+        ok: false,
+        code: "invalid-state",
+        message: "The Work attempt changed before the task update",
+      };
+    if (kind === "cancelled") await this.notifyClosed(updated);
+    return { ok: true, task: updated };
   }
 
   private async pause(task: PetLongTask): Promise<PetLongTaskControlResult> {
@@ -1099,6 +1190,7 @@ export class PetLongTaskCoordinator {
     });
     try {
       if (
+        !resumed.originClientMessageId.startsWith(immediateWorkPrefix) &&
         (await this.options.worker.hasLiveWorker(resumed.sessionId)) &&
         (await this.resumePersistedGoal(resumed))
       ) {
@@ -1267,6 +1359,21 @@ export class PetLongTaskCoordinator {
 
   private async notifyClosed(task: PetLongTask): Promise<void> {
     if (!isTerminal(task)) return;
+    // Immediate pre-admission refusals are answered by the manager tool.
+    // Acquiring that same manager slot here would deadlock the original turn.
+    if (
+      task.status === "failed" &&
+      task.attempt === 1 &&
+      task.launchDigest &&
+      task.originClientMessageId.startsWith(immediateWorkPrefix) &&
+      !task.startedAt &&
+      !task.runId
+    )
+      return;
+    if (this.startupClosures) {
+      this.startupClosures.set(task.id, petLongTaskClosureKey(task));
+      return;
+    }
     // Goal verdicts precede end hooks and the Session's idle boundary. Keep the
     // durable closure pending until that exact run has finished; never wait on
     // the per-session stream queue that must process its remaining events.
@@ -1279,7 +1386,7 @@ export class PetLongTaskCoordinator {
       (session.runState === "running" || session.runState === "queued")
     )
       return;
-    const key = `${task.id}:${task.attempt}:${task.status}`;
+    const key = petLongTaskClosureKey(task);
     if (!task.closureRecordedAt) {
       const existing = this.closedNotifications.get(key);
       if (existing) {

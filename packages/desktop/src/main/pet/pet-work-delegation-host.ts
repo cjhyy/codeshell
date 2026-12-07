@@ -16,6 +16,8 @@ import { delegatedRunText } from "./pet-delegation-brief.js";
 import type { PetAutoDelegation } from "./pet-dispatch-service.js";
 
 export interface PetWorkDelegationLaunch {
+  /** The input was submitted but its original acceptance could not be confirmed. */
+  uncertain?: true;
   sessionId: string;
   cwd: string;
 }
@@ -35,6 +37,10 @@ interface PetWorkDelegationBridge extends MobileRunBridge {
 
 function delegationKey(clientMessageId: string): string {
   return createHash("sha256").update(clientMessageId).digest("hex").slice(0, 24);
+}
+
+export function petDelegationTaskId(clientMessageId: string): string {
+  return `pet-task-${delegationKey(clientMessageId)}`;
 }
 
 export function petDelegationSessionId(clientMessageId: string): string {
@@ -77,7 +83,9 @@ export class PetWorkDelegationHost {
           cwd: string;
           reused: boolean;
         }) => Promise<string | null>;
-        run?: (params: Record<string, unknown>) => Promise<{ ok: boolean; message?: string }>;
+        run?: (
+          params: Record<string, unknown>,
+        ) => Promise<{ ok: boolean; message?: string; uncertain?: true }>;
       };
     },
   ) {}
@@ -129,10 +137,11 @@ export class PetWorkDelegationHost {
     // The first message of a delegation tells the model who started it; every
     // display surface shows the owner's objective (displayText) instead.
     const runText = delegatedRunText(delegation, this.options.channelLabel);
+    const prefix = runText.task.slice(0, runText.task.length - delegation.task.length);
     let prepared: Awaited<ReturnType<typeof preparePetDelegationAttachments>>;
     try {
       prepared = await preparePetDelegationAttachments({
-        task: runText.task,
+        task: delegation.task,
         cwd,
         sessionId,
         inputAttachments: delegation.inputAttachments,
@@ -149,7 +158,15 @@ export class PetWorkDelegationHost {
       const external = isExternalRuntimeModelKey(model);
       const configuredMode = (await this.options.permissionMode?.({ cwd })) ?? "default";
       const params: Record<string, unknown> = {
-        task: prepared.task,
+        task: prefix + prepared.task,
+        ...(!external &&
+          !delegation.redrive &&
+          delegation.clientMessageId.startsWith("mimi-launch-v1:") && {
+            editableQueuedInput: {
+              start: prefix.length,
+              end: prefix.length + (prepared.objectiveLength ?? prepared.task.length),
+            },
+          }),
         sessionId,
         cwd,
         clientMessageId: workClientMessageId,
@@ -172,7 +189,7 @@ export class PetWorkDelegationHost {
             : {}),
         ...(delegation.targetSessionId ? { requireExisting: true } : {}),
       };
-      let acceptance: { ok: boolean; message?: string };
+      let acceptance: { ok: boolean; message?: string; uncertain?: true };
       if (external) {
         const submit = this.options.external?.run;
         if (!submit) {
@@ -187,6 +204,9 @@ export class PetWorkDelegationHost {
         );
       }
       if (!acceptance.ok) {
+        // The worker may own the new Session already. Preserve its reservation
+        // and staged files for reconciliation against the same input id.
+        if (acceptance.uncertain) return { sessionId, cwd, uncertain: true };
         throw new Error(acceptance.message || "The delegated Work Session run was rejected");
       }
     } catch (error) {

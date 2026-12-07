@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { ensureMiniDom, flushMicrotasks } from "../src/test-utils/renderHook.js";
+import { ensureMiniDom, flushMicrotasks, waitForRender } from "../src/test-utils/renderHook.js";
 import { WebsiteEntry } from "./WebsiteShell.js";
+import { loadPage } from "./deferred-page.js";
 
 const originalFetch = globalThis.fetch;
 const cleanup: Array<() => void | Promise<void>> = [];
@@ -234,6 +235,7 @@ test("the official homepage renders independently of unavailable Account and Clo
 
 test("the signed-in public workbench opens ordinary chat without a project runtime", async () => {
   const view = await mount("https://codeshell.site/app", "cloud", { role: "member" });
+  await waitForRender("account chat", () => view.calls.includes("/api/v1/account/web/chat"));
   expect(view.calls).toContain("/api/v1/account/web/chat");
   expect(view.calls).not.toContain("/api/v1/account/web/cloud-tickets");
   expect(view.calls).not.toContain("/api/v1/projects");
@@ -251,6 +253,12 @@ test("the official administrator landing page works with Cloud unavailable and n
     role: "admin",
     cloudOffline: true,
   });
+  // The admin route requests its summary only after its module loads.
+  const deadline = Date.now() + 3000;
+  while (!view.calls.includes("/api/v1/account/web/admin/summary") && Date.now() < deadline)
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
   expect(text(view.container)).toContain("管理后台");
   expect(text(view.container)).toContain("账号管理");
   expect(view.calls).toContain("/api/v1/account/web/admin/summary");
@@ -263,6 +271,9 @@ test("account settings remain available without creating a Cloud session", async
     role: "member",
     cloudOffline: true,
   });
+  await waitForRender("account overview", () =>
+    view.calls.includes("/api/v1/account/web/overview"),
+  );
   expect(text(view.container)).toContain("账号资料");
   expect(view.calls).toContain("/api/v1/account/web/overview");
   expect(view.calls.some((path) => path.startsWith("/api/v1/cloud-browser/"))).toBe(false);
@@ -284,7 +295,7 @@ test("anonymous administrator visits preserve the safe login destination", async
 });
 
 test("a mounted workspace continues renewing while admin and account pages retain its draft", async () => {
-  const view = await mount("https://codeshell.site/app?target=cloud", "cloud", {
+  const view = await mount("https://codeshell.site/app?target=projects", "cloud", {
     role: "admin",
     cloudSessionMs: 31000,
   });
@@ -326,7 +337,7 @@ test("a mounted workspace continues renewing while admin and account pages retai
 });
 
 test("navigation during a delayed Cloud renewal does not revoke the mounted workspace", async () => {
-  const view = await mount("https://codeshell.site/app?target=cloud", "cloud", {
+  const view = await mount("https://codeshell.site/app?target=projects", "cloud", {
     role: "admin",
     cloudSessionMs: 31000,
   });
@@ -377,7 +388,7 @@ test("navigation during a delayed Cloud renewal does not revoke the mounted work
 });
 
 test("choosing another destination retires the Cloud workspace before account navigation", async () => {
-  const view = await mount("https://codeshell.site/app?target=cloud", "cloud", {
+  const view = await mount("https://codeshell.site/app?target=projects", "cloud", {
     role: "admin",
     cloudSessionMs: 31000,
   });
@@ -417,4 +428,50 @@ test("anonymous selected-computer visits retain only that public target through 
   );
   expect(view.calls.some((path) => path === "/api/v1/account/web/cloud-tickets")).toBe(false);
   expect(view.calls.some((path) => path.includes("/remote-hosts"))).toBe(false);
+});
+
+test("a page chunk that failed once loads again on retry and on the next visit", async () => {
+  ensureMiniDom();
+  let attempts = 0;
+  const Page = loadPage<{ label: string }>(async () => {
+    attempts++;
+    if (attempts === 1) throw new Error("network blip");
+    return ({ label }) => <p>{label}</p>;
+  });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  cleanup.push(() => act(() => root.unmount()));
+  const render = (visible: boolean) =>
+    act(async () => {
+      root.render(visible ? <Page label="loaded page" /> : null);
+      await flushMicrotasks();
+    });
+  await render(true);
+  await waitForRender("load failure", () => text(container).includes("页面暂时无法载入"));
+  const retry = all(container).find((node) => node.tagName === "BUTTON" && text(node) === "重试");
+  await act(async () => {
+    props(retry).onClick();
+    await flushMicrotasks();
+  });
+  await waitForRender("retried page", () => text(container).includes("loaded page"));
+  expect(attempts).toBe(2);
+
+  attempts = 0;
+  const Next = loadPage<{ label: string }>(async () => {
+    attempts++;
+    if (attempts === 1) throw new Error("network blip");
+    return ({ label }) => <p>{label}</p>;
+  });
+  await act(async () => {
+    root.render(<Next label="next visit" />);
+    await flushMicrotasks();
+  });
+  await waitForRender("second failure", () => text(container).includes("页面暂时无法载入"));
+  await render(false);
+  await act(async () => {
+    root.render(<Next label="next visit" />);
+    await flushMicrotasks();
+  });
+  await waitForRender("next visit", () => text(container).includes("next visit"));
+  expect(attempts).toBe(2);
 });

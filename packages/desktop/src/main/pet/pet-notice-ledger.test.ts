@@ -92,6 +92,39 @@ describe("flush", () => {
 });
 
 describe("record", () => {
+  test("a chat-owned reply is recoverable before its first enqueue and unknown sends stay settled", async () => {
+    const a = ledger();
+    const pending = draft({ dedupeKey: "task:t:1:completed", body: "一条回复" });
+    await a.load();
+    const record = await a.record(pending, { claimChatReply: true });
+    expect(record.delivery).toMatchObject({
+      status: "claimed",
+      key: hex24(pending.dedupeKey),
+      attempts: 1,
+    });
+    const restarted = ledger();
+    await restarted.load();
+    expect((await restarted.recoverOnStartup(NOW)).map((r) => r.delivery?.key)).toEqual([
+      hex24(pending.dedupeKey),
+    ]);
+    await restarted.settle(record.id, "unknown");
+    expect(await restarted.recoverOnStartup(NOW)).toEqual([]);
+    const offline = await restarted.record(
+      draft({
+        dedupeKey: "task:t:2:completed",
+        body: "下一条",
+        decision: {
+          outlet: "desktop",
+          im: "wechat",
+          queued: true,
+          reason: "im-unavailable-queued",
+        },
+      }),
+      { claimChatReply: true },
+    );
+    expect(offline.delivery).toMatchObject({ status: "queued", key: hex24(offline.dedupeKey) });
+  });
+
   test("persists before resolving, so a second instance reads it", async () => {
     const a = ledger();
     await a.load();

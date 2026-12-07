@@ -1,3 +1,4 @@
+import { usePhoneLanguage } from "./phone-language";
 import { memo, useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
@@ -95,9 +96,26 @@ function LongText({
   );
 }
 
+const TOOL_OUTCOME_LABELS = {
+  completed: "complete",
+  failed: "failed",
+  denied: "toolDenied",
+  skipped: "toolSkipped",
+  cancelled: "toolCancelled",
+} as const;
+
 function ToolCard({ item, load }: { item: Extract<ChatItem, { kind: "tool" }>; load?: Loader }) {
   const [open, setOpen] = useState(false);
-  const status = !item.done ? "运行中" : item.error ? "失败" : "完成";
+  const { t } = usePhoneLanguage();
+  const outcomeLabel = item.executionOutcome && TOOL_OUTCOME_LABELS[item.executionOutcome];
+  const status = !item.done
+    ? t("running")
+    : outcomeLabel
+      ? t(outcomeLabel)
+      : item.error
+        ? t("failed")
+        : t("complete");
+
   const summary =
     item.summary ||
     ["command", "file_path", "path", "pattern", "url", "query", "description"]
@@ -108,7 +126,7 @@ function ToolCard({ item, load }: { item: Extract<ChatItem, { kind: "tool" }>; l
       <Pressable
         style={[ui.row, { minHeight: 38, gap: 7 }]}
         accessibilityRole="button"
-        accessibilityLabel={item.name + "，" + status + "，" + (open ? "收起详情" : "展开详情")}
+        accessibilityLabel={t("toolStatus", { name: item.name, status })}
         accessibilityState={{ expanded: open }}
         onPress={() => setOpen((v) => !v)}
       >
@@ -232,6 +250,7 @@ export const ChatItemView = memo(function ChatItemView({
   item: TranscriptRow;
   load?: Loader;
 }) {
+  const { t } = usePhoneLanguage();
   switch (item.kind) {
     case "tool_group":
     case "tool_records":
@@ -246,7 +265,7 @@ export const ChatItemView = memo(function ChatItemView({
             {item.attachments?.length ? (
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                 <Feather name="image" size={14} color={colors.muted} />
-                <Text style={ui.muted}>{`${item.attachments.length} 张图片`}</Text>
+                <Text style={ui.muted}>{t("attachments", { count: item.attachments.length })}</Text>
               </View>
             ) : null}
           </View>
@@ -258,7 +277,7 @@ export const ChatItemView = memo(function ChatItemView({
       }
       return (
         <View style={styles.block}>
-          {item.agentId ? <Text style={styles.agentTag}>子任务</Text> : null}
+          {item.agentId ? <Text style={styles.agentTag}>{t("subtask")}</Text> : null}
           {item.reasoning || item.reasoningDetailRef ? (
             <CollapsedText
               reasoning

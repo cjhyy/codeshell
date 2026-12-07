@@ -16,6 +16,7 @@ import type {
   CloudManagementRequest,
   CloudManagementResult,
   CloudProject,
+  CloudSandboxForkDraft,
 } from "../../shared/cloud-management";
 
 let unexpectedRequests = 0;
@@ -106,7 +107,9 @@ let projects = [project];
 const list = (): CloudManagementResult => ({
   action: "list",
   available: true,
-  projects: structuredClone(projects),
+  ...(scenario === "sandbox-fork"
+    ? { projects: [], oneShotTasks: true, sandboxOnly: true }
+    : { projects: structuredClone(projects) }),
 });
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -127,7 +130,7 @@ let localCreates = 0;
 let accountLogouts = 0;
 let backCalls = 0;
 let fail: CloudManagementRequest["action"] | undefined;
-const calls: CloudManagementRequest[] = [];
+const calls: (CloudManagementRequest | CloudSandboxForkDraft)[] = [];
 const opened: string[] = [];
 const busy: boolean[] = [];
 const onBusyChange = (next: boolean) => busy.push(next);
@@ -164,7 +167,7 @@ window.codeshell = {
       accountLogouts++;
     },
   },
-  openCloudWorkbench: async (request: CloudManagementRequest) => {
+  openCloudWorkbench: async (request: CloudManagementRequest | CloudSandboxForkDraft) => {
     assert.equal(typeof request, "object", "Managed UI must use the typed object IPC branch");
     assert.equal(request.accountOrigin, alice.origin);
     assert.equal(request.accountId, alice.account?.id);
@@ -179,6 +182,8 @@ window.codeshell = {
       return lateManagement.promise;
     if (request.action === "list") return list();
     if (request.action === "logout") return { action: "logout", revoked: true };
+    if (request.action === "forkTask")
+      return { action: "forkTask", taskId: request.taskId, state: "running" };
     if (request.action === "create") {
       const created = {
         ...project,
@@ -309,13 +314,44 @@ try {
             onBusyChange={onBusyChange}
             onOpened={onOpened}
             onBack={onBack}
+            sandboxSource={
+              scenario === "sandbox-fork"
+                ? {
+                    sessionId: "source-session",
+                    messages: [
+                      { kind: "user", id: "1", text: "Continue the local task" },
+                      { kind: "system", id: "2", text: "Private tool note" },
+                    ],
+                  }
+                : undefined
+            }
           />
         )}
       </I18nProvider>,
     );
   });
   assert.equal(calls.length, 0, "Mount/status reads must not connect to Cloud management");
-  if (chooser) {
+  if (scenario === "sandbox-fork") {
+    await submit(0);
+    const fillContext = t("cloudManager.useSessionContext");
+    assert.equal(calls.length, 1, "Connect only loads available cloud capabilities");
+    assert.ok(props(button(t("cloudManager.forkSandbox"))).disabled);
+    await click(fillContext);
+    const context = elements("TEXTAREA")[0]!;
+    assert.equal(props(context).value, "user: Continue the local task");
+    await change(context, "Reviewed handoff");
+    await change(elements("INPUT")[1]!, "Next step");
+    await submit(1);
+    const [request] = calls.filter((call) => call.action === "forkTask");
+    assert.ok(request && "sessionId" in request);
+    assert.equal(request.sessionId, "source-session");
+    assert.equal(request.prompt, "Next step");
+    assert.equal(request.context, "Reviewed handoff");
+    assert.equal("fork" in request, false, "Renderer cannot send trusted Git provenance");
+    assert.ok(contents().includes(request.taskId));
+    await submit(1);
+    assert.deepEqual(calls.at(-1), request, "An unchanged retry keeps the same task ID");
+  } else if (chooser) {
     if (scenario === "explicit-workflow") await update(() => nativeMenu("add-project"));
     else await click("fixture chooser opener");
     assert.equal(calls.length, 0, "Opening the chooser must not connect");

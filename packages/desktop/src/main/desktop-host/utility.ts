@@ -1,4 +1,5 @@
 import { createFocusSummaryService } from "../../host/composition/focus-summary.js";
+import type { PetDispatchOptions } from "../pet/pet-dispatch-service.js";
 import { DeferredMemoryRecovery } from "../../host/composition/startup-memory-host.js";
 import { externalRuntimeWorkbench } from "../../host/composition/external-runtime-workbench.js";
 import { listBackgroundWorkForUI, cancelBackgroundWorkForUI, observeBackgroundWorkChange } from "@cjhyy/code-shell-core/internal";
@@ -227,12 +228,18 @@ void backfillUsageIndex(storage).catch((error) =>
 const roomReads = ccRoomReads(historyWorker);
 const runtimeCatalog = externalRuntimeCatalogOperations();
 const mediaProtocol = hostedMediaProtocol();
+const externalWork: NonNullable<PetDispatchOptions["externalWork"]> = {
+  workGeneration: (...args) => runtimeControl?.workGeneration(...args),
+  controlDelegatedWork: (...args) =>
+    runtimeControl?.controlDelegatedWork(...args) ?? Promise.resolve(false),
+};
 const mimiTasks = new HostedMimiTasks(
   join(dirname(process.argv[2]), "pet"),
   {
     getSnapshot: () => projection.snapshot(),
     subscribe: (listener) => projection.state.subscribe(listener),
   },
+  externalWork,
   () => taskChanges.mark(["mimi-delegation"]),
 );
 // Generated only when the workbench asks; charged to Mimi's own session.
@@ -319,6 +326,7 @@ const mimiDispatch = new HostedMimiDispatch(
   (cmd, signal) => mimiBusiness("mimi/tasks", cmd, signal),
   (cmd, signal) => mimiBusiness("mimi/records", cmd, signal),
   (cmd, signal) => mimiBusiness("mimi/turnStorage", cmd, signal),
+  externalWork,
 );
 let server: DesktopHostServer | undefined;
 const approvals = new HostApprovalState((id, owner) => server?.allows(id, owner) ?? false);
@@ -567,7 +575,8 @@ parent.on("message", ({ data, ports }) => {
       const connection = serveExternalRuntimeControl(electronPrivatePort(ports[0]), callbacks =>
       createHostedExternalRuntime(runtimeScopes, callbacks, output, failSessionOutput, historyFence,
         () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user").featureFlags ?? {},
-        (input) => historyWorker.externalMemoryIndex(input)),
+        (input) => historyWorker.externalMemoryIndex(input),
+        (id,args) => mimiDispatch.requestImmediateDelegation(id,{...args})),
       runtimeScopes, {
         list: async () => listBackgroundWorkForUI("task-inbox", {scope: "all"}).filter(entry => entry.canCancel),
         cancel: cancelBackgroundWorkForUI,

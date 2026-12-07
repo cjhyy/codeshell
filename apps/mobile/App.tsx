@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Linking, Modal, Platform, View } from "react-native";
+import { PhoneLanguageProvider, usePhoneLanguage } from "./src/phone-language";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -20,6 +21,15 @@ type Phase =
   | { kind: "remote"; target: HostTarget };
 
 export default function App() {
+  return (
+    <PhoneLanguageProvider>
+      <AppContent />
+    </PhoneLanguageProvider>
+  );
+}
+
+function AppContent() {
+  const { t } = usePhoneLanguage();
   const [phase, setPhase] = useState<Phase>({ kind: "booting" });
   const [lastOrigin, setLastOrigin] = useState<string>();
   const [currentComputer, setCurrentComputer] = useState<CurrentComputer>();
@@ -122,12 +132,13 @@ export default function App() {
               setPhase({ kind: "account" });
               return;
             }
+            setPhase({ kind: "booting" });
             void Promise.all([forgetLastHost(), updateRecentComputer(phase.target.origin)]).then(
               () => {
                 setLastOrigin(undefined);
                 setPhase({ kind: "connect" });
               },
-              () => setPhase({ kind: "connect", error: "未能清除本机的上次连接记录。" }),
+              () => setPhase({ kind: "connect", error: t("forgetFailed") }),
             );
           }}
         />

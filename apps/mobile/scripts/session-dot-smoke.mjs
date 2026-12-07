@@ -11,6 +11,7 @@ try {
     viewport: { width: 390, height: 844 },
     isMobile: true,
     hasTouch: true,
+    locale: "zh-CN",
     timezoneId: "Asia/Singapore",
   });
   page.setDefaultTimeout(8000);

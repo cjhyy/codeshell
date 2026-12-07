@@ -1,4 +1,5 @@
 import { useRemotePush, type RemotePushSettings } from "./useRemotePush.js";
+import { useRuntimeModelCatalog, useRuntimeModelRefresh } from "./useRuntimeModelCatalog.js";
 import { PATH_SCOPED, roomApprovalCard, useRoomApprovalReview } from "./roomApprovalReview.js";
 import { useRemoteGoalControls } from "./useRemoteGoalControls.js";
 import { RemoteTerminalChannel } from "./remoteTerminalChannel.js";
@@ -185,7 +186,8 @@ export interface RemoteApp {
   nativeModelSelection?: boolean;
   runtimeModelsLoading?: boolean;
   runtimeModelsError?: string;
-  refreshRuntimeModels?: () => void;
+  refreshRuntimeModels?: (sessionId?: string) => void;
+  nativeModelCatalog?: Extract<MobileServerEvent, { type: "runtime.models.ok" }>["nativeCatalog"];
   loading: {
     sessions: boolean;
     sessionHistory: boolean;
@@ -232,6 +234,7 @@ export interface RemoteApp {
     clientMessageId?: string;
     /** The conversation displayed by a session-bound composer. */
     expectedSessionId?: string;
+    expectedRoomId?: string;
     /** The frame reached the socket but neither acceptance nor rejection
      *  arrived (lost connection or timeout): the host may have run it. */
     onUncertain?: (clientMessageId: string) => void;
@@ -345,7 +348,10 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     sessionListCursorRef.current = null;
     sessionListRequestRef.current = undefined;
   }, []);
-  const [runtimeModels, setRuntimeModels] = useState<MobileRuntimeModel[]>([]);
+  const modelCatalog = useRuntimeModelCatalog();
+  const { runtimeModels, nativeModelCatalog, runtimeModelsLoading, runtimeModelsError } =
+    modelCatalog;
+  const acceptModelCatalog = modelCatalog.accept;
   const [nativeModelSelection, setNativeModelSelection] = useState(false);
   const nativeModelSelectionRef = useRef(false);
   const [ccRoomModelSelection, setCcRoomModelSelection] = useState(false);
@@ -355,8 +361,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const [turnQueues, setTurnQueues] = useState<TurnQueueStates>({});
   const turnQueuesRef = useRef<TurnQueueStates>(turnQueues);
   const queuedLocalMessagesRef = useRef(new QueuedLocalMessages());
-  const [runtimeModelsLoading, setRuntimeModelsLoading] = useState(false);
-  const [runtimeModelsError, setRuntimeModelsError] = useState<string>();
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(() => new Set());
   const [activeSessionId, setActiveSessionId] = useState<string | undefined>();
   const [sessionCreationFailures, setSessionCreationFailures] = useState(0);
@@ -412,8 +416,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const ccCliKindRef = useRef<CcCliKind>(ccCliKind);
   ccCliKindRef.current = ccCliKind;
   // External-CLI sessions discovered for activeProjectCwd (under ccCliKind).
-  const [ccSessions, setCcSessions] = useState<CcDiscoveredSession[]>([]);
-  const [ccSessionsTotal, setCcSessionsTotal] = useState(0);
+  const [ccCatalog, setCcCatalog] =
+    useState<Extract<MobileServerEvent, { type: "ccRoom.listSessions.ok" }>>();
   const ccShowAllRef = useRef(false);
   const [ccProbe, setCcProbe] = useState<{ available: boolean; reason?: string } | null>(null);
   /** socket.send via ref — onServerEvent is created BEFORE the socket (it's the
@@ -1908,9 +1912,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           // the phone UI yet; handled explicitly so it isn't a silent default.)
           break;
         case "runtime.models.ok":
-          setRuntimeModels(event.models);
-          setRuntimeModelsLoading(false);
-          setRuntimeModelsError(event.message);
+          acceptModelCatalog(event, activeRoomIdRef.current ? undefined : boundSessionRef.current);
           break;
         case "approval.request": {
           // Legacy server-shaped approval (kept for back-compat).
@@ -1939,8 +1941,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             event.kind === ccCliKindRef.current &&
             Boolean(event.all) === ccShowAllRef.current
           ) {
-            setCcSessions(event.sessions);
-            setCcSessionsTotal(event.total ?? event.sessions.length);
+            setCcCatalog(event);
             setLoadingKey("ccSessions", false);
           }
           break;
@@ -2254,7 +2255,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         clearApprovalsIfTerminal([params.event]);
       }
     },
-    [addApproval, clearApproval, clearApprovalsIfTerminal, sessionCwdById, streamBatcher],
+    [
+      acceptModelCatalog,
+      addApproval,
+      clearApproval,
+      clearApprovalsIfTerminal,
+      sessionCwdById,
+      streamBatcher,
+    ],
   );
 
   const requestActiveResync = useCallback(() => {
@@ -2557,6 +2565,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       modelTraceSource?: string;
       clientMessageId?: string;
       expectedSessionId?: string;
+      expectedRoomId?: string;
       onUncertain?: (clientMessageId: string) => void;
       onRetired?: () => void;
       onRejected?: (reason: string) => void;
@@ -2567,8 +2576,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         return false;
       };
       if (
-        input.expectedSessionId &&
-        (boundSessionRef.current !== input.expectedSessionId || activeRoomIdRef.current)
+        (input.expectedSessionId &&
+          (boundSessionRef.current !== input.expectedSessionId || activeRoomIdRef.current)) ||
+        (input.expectedRoomId && activeRoomIdRef.current !== input.expectedRoomId)
       ) {
         return reject("当前会话已改变，请回到原会话后再发送。");
       }
@@ -3255,6 +3265,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         roomId: activeRoomIdRef.current,
       });
     }
+    activeRoomIdRef.current = undefined;
+    pendingCcOpenRef.current = null;
+    setCcModeRequest(undefined);
     setActiveRoomId(undefined);
     ccHistorySessionRef.current = undefined;
     ccHistoryCwdRef.current = undefined;
@@ -3277,22 +3290,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   useEffect(() => viewing(activeRoomId), [viewing, activeRoomId]);
   useSubagentNavigation(subagents, socket, activeSessionId, activeRoomId);
   const activeCwd = activeRoom?.cwd || activeSessionCwd;
-  const refreshRuntimeModels = useCallback(() => {
-    if (socket.status !== "online") return;
-    setRuntimeModelsError(undefined);
-    setRuntimeModelsLoading(socket.send({ type: "runtime.models" }));
-  }, [socket.status, socket.send]);
-  useEffect(() => {
-    if (!runtimeModelsLoading) return;
-    const timeout = setTimeout(() => {
-      setRuntimeModelsLoading(false);
-      setRuntimeModelsError("无法读取外部模型，请重试或更新桌面端。");
-    }, 15_000);
-    return () => clearTimeout(timeout);
-  }, [runtimeModelsLoading]);
-  useEffect(() => {
-    if (socket.status !== "online") setRuntimeModelsLoading(false);
-  }, [socket.status]);
+  const refreshRuntimeModels = useRuntimeModelRefresh(modelCatalog, socket, () =>
+    activeRoomIdRef.current ? undefined : boundSessionRef.current,
+  );
   const activeContextCwd = projectForCwd(activeCwd, projects)?.path ?? activeCwd;
   activeCwdRef.current = activeContextCwd;
 
@@ -3327,8 +3327,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     if (!externalCliSessions) return;
     setCcProbe(null);
     ccShowAllRef.current = false;
-    setCcSessions([]);
-    setCcSessionsTotal(0);
+    setCcCatalog(undefined);
     setLoadingKey("ccSessions", true);
     socket.send({ type: "ccRoom.probe", kind: ccCliKind });
     socket.send({ type: "ccRoom.listSessions", cwd: ccDiscoverCwd, kind: ccCliKind });
@@ -3380,6 +3379,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const resumeTurnQueue = useCallback(() => controlTurnQueue("queue.resume"), [controlTurnQueue]);
   const clearTurnQueue = useCallback(() => controlTurnQueue("queue.clear"), [controlTurnQueue]);
   const turnQueue = turnQueueTarget ? turnQueues[turnQueueTargetId] : undefined;
+  const currentCcCatalog =
+    ccCatalog?.cwd === ccDiscoverCwd && ccCatalog?.kind === ccCliKind ? ccCatalog : undefined;
 
   return {
     turnQueueSupported,
@@ -3421,6 +3422,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     runtimeModelsLoading,
     runtimeModelsError,
     refreshRuntimeModels,
+    nativeModelCatalog,
     loading,
     notice,
     ...(activeRoomId
@@ -3471,8 +3473,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     activeProjectCwd,
     activeProjectId,
     selectProject,
-    ccSessions,
-    ccSessionsTotal,
+    ccSessions: currentCcCatalog?.sessions ?? [],
+    ccSessionsTotal: currentCcCatalog?.total ?? currentCcCatalog?.sessions.length ?? 0,
     loadAllCcSessions,
     ccProbe,
     ccCliKind,

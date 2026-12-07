@@ -35,7 +35,7 @@ export class GatewayChatRequests {
     this.prune();
     const origin = request.origin;
     const key = origin?.messageId
-      ? JSON.stringify([origin.channel, origin.target, origin.senderId, origin.messageId])
+      ? JSON.stringify([origin.channel, origin.target, origin.senderId, origin.messageId, origin.accountId, origin.threadId])
       : undefined;
     const fingerprint = createHash("sha256")
       .update(JSON.stringify([request.message, request.attachments ?? []]))

@@ -92,9 +92,7 @@ export class NativeMimiTasks {
       }
     }));
     void this.run("start", [])
-      .then(async () => {
-        if (this.peer !== peer) return;
-        await this.reconcileNow();
+      .then(() => {
         if (this.peer !== peer) return;
         this.firstStart?.resolve();
       })
@@ -156,6 +154,9 @@ export class NativeMimiTasks {
   }
   reconcileNow() {
     return this.run("reconcileNow", []);
+  }
+  recordQueuedInput(...args: MimiTaskArgs<"recordQueuedInput">) {
+    return this.run("recordQueuedInput", args);
   }
   recordClosureDecision(...args: MimiTaskArgs<"recordClosureDecision">) {
     return this.run("recordClosureDecision", args);
