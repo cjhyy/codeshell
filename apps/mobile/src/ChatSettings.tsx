@@ -64,7 +64,7 @@ export function ChatSettings({
     !!app.turnQueue?.entries.length ||
     app.loading.sessionHistory ||
     !!app.outputHistoryFailed;
-  const loadModels = !app.runtimeModels && !app.runtimeModelsLoading && online;
+  const loadModels = !app.runtimeModels?.length && !app.runtimeModelsLoading && online;
   useEffect(() => {
     if (loadModels) app.refreshRuntimeModels?.();
     // Ask once per opening; the refresh button retries explicitly.
@@ -122,7 +122,7 @@ export function ChatSettings({
       <Text style={[ui.muted, styles.note]}>
         {running
           ? "当前回复结束后才能切换模型。"
-          : "选择的模型从下一条消息开始使用。从 Codex / Claude Code 切回原生模型会新建会话，草稿会带过去。"}
+          : "选择的模型从下一条消息开始使用，仍在这个会话里继续。"}
       </Text>
 
       {app.chat.goal && sessionId ? (

@@ -112,18 +112,7 @@ export function SessionChatControls({
       if (next !== (room?.modelKey ?? null)) app.setCcRoomModel?.(next);
       return;
     }
-    if (
-      onNewNativeSession &&
-      ((model?.kind === "native" && externalProvider) ||
-        (composer.model?.kind === "external" &&
-          app.chat.items.length &&
-          model?.kind !== "external" &&
-          !externalProvider))
-    ) {
-      close();
-      onNewNativeSession(model);
-      return;
-    }
+    // The Desktop switches the same Session between native and CLI models.
     composer.model = model;
     onChange();
   };

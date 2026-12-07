@@ -75,17 +75,6 @@ function projectName(cwd: string | null | undefined): string {
 type Place = "computer" | "cloud";
 type WorkbenchTab = "chat" | "mimi" | "settings";
 
-const EXTERNAL_MODEL = /^(codex|claude-code)\//;
-
-/** CodeShell sessions whose current model route uses a CLI provider. */
-function usesCliProvider(session?: MobileSessionMeta) {
-  return (
-    session?.provider === "codex" ||
-    session?.provider === "claude-code" ||
-    (!session?.provider && EXTERNAL_MODEL.test(session?.model ?? ""))
-  );
-}
-
 type DotPage = "dot" | "panels" | "terminal";
 type Sheet =
   | "sessions"
@@ -132,7 +121,7 @@ export function RemoteScreen({
   const [page, setPage] = useState<Page>({ kind: "home" });
   const tabHistory = useRef<WorkbenchTab[]>([]);
   const sessionOrigin = useRef<WorkbenchTab>("chat");
-  const [mimiTab, setMimiTab] = useState<"activity" | "chat">("activity");
+  const [mimiTab, setMimiTab] = useState<"activity" | "chat">("chat");
   const selectTab = (next: WorkbenchTab) => {
     if (next === tab) return;
     tabHistory.current = [
@@ -273,8 +262,8 @@ export function RemoteScreen({
       setSettingsSection(null);
       return true;
     }
-    if (tab === "mimi" && mimiTab === "chat") {
-      setMimiTab("activity");
+    if (tab === "mimi" && mimiTab === "activity") {
+      setMimiTab("chat");
       return true;
     }
     if (tab !== "chat") {
@@ -410,6 +399,11 @@ export function RemoteScreen({
     setSelection(undefined);
     setSheet(null);
   };
+  const returnToChatRoot = () => {
+    leaveChat();
+    sessionOrigin.current = "chat";
+    setPage({ kind: "home" });
+  };
 
   const roomId = app.activeRoomId;
   const roomDraft = roomId ? drafts.current.get("room:" + roomId) : undefined;
@@ -522,22 +516,8 @@ export function RemoteScreen({
               app={app}
             />
           </View>
-          {tab === "chat" && view !== "home" && (
-            <View style={[ui.row, { justifyContent: "space-between" }]}>
-              <Pressable
-                accessibilityRole="button"
-                style={{ paddingHorizontal: 16, paddingVertical: 8, alignSelf: "flex-start" }}
-                onPress={back}
-              >
-                <Text style={ui.muted}>
-                  ‹{" "}
-                  {view === "project"
-                    ? "项目列表"
-                    : view === "chat" && project
-                      ? project.name
-                      : "会话工作台"}
-                </Text>
-              </Pressable>
+          {tab === "chat" && view === "chat" && (
+            <View style={[ui.row, { justifyContent: "flex-end", paddingLeft: 16 }]}>
               {view === "chat" &&
                 app.status === "online" &&
                 sessionId &&
@@ -643,6 +623,7 @@ export function RemoteScreen({
           ) : (
             <ActivityIndicator accessibilityLabel="正在打开会话" color={colors.muted} />
           )}
+          {tab === "chat" && view !== "home" && !sheet && <EdgeBack onBack={back} />}
         </View>
       </View>
       {tab === "mimi" && roomId && roomDraft && (
@@ -666,6 +647,7 @@ export function RemoteScreen({
               bottomInset={insets.bottom}
               rememberScope
             />
+            <EdgeBack onBack={app.leaveRoom} />
           </View>
         </Modal>
       )}
@@ -684,6 +666,11 @@ export function RemoteScreen({
             accessibilityState={{ selected: place === "computer" && tab === item.kind }}
             accessibilityLabel={item.label}
             onPress={() => {
+              // Tapping the tab already shown returns it to its first page.
+              if (place === "computer" && tab === item.kind) {
+                if (item.kind === "chat") returnToChatRoot();
+                if (item.kind === "mimi") setMimiTab("chat");
+              }
               setPlace("computer");
               selectTab(item.kind);
               if (item.kind === "settings") setSettingsSection(null);
@@ -740,24 +727,7 @@ export function RemoteScreen({
               draftLocked={!!draft?.sending || !!draft?.deliveryUncertain}
               onModel={(choice, label) => {
                 if (!sessionId) return;
-                const session = app.sessions.find((item) => item.id === sessionId);
-                const previous = selectedModel;
-                // "" on a CLI session keeps that CLI model; only a native pick leaves it.
-                // A native session that already ran on a CLI override leaves it for "" too.
-                const leavesCli = usesCliProvider(session)
-                  ? choice.startsWith(NATIVE_PREFIX)
-                  : EXTERNAL_MODEL.test(previous) &&
-                    app.chat.items.length > 0 &&
-                    (!choice || choice.startsWith(NATIVE_PREFIX));
-                if (leavesCli) {
-                  // Leaving Codex / Claude Code needs an explicit native
-                  // session; the CLI session is never silently reused.
-                  // The old draft stays too, in case the new session cannot be created.
-                  pendingModel.current = { choice, label, text: draft?.text ?? "" };
-                  setSheet(null);
-                  openSession(undefined, currentProject);
-                  return;
-                }
+                // The Desktop switches this same Session between native and CLI models.
                 if (draft) draft.model = modelChoice(choice, label);
                 refreshDraft();
               }}

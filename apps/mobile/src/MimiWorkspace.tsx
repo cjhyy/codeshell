@@ -16,7 +16,11 @@ import {
 } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { basename, groupByProject, projectForCwd, relativeTime } from "@codeshell/web/lib/format";
-import type { MobileRecentActivitySnapshot } from "../../../packages/desktop/src/shared/mimi-recent-sessions";
+import type {
+  MimiRecentExternalSession,
+  MobileRecentActivitySnapshot,
+} from "../../../packages/desktop/src/shared/mimi-recent-sessions";
+import { EdgeBack } from "./EdgeBack";
 import { ACTIVITY_LIMIT, recentActivity, type ActivityRow } from "./mimi-activity";
 import { MarkdownBody } from "./MarkdownBody";
 import { colors, ui } from "./theme";
@@ -55,15 +59,28 @@ function Toggle<T extends string>({
   );
 }
 
-function ActivityList({ api, app, visible, onOpen }: WorkspaceProps) {
+const EXTERNAL_STATUS: Record<string, string> = { running: "运行中", waiting: "等你回应" };
+
+/** Taking over resumes the CLI session under CodeShell, so its approvals reach this phone. */
+function openExternal(app: RemoteApp, session: MimiRecentExternalSession) {
+  app.openCcSession?.(
+    session.sessionId,
+    session.cwd,
+    "default",
+    session.source === "codex" ? "codex" : "claude-code",
+  );
+}
+
+function ActivityList({ api, app, visible, onOpen, inbox }: WorkspaceProps & { inbox: boolean }) {
   const [mode, setMode] = useState<"time" | "project">("time");
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [snapshot, setSnapshot] = useState<MobileRecentActivitySnapshot>();
   const [error, setError] = useState("");
   const [reading, setReading] = useState(false);
   const [attempt, retry] = useState(0);
-  const [expanded, setExpanded] = useState<string>();
   const [now, setNow] = useState(Date.now);
   const online = app.status === "online";
+  const opening = !!app.ccModeRequest && !app.ccModeRequest.switching;
   useEffect(() => {
     if (!visible || !online) return;
     let disposed = false;
@@ -145,20 +162,34 @@ function ActivityList({ api, app, visible, onOpen }: WorkspaceProps) {
     .map((source) => (source === "codex" ? "Codex" : "Claude Code"));
   const renderRow = (row: ActivityRow) => {
     const project = projectForCwd(row.cwd, app.projects);
-    const open = expanded === row.key;
+    const external = row.external;
+    const status = external?.status && EXTERNAL_STATUS[external.status];
+    const disabled = !online || (!!external && (opening || !app.openCcSession));
     return (
       <View key={row.key} style={styles.activityRow}>
         <Pressable
           accessibilityRole="button"
-          accessibilityState={row.external ? { expanded: open } : { disabled: !online }}
-          disabled={!online && !row.external}
-          onPress={() => (row.external ? setExpanded(open ? undefined : row.key) : onOpen(row.id))}
-          style={styles.rowButton}
+          accessibilityState={{ disabled }}
+          disabled={disabled}
+          onPress={() => (external ? openExternal(app, external) : onOpen(row.id))}
+          style={({ pressed }) => [styles.rowButton, pressed && { opacity: 0.6 }]}
         >
           <View style={{ flex: 1, gap: 4 }}>
-            <Text numberOfLines={2} style={ui.text}>
-              {row.title || "未命名会话"}
-            </Text>
+            <View style={[ui.row, { gap: 6 }]}>
+              <Text numberOfLines={2} style={[ui.text, { flex: 1 }]}>
+                {row.title || "未命名会话"}
+              </Text>
+              {status ? (
+                <Text style={[styles.badge, external?.status === "waiting" && styles.badgeHot]}>
+                  {status}
+                </Text>
+              ) : null}
+            </View>
+            {external?.latest?.text ? (
+              <Text numberOfLines={1} style={ui.muted}>
+                {external.latest.text}
+              </Text>
+            ) : null}
             <Text numberOfLines={1} style={ui.muted}>
               {[
                 row.source,
@@ -169,29 +200,17 @@ function ActivityList({ api, app, visible, onOpen }: WorkspaceProps) {
                 .join(" · ")}
             </Text>
           </View>
-          <Feather
-            name={row.external ? (open ? "chevron-up" : "chevron-down") : "chevron-right"}
-            size={16}
-            color={colors.muted}
-          />
+          <Feather name="chevron-right" size={16} color={colors.muted} />
         </Pressable>
-        {row.external && open && (
-          <View style={styles.preview}>
-            <Text selectable style={ui.muted}>
-              {row.cwd || "无项目"}
-            </Text>
-            {row.external.latest?.role === "assistant" ? (
-              <MarkdownBody text={row.external.latest.text} done />
-            ) : (
-              <Text selectable style={ui.text}>
-                {row.external.latest?.text || "暂无消息预览"}
-              </Text>
-            )}
-          </View>
-        )}
       </View>
     );
   };
+  const toggleGroup = (key: string) =>
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
   return (
     <View style={styles.pane}>
       <View style={styles.heading}>
@@ -213,7 +232,18 @@ function ActivityList({ api, app, visible, onOpen }: WorkspaceProps) {
         contentContainerStyle={styles.activityContent}
         keyboardShouldPersistTaps="handled"
       >
-        <RoomApprovalInbox app={app} />
+        {inbox && <RoomApprovalInbox app={app} />}
+        {opening ? (
+          <View style={[ui.row, styles.opening]}>
+            <ActivityIndicator size="small" color={colors.muted} />
+            <Text accessibilityLiveRegion="polite" style={[ui.muted, { flex: 1 }]}>
+              正在接管外部会话…
+            </Text>
+            <Pressable accessibilityRole="button" hitSlop={8} onPress={app.leaveRoom}>
+              <Text style={ui.ghostText}>取消</Text>
+            </Pressable>
+          </View>
+        ) : null}
         {!online ? (
           <View style={styles.state}>
             <Text style={ui.text}>
@@ -239,14 +269,31 @@ function ActivityList({ api, app, visible, onOpen }: WorkspaceProps) {
         ) : null}
         {mode === "time"
           ? rows.map(renderRow)
-          : groups.map((group) => (
-              <View key={group.projectId || group.cwd}>
-                <Text accessibilityRole="header" style={styles.groupName}>
-                  {group.name} · {group.items.length}
-                </Text>
-                {group.items.map(renderRow)}
-              </View>
-            ))}
+          : groups.map((group) => {
+              const key = group.projectId || group.cwd;
+              const shut = collapsed.has(key);
+              return (
+                <View key={key}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: !shut }}
+                    onPress={() => toggleGroup(key)}
+                    style={[ui.row, styles.groupHead]}
+                  >
+                    <Feather
+                      name={shut ? "chevron-right" : "chevron-down"}
+                      size={16}
+                      color={colors.muted}
+                    />
+                    <Text style={[styles.groupName, { flex: 1 }]} numberOfLines={1}>
+                      {group.name}
+                    </Text>
+                    <Text style={ui.muted}>{group.items.length}</Text>
+                  </Pressable>
+                  {!shut && group.items.map(renderRow)}
+                </View>
+              );
+            })}
         {online && !rows.length && !issue && (
           <View style={styles.state}>
             {waiting && <ActivityIndicator color={colors.muted} />}
@@ -369,6 +416,12 @@ function MimiChat({ api, online }: { api: WorkbenchApi; online: boolean }) {
   );
 }
 
+/** Rooms waiting on this phone, plus native sessions holding an approval. */
+function attentionCount(app: RemoteApp) {
+  const rooms = (app.roomAttention ?? []).reduce((n, room) => n + room.approvalIds.length, 0);
+  return rooms + app.sessions.filter((session) => session.awaitingApproval).length;
+}
+
 export function MimiWorkspace(
   props: WorkspaceProps & {
     onSettings?: () => void;
@@ -376,50 +429,63 @@ export function MimiWorkspace(
     onTab: (tab: "activity" | "chat") => void;
   },
 ) {
-  const { tab, onTab } = props;
+  const { tab, onTab, app } = props;
   const wide = useWindowDimensions().width >= 760;
+  const pending = attentionCount(app);
+  const gear = props.onSettings && (
+    <Pressable
+      style={styles.gear}
+      accessibilityRole="button"
+      accessibilityLabel="Mimi 设置"
+      onPress={props.onSettings}
+    >
+      <Feather name="settings" size={20} color={colors.text} />
+    </Pressable>
+  );
+  if (wide) {
+    return (
+      <View style={[styles.pane, { flexDirection: "row" }]}>
+        <View style={styles.sidebar}>
+          <ActivityList {...props} inbox visible={props.visible} />
+        </View>
+        <View style={styles.pane}>
+          <View style={[ui.row, styles.chatHead]}>
+            <Text accessibilityRole="header" style={[ui.title, { flex: 1 }]}>
+              Mimi
+            </Text>
+            {gear}
+          </View>
+          <MimiChat api={props.api} online={app.status === "online"} />
+        </View>
+      </View>
+    );
+  }
+  // Phone: Mimi Chat is the page; activity is a pushed page, left by an edge swipe.
   return (
     <View style={styles.pane}>
-      {(!wide || props.onSettings) && (
-        <View style={styles.tabs}>
-          {!wide && (
-            <View style={{ flex: 1 }}>
-              <Toggle
-                options={
-                  [
-                    ["activity", "活动"],
-                    ["chat", "Mimi Chat"],
-                  ] as const
-                }
-                value={tab}
-                onChange={onTab}
-              />
-            </View>
-          )}
-          {props.onSettings && (
-            <Pressable
-              style={styles.gear}
-              accessibilityRole="button"
-              accessibilityLabel="Mimi 设置"
-              onPress={props.onSettings}
-            >
-              <Feather name="settings" size={20} color={colors.text} />
-            </Pressable>
-          )}
+      <View style={[styles.pane, tab !== "chat" && styles.hidden]}>
+        <View style={[ui.row, styles.chatHead]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={pending ? `最近活动，${pending} 项待处理` : "最近活动"}
+            onPress={() => onTab("activity")}
+            style={({ pressed }) => [ui.row, styles.activityEntry, pressed && { opacity: 0.6 }]}
+          >
+            <Feather name="activity" size={16} color={colors.muted} />
+            <Text style={[ui.text, { flex: 1 }]}>最近活动</Text>
+            {pending ? (
+              <Text style={[styles.badge, styles.badgeHot]}>{pending} 项待处理</Text>
+            ) : null}
+            <Feather name="chevron-right" size={16} color={colors.muted} />
+          </Pressable>
+          {gear}
         </View>
-      )}
-      <View style={[styles.pane, wide && { flexDirection: "row" }]}>
-        <View style={wide ? styles.sidebar : [styles.pane, tab !== "activity" && styles.hidden]}>
-          <ActivityList {...props} visible={props.visible && (wide || tab === "activity")} />
-        </View>
-        <View style={[styles.pane, !wide && tab !== "chat" && styles.hidden]}>
-          {wide && (
-            <Text accessibilityRole="header" style={[ui.title, styles.chatTitle]}>
-              Mimi Chat
-            </Text>
-          )}
-          <MimiChat api={props.api} online={props.app.status === "online"} />
-        </View>
+        <RoomApprovalInbox app={app} />
+        <MimiChat api={props.api} online={app.status === "online"} />
+      </View>
+      <View style={[styles.pane, tab !== "activity" && styles.hidden]}>
+        <ActivityList {...props} inbox={false} visible={props.visible && tab === "activity"} />
+        {tab === "activity" && <EdgeBack onBack={() => onTab("chat")} />}
       </View>
     </View>
   );
@@ -427,14 +493,6 @@ export function MimiWorkspace(
 const styles = StyleSheet.create({
   pane: { flex: 1, minHeight: 0, minWidth: 0 },
   hidden: { display: "none" },
-  tabs: {
-    paddingHorizontal: 16,
-    paddingTop: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "flex-end",
-    gap: 8,
-  },
   gear: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   toggle: {
     flexDirection: "row",
@@ -462,17 +520,34 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
   },
-  chatTitle: { padding: 16 },
+  chatHead: { paddingHorizontal: 12, paddingTop: 8, gap: 4 },
+  activityEntry: {
+    flex: 1,
+    gap: 8,
+    minHeight: 44,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+    backgroundColor: colors.panel,
+  },
+  badge: {
+    ...ui.muted,
+    fontSize: 12,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 6,
+    overflow: "hidden",
+    backgroundColor: colors.panelAlt,
+  },
+  badgeHot: { color: colors.accentText, backgroundColor: colors.accent },
+  opening: { gap: 8, paddingVertical: 10 },
+  groupHead: { gap: 6, paddingTop: 14, paddingBottom: 4 },
   activityContent: { paddingHorizontal: 16, paddingBottom: 24 },
   activityRow: { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
   rowButton: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 12 },
-  preview: { gap: 6, paddingBottom: 12 },
   groupName: {
     color: colors.text,
     fontWeight: "600",
     fontSize: 14,
-    paddingTop: 18,
-    paddingBottom: 4,
   },
   state: { paddingVertical: 24, gap: 12, alignItems: "center" },
   foot: { ...ui.muted, marginVertical: 12 },
