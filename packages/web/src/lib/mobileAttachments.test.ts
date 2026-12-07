@@ -155,3 +155,42 @@ test("native image retries with a fresh ticket and uploads bytes rather than a d
     },
   ]);
 });
+
+test("a native file keeps its bytes across retries and can share a turn with a photo", async () => {
+  const payload = new Uint8Array([0, 255, 13, 10]).buffer;
+  const files = [
+    {
+      clientId: "doc",
+      kind: "file" as const,
+      file: {
+        kind: "native-file" as const,
+        name: "原始.data",
+        type: "",
+        size: payload.byteLength,
+        arrayBuffer: async () => payload,
+      },
+    },
+    { clientId: "photo", file: new File(["png"], "a.png", { type: "image/png" }) },
+  ];
+  let tickets = 0;
+  const prepare = () =>
+    prepareMobileAttachments(files, {
+      beginUpload: async ({ clientId, mime }) => {
+        expect(mime).toBe("application/octet-stream");
+        return { clientId, uploadId: "file-" + ++tickets, putUrl: "/upload", expiresAt: 1 };
+      },
+      fetch: async (_, init) => {
+        expect(init?.body).toBe(payload);
+        return new Response(null, { status: tickets === 1 ? 503 : 201 });
+      },
+    });
+  await expect(prepare()).rejects.toThrow("File upload failed (503)");
+  const [doc, photo] = await prepare();
+  expect(doc).toMatchObject({
+    transport: "upload",
+    uploadId: "file-2",
+    name: "原始.data",
+    size: 4,
+  });
+  expect(photo).toMatchObject({ transport: "inline", name: "a.png" });
+});

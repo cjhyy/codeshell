@@ -461,9 +461,7 @@ export class MobileTurnQueueHost {
       if (uploadIds.length && !this.deps.remote.hasAuthenticatedViewer(viewerId, deviceId))
         throw Error("设备连接已结束");
     } catch (error) {
-      reject(
-        `图片附件已失效，无法加入队列：${error instanceof Error ? error.message : String(error)}`,
-      );
+      reject(`附件已失效，无法加入队列：${error instanceof Error ? error.message : String(error)}`);
       return true;
     }
     const permissionMode = event.type === "chat.send" ? event.permissionMode : roomMode;

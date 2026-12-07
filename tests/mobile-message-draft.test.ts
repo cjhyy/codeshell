@@ -174,7 +174,7 @@ test("image-only drafts retain files after rejection and release them on accepta
       disposed++;
     },
   };
-  draft.addImages([image]);
+  draft.addAttachments([image]);
   await draft.send(
     async (input) => {
       expect(input.text).toBe("");
@@ -239,7 +239,7 @@ test("an accepted send releases its images even when the text was edited in flig
     },
   };
   draft.edit("look at this");
-  draft.addImages([image]);
+  draft.addAttachments([image]);
   await draft.send(
     async (input) => {
       expect(input.attachments[0]).toBe(image);

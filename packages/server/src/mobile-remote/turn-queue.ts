@@ -202,7 +202,7 @@ export class MobileTurnQueue<P> {
     if (found?.kind === "conflict") return { kind: "rejected", message: found.message };
     if (found) return found;
     if (!submission.text.trim() && submission.attachments.length === 0)
-      return { kind: "rejected", message: "消息必须包含文字或图片。" };
+      return { kind: "rejected", message: "消息必须包含文字或附件。" };
     if ((queue?.entries.length ?? 0) >= MAX_TURN_QUEUE_ENTRIES_PER_TARGET)
       return {
         kind: "rejected",

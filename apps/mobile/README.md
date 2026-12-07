@@ -16,8 +16,7 @@ account access passcode also offers that verification method in the app.
 
 Version 1.0.1. LAN pairing, session list, history, new chat,
 streamed replies, tool cards, approvals / AskUser options, stop, reconnect and
-resume after restart. Add images from Photos or Files. Each turn supports up to
-four images, with a 10 MiB limit per image and a 20 MiB total. Assistant replies
+resume after restart. Add photos or original files through the composer’s plus button. A turn can contain up to four attachments totaling 20 MiB, with a 10 MiB limit per normalized image. Sending ordinary files requires a computer with file attachment support. Assistant replies
 render Markdown with selectable text, code blocks, and tables.
 
 Open Claude Code and Codex transcripts by project. You can review a read-only

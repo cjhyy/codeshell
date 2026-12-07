@@ -56,10 +56,10 @@ try {
       switch (frame.type) {
         case "pair.complete":
           send({ type: "pair.ok", device: { id: "test-phone", name: "Phone" } });
-          send({ type: "auth.ok", capabilities: { nativeModelSelection: 1 } });
+          send({ type: "auth.ok", capabilities: { nativeModelSelection: 1, fileAttachments: 1 } });
           break;
         case "auth.device":
-          send({ type: "auth.ok", capabilities: { nativeModelSelection: 1 } });
+          send({ type: "auth.ok", capabilities: { nativeModelSelection: 1, fileAttachments: 1 } });
           break;
         case "session.list":
           reply("session.list.ok", {
@@ -155,10 +155,10 @@ try {
   assert.equal(sent[0].sessionId, "book");
   assert.equal(sent[0].nativeConnectionId, "fixture-text");
   assert.equal(sent[0].permissionMode, "acceptEdits");
-  assert.equal(await page.getByRole("button", { name: "选择图片文件" }).count(), 0);
-  await page.getByRole("button", { name: "添加图片" }).click();
+  assert.equal(await page.getByRole("button", { name: "选择文件" }).count(), 0);
+  await page.getByRole("button", { name: "添加附件" }).click();
   const choosingFile = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: "选择图片文件" }).click();
+  await page.getByRole("button", { name: "选择文件" }).click();
   const chooser = await choosingFile;
   await chooser.setFiles({ name: "fixture.png", mimeType: "image/png", buffer: fixtureImage });
   await page.getByText("fixture.png", { exact: true }).waitFor();
@@ -168,7 +168,7 @@ try {
   assert.equal(events.filter((event) => event.type === "chat.send").length, 1);
 
   await page.getByLabel("发送", { exact: true }).click();
-  await page.getByText("fixture.png", { exact: true }).waitFor({ state: "hidden" });
+  await page.getByLabel("移除 fixture.png").waitFor({ state: "hidden" });
   const imageOnly = events.filter((event) => event.type === "chat.send").at(-1);
   assert.equal(imageOnly.text, "");
   assert.equal(imageOnly.sessionId, "book");
@@ -177,6 +177,34 @@ try {
     { id: "image-ticket-1", bytes: fixtureImage },
     { id: "image-ticket-2", bytes: fixtureImage },
   ]);
+  // Multiple original files can be the entire message, including formats with no registered MIME.
+  await page.getByRole("button", { name: "添加附件" }).click();
+  const pickingDocuments = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "选择文件" }).click();
+  const documents = await pickingDocuments;
+  assert.equal(await documents.element().getAttribute("accept"), "*/*");
+  const pdf = Buffer.from("%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF");
+  const sourceCode = Buffer.from("print('hello')\n");
+  await documents.setFiles([
+    { name: "笔记.pdf", mimeType: "application/pdf", buffer: pdf },
+    { name: "example.py", mimeType: "text/plain", buffer: sourceCode },
+  ]);
+  await page.getByLabel("移除 笔记.pdf").waitFor();
+  await page.getByLabel("发送", { exact: true }).click();
+  await page.getByLabel("移除 笔记.pdf").waitFor({ state: "hidden" });
+  const filesOnly = events.filter((e) => e.type === "chat.send").at(-1);
+  assert.equal(filesOnly.text, "");
+  assert.deepEqual(
+    filesOnly.attachments.map((a) => [a.name, a.mime, a.transport]),
+    [
+      ["笔记.pdf", "application/pdf", "upload"],
+      ["example.py", "text/plain", "upload"],
+    ],
+  );
+  assert.deepEqual(
+    uploaded.slice(-2).map((item) => item.bytes),
+    [pdf, sourceCode],
+  );
   assert.equal(typeof stream, "function");
   stream(1, { type: "stream_request_start", turnNumber: 1 });
   stream(2, { type: "text_delta", text: "## 正在整理 Markdown\n\n**中文** 与 English" });

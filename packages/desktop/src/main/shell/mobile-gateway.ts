@@ -101,6 +101,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     }),
     accountRelayRecoveryPage,
     nativeModelSelection: true,
+    fileAttachments: true,
     ccRoomModelSelection: true,
     outputJournal: true,
     legacyBasePages: true,

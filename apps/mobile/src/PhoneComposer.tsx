@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import Feather from "@expo/vector-icons/Feather";
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { MOBILE_MAX_ATTACHMENTS } from "@codeshell/web/lib/mobileAttachments";
-import { pickPhoneImages } from "./image-picker";
+import { pickPhoneAttachments } from "./attachment-picker";
 import type { MobileMessageDraft } from "./message-draft";
 import { colors, ui } from "./theme";
 
@@ -53,15 +53,15 @@ export function PhoneComposer({
     setPicking(true);
     setError(undefined);
     try {
-      const images = await pickPhoneImages(kind, limit, t);
+      const files = await pickPhoneAttachments(kind, limit, t);
       if (!mounted.current) {
-        for (const image of images) image.dispose?.();
+        for (const file of files) file.dispose?.();
         return;
       }
-      draft.addImages(images, t);
+      draft.addAttachments(files, t);
       onChange();
     } catch (cause) {
-      if (mounted.current) setError(cause instanceof Error ? cause.message : t("pictureRetry"));
+      if (mounted.current) setError(cause instanceof Error ? cause.message : t("attachmentRetry"));
     } finally {
       busy.current = false;
       if (mounted.current) setPicking(false);
@@ -72,19 +72,23 @@ export function PhoneComposer({
   const sendDisabled = !online || !editable || draft.empty || draft.sending;
   return (
     <View style={[styles.container, { paddingBottom: Math.max(bottomInset, 8) }]}>
-      {draft.attachments.map((image) => (
-        <View key={image.clientId} style={styles.image}>
-          <Feather name="image" size={16} color={colors.muted} />
+      {draft.attachments.map((attachment) => (
+        <View key={attachment.clientId} style={styles.image}>
+          <Feather
+            name={attachment.kind === "file" ? "file" : "image"}
+            size={16}
+            color={colors.muted}
+          />
           <Text style={[ui.text, styles.name]} numberOfLines={1}>
-            {image.file.name}
+            {attachment.file.name}
           </Text>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={t("removeAttachment", { name: image.file.name })}
+            accessibilityLabel={t("removeAttachment", { name: attachment.file.name })}
             style={styles.remove}
             disabled={locked}
             onPress={() => {
-              draft.removeImage(image.clientId);
+              draft.removeAttachment(attachment.clientId);
               onChange();
             }}
           >
@@ -99,7 +103,7 @@ export function PhoneComposer({
               key={kind}
               accessibilityRole="button"
               disabled={disabled}
-              accessibilityLabel={t(kind === "photos" ? "choosePhoto" : "chooseImageFile")}
+              accessibilityLabel={t(kind === "photos" ? "choosePhoto" : "chooseFile")}
               onPress={() => void pick(kind)}
               style={styles.source}
             >
@@ -108,7 +112,7 @@ export function PhoneComposer({
                 size={16}
                 color={colors.text}
               />
-              <Text style={ui.ghostText}>{t(kind === "photos" ? "photos" : "imageFiles")}</Text>
+              <Text style={ui.ghostText}>{t(kind === "photos" ? "photos" : "files")}</Text>
             </Pressable>
           ))}
         </View>
@@ -122,7 +126,7 @@ export function PhoneComposer({
         {attachments && (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={t("addImage")}
+            accessibilityLabel={t("addAttachment")}
             accessibilityState={{ expanded: sources, disabled }}
             disabled={disabled}
             onPress={() => setSources(!sources)}
@@ -132,7 +136,7 @@ export function PhoneComposer({
               <ActivityIndicator
                 size="small"
                 color={colors.muted}
-                accessibilityLabel={t("preparingImages")}
+                accessibilityLabel={t("preparingAttachments")}
               />
             ) : (
               <Feather

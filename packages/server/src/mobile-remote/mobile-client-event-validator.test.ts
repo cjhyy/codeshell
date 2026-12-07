@@ -283,7 +283,7 @@ describe("parseMobileClientEvent", () => {
         type: "attachment.upload.begin",
         clientId: "c1",
         name: "x.svg",
-        mime: "image/svg+xml",
+        mime: "bad/mime\r\nextra",
         size: 100,
       }),
     ).toBeUndefined();
@@ -310,6 +310,30 @@ describe("parseMobileClientEvent", () => {
         })),
       }),
     ).toBeUndefined();
+  });
+
+  test("accepts generic files only via upload tickets and allows empty regular files", () => {
+    const base = { clientId: "f", name: "note.txt", mime: "text/plain", size: 0 };
+    expect(parseMobileClientEvent({ type: "attachment.upload.begin", ...base })).toBeDefined();
+    for (const target of [
+      { type: "chat.send", sessionId: "s" },
+      { type: "room.send", roomId: "r" },
+    ]) {
+      expect(
+        parseMobileClientEvent({
+          ...target,
+          text: "",
+          attachments: [{ ...base, transport: "upload", uploadId: "t" }],
+        }),
+      ).toBeDefined();
+      expect(
+        parseMobileClientEvent({
+          ...target,
+          text: "",
+          attachments: [{ ...base, transport: "inline", dataUrl: "data:text/plain;base64," }],
+        }),
+      ).toBeUndefined();
+    }
   });
 
   test("caps history work and oversized identifiers", () => {

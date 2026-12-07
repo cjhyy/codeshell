@@ -20,7 +20,7 @@ import type {
   ApprovalScope,
   ApprovalPathScope,
   CcDiscoveredSession,
-  MobileImageBase,
+  MobileAttachmentSummary,
   OutputHistoryRecoveryAcceptance,
   OutputHistoryRecoveryPlan,
   OutputHistoryRecoveryResult,
@@ -354,6 +354,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     modelCatalog;
   const acceptModelCatalog = modelCatalog.accept;
   const [nativeModelSelection, setNativeModelSelection] = useState(false);
+  const fileAttachmentsRef = useRef(false);
   const nativeModelSelectionRef = useRef(false);
   const [ccRoomModelSelection, setCcRoomModelSelection] = useState(false);
   const ccRoomModelSelectionRef = useRef(false);
@@ -585,7 +586,10 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     return true;
   }, []);
   const beginMobileUpload = useCallback(
-    (metadata: MobileImageBase, expectedGeneration: number): Promise<MobileUploadTicket> => {
+    (
+      metadata: MobileAttachmentSummary,
+      expectedGeneration: number,
+    ): Promise<MobileUploadTicket> => {
       return new Promise((resolve, reject) => {
         if (!sendRef.current) {
           reject(new Error("Remote connection is unavailable"));
@@ -1178,6 +1182,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           sessionCatalogIdentityRef.current = identity;
         }
         unsentCreatedSessionRef.current = null;
+        fileAttachmentsRef.current = event.capabilities?.fileAttachments === 1;
         nativeModelSelectionRef.current = event.capabilities?.nativeModelSelection === 1;
         setNativeModelSelection(nativeModelSelectionRef.current);
         ccRoomModelSelectionRef.current = event.capabilities?.ccRoomModelSelection === 1;
@@ -2434,6 +2439,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   useEffect(() => {
     socketOnlineRef.current = socket.status === "online";
     if (socketOnlineRef.current) return;
+    fileAttachmentsRef.current = false;
     nativeModelSelectionRef.current = false;
     setNativeModelSelection(false);
     creationPermissionEchoRef.current = null;
@@ -2602,6 +2608,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       const text = input.text.trim();
       if (!text && input.attachments.length === 0) return reject("请输入消息或添加附件后再发送。");
       if (socket.status !== "online") return reject("与电脑的连接尚未就绪，请连接后再发送。");
+      if (
+        !fileAttachmentsRef.current &&
+        input.attachments.some((attachment) => attachment.kind === "file")
+      )
+        return reject(t("mobile.notice.fileAttachmentsUnsupported"));
       const refusePendingRoomSwitch = (roomId: string | undefined): boolean => {
         const pending = pendingCcOpenRef.current;
         if (!roomId || !pending?.switching || pending.roomId !== roomId) return false;

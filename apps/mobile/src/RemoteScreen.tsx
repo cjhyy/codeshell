@@ -635,6 +635,11 @@ export function RemoteScreen({
             >
               <Text style={ui.ghostText}>{t("sessionsBack")}</Text>
             </Pressable>
+            {app.notice && (
+              <Text accessibilityRole="alert" style={styles.notice}>
+                {app.notice}
+              </Text>
+            )}
             <PhoneConversation
               key={roomId}
               app={app}

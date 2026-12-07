@@ -5,8 +5,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform } from "node:stream";
-import type { MobileImageBase, MobileImageMime } from "./types.js";
-import { MAX_MOBILE_IMAGE_BYTES } from "./mobile-limits.js";
+import type { MobileAttachmentSummary } from "./types.js";
+import { validMobileUpload, mobileUploadLimit } from "./mobile-limits.js";
 export { MAX_MOBILE_IMAGE_BYTES } from "./mobile-limits.js";
 
 export const MOBILE_UPLOAD_TTL_MS = 5 * 60 * 1000;
@@ -15,16 +15,9 @@ export const MAX_MOBILE_UPLOAD_TICKETS_PER_DEVICE = 16;
 export const MOBILE_UPLOAD_QUEUE_RETENTION_MS = 12 * 60 * 60 * 1000;
 export const MAX_MOBILE_UPLOAD_CLAIM_ATTEMPTS = 3;
 
-const IMAGE_MIMES = new Set<MobileImageMime>([
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "image/gif",
-]);
-
 type UploadStatus = "pending" | "uploading" | "ready" | "claimed";
 
-interface UploadRecord extends MobileImageBase {
+interface UploadRecord extends MobileAttachmentSummary {
   uploadId: string;
   deviceId: string;
   expiresAt: number;
@@ -42,7 +35,7 @@ export interface MobileUploadServiceOptions {
   uploadTtlMs?: number;
 }
 
-export interface ClaimedMobileUpload extends MobileImageBase {
+export interface ClaimedMobileUpload extends MobileAttachmentSummary {
   uploadId: string;
   claimId: string;
   path: string;
@@ -103,7 +96,7 @@ export class MobileUploadService {
 
   begin(
     deviceId: string,
-    metadata: Omit<MobileImageBase, "mime"> & { mime: string },
+    metadata: MobileAttachmentSummary,
   ): {
     clientId: string;
     uploadId: string;
@@ -113,18 +106,12 @@ export class MobileUploadService {
     if (this.disposed) throw new Error("upload service is shutting down");
     if (this.revokedDevices.has(deviceId)) throw new Error("upload device was revoked");
     void this.cleanupExpired().catch(() => undefined);
-    const mime = normalizedContentType(metadata.mime) as MobileImageMime;
+    const mime = normalizedContentType(metadata.mime);
     if (!deviceId.trim()) throw new Error("authenticated device is required");
     if (!metadata.clientId?.trim()) throw new Error("attachment clientId is required");
     if (!metadata.name?.trim()) throw new Error("attachment name is required");
-    if (!IMAGE_MIMES.has(mime)) throw new Error("unsupported image MIME");
-    if (
-      !Number.isSafeInteger(metadata.size) ||
-      metadata.size <= 0 ||
-      metadata.size > MAX_MOBILE_IMAGE_BYTES
-    ) {
-      throw new Error("attachment size is outside the allowed range");
-    }
+    if (!validMobileUpload(mime, metadata.size))
+      throw new Error("attachment MIME or size is outside the allowed range");
     let deviceTickets = 0;
     for (const upload of this.uploads.values()) {
       if (upload.deviceId === deviceId) deviceTickets += 1;
@@ -181,7 +168,7 @@ export class MobileUploadService {
       return;
     }
     const declaredLength = Number(req.headers["content-length"]);
-    if (Number.isFinite(declaredLength) && declaredLength > MAX_MOBILE_IMAGE_BYTES) {
+    if (Number.isFinite(declaredLength) && declaredLength > mobileUploadLimit(record.mime)) {
       reply(res, 413, "upload is too large");
       return;
     }
@@ -235,11 +222,18 @@ export class MobileUploadService {
     const hash = createHash("sha256");
     let received = 0;
     let deadlineExpired = false;
+    const byteLimit = mobileUploadLimit(record.mime);
     const counter = new Transform({
       transform(chunk: Buffer, _encoding, callback) {
         received += chunk.byteLength;
-        if (received > MAX_MOBILE_IMAGE_BYTES) {
-          callback(new Error("upload exceeds size limit"));
+        if (received > record.size) {
+          callback(
+            new Error(
+              received > byteLimit
+                ? "upload exceeds size limit"
+                : "received size does not match ticket",
+            ),
+          );
           return;
         }
         hash.update(chunk);

@@ -1,6 +1,6 @@
 import type {
-  MobileImageAttachment,
-  MobileImageBase,
+  MobileAttachment,
+  MobileAttachmentSummary,
   MobileImageMime,
 } from "@cjhyy/code-shell-core";
 
@@ -26,15 +26,22 @@ export interface MobileNativeImage {
   arrayBuffer(): Promise<ArrayBuffer>;
 }
 
-type MobileImageInput = File | MobileNativeImage;
+export interface MobileNativeFile extends Omit<MobileNativeImage, "kind" | "type"> {
+  kind: "native-file";
+  type: string;
+}
+
+type MobileInput = File | MobileNativeImage | MobileNativeFile;
 
 export interface MobileComposerAttachment {
   clientId: string;
-  file: MobileImageInput;
+  file: MobileInput;
+  /** A file chosen as original bytes, including unsupported image formats. */
+  kind?: "file";
 }
 
-function nativeImage(file: MobileImageInput): file is MobileNativeImage {
-  return "kind" in file && file.kind === "native-image";
+function nativeInput(file: MobileInput): file is MobileNativeImage | MobileNativeFile {
+  return "kind" in file;
 }
 
 export interface MobileUploadTicket {
@@ -45,7 +52,7 @@ export interface MobileUploadTicket {
 }
 
 interface PrepareOptions {
-  beginUpload: (metadata: MobileImageBase) => Promise<MobileUploadTicket>;
+  beginUpload: (metadata: MobileAttachmentSummary) => Promise<MobileUploadTicket>;
   fetch: typeof fetch;
   /** Aborts an upload already in flight, e.g. when its connection is lost. */
   signal?: AbortSignal;
@@ -119,13 +126,13 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function readBytes(file: MobileImageInput): Promise<ArrayBuffer> {
+async function readBytes(file: MobileInput): Promise<ArrayBuffer> {
   const bytes = await file.arrayBuffer();
-  if (bytes.byteLength !== file.size) throw new Error("Image changed after selection");
+  if (bytes.byteLength !== file.size) throw new Error("Attachment changed after selection");
   return bytes;
 }
 
-async function dataUrl(file: MobileImageInput): Promise<string> {
+async function dataUrl(file: MobileInput): Promise<string> {
   const bytes = new Uint8Array(await readBytes(file));
   return `data:${file.type};base64,${bytesToBase64(bytes)}`;
 }
@@ -133,41 +140,49 @@ async function dataUrl(file: MobileImageInput): Promise<string> {
 export async function prepareMobileAttachments(
   attachments: MobileComposerAttachment[],
   options: PrepareOptions,
-): Promise<MobileImageAttachment[]> {
+): Promise<MobileAttachment[]> {
   if (attachments.length > MOBILE_MAX_ATTACHMENTS) {
-    throw new Error(`At most ${MOBILE_MAX_ATTACHMENTS} images can be sent`);
+    throw new Error(`At most ${MOBILE_MAX_ATTACHMENTS} attachments can be sent`);
   }
-  const normalized: Array<{ clientId: string; file: MobileImageInput; mime: MobileImageMime }> = [];
+  const normalized: Array<{ clientId: string; file: MobileInput; mime: string; isImage: boolean }> =
+    [];
   let total = 0;
   for (const attachment of attachments) {
-    const file = nativeImage(attachment.file)
-      ? attachment.file
-      : await normalizeMobileImage(attachment.file);
-    const mime = file.type.toLowerCase() as MobileImageMime;
-    if (!SUPPORTED_MIMES.has(mime)) throw new Error(`Unsupported image format: ${file.type}`);
-    if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > MOBILE_MAX_IMAGE_BYTES)
+    const original = attachment.file;
+    const file =
+      nativeInput(original) || attachment.kind === "file"
+        ? original
+        : await normalizeMobileImage(original);
+    const mime = file.type.toLowerCase().split(";")[0]?.trim() || "application/octet-stream";
+    const isImage = SUPPORTED_MIMES.has(mime as MobileImageMime);
+    if (!isImage && attachment.kind !== "file")
+      throw new Error(`Unsupported image format: ${file.type}`);
+    if (!Number.isSafeInteger(file.size) || file.size < 0)
+      throw new Error("Invalid attachment size");
+    if (isImage && (file.size === 0 || file.size > MOBILE_MAX_IMAGE_BYTES))
       throw new Error("Image size must be between 1 byte and 10 MiB");
     total += file.size;
-    normalized.push({ clientId: attachment.clientId, file, mime });
+    normalized.push({ clientId: attachment.clientId, file, mime, isImage });
   }
   if (total > MOBILE_MAX_ATTACHMENT_TOTAL_BYTES) {
-    throw new Error("Image attachments exceed the 20 MiB message limit");
+    throw new Error("Attachments exceed the 20 MiB message limit");
   }
 
-  const descriptors: MobileImageAttachment[] = [];
+  const descriptors: MobileAttachment[] = [];
   let inlineBytes = 0;
-  for (const { clientId, file, mime } of normalized) {
-    const base: MobileImageBase = {
-      clientId,
-      name: file.name,
-      mime,
-      size: file.size,
-    };
+  for (const { clientId, file, mime, isImage } of normalized) {
+    const base = { clientId, name: file.name, mime, size: file.size };
     if (
+      isImage &&
       file.size <= MOBILE_INLINE_IMAGE_BYTES &&
       inlineBytes + file.size <= MOBILE_INLINE_TOTAL_BYTES
     ) {
-      descriptors.push({ ...base, transport: "inline", dataUrl: await dataUrl(file) });
+      descriptors.push({
+        ...base,
+        mime: mime as MobileImageMime,
+        transport: "inline",
+        dataUrl: await dataUrl(file),
+      });
       inlineBytes += file.size;
       continue;
     }
@@ -175,11 +190,12 @@ export async function prepareMobileAttachments(
     const response = await options.fetch(ticket.putUrl, {
       method: "PUT",
       headers: { "Content-Type": mime },
-      body: nativeImage(file) ? await readBytes(file) : file,
+      body: nativeInput(file) ? await readBytes(file) : file,
       credentials: "same-origin",
       ...(options.signal ? { signal: options.signal } : {}),
     });
-    if (!response.ok) throw new Error(`Image upload failed (${response.status})`);
+    if (!response.ok)
+      throw new Error(`${isImage ? "Image" : "File"} upload failed (${response.status})`);
     descriptors.push({ ...base, transport: "upload", uploadId: ticket.uploadId });
   }
   return descriptors;

@@ -843,7 +843,14 @@ export async function handleClientEvent(
       const acceptedModelKey = externalTarget?.modelKey ?? nativeTarget?.nativeConnectionId;
       if (acceptedModelKey)
         ctx.broadcastDesktopSessionSettings({ sessionId, modelKey: acceptedModelKey });
-      const title = text || `图片 ${dispatched.metas.length} 张`;
+      const title =
+        text ||
+        dispatched.metas
+          .map((item) => item.originalName)
+          .filter(Boolean)
+          .join("、")
+          .slice(0, 160) ||
+        "附件";
       ctx.broadcastMobileSession({
         sessionId,
         cwd: dispatched.cwd,

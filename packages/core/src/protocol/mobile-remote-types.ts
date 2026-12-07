@@ -106,7 +106,14 @@ export type MobileImageAttachment =
   | (MobileImageBase & { transport: "inline"; dataUrl: string })
   | (MobileImageBase & { transport: "upload"; uploadId: string });
 
-export type MobileAttachmentSummary = MobileImageBase;
+export interface MobileAttachmentSummary extends Omit<MobileImageBase, "mime"> {
+  mime: string;
+}
+
+/** Inline payloads are legacy raster images. Other files use device-bound upload tickets. */
+export type MobileAttachment =
+  | (MobileImageBase & { transport: "inline"; dataUrl: string })
+  | (MobileAttachmentSummary & { transport: "upload"; uploadId: string });
 
 export interface BrowserActivityPage {
   title: string;
@@ -137,7 +144,7 @@ export type MobileClientEvent =
       text: string;
       sessionId?: string;
       clientMessageId?: string;
-      attachments?: MobileImageAttachment[];
+      attachments?: MobileAttachment[];
       /** turnQueue capability: admit behind the current turn in the Host FIFO. */
       queue?: true;
     }
@@ -315,7 +322,7 @@ export type MobileClientEvent =
       roomId: string;
       text: string;
       clientMessageId?: string;
-      attachments?: MobileImageAttachment[];
+      attachments?: MobileAttachment[];
       /** turnQueue capability: admit behind the current turn in the Host FIFO. */
       queue?: true;
     }
@@ -487,6 +494,7 @@ export type MobileServerEvent =
       host?: { environmentId: string; name: string };
       device: TrustedDevicePublic;
       capabilities?: {
+        fileAttachments?: 1;
         nativeModelSelection?: 1;
         ccRoomModelSelection?: 1;
         mobilePush?: { enabled: boolean };
@@ -520,6 +528,7 @@ export type MobileServerEvent =
       type: "pair.ok";
       device: TrustedDevicePublic;
       capabilities?: {
+        fileAttachments?: 1;
         nativeModelSelection?: 1;
         ccRoomModelSelection?: 1;
         mobilePush?: { enabled: boolean };

@@ -262,12 +262,14 @@ export const ChatItemView = memo(function ChatItemView({
             {item.text || item.textDetailRef ? (
               <CollapsedText text={item.text} reference={item.textDetailRef} load={load} />
             ) : null}
-            {item.attachments?.length ? (
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <Feather name="image" size={14} color={colors.muted} />
-                <Text style={ui.muted}>{t("attachments", { count: item.attachments.length })}</Text>
+            {item.attachments?.map((attachment, index) => (
+              <View key={index} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Feather name="paperclip" size={14} color={colors.muted} />
+                <Text style={[ui.muted, { flexShrink: 1 }]} numberOfLines={2}>
+                  {attachment.name}
+                </Text>
               </View>
-            ) : null}
+            ))}
           </View>
         </View>
       );
