@@ -69,6 +69,12 @@ export { normalizeCloudDisplayName, normalizeCloudUsername } from "./account/pro
 
 export { readBrowserTakeover } from "./lib/browser-takeover.js";
 export {
+  detectMention,
+  filterMentionSkills,
+  type MentionRange,
+  type MentionSkillSearchItem,
+} from "./lib/composer-mention.js";
+export {
   browserActivityNeedsAttention,
   browserActivitySummary,
   isBrowserActivityTool,

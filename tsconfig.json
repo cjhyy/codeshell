@@ -66,7 +66,6 @@
       "@cjhyy/code-shell-web/transcript-replay": ["packages/web/src/lib/transcriptReplay.ts"],
       "@cjhyy/code-shell-web/output-coverage": ["packages/web/src/lib/outputCoverage.ts"],
       "@cjhyy/code-shell-web/account": ["packages/web/src/account/index.ts"],
-      "@cjhyy/code-shell-web/composer-mention": ["packages/web/src/lib/composer-mention.ts"],
       "@cjhyy/code-shell-web/panels": ["packages/web/src/panels.ts"]
     },
     "jsx": "react-jsx",

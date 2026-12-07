@@ -34,10 +34,6 @@ export default defineConfig({
     alias: {
       // Workspace TS source package (web client logic layer): bundle straight
       // from src so dev/build never read a stale dist.
-      "@cjhyy/code-shell-web/composer-mention": resolve(
-        __dirname,
-        "../web/src/lib/composer-mention.ts",
-      ),
       "@cjhyy/code-shell-web": resolve(__dirname, "../web/src/index.ts"),
     },
   },

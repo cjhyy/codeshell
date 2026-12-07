@@ -562,7 +562,8 @@ describe("architecture growth budgets", () => {
       // Both are pure projections; credentials and transport remain in the Host.
       // +1 bounded receipt parser shared by Desktop and Web. It carries display data only.
       // +2 browser activity projections and preview loader shared with Desktop.
-      "packages/web/src/index.ts": 29,
+      // +1 pure composer mention detection shared by the Desktop and Web composers.
+      "packages/web/src/index.ts": 30,
       // Optional pure-Node account entry shared by Desktop, TUI and serve.
       // Existing Desktop implementations moved here; no Core SDK authority added.
       // Native preferences expose a fixed read/patch projection bound to the current account.

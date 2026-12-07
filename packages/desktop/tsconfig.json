@@ -8,7 +8,6 @@
       "@/*": ["src/renderer/*"],
       "@ui/*": ["src/renderer/components/ui/*"],
       "@protocol": ["../server/src/mobile-remote/types.ts"],
-      "@cjhyy/code-shell-web/composer-mention": ["../web/src/lib/composer-mention.ts"],
       "@cjhyy/code-shell-web": ["../web/src/index.ts"],
       "@cjhyy/code-shell-web/*": ["../web/src/*"]
     },
