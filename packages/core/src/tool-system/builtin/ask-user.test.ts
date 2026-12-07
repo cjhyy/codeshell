@@ -1,8 +1,10 @@
 import { describe, it, expect } from "bun:test";
 import {
   askUserTool,
+  askUserToolRecorded,
   askUserToolDef,
   askUserAsyncTool,
+  askUserAsyncToolRecorded,
   askUserAsyncToolDef,
   ASK_USER_AUTO_RESOLVE_MS,
 } from "./ask-user.js";
@@ -44,8 +46,48 @@ describe("askUserTool", () => {
     const out = await askUserTool({ question: "favorite color?" }, ctx);
     expect(out).toBe("blue");
     expect(lastQuestion()).toBe("favorite color?");
-    // No presentation fields; only the runtime auto-resolve deadline.
-    expect(lastOpts()).toEqual({ autoResolveMs: ASK_USER_AUTO_RESOLVE_MS });
+    // No presentation fields; only the runtime deadline and outcome receiver.
+    const { onOutcome, ...rest } = lastOpts() ?? {};
+    expect(rest).toEqual({ autoResolveMs: ASK_USER_AUTO_RESOLVE_MS });
+    expect(typeof onOutcome).toBe("function");
+  });
+
+  it("names its tool call so clients can match the card to the recorded call", async () => {
+    const { ctx, lastOpts } = ctxWith("blue");
+    await askUserTool({ question: "color?" }, { ...ctx, toolCallId: "call-1" } as ToolContext);
+    expect(lastOpts()?.toolCallId).toBe("call-1");
+  });
+
+  it("records the host-reported outcome beside the model-facing answer", async () => {
+    let opts: AskUserOptions | undefined;
+    const ctx = {
+      askUser: async (_q: string, o?: AskUserOptions) => {
+        opts = o;
+        o?.onOutcome?.({ status: "answered", answer: "看到了" });
+        return "看到了";
+      },
+    } as unknown as ToolContext;
+    expect(await askUserToolRecorded({ question: "q" }, ctx)).toEqual({
+      ok: true,
+      result: "看到了",
+      question: { status: "answered", answer: "看到了" },
+    });
+    expect(opts?.onOutcome).toBeDefined();
+  });
+
+  it("keeps a timed-out question's model text and records it as unanswered", async () => {
+    const reason = "(The user did not answer within 2 minute(s), so the question was skipped.)";
+    const ctx = {
+      askUser: async (_q: string, o?: AskUserOptions) => {
+        o?.onOutcome?.({ status: "timed_out" });
+        return reason;
+      },
+    } as unknown as ToolContext;
+    expect(await askUserToolRecorded({ question: "q" }, ctx)).toEqual({
+      ok: true,
+      result: reason,
+      question: { status: "timed_out" },
+    });
   });
 
   it("keeps only a boolean recommended flag on options", async () => {
@@ -155,7 +197,28 @@ describe("askUserAsyncTool", () => {
     const { ctx, lastQuestion, lastOpts } = ctxWith("Question q1 displayed", "askUserAsync");
     expect(await askUserAsyncTool({ question: "theme?" }, ctx)).toBe("Question q1 displayed");
     expect(lastQuestion()).toBe("theme?");
-    expect(lastOpts()).toBeUndefined();
+    // No presentation fields; only the runtime outcome receiver.
+    const { onOutcome, ...rest } = lastOpts() ?? {};
+    expect(rest).toEqual({});
+    expect(typeof onOutcome).toBe("function");
+  });
+
+  it("records the displayed request id so a later answer pairs with this call", async () => {
+    let opts: AskUserOptions | undefined;
+    const ctx = {
+      toolCallId: "call-async",
+      askUserAsync: async (_q: string, o?: AskUserOptions) => {
+        opts = o;
+        o?.onOutcome?.({ status: "asked", requestId: "req-1" });
+        return "Question displayed (requestId: req-1).";
+      },
+    } as unknown as ToolContext;
+    expect(await askUserAsyncToolRecorded({ question: "theme?" }, ctx)).toEqual({
+      ok: true,
+      result: "Question displayed (requestId: req-1).",
+      question: { status: "asked", requestId: "req-1" },
+    });
+    expect(opts?.toolCallId).toBe("call-async");
   });
 
   it("shares the input schema and strips untrusted option rendering hints", async () => {
@@ -175,7 +238,8 @@ describe("askUserAsyncTool", () => {
       },
       ctx,
     );
-    expect(lastOpts()).toEqual({
+    const { onOutcome: _onOutcome, ...presented } = lastOpts() ?? {};
+    expect(presented).toEqual({
       header: "配色",
       multiSelect: true,
       options: [

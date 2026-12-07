@@ -962,6 +962,7 @@ describe("host subscriptions and recovery", () => {
       question: "Old question",
       options: [{ label: "Old", description: "Old choice" }],
     });
+    (canonical.request.args as Record<string, unknown>).toolCallId = "call-canonical";
     const blank = approval("blank-question", "__ask_user__");
     blank.request.args = { question: " \n " };
     blank.request.description = "Please specify the comparison period";
@@ -974,10 +975,18 @@ describe("host subscriptions and recovery", () => {
       expect.objectContaining({
         type: "ask_user",
         requestId: "canonical-question",
+        toolCallId: "call-canonical",
         question: "Choose a target",
         options: canonical.request.args.options,
       }),
     );
+    expect(
+      actions.find(
+        (action) =>
+          (action as { requestId?: string }).requestId === "blank-question" &&
+          (action as { type?: string }).type === "ask_user",
+      ),
+    ).not.toHaveProperty("toolCallId");
     expect(actions).toContainEqual(
       expect.objectContaining({
         type: "ask_user",

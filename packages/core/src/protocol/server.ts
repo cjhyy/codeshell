@@ -104,7 +104,7 @@ import {
 } from "./output-history-quiescence.js";
 import { logger } from "../logging/logger.js";
 import { nanoid } from "nanoid";
-import { UserDecisionLifecycle } from "./user-decision-lifecycle.js";
+import { clientQuestionOptions, UserDecisionLifecycle } from "./user-decision-lifecycle.js";
 import { withRunTrigger, type ChatSession, type TurnOpts } from "./chat-session.js";
 import type { ChatSessionManager, EngineConfigSlice } from "./chat-session-manager.js";
 import { wakeSessionForBackgroundResults } from "./background-result-wakeup.js";
@@ -3641,7 +3641,7 @@ export class AgentServer {
         });
       },
     );
-    const { signal: _s, throwOnFailure: _t, autoResolveMs: _a, ...questionOptions } = opts ?? {};
+    const questionOptions = clientQuestionOptions(opts);
     try {
       this.notify(Methods.ApprovalRequest, {
         ...routeEnvelope,
@@ -3656,6 +3656,7 @@ export class AgentServer {
       this.retireSessionApproval(session, requestId, "cancelled");
       return Promise.reject(error);
     }
+    opts?.onOutcome?.({ status: "asked", requestId });
     return Promise.resolve(
       `Question displayed (requestId: ${requestId}). No answer has been received. ` +
         "Continue work that does not depend on the answer. The user's reply will arrive as a later user message; silence is not consent.",

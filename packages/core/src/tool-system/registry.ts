@@ -358,6 +358,7 @@ export class ToolRegistry {
         sensitive: result.sensitive,
         displayResult: result.displayResult,
         transcriptResult: result.transcriptResult,
+        ...(result.question ? { question: result.question } : {}),
         isError: false,
       };
     } catch (err) {

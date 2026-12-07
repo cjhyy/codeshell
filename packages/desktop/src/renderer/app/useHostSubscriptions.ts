@@ -912,6 +912,9 @@ export function useHostSubscriptions({
           type: "ask_user",
           bucket,
           requestId: env.requestId,
+          ...(typeof args.toolCallId === "string" && args.toolCallId
+            ? { toolCallId: args.toolCallId }
+            : {}),
           engineSessionId: env.sessionId,
           source: env.source,
           question,

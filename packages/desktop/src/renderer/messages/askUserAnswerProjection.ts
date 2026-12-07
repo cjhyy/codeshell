@@ -9,7 +9,8 @@ export interface AskUserAnswerProjection {
 
 const ANSWER_CLIENT_PREFIX = "ask-user-";
 
-function answerRequestId(message: UserMessage): string | undefined {
+/** The request id an asynchronous answer message carries, if it is one. */
+export function answerRequestId(message: UserMessage): string | undefined {
   const clientRequestId = message.clientMessageId?.startsWith(ANSWER_CLIENT_PREFIX)
     ? message.clientMessageId.slice(ANSWER_CLIENT_PREFIX.length)
     : undefined;
@@ -20,14 +21,16 @@ function answerRequestId(message: UserMessage): string | undefined {
   return clientRequestId ?? message.steerId;
 }
 
+/** Core's async-user-answer envelope (protocol/async-user-answer.ts) before the answer. */
+export function answerEnvelopePrefix(question: string): string {
+  return `Answer to your earlier question:\n${question}\n\nUser answer:\n`;
+}
+
 function isExactAnswerEcho(message: UserMessage, question: AskUserMessage): boolean {
   // This is the host's async-user-answer envelope, not a free-form text parser.
   // Require its exact identity AND full contents so ordinary quoted user text,
   // malformed history or an unrelated steer never loses its visible contents.
-  return (
-    message.text ===
-    `Answer to your earlier question:\n${question.question}\n\nUser answer:\n${question.answer}`
-  );
+  return message.text === answerEnvelopePrefix(question.question) + question.answer;
 }
 
 function sameQuestion(left: AskUserMessage, right: AskUserMessage): boolean {
