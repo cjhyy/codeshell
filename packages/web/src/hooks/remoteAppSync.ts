@@ -1,3 +1,5 @@
+import type { MobileServerEvent } from "@cjhyy/code-shell-core";
+
 export interface SessionReplayEntry {
   seq: number;
   event: unknown;
@@ -204,4 +206,24 @@ export function pruneUnreadSessions(
     if (known.has(id)) next.add(id);
   }
   return next;
+}
+
+export interface RemoteAppOptions {
+  /** Browser host features may observe notifications without opening a second
+   * transport or changing the session/room reducer's ownership. */
+  onNotification?: (method: string, params: Record<string, unknown>) => void;
+  /** Keep navigation across projects independent of the selected conversation.
+   * Omitted for legacy clients whose session catalog follows the selected project. */
+  sessionCatalog?: "all";
+  /** Discover and open standalone CLI histories alongside CodeShell sessions. */
+  externalCliSessions?: boolean;
+  externalRoomApprovals?: boolean;
+}
+
+export function isStandaloneRoomEvent(event: MobileServerEvent): boolean {
+  return (
+    event.type.startsWith("ccRoom.") ||
+    (event.type.startsWith("room.") && event.type !== "room.projects.ok") ||
+    ("target" in event && event.target?.kind === "room")
+  );
 }

@@ -69,6 +69,8 @@ import {
   type MobileUploadTicket,
 } from "../lib/mobileAttachments.js";
 import {
+  isStandaloneRoomEvent,
+  type RemoteAppOptions,
   filterNewRoomMessages,
   clearUnreadSession,
   markSessionUnread,
@@ -318,17 +320,7 @@ export type MobileSessionCreateTarget =
 /** How long a 一直等 waits for Core's deadline-free republish before it reports failure. */
 const KEEP_WAITING_ACK_MS = 15_000;
 
-export interface RemoteAppOptions {
-  /** Browser host features may observe notifications without opening a second
-   * transport or changing the session/room reducer's ownership. */
-  onNotification?: (method: string, params: Record<string, unknown>) => void;
-  /** Keep navigation across projects independent of the selected conversation.
-   * Omitted for legacy clients whose session catalog follows the selected project. */
-  sessionCatalog?: "all";
-  /** Discover and open standalone CLI histories alongside CodeShell sessions. */
-  externalCliSessions?: boolean;
-  externalRoomApprovals?: boolean;
-}
+export type { RemoteAppOptions } from "./remoteAppSync.js";
 
 export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const externalCliSessions = options.externalCliSessions !== false;
@@ -1125,12 +1117,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const terminal = useMemo(() => new RemoteTerminalChannel(), []);
   const onServerEvent = useCallback(
     (event: MobileServerEvent) => {
-      if (
-        optionsRef.current.externalCliSessions === false &&
-        (event.type.startsWith("ccRoom.") ||
-          (event.type.startsWith("room.") && event.type !== "room.projects.ok") ||
-          ("target" in event && event.target?.kind === "room"))
-      ) {
+      if (optionsRef.current.externalCliSessions === false && isStandaloneRoomEvent(event)) {
         if (optionsRef.current.externalRoomApprovals) {
           observeRoomAttention(event, activeRoomIdRef.current);
           observeRoomReview(event);

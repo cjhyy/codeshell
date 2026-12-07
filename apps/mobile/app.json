@@ -64,7 +64,7 @@
         "expo-image-picker",
         {
           "photosPermission": "允许 CodeShell 读取你选择的照片，把它们作为图片发给电脑上的会话。",
-          "cameraPermission": false,
+          "cameraPermission": "扫描电脑上的配对二维码",
           "microphonePermission": false
         }
       ]
