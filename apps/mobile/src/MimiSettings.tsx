@@ -22,7 +22,9 @@ import type {
   MimiFieldValue,
 } from "../../../packages/desktop/src/shared/mobile-mimi-settings";
 import { WorkbenchSheet } from "./WorkbenchSheet";
-import { useHostConfiguration, connectionLabel } from "./host-configuration";
+import { Choice, ModelChoices } from "./ModelChoices";
+import { modelOptions } from "./model-options";
+import { useHostConfiguration } from "./host-configuration";
 import type { WorkbenchApi } from "./workbench-api";
 import { colors, ui } from "./theme";
 
@@ -157,22 +159,7 @@ export function MimiSettings({
       );
     } else void save(row, value);
   }
-  function options(row: MobileMimiField) {
-    if (row.id !== "chatModelKey") return row.options ?? [];
-    const models = [
-      ...(row.options ?? []),
-      ...(config.value?.connections ?? [])
-        .filter((c) => c.tag === "text")
-        .map((c) => ({
-          value: c.id,
-          label: (connectionLabel(config.value, c).preset?.label ?? c.model) + " · " + c.id,
-        })),
-      ...(app.runtimeModels ?? []).map((m) => ({ value: m.key, label: m.label })),
-    ];
-    if (row.value && !models.some((m) => m.value === row.value))
-      models.push({ value: String(row.value), label: String(row.value) });
-    return models;
-  }
+  const models = editor?.id === "chatModelKey" ? modelOptions(config.value, app.runtimeModels) : [];
   const off = !online || saving;
   return (
     <WorkbenchSheet
@@ -237,8 +224,37 @@ export function MimiSettings({
                   </Pressable>
                 ))
               ) : editor ? (
-                editor.kind === "choice" || editor.kind === "rule" ? (
-                  options(editor).map((o) => (
+                editor.id === "chatModelKey" ? (
+                  <>
+                    {(editor.options ?? []).map((o) => (
+                      <Choice
+                        key={o.value}
+                        title={o.label}
+                        selected={editor.value === o.value}
+                        disabled={off}
+                        onPress={() => choose(editor, o.value)}
+                      />
+                    ))}
+                    {editor.value &&
+                    !models.some((o) => o.value === editor.value) &&
+                    !editor.options?.some((o) => o.value === editor.value) ? (
+                      <Choice
+                        title={String(editor.value)}
+                        detail="当前模型"
+                        selected
+                        disabled={off}
+                        onPress={() => choose(editor, editor.value)}
+                      />
+                    ) : null}
+                    <ModelChoices
+                      options={models}
+                      value={String(editor.value)}
+                      disabled={off}
+                      onSelect={(o) => choose(editor, o.value)}
+                    />
+                  </>
+                ) : editor.kind === "choice" || editor.kind === "rule" ? (
+                  (editor.options ?? []).map((o) => (
                     <Pressable
                       key={o.value}
                       accessibilityRole="button"

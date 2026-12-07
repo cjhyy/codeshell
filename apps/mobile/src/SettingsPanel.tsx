@@ -11,7 +11,9 @@ import {
   View,
 } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
-import { Choice, contextSize, Section } from "./ChatSettings";
+import { Section } from "./ChatSettings";
+import { Choice, ModelChoices, ModelGroups } from "./ModelChoices";
+import { contextSize, modelOptions, modelPublisher } from "./model-options";
 import { ModelConnectionEditor } from "./ModelConnectionEditor";
 import {
   connectionLabel,
@@ -175,12 +177,23 @@ export function SettingsPanel({
   const [skillName, setSkillName] = useState<string | null>(null);
   const value = config.value;
   const workspace = value?.workspace.path ?? cwd;
-  const textConnections = (value?.connections ?? []).filter((c) => c.tag === "text");
-  const describe = (id?: string) => {
-    const connection = textConnections.find((c) => c.id === id);
-    if (!connection) return id ? id + "（已不存在）" : "未设置";
-    return connectionLabel(value, connection).preset?.label ?? connection.model;
-  };
+  const choices = modelOptions(value);
+  const describe = (id?: string) =>
+    choices.find((o) => o.value === id)?.label ?? (id ? id + "（已不存在）" : "未设置");
+  function defaultModels(field: "text" | "auxText") {
+    return (
+      <ModelChoices
+        options={choices}
+        value={value?.defaults[field]}
+        disabled={config.saving}
+        onSelect={(o) =>
+          void config.write({ resource: "defaults", [field]: o.value }).then((ok) => {
+            if (ok) setPicking(null);
+          })
+        }
+      />
+    );
+  }
 
   return (
     <ScrollView
@@ -363,21 +376,7 @@ export function SettingsPanel({
                     value={describe(value.defaults.text)}
                     onPress={() => setPicking(picking === "text" ? null : "text")}
                   />
-                  {picking === "text" &&
-                    textConnections.map((c) => (
-                      <Choice
-                        key={c.id}
-                        title={connectionLabel(value, c).preset?.label ?? c.model}
-                        detail={connectionLabel(value, c).provider + " · " + c.id}
-                        selected={value.defaults.text === c.id}
-                        disabled={config.saving}
-                        onPress={() =>
-                          void config.write({ resource: "defaults", text: c.id }).then((ok) => {
-                            if (ok) setPicking(null);
-                          })
-                        }
-                      />
-                    ))}
+                  {picking === "text" && defaultModels("text")}
                   <Line
                     icon="zap"
                     title="后台任务模型"
@@ -398,22 +397,7 @@ export function SettingsPanel({
                           })
                         }
                       />
-                      {textConnections.map((c) => (
-                        <Choice
-                          key={c.id}
-                          title={connectionLabel(value, c).preset?.label ?? c.model}
-                          detail={connectionLabel(value, c).provider + " · " + c.id}
-                          selected={value.defaults.auxText === c.id}
-                          disabled={config.saving}
-                          onPress={() =>
-                            void config
-                              .write({ resource: "defaults", auxText: c.id })
-                              .then((ok) => {
-                                if (ok) setPicking(null);
-                              })
-                          }
-                        />
-                      ))}
+                      {defaultModels("auxText")}
                     </>
                   )}
                 </Section>
@@ -432,90 +416,100 @@ export function SettingsPanel({
                     )
                   }
                 >
-                  {value.connections.map((c) => {
-                    const { provider, preset } = connectionLabel(value, c);
-                    const open = expanded === c.id;
-                    return (
-                      <View key={c.id}>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityState={{ expanded: open }}
-                          onPress={() => setExpanded(open ? null : c.id)}
-                          style={({ pressed }) => [
-                            styles.item,
-                            pressed && { backgroundColor: colors.panelAlt },
-                          ]}
-                        >
-                          <View style={{ flex: 1, gap: 3 }}>
-                            <Text style={ui.text} numberOfLines={1}>
-                              {preset?.label ?? c.model}
-                            </Text>
-                            <Text style={ui.muted} numberOfLines={1}>
-                              {[provider, c.id, c.tag === "text" ? undefined : c.tag]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            </Text>
-                          </View>
-                          <Text
-                            style={[
-                              styles.badge,
-                              c.needsKey && !c.hasApiKey
-                                ? { color: colors.warn }
-                                : { color: colors.ok },
+                  <ModelGroups
+                    options={value.connections.map((connection) => {
+                      const info = connectionLabel(value, connection);
+                      return {
+                        connection,
+                        ...info,
+                        publisher: modelPublisher(info.adapterKind, connection.model),
+                      };
+                    })}
+                  >
+                    {({ connection: c, preset, provider }) => {
+                      const open = expanded === c.id;
+                      return (
+                        <View key={c.id}>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityState={{ expanded: open }}
+                            onPress={() => setExpanded(open ? null : c.id)}
+                            style={({ pressed }) => [
+                              styles.item,
+                              pressed && { backgroundColor: colors.panelAlt },
                             ]}
                           >
-                            {c.needsKey && !c.hasApiKey ? "缺少密钥" : "可用"}
-                          </Text>
-                          <Feather
-                            name={open ? "chevron-up" : "chevron-down"}
-                            size={15}
-                            color={colors.muted}
-                          />
-                        </Pressable>
-                        {open ? (
-                          <View style={styles.details}>
-                            {c.tag === "text" && c.revision && value.canEditModelConnections && (
-                              <Pressable
-                                accessibilityRole="button"
-                                onPress={() => setModelEditor({ initial: c, config: value })}
-                                style={ui.ghostButton}
-                              >
-                                <Text style={ui.ghostText}>编辑连接与参数</Text>
-                              </Pressable>
-                            )}
-                            <Detail label="连接 ID" value={c.id} />
-                            <Detail label="服务商" value={provider} />
-                            <Detail label="模型" value={c.model} />
-                            <Detail label="地址" value={c.baseUrl || "服务商默认地址"} />
-                            <Detail
-                              label="密钥"
-                              value={
-                                c.hasApiKey ? "已保存在电脑上" : c.needsKey ? "未配置" : "不需要"
-                              }
-                            />
-                            {preset?.maxContextTokens ? (
-                              <Detail
-                                label="上下文"
-                                value={contextSize(preset.maxContextTokens) ?? ""}
-                              />
-                            ) : null}
-                            {preset?.supportsVision ? <Detail label="图片" value="支持" /> : null}
-                            <Detail
-                              label="用途"
-                              value={
-                                [
-                                  value.defaults.text === c.id ? "默认对话模型" : undefined,
-                                  value.defaults.auxText === c.id ? "后台任务模型" : undefined,
-                                ]
+                            <View style={{ flex: 1, gap: 3 }}>
+                              <Text style={ui.text} numberOfLines={1}>
+                                {preset?.label ?? c.model}
+                              </Text>
+                              <Text style={ui.muted} numberOfLines={1}>
+                                {[c.id, c.tag === "text" ? undefined : c.tag]
                                   .filter(Boolean)
-                                  .join("、") || "未设为默认"
-                              }
+                                  .join(" · ")}
+                              </Text>
+                            </View>
+                            <Text
+                              style={[
+                                styles.badge,
+                                c.needsKey && !c.hasApiKey
+                                  ? { color: colors.warn }
+                                  : { color: colors.ok },
+                              ]}
+                            >
+                              {c.needsKey && !c.hasApiKey ? "缺少密钥" : "可用"}
+                            </Text>
+                            <Feather
+                              name={open ? "chevron-up" : "chevron-down"}
+                              size={15}
+                              color={colors.muted}
                             />
-                          </View>
-                        ) : null}
-                      </View>
-                    );
-                  })}
+                          </Pressable>
+                          {open ? (
+                            <View style={styles.details}>
+                              {c.tag === "text" && c.revision && value.canEditModelConnections && (
+                                <Pressable
+                                  accessibilityRole="button"
+                                  onPress={() => setModelEditor({ initial: c, config: value })}
+                                  style={ui.ghostButton}
+                                >
+                                  <Text style={ui.ghostText}>编辑连接与参数</Text>
+                                </Pressable>
+                              )}
+                              <Detail label="连接 ID" value={c.id} />
+                              <Detail label="服务商" value={provider} />
+                              <Detail label="模型" value={c.model} />
+                              <Detail label="地址" value={c.baseUrl || "服务商默认地址"} />
+                              <Detail
+                                label="密钥"
+                                value={
+                                  c.hasApiKey ? "已保存在电脑上" : c.needsKey ? "未配置" : "不需要"
+                                }
+                              />
+                              {preset?.maxContextTokens ? (
+                                <Detail
+                                  label="上下文"
+                                  value={contextSize(preset.maxContextTokens) ?? ""}
+                                />
+                              ) : null}
+                              {preset?.supportsVision ? <Detail label="图片" value="支持" /> : null}
+                              <Detail
+                                label="用途"
+                                value={
+                                  [
+                                    value.defaults.text === c.id ? "默认对话模型" : undefined,
+                                    value.defaults.auxText === c.id ? "后台任务模型" : undefined,
+                                  ]
+                                    .filter(Boolean)
+                                    .join("、") || "未设为默认"
+                                }
+                              />
+                            </View>
+                          ) : null}
+                        </View>
+                      );
+                    }}
+                  </ModelGroups>
                   {!value.connections.length && (
                     <Text style={[ui.muted, styles.item]}>还没有模型连接。</Text>
                   )}

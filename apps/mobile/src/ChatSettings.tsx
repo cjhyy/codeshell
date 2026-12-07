@@ -2,7 +2,9 @@ import Feather from "@expo/vector-icons/Feather";
 import { useEffect } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
-import { connectionLabel, useHostConfiguration } from "./host-configuration";
+import { Choice, ModelChoices } from "./ModelChoices";
+import { modelOptions } from "./model-options";
+import { useHostConfiguration } from "./host-configuration";
 import type { WorkbenchApi } from "./workbench-api";
 import { colors, ui } from "./theme";
 
@@ -14,13 +16,6 @@ export function modelRoute(choice: string | undefined) {
   return choice.startsWith(NATIVE_PREFIX)
     ? { nativeConnectionId: choice.slice(NATIVE_PREFIX.length) }
     : { modelKey: choice };
-}
-
-export function contextSize(tokens?: number) {
-  if (!tokens) return undefined;
-  return tokens >= 1_000_000
-    ? `${+(tokens / 1_000_000).toFixed(1)}M 上下文`
-    : `${Math.round(tokens / 1000)}K 上下文`;
 }
 
 const PERMISSION_MODES: Array<{
@@ -38,48 +33,6 @@ const PERMISSION_MODES: Array<{
     danger: true,
   },
 ];
-
-export function Choice({
-  title,
-  detail,
-  selected,
-  danger,
-  disabled,
-  onPress,
-}: {
-  title: string;
-  detail?: string;
-  selected: boolean;
-  danger?: boolean;
-  disabled?: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="radio"
-      accessibilityState={{ selected, disabled }}
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.choice,
-        pressed && { backgroundColor: colors.panelAlt },
-        disabled && { opacity: 0.45 },
-      ]}
-    >
-      <View style={{ flex: 1, gap: 3 }}>
-        <Text style={[ui.text, danger && selected && { color: colors.err }]} numberOfLines={1}>
-          {title}
-        </Text>
-        {detail ? (
-          <Text style={ui.muted} numberOfLines={2}>
-            {detail}
-          </Text>
-        ) : null}
-      </View>
-      {selected ? <Feather name="check" size={18} color={colors.text} /> : null}
-    </Pressable>
-  );
-}
 
 export function Section({
   title,
@@ -128,13 +81,7 @@ export function ChatSettings({
   const configuration = useHostConfiguration(api, cwd, online && !!app.nativeModelSelection);
   const session = app.sessions.find((item) => item.id === sessionId);
   const current = [session?.provider, session?.model].filter(Boolean).join(" · ");
-  const connections = (configuration.value?.connections ?? []).filter((c) => c.tag === "text");
-  const groups = (["claude-code", "codex"] as const)
-    .map((kind) => ({
-      kind,
-      models: (app.runtimeModels ?? []).filter((item) => item.kind === kind),
-    }))
-    .filter((group) => group.models.length);
+  const options = modelOptions(configuration.value, app.runtimeModels, NATIVE_PREFIX);
 
   return (
     <ScrollView contentContainerStyle={styles.content}>
@@ -168,46 +115,12 @@ export function ChatSettings({
           disabled={locked}
           onPress={() => onModel("", "")}
         />
-        {connections.map((connection) => {
-          const { provider, preset } = connectionLabel(configuration.value, connection);
-          const choice = NATIVE_PREFIX + connection.id;
-          return (
-            <Choice
-              key={choice}
-              title={`${preset?.label ?? connection.model}`}
-              detail={[
-                provider,
-                connection.id,
-                preset?.supportsVision ? "支持图片" : undefined,
-                contextSize(preset?.maxContextTokens),
-                !connection.hasApiKey && connection.needsKey ? "缺少密钥" : undefined,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-              selected={model === choice}
-              disabled={locked}
-              onPress={() => onModel(choice, preset?.label ?? connection.model)}
-            />
-          );
-        })}
-        {groups.map((group) =>
-          group.models.map((item) => (
-            <Choice
-              key={item.key}
-              title={item.label}
-              detail={[
-                group.kind === "codex" ? "Codex" : "Claude Code",
-                item.provider !== group.kind ? item.provider : undefined,
-                contextSize(item.maxContextTokens),
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-              selected={model === item.key}
-              disabled={locked}
-              onPress={() => onModel(item.key, item.label)}
-            />
-          )),
-        )}
+        <ModelChoices
+          options={options}
+          value={model}
+          disabled={locked}
+          onSelect={(o) => onModel(o.value, o.label)}
+        />
         {app.runtimeModelsError || configuration.error ? (
           <Text style={[ui.muted, styles.note, { color: colors.err }]}>
             {app.runtimeModelsError || configuration.error}

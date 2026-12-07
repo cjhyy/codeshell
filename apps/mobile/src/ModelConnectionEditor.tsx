@@ -1,3 +1,5 @@
+import { Choice, ModelChoices } from "./ModelChoices";
+import { modelPublisher } from "./model-options";
 import { useState } from "react";
 import {
   Alert,
@@ -67,6 +69,20 @@ export function ModelConnectionEditor({
   const [validation, setValidation] = useState("");
   const provider = config.catalog.find((p) => p.id === catalogId);
   const presets = provider?.modelPresets ?? [];
+  const presetOptions =
+    picker === "model"
+      ? presets.map((p) => ({
+          label: p.label,
+          value: p.value,
+          detail: p.value,
+          provider: modelPublisher(provider?.adapterKind ?? catalogId, p.value) ?? "其他模型",
+        }))
+      : [];
+  const groupedPresets = new Set(presetOptions.map((o) => o.provider)).size > 1;
+  function choosePreset(value: string) {
+    setNewModel(value);
+    setPicker(undefined);
+  }
   const parameters = presets.find((p) => p.value === model)?.parameters ?? [];
   const dirty =
     id !== (initial?.id ?? "") ||
@@ -224,28 +240,44 @@ export function ModelConnectionEditor({
         >
           {picker ? (
             <View style={styles.list}>
-              {(picker === "provider"
-                ? config.catalog.map((p) => ({ name: p.displayName, id: p.id }))
-                : presets.map((p) => ({ name: p.label, id: p.value }))
-              ).map((item) => (
-                <Pressable
-                  key={item.id}
-                  style={styles.item}
-                  onPress={() => {
-                    if (picker === "provider" && catalogId !== item.id) {
-                      setCatalog(item.id);
-                      setNewModel("");
-                      setUrl("");
-                      setKey("");
-                    }
-                    if (picker === "model") setNewModel(item.id);
-                    setPicker(undefined);
-                  }}
-                >
-                  <Text style={ui.text}>{item.name}</Text>
-                  <Text style={ui.muted}>{item.id}</Text>
-                </Pressable>
-              ))}
+              {picker === "provider" ? (
+                config.catalog.map((item) => (
+                  <Choice
+                    key={item.id}
+                    title={item.displayName}
+                    detail={item.id}
+                    selected={catalogId === item.id}
+                    disabled={locked}
+                    onPress={() => {
+                      if (catalogId !== item.id) {
+                        setCatalog(item.id);
+                        setNewModel("");
+                        setUrl("");
+                        setKey("");
+                      }
+                      setPicker(undefined);
+                    }}
+                  />
+                ))
+              ) : groupedPresets ? (
+                <ModelChoices
+                  options={presetOptions}
+                  value={model}
+                  disabled={locked}
+                  onSelect={(o) => choosePreset(o.value)}
+                />
+              ) : (
+                presetOptions.map((o) => (
+                  <Choice
+                    key={o.value}
+                    title={o.label}
+                    detail={o.detail}
+                    selected={o.value === model}
+                    disabled={locked}
+                    onPress={() => choosePreset(o.value)}
+                  />
+                ))
+              )}
             </View>
           ) : (
             <>
@@ -382,10 +414,4 @@ const styles = StyleSheet.create({
   split: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   link: { color: colors.link },
   list: { borderRadius: 12, backgroundColor: colors.panel },
-  item: {
-    padding: 12,
-    gap: 3,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
-  },
 });

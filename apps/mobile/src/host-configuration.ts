@@ -51,6 +51,7 @@ export interface HostConfiguration {
   catalog: Array<{
     id: string;
     displayName: string;
+    adapterKind?: string;
     defaultBaseUrl?: string;
     needsKey?: boolean;
     modelPresets?: HostModelPreset[];
@@ -95,7 +96,11 @@ export function connectionLabel(
 ) {
   const provider = configuration?.catalog.find((item) => item.id === connection.catalogId);
   const preset = provider?.modelPresets?.find((item) => item.value === connection.model);
-  return { provider: provider?.displayName ?? connection.catalogId, preset };
+  return {
+    provider: provider?.displayName ?? connection.catalogId,
+    adapterKind: provider?.adapterKind ?? connection.catalogId,
+    preset,
+  };
 }
 
 /** Reads one workspace's configuration and applies writes from the snapshot they return. */
