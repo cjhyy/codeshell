@@ -7,10 +7,12 @@ import { NativeCloudAccount } from "./desktop-host/cloud-client.js";
 import { NativeRemoteClient } from "./desktop-host/remote-client.js";
 import { bindRemoteServices } from "../host/remote/service.js";
 import { nodePrivatePort, PrivateHostPeer } from "../host/native-peer.js";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDesktopRemoteServices } from "./desktop-remote-services.js";
+import { pushSandboxFork, refuseDefaultBranchFork } from "./sandbox-session-fork.js";
 
 test("remote composition scopes IPC and reads the computer directory without local enrollment", async () => {
   const root = mkdtempSync(join(tmpdir(), "desktop-remote-composition-"));
@@ -226,5 +228,43 @@ test("cold Cloud discovery waits for the private Host port and skips a cancelled
     client.dispose();
     main.close();
     host.close();
+  }
+});
+
+test("a sandbox fork runs push hooks and never pushes the default branch", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sandbox-fork-push-"));
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  try {
+    const remote = join(root, "remote.git");
+    const work = join(root, "work");
+    execFileSync("git", ["init", "--bare", "--initial-branch=trunk", remote]);
+    execFileSync("git", ["clone", remote, work], { stdio: "ignore" });
+    git(work, "config", "user.email", "fixture@example.invalid");
+    git(work, "config", "user.name", "fixture");
+    git(work, "commit", "--allow-empty", "-m", "base");
+    git(work, "push", "origin", "HEAD:refs/heads/trunk");
+    git(work, "remote", "set-head", "origin", "trunk");
+    const commit = git(work, "rev-parse", "HEAD");
+
+    for (const ref of ["refs/heads/main", "refs/heads/master", "refs/heads/trunk"])
+      await expect(refuseDefaultBranchFork(work, ref)).rejects.toThrow(/default branch/);
+    await refuseDefaultBranchFork(work, "refs/heads/topic");
+
+    const marker = join(root, "pre-push-ran");
+    writeFileSync(
+      join(work, ".git", "hooks", "pre-push"),
+      `#!/bin/sh\necho ran > ${JSON.stringify(marker)}\nexit 1\n`,
+    );
+    chmodSync(join(work, ".git", "hooks", "pre-push"), 0o755);
+    await expect(pushSandboxFork(work, remote, commit, "refs/heads/topic")).rejects.toThrow();
+    expect(existsSync(marker)).toBe(true);
+    expect(git(remote, "branch", "--list", "topic")).toBe("");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
