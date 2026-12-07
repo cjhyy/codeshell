@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { parsePhoneMarkdown, phoneMarkdownLink } from "../apps/mobile/src/markdown";
+import { parsePhoneMarkdown, phoneMarkdownLink } from "../src/markdown";
 
 test("phone Markdown preserves fenced code, bilingual tables and inline formatting", () => {
   const code = "const line = " + JSON.stringify("中文 and TypeScript ".repeat(16)) + ";";

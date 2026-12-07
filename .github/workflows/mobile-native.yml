@@ -57,6 +57,9 @@ jobs:
       - run: npm ci --include=dev --no-fund
       - name: Typecheck the native app
         run: npm run typecheck
+      - if: matrix.platform == 'android'
+        name: Test the native app modules
+        run: npm test
       - run: npx --no-install expo prebuild --platform ${{ matrix.platform }} --no-install
       - if: matrix.platform == 'android'
         uses: actions/setup-java@v4
