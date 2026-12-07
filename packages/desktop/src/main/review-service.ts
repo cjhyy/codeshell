@@ -152,7 +152,8 @@ export class ReviewService {
       if (!repository) throw new Error("Task delivery repository is outside the Session workspace");
       const { diff, totalFiles } = await getTaskGitRangeDiff(
         repository.repoRoot,
-        `${delivery.baseRef}..${delivery.headRef}`,
+        delivery.baseRef,
+        delivery.headRef,
       );
       return {
         repositories: [

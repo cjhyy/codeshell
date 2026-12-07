@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { AgentMessageView } from "./AgentMessageView";
 import type { AgentMessage, ToolMessage } from "../types";
+import { SubagentNavigationContext } from "../subagents/SubagentNavigation";
 
 function tool(id: string, name = "Read", over: Partial<ToolMessage> = {}): ToolMessage {
   return {
@@ -101,6 +102,20 @@ async function click(node: unknown): Promise<void> {
 }
 
 describe("AgentMessageView header", () => {
+  test("offers the recorded task changes from the owning conversation", () => {
+    const delivery = { childSessionId: "child", id: "recorded-delivery" };
+    const message = agent({ done: true, delivery });
+    const withParent = renderToStaticMarkup(
+      <SubagentNavigationContext.Provider value={{ sessionId: "parent", agents: [], onView() {} }}>
+        <AgentMessageView message={message} />
+      </SubagentNavigationContext.Provider>,
+    );
+    expect(withParent).toContain("查看任务改动");
+    expect(renderToStaticMarkup(<AgentMessageView message={message} />)).not.toContain(
+      "查看任务改动",
+    );
+  });
+
   test("running agent header shows status without tool counts or live operations", () => {
     const html = renderToStaticMarkup(
       <AgentMessageView
