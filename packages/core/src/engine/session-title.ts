@@ -48,7 +48,8 @@ export async function buildSessionTitle(
         tools: [],
         maxTokens: 64,
         signal: requestSignal,
-        maxAttempts: 1,
+        // A title is generated once per session: allow one transient retry.
+        maxAttempts: 2,
         requestVisible: false,
         usagePurpose: "title",
         reasoning: { mode: "off" },

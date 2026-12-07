@@ -9,7 +9,10 @@ import type { SessionBundle } from "../session/session-manager.js";
 import { Transcript } from "../session/transcript.js";
 import type { LLMResponse } from "../types.js";
 import { ModelFacade } from "./model-facade.js";
-import { optionalAuxiliaryRequests } from "./optional-auxiliary-requests.js";
+import {
+  OptionalAuxiliaryRequests,
+  optionalAuxiliaryRequests,
+} from "./optional-auxiliary-requests.js";
 import { createRunUsageAccounting, wireRunModelFacade } from "./run-accounting.js";
 
 const usage = { promptTokens: 10, completionTokens: 2, totalTokens: 12 };
@@ -286,6 +289,52 @@ describe("optional auxiliary request scheduling", () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it("routes a client without a connection key instead of throwing", async () => {
+    await expect(
+      optionalAuxiliaryRequests.submit({}, "title", undefined, async () => "keyless title"),
+    ).resolves.toBe("keyless title");
+    const throwing = {
+      getAuxiliaryConnectionKey: (): string => {
+        throw new Error("fixture key failure");
+      },
+    };
+    await expect(
+      optionalAuxiliaryRequests.submit(throwing, "title", undefined, async () => "unreachable"),
+    ).resolves.toBeUndefined();
+  });
+
+  it("bounds queue wait separately from a dispatched request", async () => {
+    const scheduler = new OptionalAuxiliaryRequests({ queueMs: 20, runMs: 1_000 });
+    const route = { getAuxiliaryConnectionKey: () => "deadline-fixture" };
+    let release!: () => void;
+    const slow = scheduler.submit(route, "title", undefined, async () => {
+      await new Promise<void>((done) => {
+        release = done;
+      });
+      return "slow title";
+    });
+    let queuedRan = false;
+    const queued = scheduler.submit(route, "tool_summary", undefined, async () => {
+      queuedRan = true;
+      return "late";
+    });
+    await Bun.sleep(60);
+    release();
+    // The dispatched request outlives the queue deadline; the queued one expired.
+    expect(await slow).toBe("slow title");
+    expect(await queued).toBeUndefined();
+    expect(queuedRan).toBe(false);
+
+    const capped = new OptionalAuxiliaryRequests({ queueMs: 1_000, runMs: 20 });
+    let scoped: AbortSignal | undefined;
+    const hung = capped.submit(route, "title", undefined, async (signal) => {
+      scoped = signal;
+      return new Promise<string>(() => {});
+    });
+    expect(await hung).toBeUndefined();
+    expect(scoped?.aborted).toBe(true);
   });
 
   it("cancels caller-visible work while retaining the slot until the provider settles", async () => {
