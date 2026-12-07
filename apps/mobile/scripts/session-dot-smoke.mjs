@@ -67,7 +67,7 @@ try {
         ws.send(
           JSON.stringify({ type, requestId: e.requestId, sessionId: e.sessionId, ...fields }),
         );
-      if (e.type.startsWith("ccRoom.") || e.type === "room.list") cliRequests.push(e.type);
+      if (e.type.startsWith("ccRoom.") || e.type === "room.list") cliRequests.push(e);
       switch (e.type) {
         case "pair.complete":
           reply("pair.ok", { device: { id: "paired-phone", name: "Phone" } });
@@ -116,13 +116,14 @@ try {
     await page.getByLabel("搜索会话").waitFor();
     assert.equal(await dot.count(), 0);
   }
+  assert.deepEqual(cliRequests, []);
   await page.getByRole("tab", { name: "Mimi", exact: true }).click();
   await text(externalTitle).click();
   assert.equal(await dot.count(), 0);
   await page.getByRole("tab", { name: "设置", exact: true }).click();
   assert.equal(await dot.count(), 0);
   assert.deepEqual(errors, []);
-  assert.deepEqual(cliRequests, []);
+  assert.deepEqual(cliRequests, [{ type: "room.list", includePendingApprovals: true }]);
   console.log(
     "PASS: precise session times, session-bound Dot across providers and external history in Mimi.",
   );

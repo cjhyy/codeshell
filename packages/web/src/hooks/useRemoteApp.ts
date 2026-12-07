@@ -332,6 +332,7 @@ export interface RemoteAppOptions {
 
 export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const externalCliSessions = options.externalCliSessions !== false;
+  const requestRoomList = externalCliSessions || options.externalRoomApprovals === true;
   const optionsRef = useRef(options);
   optionsRef.current = options;
   // Token deltas are batched per frame; flush before any other inbound message.
@@ -3310,14 +3311,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
 
   useEffect(() => {
     if (socket.status !== "online") return;
-    if (externalCliSessions || optionsRef.current.externalRoomApprovals) {
-      setLoadingKey("rooms", true);
+    if (requestRoomList) {
+      if (externalCliSessions) setLoadingKey("rooms", true);
       socket.send({ type: "room.list", includePendingApprovals: true });
     }
     // Pull the disk project list on connect; main re-broadcasts room.projects.ok
     // on every disk change, so a desktop add/remove/pin reaches us live too.
     socket.send({ type: "room.projects" });
-  }, [socket.status, socket.send, activeCwd, externalCliSessions, setLoadingKey]);
+  }, [socket.status, socket.send, activeCwd, requestRoomList, externalCliSessions, setLoadingKey]);
 
   const ccDiscoverCwd = activeProjectCwd ?? activeContextCwd ?? null;
   const loadAllCcSessions = useCallback(() => {

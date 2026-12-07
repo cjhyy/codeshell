@@ -97,7 +97,8 @@ export function RemoteScreen({
   onConnectionChange: (computer: CurrentComputer) => void;
   onDisconnect: (reason?: string) => void;
 }) {
-  const app = useRemoteApp({ externalCliSessions: false, externalRoomApprovals: true });
+  const [tab, setTab] = useState<WorkbenchTab>("chat");
+  const app = useRemoteApp({ externalCliSessions: false, externalRoomApprovals: tab === "mimi" });
   useNotificationOpen(app.reauthenticate ?? app.reconnectNow);
   const relay = !!(target.relay || target.accountRelay);
   const insets = useSafeAreaInsets();
@@ -106,7 +107,6 @@ export function RemoteScreen({
   const drafts = useRef(new Map<string, MobileMessageDraft>());
   const [, refreshDraft] = useReducer((revision: number) => revision + 1, 0);
   const [page, setPage] = useState<Page>({ kind: "home" });
-  const [tab, setTab] = useState<WorkbenchTab>("chat");
   const tabHistory = useRef<WorkbenchTab[]>([]);
   const sessionOrigin = useRef<WorkbenchTab>("chat");
   const [mimiTab, setMimiTab] = useState<"activity" | "chat">("activity");
