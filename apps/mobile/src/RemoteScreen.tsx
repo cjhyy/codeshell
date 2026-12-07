@@ -503,6 +503,21 @@ export function RemoteScreen({
                 </Text>
               </Pressable>
               {view === "chat" &&
+                app.status === "online" &&
+                sessionId &&
+                sessionId === app.activeSessionId &&
+                !app.activeRoomId &&
+                app.subagents &&
+                !app.subagents.view && (
+                  <Pressable
+                    accessibilityRole="button"
+                    hitSlop={8}
+                    onPress={() => app.subagents?.open(sessionId)}
+                  >
+                    <Text style={ui.muted}>子代理</Text>
+                  </Pressable>
+                )}
+              {view === "chat" &&
                 sessionId &&
                 sessionId === app.activeSessionId &&
                 app.subagents?.view?.kind !== "session" && (
