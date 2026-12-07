@@ -684,7 +684,23 @@ export async function getGitRangeDiff(cwd: string, range: string, file?: string)
   return gitRun(cwd, args);
 }
 
-export async function getTaskGitRangeDiff(cwd: string, range: string) {
+/**
+ * A task delivery is pinned to two commit ids. They stay readable after the
+ * task branch is deleted, until Git garbage-collects them; from then on the
+ * review explains that instead of surfacing Git's bare "bad revision".
+ */
+export async function getTaskGitRangeDiff(cwd: string, baseRef: string, headRef: string) {
+  for (const ref of [baseRef, headRef]) {
+    try {
+      await gitRun(cwd, ["cat-file", "-e", `${ref}^{commit}`]);
+    } catch {
+      throw new Error(
+        `The task's recorded commits are no longer in ${cwd}. Its branch was probably ` +
+          "deleted and Git has since removed the commits, so this delivery can no longer be reviewed.",
+      );
+    }
+  }
+  const range = `${baseRef}..${headRef}`;
   const flags = ["--find-renames", "--no-ext-diff", "--no-textconv", "--no-relative"];
   const changes = (await gitRun(cwd, ["diff", ...flags, "--name-status", "-z", range, "--"]))
     .split("\0")
