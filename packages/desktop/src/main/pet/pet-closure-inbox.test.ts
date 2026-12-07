@@ -119,12 +119,11 @@ for (const action of ["report", "continue"] as const)
       const scope = params.profileParams as {
         closureReceiptKey: string;
         gatewayReply: { attachments: string[] };
+        runtimeContext: { claimedTaskReceipt: { result: string } };
       };
       expect(scope.closureReceiptKey).toBe(petLongTaskClosureKey(f.task));
       expect(scope.gatewayReply.attachments).toEqual(["image"]);
-      expect(JSON.parse(String(params.petRuntimeContext)).claimedTaskReceipt.result).toBe(
-        "一张图片",
-      );
+      expect(scope.runtimeContext.claimedTaskReceipt.result).toBe("一张图片");
       return {
         text: "ack",
         reason: "completed",
@@ -197,6 +196,9 @@ test("unrelated, ambiguous, wrong route, legacy origin and injected references r
       { senderId: "b" },
       { isDirectMessage: false },
       { originalMessage: "天气如何" },
+      // Quoted prose is not parsed: a coincidental quote of the objective is
+      // not a task reference, so the report stays independent.
+      { originalMessage: "「下载资料并核对」好了吗？" },
     ].map((change) => ({ ...message, source: { ...source, ...change } })),
   ]) {
     const f = await fixture();
@@ -208,9 +210,8 @@ test("unrelated, ambiguous, wrong route, legacy origin and injected references r
   }
 });
 
-test("user can quote the original objective or reply to a host-verified notice; a changed topic stays independent", async () => {
+test("user can reply to a host-verified notice or name the task id; a changed topic stays independent", async () => {
   for (const command of [
-    { ...message, message: "「下载资料并核对」好了吗？" },
     { ...message, message: "下载好了吗？", source: { ...source, referencedTaskId: id } },
     { ...message, message: `先放一放 ${id}，我想问天气` },
   ]) {

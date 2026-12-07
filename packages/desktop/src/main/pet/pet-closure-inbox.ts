@@ -24,24 +24,16 @@ type Entry = {
 };
 const claimedBeforeAdmission = Symbol("receipt claimed before standalone admission");
 
-function referencedTask(command: Chat, entries: Iterable<Entry>): string | undefined {
+function referencedTask(command: Chat): string | undefined {
   if (command.source?.unstableMessageId || command.hostWake || typeof command.message !== "string")
     return;
   const input = command.source?.originalMessage ?? command.message;
+  // Only machine identifiers count: the Host-verified notice reference or the
+  // generated task id. User prose (quoted titles, topics, "the last task") is
+  // never parsed; an unmatched report stays independent and the model decides
+  // per receipt whether the user's turn is about it.
   const ids = new Set(input.match(/(?<![a-zA-Z0-9_-])pet-task-[a-f0-9]{24}(?![a-zA-Z0-9_-])/gu));
   if (command.source?.referencedTaskId) ids.add(command.source.referencedTaskId);
-  // A fully quoted original objective is also a task reference. An unquoted
-  // topic, a few overlapping words or the "last task" are not identifiers.
-  const titles = new Set(
-    [...input.matchAll(/「([^」]+)」|《([^》]+)》|“([^”]+)”|"([^"]+)"/gu)].map((match) =>
-      (match[1] ?? match[2] ?? match[3] ?? match[4])!.trim(),
-    ),
-  );
-  if (titles.size) {
-    for (const { task } of entries) {
-      if (sameDestination(command, task) && titles.has(task.objective)) ids.add(task.id);
-    }
-  }
   if (ids.size === 1) return [...ids][0];
 }
 
@@ -244,7 +236,7 @@ export class PetClosureInbox {
     replay: (text: string) => T,
     run: (receipt?: ClaimedReceipt) => Promise<T>,
   ): Promise<T> {
-    const id = referencedTask(command, this.entries.values());
+    const id = referencedTask(command);
     const messageId = command.clientMessageId;
     const store = this.store;
     if (
