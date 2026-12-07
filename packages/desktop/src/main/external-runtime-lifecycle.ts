@@ -1320,9 +1320,9 @@ export class ExternalRuntimeLifecycle {
               : {}),
             ...(entry.profileControl ? { runYield: entry.profileControl.runYield } : {}),
             signal: AbortSignal.any([run.signal, turnSignal]),
-            runToolWithTrace: (toolCallId, operation) => {
-              const control = entry.profileControl;
-              const bounded = () => (control ? control.runTool(operation) : operation());
+            runToolWithTrace: (toolCallId, operation, toolName) => {
+              const bounded = () =>
+                entry.profileControl?.call(toolCallId, toolName, operation) ?? operation();
               return modelTrace
                 ? modelTrace.runHostTool(toolCallId, bounded)
                 : withModelTraceContext(traceContext, bounded);
@@ -1689,7 +1689,7 @@ export class ExternalRuntimeLifecycle {
               );
               entry.profileControl = toolProfile
                 ? new ExternalRuntimeProfileControl(
-                    toolProfile.maxToolCalls ?? 6,
+                    toolProfile,
                     () =>
                       this.sessions.get(sessionId) === entry &&
                       entry.lifecycle.active &&

@@ -92,6 +92,32 @@ describe("sessionsTool", () => {
     expect(parsed.sessions[0]!.selector).toBe(sessionSelectorId("work-1"));
   });
 
+  test("describe accepts the selector that list returned", async () => {
+    const root = makeRoot();
+    const listed = JSON.parse(await sessionsTool({ action: "list" }, ctxFor(root))) as {
+      sessions: Array<{ selector: string }>;
+    };
+    const selector = listed.sessions[0]!.selector;
+    const result = await sessionsTool({ action: "describe", session_id: selector }, ctxFor(root));
+    const parsed = JSON.parse(result) as {
+      sessionId: string;
+      selector: string;
+      latestResult: { text: string };
+    };
+    expect(parsed.sessionId).toBe("work-1");
+    expect(parsed.selector).toBe(selector);
+    expect(parsed.latestResult.text).toContain("Patched the payment flow");
+  });
+
+  test("describe rejects a selector that matches no ordinary Work Session", async () => {
+    const root = makeRoot();
+    const result = await sessionsTool(
+      { action: "describe", session_id: sessionSelectorId("not-a-session") },
+      ctxFor(root),
+    );
+    expect(result).toContain("is not an available ordinary Work Session");
+  });
+
   test("describe returns latestResult, open work steps, and selector", async () => {
     const root = makeRoot();
     const result = await sessionsTool({ action: "describe", session_id: "work-1" }, ctxFor(root));

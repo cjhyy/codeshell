@@ -515,7 +515,7 @@ export class PetLongTaskCoordinator {
 
   async clearTerminal(): Promise<PetLongTaskSnapshot> {
     const terminal = this.options.store.getSnapshot().tasks.filter((task) => isTerminal(task));
-    await Promise.all(terminal.map((task) => this.notifyClosed(task)));
+    await Promise.all(terminal.map((task) => this.notifyClosed(task, { announce: false })));
     return this.options.store.clearTerminal();
   }
 
@@ -523,7 +523,7 @@ export class PetLongTaskCoordinator {
     const task = this.options.store.get(taskId);
     if (!task) throw new Error("The Pet long task no longer exists");
     if (!isTerminal(task)) throw new Error("Only ended Pet long tasks can be cleared");
-    await this.notifyClosed(task);
+    await this.notifyClosed(task, { announce: false });
     return this.options.store.removeTerminal(taskId);
   }
 
@@ -1119,7 +1119,7 @@ export class PetLongTaskCoordinator {
         code: "invalid-state",
         message: "The Work attempt changed before the task update",
       };
-    if (kind === "cancelled") await this.notifyClosed(updated);
+    if (kind === "cancelled") await this.notifyClosed(updated, { announce: false });
     return { ok: true, task: updated };
   }
 
@@ -1353,12 +1353,23 @@ export class PetLongTaskCoordinator {
         })
         .catch((error) => this.options.onBackgroundError?.("cancel-goal", error));
     }
-    await this.notifyClosed(cancelled);
+    // The owner asked for this cancel, so there is nothing to tell them: record
+    // the closure without a Mimi closure turn or an IM message.
+    await this.notifyClosed(cancelled, { announce: false });
     return { ok: true, task: this.options.store.get(task.id) ?? cancelled };
   }
 
-  private async notifyClosed(task: PetLongTask): Promise<void> {
+  /**
+   * Record a terminal task's closure. `announce: false` is for closures the
+   * owner caused (cancel, clear): the closure is recorded without running
+   * `onTaskClosed`, which reports the end back to the task's origin.
+   */
+  private async notifyClosed(
+    task: PetLongTask,
+    options: { announce?: boolean } = {},
+  ): Promise<void> {
     if (!isTerminal(task)) return;
+    const announce = options.announce ?? true;
     // Immediate pre-admission refusals are answered by the manager tool.
     // Acquiring that same manager slot here would deadlock the original turn.
     if (
@@ -1370,7 +1381,7 @@ export class PetLongTaskCoordinator {
       !task.runId
     )
       return;
-    if (this.startupClosures) {
+    if (this.startupClosures && announce) {
       this.startupClosures.set(task.id, petLongTaskClosureKey(task));
       return;
     }
@@ -1394,7 +1405,7 @@ export class PetLongTaskCoordinator {
       } else {
         const operation = (async () => {
           try {
-            await this.options.onTaskClosed?.(task);
+            if (announce) await this.options.onTaskClosed?.(task);
             await this.options.store.transition(task.id, {
               kind: "closure-recorded",
               at: this.now(),

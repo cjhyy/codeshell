@@ -124,7 +124,11 @@ export interface SessionToolHostRunContext {
   signal: AbortSignal;
   assertCurrent(): void;
   /** Pin observational recording to this invocation's captured submission owner. */
-  runToolWithTrace?(toolCallId: string, operation: () => Promise<ToolResult>): Promise<ToolResult>;
+  runToolWithTrace?(
+    toolCallId: string,
+    operation: () => Promise<ToolResult>,
+    toolName?: string,
+  ): Promise<ToolResult>;
   workspaceProfileName?: ToolContext["workspaceProfileName"];
   isSourceProfileCurrent?: ToolContext["isSourceProfileCurrent"];
 }
@@ -648,7 +652,7 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
         await emit({ type: "tool_result", result });
         return result;
       };
-      return run?.runToolWithTrace ? run.runToolWithTrace(call.id, execute) : execute();
+      return run?.runToolWithTrace ? run.runToolWithTrace(call.id, execute, call.name) : execute();
     },
 
     async dispose(): Promise<void> {

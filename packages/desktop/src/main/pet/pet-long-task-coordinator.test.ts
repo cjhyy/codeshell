@@ -1931,12 +1931,27 @@ describe("PetLongTaskCoordinator", () => {
 
     const cancelled = await h.coordinator.control({ taskId: launch.taskId, action: "cancel" });
     expect(cancelled.ok && cancelled.task).toMatchObject({ status: "cancelled", attempt: 2 });
-    expect(h.closed).toEqual([
-      { id: launch.taskId, status: "failed" },
-      { id: launch.taskId, status: "cancelled" },
-    ]);
+    // The owner's own cancel is recorded but not reported back to them.
+    expect(h.closed).toEqual([{ id: launch.taskId, status: "failed" }]);
+    expect(h.store.get(launch.taskId)?.closureRecordedAt).toBeDefined();
     const cleared = await h.coordinator.clearTerminalTask(launch.taskId);
     expect(cleared.tasks).toEqual([]);
+  });
+
+  test("cancelling and clearing a WeChat task never sends a closure report", async () => {
+    const h = await harness();
+    const launch = await h.coordinator.startDelegation({
+      clientMessageId: "message-owner-clears-wechat-task",
+      task: "Inventory linked repositories",
+      workspacePath: "/work/app",
+      completionTarget: { kind: "im-gateway", channel: "wechat", target: "owner" },
+    });
+    const cancelled = await h.coordinator.control({ taskId: launch.taskId, action: "cancel" });
+    expect(cancelled.ok && cancelled.task.status).toBe("cancelled");
+    expect(h.store.get(launch.taskId)?.closureRecordedAt).toBeDefined();
+    const cleared = await h.coordinator.clearTerminal();
+    expect(cleared.tasks).toEqual([]);
+    expect(h.closed).toEqual([]);
   });
 
   test("resume and retry are re-drives that keep the IM route and re-arm the rule", async () => {
