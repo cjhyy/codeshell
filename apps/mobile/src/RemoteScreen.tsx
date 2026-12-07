@@ -71,8 +71,8 @@ type WorkbenchTab = "chat" | "mimi" | "settings";
 
 const EXTERNAL_MODEL = /^(codex|claude-code)\//;
 
-/** Sessions produced by an external coding CLI rather than CodeShell itself. */
-function isExternalSession(session?: MobileSessionMeta) {
+/** CodeShell sessions whose current model route uses a CLI provider. */
+function usesCliProvider(session?: MobileSessionMeta) {
   return (
     session?.provider === "codex" ||
     session?.provider === "claude-code" ||
@@ -91,7 +91,7 @@ export function RemoteScreen({
   onSwitchHost: (current?: { name: string; release: () => Promise<boolean> }) => void;
   onDisconnect: (reason?: string) => void;
 }) {
-  const app = useRemoteApp();
+  const app = useRemoteApp({ externalCliSessions: false });
   const insets = useSafeAreaInsets();
   const [selection, setSelection] = useState<{ id?: string; creationFailures: number }>();
   const chatList = useRef<FlatList<TranscriptRow>>(null);
@@ -624,7 +624,7 @@ export function RemoteScreen({
                 const previous = models[sessionId]?.choice ?? "";
                 // "" on a CLI session keeps that CLI model; only a native pick leaves it.
                 // A native session that already ran on a CLI override leaves it for "" too.
-                const leavesCli = isExternalSession(session)
+                const leavesCli = usesCliProvider(session)
                   ? choice.startsWith(NATIVE_PREFIX)
                   : EXTERNAL_MODEL.test(previous) &&
                     app.chat.items.length > 0 &&

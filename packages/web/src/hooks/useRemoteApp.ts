@@ -327,9 +327,12 @@ export interface RemoteAppOptions {
   /** Keep navigation across projects independent of the selected conversation.
    * Omitted for legacy clients whose session catalog follows the selected project. */
   sessionCatalog?: "all";
+  /** Discover and open standalone CLI histories alongside CodeShell sessions. */
+  externalCliSessions?: boolean;
 }
 
 export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
+  const externalCliSessions = options.externalCliSessions !== false;
   const optionsRef = useRef(options);
   optionsRef.current = options;
   // Token deltas are batched per frame; flush before any other inbound message.
@@ -1112,6 +1115,13 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const terminal = useMemo(() => new RemoteTerminalChannel(), []);
   const onServerEvent = useCallback(
     (event: MobileServerEvent) => {
+      if (
+        optionsRef.current.externalCliSessions === false &&
+        (event.type.startsWith("ccRoom.") ||
+          (event.type.startsWith("room.") && event.type !== "room.projects.ok") ||
+          ("target" in event && event.target?.kind === "room"))
+      )
+        return;
       streamBatcher.flush();
       if (terminal.accept(event)) return;
       const unsent = unsentCreatedSessionRef.current;
@@ -2918,6 +2928,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
 
   const openCcSession = useCallback(
     (sessionId: string, cwd: string, mode: PermissionMode, kind = ccCliKindRef.current) => {
+      if (optionsRef.current.externalCliSessions === false) return;
       if (!socketOnlineRef.current) {
         setNotice(t("mobile.connection.offlineTitle"));
         return;
@@ -3306,29 +3317,25 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
 
   useEffect(() => {
     if (socket.status !== "online") return;
-    setLoadingKey("rooms", true);
-    socket.send({ type: "room.list" });
+    if (externalCliSessions) {
+      setLoadingKey("rooms", true);
+      socket.send({ type: "room.list" });
+    }
     // Pull the disk project list on connect; main re-broadcasts room.projects.ok
     // on every disk change, so a desktop add/remove/pin reaches us live too.
     socket.send({ type: "room.projects" });
-  }, [socket.status, socket.send, activeCwd, setLoadingKey]);
+  }, [socket.status, socket.send, activeCwd, externalCliSessions, setLoadingKey]);
 
-  // Auto-discover CC (external claude CLI) sessions for the effective project cwd
-  // — mirrors the desktop CCRoomView, which probes + lists on mount/cwd-change.
-  // Without this, the CcSessionList shows (its cwd derives from activeCwd) but the
-  // probe is never sent unless the user happens to tap a project via
-  // selectProject, so it hangs on "正在检测…" forever. selectProject still does an
-  // eager refresh on explicit project switches; this covers the implicit cwd.
   const ccDiscoverCwd = activeProjectCwd ?? activeContextCwd ?? null;
   const loadAllCcSessions = useCallback(() => {
-    if (socket.status !== "online" || !ccDiscoverCwd) return;
+    if (!externalCliSessions || socket.status !== "online" || !ccDiscoverCwd) return;
     ccShowAllRef.current = true;
     setLoadingKey("ccSessions", true);
     if (
       !socket.send({ type: "ccRoom.listSessions", cwd: ccDiscoverCwd, kind: ccCliKind, all: true })
     )
       setLoadingKey("ccSessions", false);
-  }, [socket, ccDiscoverCwd, ccCliKind, setLoadingKey]);
+  }, [socket, ccDiscoverCwd, ccCliKind, externalCliSessions, setLoadingKey]);
   useEffect(() => {
     if (socket.status !== "online" || !ccDiscoverCwd) return;
     // Adopt this cwd as the project context so the listSessions echo guard
@@ -3336,6 +3343,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     setActiveProjectCwd(ccDiscoverCwd);
     const project = projectForCwd(ccDiscoverCwd, projectsRef.current);
     if (project?.id) setActiveProjectId(project.id);
+    if (!externalCliSessions) return;
     setCcProbe(null);
     ccShowAllRef.current = false;
     setCcSessions([]);
@@ -3343,7 +3351,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     setLoadingKey("ccSessions", true);
     socket.send({ type: "ccRoom.probe", kind: ccCliKind });
     socket.send({ type: "ccRoom.listSessions", cwd: ccDiscoverCwd, kind: ccCliKind });
-  }, [socket.status, socket.send, ccDiscoverCwd, ccCliKind, setLoadingKey]);
+  }, [socket.status, socket.send, ccDiscoverCwd, ccCliKind, externalCliSessions, setLoadingKey]);
 
   // Host-owned pending turns of the visible conversation. The Host also pushes
   // a snapshot after session.select; this covers rooms and reconnects.
