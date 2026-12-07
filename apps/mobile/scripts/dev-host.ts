@@ -92,6 +92,7 @@ function sessionList() {
       title,
       cwd,
       updatedAt,
+      lastActivityAt: updatedAt,
       origin: "desktop" as const,
       model: "dev-model",
     }));

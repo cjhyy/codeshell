@@ -21,6 +21,7 @@ import { useDemoApp, type PhoneApp } from "./demo-app";
 import { ChatItemView } from "./ChatItemView";
 import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
+import { formatSessionActivity } from "./session-activity";
 import { MobileMessageDraft } from "./message-draft";
 import { colors, ui } from "./theme";
 
@@ -31,14 +32,6 @@ const STATUS_LABEL: Record<RemoteApp["status"], string> = {
   online: "已连接",
   offline: "已断开，正在重连…",
 };
-
-function relativeTime(ms: number): string {
-  const diff = Date.now() - ms;
-  if (diff < 60_000) return "刚刚";
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
-  return `${Math.floor(diff / 86_400_000)} 天前`;
-}
 
 function projectName(cwd: string | null | undefined): string {
   if (!cwd) return "无项目";
@@ -277,28 +270,29 @@ function SessionList({ app, onOpen }: { app: PhoneApp; onOpen: (id?: string) => 
   const renderItem = useCallback(
     ({ item }: { item: MobileSessionMeta }) => {
       const unread = app.unreadSessionIds.has(item.id);
-      const active = item.id === app.activeSessionId;
       return (
         <Pressable
-          style={[styles.sessionRow, active && { backgroundColor: colors.panelAlt }]}
+          style={styles.sessionRow}
           disabled={app.status !== "online"}
           onPress={() => onOpen(item.id)}
         >
           <View style={ui.row}>
             {unread ? <View style={[styles.dot, { backgroundColor: colors.accent }]} /> : null}
-            <Text style={[ui.text, { flex: 1, fontWeight: "500" }]} numberOfLines={1}>
+            <Text style={[ui.text, { flex: 1, fontWeight: "500" }]} numberOfLines={2}>
               {item.title || "未命名会话"}
             </Text>
-            <Text style={ui.muted}>{relativeTime(item.updatedAt)}</Text>
           </View>
-          <Text style={[ui.muted, { marginTop: 2 }]} numberOfLines={1}>
-            {projectName(item.cwd)}
-            {item.model ? ` · ${item.model}` : ""}
-          </Text>
+          <View style={[ui.row, { marginTop: 2 }]}>
+            <Text style={[ui.muted, { flex: 1 }]} numberOfLines={1}>
+              {projectName(item.cwd)}
+              {item.model ? ` · ${item.model}` : ""}
+            </Text>
+            <Text style={ui.muted}>{formatSessionActivity(item.lastActivityAt, item.createdAt)}</Text>
+          </View>
         </Pressable>
       );
     },
-    [app.unreadSessionIds, app.activeSessionId, app.status, onOpen],
+    [app.unreadSessionIds, app.status, onOpen],
   );
 
   return (
