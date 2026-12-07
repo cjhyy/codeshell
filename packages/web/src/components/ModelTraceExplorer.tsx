@@ -1,3 +1,4 @@
+import { ExecutionLifecycleHistory } from "./ExecutionLifecycleHistory.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ModelTraceAttempt,
@@ -503,6 +504,7 @@ export function ModelTraceExplorer({
           </button>
         </div>
         <p className="cs-t-muted">{l.description}</p>
+        <ExecutionLifecycleHistory api={api} lang={lang} revision={revision} />
         <div className="cs-t-primary-filters">
           <div className="cs-t-type-filter-field">
             <span className="cs-t-muted">{l.callType}</span>
