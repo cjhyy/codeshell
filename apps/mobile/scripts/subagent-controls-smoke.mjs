@@ -20,11 +20,13 @@ try {
     new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort(),
   );
   const actions = [];
+  const cliRequests = [];
   let current = "82422e20-e855-47e4-8a95-b0efa506edff";
   await page.routeWebSocket("**/ws", (ws) => {
     const send = (event) => ws.send(JSON.stringify(event));
     ws.onMessage((data) => {
       const e = JSON.parse(data);
+      if (e.type === "room.list" || e.type.startsWith("ccRoom.")) cliRequests.push(e.type);
       const reply = (type, fields = {}) =>
         send({
           type,
@@ -39,6 +41,19 @@ try {
           send({ type: "auth.ok", capabilities: {} });
           break;
         case "session.list":
+          send({
+            type: "room.list.ok",
+            rooms: [
+              {
+                id: "standalone",
+                name: "外部终端对话",
+                kind: "codex",
+                sessionId: "cli-session",
+                open: true,
+                pendingApprovalIds: ["approval"],
+              },
+            ],
+          });
           reply("session.list.ok", {
             sessions: [
               {
@@ -48,6 +63,14 @@ try {
                 cwd: "/fiction/books",
                 updatedAt: Date.now(),
               },
+              ...["claude-code", "codex"].map((provider) => ({
+                id: "owned-" + provider,
+                title: "CodeShell · " + provider,
+                provider,
+                origin: "desktop",
+                cwd: "/fiction/books",
+                updatedAt: Date.now(),
+              })),
             ],
             nextCursor: null,
           });
@@ -85,6 +108,11 @@ try {
   await page.goto(url.href);
   await page.getByLabel("配对链接").fill(url.origin + "/mobile?pairing=" + "A".repeat(43));
   await page.getByText("连接", { exact: true }).click();
+  for (const provider of ["claude-code", "codex"]) {
+    await page.getByText("CodeShell · " + provider, { exact: true }).click();
+    await page.getByLabel("返回会话列表").click();
+  }
+  assert.equal(await page.getByText("外部终端对话", { exact: false }).count(), 0);
   await page.getByText("周末读书会").click();
   await page.getByText("子代理", { exact: true }).click();
   await page.getByText("章节摘录", { exact: true }).click();
@@ -108,6 +136,7 @@ try {
       ["stop", undefined, "club", "reader"],
     ],
   );
+  assert.deepEqual(cliRequests, []);
   assert.deepEqual(errors, []);
   console.log(
     "PASS: the 390px production app listed the child, sent one direction and one stop, and returned to its parent.",

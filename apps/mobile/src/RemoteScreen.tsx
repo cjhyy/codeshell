@@ -21,7 +21,6 @@ import { useDemoApp, type PhoneApp } from "./demo-app";
 import { ChatItemView } from "./ChatItemView";
 import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
-import { RoomApprovalInbox } from "./RoomApprovalInbox";
 import { MobileMessageDraft } from "./message-draft";
 import { colors, ui } from "./theme";
 
@@ -53,7 +52,7 @@ export function RemoteScreen({
   origin: string;
   onDisconnect: (reason?: string) => void;
 }) {
-  const app = useRemoteApp();
+  const app = useRemoteApp({ externalCliSessions: false });
   useNotificationOpen(app.reauthenticate ?? app.reconnectNow);
   return <PhoneWorkspace app={app} origin={origin} onDisconnect={onDisconnect} />;
 }
@@ -313,7 +312,6 @@ function SessionList({ app, onOpen }: { app: PhoneApp; onOpen: (id?: string) => 
       </Pressable>
       <FlatList
         data={app.sessions}
-        ListHeaderComponent={<RoomApprovalInbox app={app} />}
         keyExtractor={(s) => s.id}
         renderItem={renderItem}
         refreshControl={
