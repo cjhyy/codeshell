@@ -46,7 +46,11 @@ import {
   type MobileOutputHistoryService,
 } from "./output-history-commands.js";
 import { captureMobileHistoryWrite, submitMobileHistoryWrite } from "./output-history-chat.js";
-import { answerMobileModelCatalog, prepareMobileNativeModel } from "./native-model.js";
+import {
+  answerMobileModelCatalog,
+  persistMobileNativeModel,
+  prepareMobileNativeModel,
+} from "./native-model.js";
 import type { MobileNativeSubmissions } from "./native-submissions.js";
 import { captureMobileRunAdmission, cancelMobileRunAdmissions } from "./run-admission.js";
 
@@ -98,6 +102,7 @@ export interface OrchestratorCtx {
   externalCommands?: MobileExternalRuntimeCommands;
   nativeSubmissions?: MobileNativeSubmissions;
   prepareNativeModel?: typeof prepareMobileNativeModel;
+  persistNativeModel?: typeof persistMobileNativeModel;
   externalRuntimeModels?: () => Promise<ExternalRuntimeModelEntry[]>;
   outputHistoryRecovery?: MobileOutputHistoryService;
   newSessionAuthority?: typeof mobileNewSessionAuthority;
@@ -638,10 +643,36 @@ export async function handleClientEvent(
         ctx.mobilePermissionModes.get(sessionId) ??
         st.permissionMode ??
         "default";
-      const external =
+      let external =
         !!requestedRuntime ||
         (ctx.externalCommands?.isExternal(sessionId, event.viewerId, sessionId === st.sessionId) ??
           false);
+      if (external && event.nativeConnectionId && !requestedRuntime && ctx.externalCommands) {
+        // Same as Desktop: leaving Codex / Claude Code keeps the Session.
+        const connectionId = event.nativeConnectionId;
+        try {
+          await ctx.externalCommands.leaveExternal(
+            event.viewerId,
+            deviceId,
+            sessionId,
+            (cwd, assertCurrent) =>
+              (ctx.persistNativeModel ?? persistMobileNativeModel)(
+                sessionId,
+                connectionId,
+                cwd,
+                assertCurrent,
+              ),
+          );
+          external = false;
+        } catch (error) {
+          reply({
+            type: "error",
+            message: error instanceof Error ? error.message : "未能切换到原生模型。",
+            clientMessageId: event.clientMessageId,
+          });
+          return;
+        }
+      }
       let nativeSubmission: Awaited<ReturnType<MobileNativeSubmissions["begin"]>> | undefined;
       let nativeTarget: ReturnType<typeof prepareMobileNativeModel> | undefined;
       if (

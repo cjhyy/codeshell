@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import { BUILTIN_CATALOG } from "@cjhyy/code-shell-core/internal";
-import { prepareMobileNativeModel } from "./native-model.js";
+import { persistMobileNativeModel, prepareMobileNativeModel } from "./native-model.js";
 import { hasPersistedMobileInput, MobileNativeSubmissions } from "./native-submissions.js";
 import { getProjectStore } from "../project-store.js";
 import { mobileSessionCommandAuthority } from "./output-recovery-authority.js";
@@ -1197,4 +1197,92 @@ test("an active external run: a same-mode send queues on the live runtime, a mod
   activeRun = false;
   await commands.prepare("tab", "phone", "external-1", { permissionMode: "bypassPermissions" });
   expect(liveMode).toBe("bypassPermissions");
+});
+
+test("leaving an external Session keeps its ID: the CLI stops before the native model is recorded", async () => {
+  let external = true;
+  let running = true;
+  const calls: string[] = [];
+  const commands = new MobileExternalRuntimeCommands({
+    authenticated: () => true,
+    authority: async () => ({ stamp: "same", cwd: "/workspace", assertCurrent() {} }),
+    owner: () => 7,
+    control: () => ({
+      epoch: 1,
+      isEnabled: () => true,
+      send: async () => {
+        throw new Error("unused");
+      },
+      interrupt: async () => {},
+      stop: async (id: string) => {
+        calls.push("stop:" + id);
+      },
+    }),
+    mirror: { ...mirrorOf(null), isSessionRunning: () => running },
+    isExternal: () => external,
+    exists: () => true,
+    attachmentPath: async (path) => path,
+  });
+  for (const viewerId of ["tab", "other-tab"])
+    await commands.observe({
+      type: "session.select",
+      sessionId: "cli",
+      viewerId,
+      deviceId: "phone",
+    });
+  const persist = (cwd: string, assertCurrent: () => void) => {
+    assertCurrent();
+    calls.push("persist:" + cwd);
+    external = false;
+  };
+
+  await expect(commands.leaveExternal("tab", "phone", "cli", persist)).rejects.toThrow("仍在运行");
+  expect(calls).toEqual([]);
+  await expect(commands.leaveExternal("tab", "phone", "unselected", persist)).rejects.toThrow();
+
+  running = false;
+  await commands.leaveExternal("tab", "phone", "cli", persist);
+  expect(calls).toEqual(["stop:cli", "persist:/workspace"]);
+  expect(commands.isExternal("cli", "tab")).toBe(false);
+  expect(() => commands.captureSelectedAuthority("other-tab", "phone", "cli")).toThrow();
+  // Already native: a second switch is not an external transition.
+  await expect(commands.leaveExternal("tab", "phone", "cli", persist)).rejects.toThrow();
+});
+
+test("the recorded native model makes the former CLI Session native for every reader", () => {
+  const patches: unknown[] = [];
+  const state = { provider: "codex", model: "codex/gpt-6.2-sol" } as Record<string, unknown>;
+  persistMobileNativeModel(
+    "cli",
+    "configured-text",
+    "/actual-worktree",
+    () => {},
+    () => nativeConfiguration(),
+    {
+      updateSessionState: (_id: string, patch: Record<string, unknown>) => {
+        patches.push(patch);
+        Object.assign(state, patch);
+        return 1;
+      },
+    } as never,
+  );
+  expect(patches).toHaveLength(1);
+  expect(state).toMatchObject({
+    modelConnectionId: "configured-text",
+    model: "owned-custom-model-not-in-presets",
+  });
+  expect(isPersistedExternalRuntime(state)).toBe(false);
+  expect(() =>
+    persistMobileNativeModel(
+      "cli",
+      "configured-text",
+      "/w",
+      () => {
+        throw new Error("selection changed");
+      },
+      () => nativeConfiguration(),
+      { updateSessionState: () => patches.push("late") } as never,
+    ),
+  ).toThrow("selection changed");
+  expect(patches).toHaveLength(1);
 });

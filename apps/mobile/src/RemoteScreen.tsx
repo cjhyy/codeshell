@@ -75,17 +75,6 @@ function projectName(cwd: string | null | undefined): string {
 type Place = "computer" | "cloud";
 type WorkbenchTab = "chat" | "mimi" | "settings";
 
-const EXTERNAL_MODEL = /^(codex|claude-code)\//;
-
-/** CodeShell sessions whose current model route uses a CLI provider. */
-function usesCliProvider(session?: MobileSessionMeta) {
-  return (
-    session?.provider === "codex" ||
-    session?.provider === "claude-code" ||
-    (!session?.provider && EXTERNAL_MODEL.test(session?.model ?? ""))
-  );
-}
-
 type DotPage = "dot" | "panels" | "terminal";
 type Sheet =
   | "sessions"
@@ -738,24 +727,7 @@ export function RemoteScreen({
               draftLocked={!!draft?.sending || !!draft?.deliveryUncertain}
               onModel={(choice, label) => {
                 if (!sessionId) return;
-                const session = app.sessions.find((item) => item.id === sessionId);
-                const previous = selectedModel;
-                // "" on a CLI session keeps that CLI model; only a native pick leaves it.
-                // A native session that already ran on a CLI override leaves it for "" too.
-                const leavesCli = usesCliProvider(session)
-                  ? choice.startsWith(NATIVE_PREFIX)
-                  : EXTERNAL_MODEL.test(previous) &&
-                    app.chat.items.length > 0 &&
-                    (!choice || choice.startsWith(NATIVE_PREFIX));
-                if (leavesCli) {
-                  // Leaving Codex / Claude Code needs an explicit native
-                  // session; the CLI session is never silently reused.
-                  // The old draft stays too, in case the new session cannot be created.
-                  pendingModel.current = { choice, label, text: draft?.text ?? "" };
-                  setSheet(null);
-                  openSession(undefined, currentProject);
-                  return;
-                }
+                // The Desktop switches this same Session between native and CLI models.
                 if (draft) draft.model = modelChoice(choice, label);
                 refreshDraft();
               }}
