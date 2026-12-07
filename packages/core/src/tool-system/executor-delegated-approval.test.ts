@@ -72,4 +72,13 @@ describe("ToolContext.requestDelegatedToolApproval", () => {
     expect((await silent.ask(request)).approved).toBe(false);
     expect(silent.asked).toHaveLength(0);
   });
+
+  it("still prompts under full access when the request widens standing authority", async () => {
+    const full = await capture("bypassPermissions");
+    expect(await full.ask({ ...request, requireExplicitApproval: true })).toEqual({
+      approved: true,
+    });
+    expect(full.asked).toHaveLength(1);
+    expect(full.asked[0]!.description).toContain("background task «Fix login test»");
+  });
 });
