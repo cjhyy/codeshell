@@ -30,6 +30,13 @@ breaking.
 - When a page needs the user's sign-in, two-factor code or verification, the agent hands that tab over with a card in the conversation. "Done, return control" gives the page back to the original session with a fresh observation, and the card can cancel the handoff. Scheduled tasks with the browser turned on can continue after the login.
 - Consecutive browser steps appear as one activity card. The Host-captured preview is shown only to the user, and the agent's next sentence states the result.
 - The browser panel and pop-out windows show the agent's pointer where it clicks and types.
+- The iOS and Android apps can choose the model and permission mode, send images, render Markdown replies, answer timed questions, open Claude Code and Codex sessions, open workspace Panels (also over account relay), and follow the phone's language.
+- The Web workbench can mention skills, files and directories in the composer, compact the current session, and dock a Panel beside the conversation. Its interface follows the account's language and appearance, with a per-device override.
+- Desktop and Web can review the changes a native sub-agent or DriveAgent task delivered from its worktree.
+- Mimi replies to the user first and folds the completion report of the same task into that reply, and starts delegated work immediately with a launch receipt.
+- Desktop can fork a session into a one-shot cloud sandbox.
+- Feishu sheet writes and GitHub writes are read back and verified against the original sheet or repository.
+- The trace explorer lists executions that made no model request.
 
 ### Changed
 
@@ -40,6 +47,7 @@ breaking.
 - Mobile 1.0.1 adds a browser entry for account relay, limits HTTP pairing to local addresses, and saves pairing credentials for the exact Host origin. Scan a new pairing code once when upgrading.
 - The self-hosted Docker image includes the Host workspace and locked dependency patches.
 - Scheduled tasks get built-in browser tools only when the browser is turned on for the task.
+- A tool card closes as soon as its tool finishes, before the rest of the batch.
 - Browser and desktop actions follow one confirmation policy. The agent asks before it sends, pays, deletes or discloses something, names the recipient, account or amount, and leaves credentials and human checks to the user.
 
 ### Fixed
@@ -49,6 +57,7 @@ breaking.
 - DriveAgent checks the actual working directory against the caller's path permissions, including on resume. For writable runs in a worktree, extra directories resolve inside that checkout.
 - Goal completion and confirmed cancellation are saved when the same tool batch commits a host reply.
 - A buffered native Goal control expires if the Host has not accepted it by its deadline. The Host also rechecks the caller's authority before accepting the control.
+- When a model request exceeds its time budget, the turn ends with an error instead of looking like a user stop. Session titles and summaries no longer fail on providers without a separate auxiliary connection.
 - Tools loaded through ToolSearch also accept their arguments in an `arguments` field, and the error names the expected `args` field.
 - Rules you write for an individual MCP tool also apply when the agent calls it through MCPTool.
 - Sub-agents in an isolated worktree can commit their work under the sandbox. The result says when uncommitted changes remain, and the delivery review shows every deletion.
