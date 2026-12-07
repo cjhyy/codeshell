@@ -62,25 +62,32 @@ export function transcriptUserDisplay(
       : `${options.cwd.replace(/[\\/]$/, "")}/${path}`;
   const imagePaths: string[] = [];
   let raw = textContent(data.content);
-  raw = replaceAttachedFiles(raw, (match, path, metadata) => {
-    if (!/^absolutePath:\s*.+$/m.test(metadata) || !/^origin:\s*.+$/m.test(metadata)) {
-      return match;
-    }
-    const mime = metadata.match(/^mime:\s*(.+)$/m)?.[1]?.trim();
-    attachments.push({
-      name: attachmentName(unescapeAttribute(path)),
-      path: unescapeAttribute(path),
-      ...(options.includeAbsolutePaths
-        ? { absPath: metadata.match(/^absolutePath:\s*(.+)$/m)![1]!.trim() }
-        : {}),
-      size: byteSize(metadata.match(/^size:\s*(\d+)\s*$/m)?.[1]),
-      ...(mime ? { mime } : {}),
-    });
-    return "";
-  });
-  raw = raw.replace(
-    /<attached-directory\s+path="([^"]*)"[^>]*>[\s\S]*?<\/attached-directory>/g,
-    (_match, path: string) => {
+  raw = replaceTagBlocks(
+    raw,
+    /<attached-file\s+path="([^"]*)">/g,
+    "</attached-file>",
+    (match, path, metadata) => {
+      if (!/^absolutePath:\s*.+$/m.test(metadata) || !/^origin:\s*.+$/m.test(metadata)) {
+        return match;
+      }
+      const mime = metadata.match(/^mime:\s*(.+)$/m)?.[1]?.trim();
+      attachments.push({
+        name: attachmentName(unescapeAttribute(path)),
+        path: unescapeAttribute(path),
+        ...(options.includeAbsolutePaths
+          ? { absPath: metadata.match(/^absolutePath:\s*(.+)$/m)![1]!.trim() }
+          : {}),
+        size: byteSize(metadata.match(/^size:\s*(\d+)\s*$/m)?.[1]),
+        ...(mime ? { mime } : {}),
+      });
+      return "";
+    },
+  );
+  raw = replaceTagBlocks(
+    raw,
+    /<attached-directory\s+path="([^"]*)"[^>]*>/g,
+    "</attached-directory>",
+    (_match, path) => {
       attachments.push({
         name: `${attachmentName(unescapeAttribute(path))}/`,
         path: unescapeAttribute(path),
@@ -90,9 +97,11 @@ export function transcriptUserDisplay(
       return "";
     },
   );
-  raw = raw.replace(
-    /<attached-image-paths>\s*([\s\S]*?)<\/attached-image-paths>\s*(?:\(上面附带的图片在工作区的真实路径[^\n]*\))?/g,
-    (_match, paths: string) => {
+  raw = replaceTagBlocks(
+    raw,
+    /<attached-image-paths>/g,
+    "</attached-image-paths>",
+    (_match, _attribute, paths) => {
       imagePaths.push(
         ...paths
           .split("\n")
@@ -101,6 +110,7 @@ export function transcriptUserDisplay(
       );
       return "";
     },
+    /\s*(?:\(上面附带的图片在工作区的真实路径[^\n]*\))?/y,
   );
   const imageBlocks = contentBlocks(data.content).filter((block) => block.type === "image");
   for (let index = 0; index < Math.max(imageBlocks.length, imagePaths.length); index++) {
@@ -165,28 +175,36 @@ function trailingPadding(encoded: string): number {
 }
 
 /**
- * Replace each `<attached-file path="…">metadata</attached-file>` block with
- * the callback's result. A linear scan: the closing tag is the first one after
- * the opening tag, as with a lazy pattern.
+ * Replace each block from an `opening` match to the first `close` after it with
+ * the callback's result, as a lazy pattern would, but in one linear scan.
+ * `suffix`, when given, is a sticky pattern consumed right after the block.
  */
-function replaceAttachedFiles(
+function replaceTagBlocks(
   raw: string,
-  replace: (match: string, path: string, metadata: string) => string,
+  opening: RegExp,
+  close: string,
+  replace: (match: string, attribute: string, inner: string) => string,
+  suffix?: RegExp,
 ): string {
-  const close = "</attached-file>";
-  const opening = /<attached-file\s+path="([^"]*)">/g;
   let out = "";
   let from = 0;
   for (;;) {
     opening.lastIndex = from;
     const start = opening.exec(raw);
     if (!start) break;
-    const metadataStart = start.index + start[0].length;
-    const end = raw.indexOf(close, metadataStart);
+    const innerStart = start.index + start[0].length;
+    const end = raw.indexOf(close, innerStart);
     if (end < 0) break;
-    const match = raw.slice(start.index, end + close.length);
-    out += raw.slice(from, start.index) + replace(match, start[1]!, raw.slice(metadataStart, end));
-    from = end + close.length;
+    let after = end + close.length;
+    if (suffix) {
+      suffix.lastIndex = after;
+      const extra = suffix.exec(raw);
+      if (extra) after += extra[0].length;
+    }
+    const match = raw.slice(start.index, after);
+    out +=
+      raw.slice(from, start.index) + replace(match, start[1] ?? "", raw.slice(innerStart, end));
+    from = after;
   }
   return out + raw.slice(from);
 }
