@@ -1,3 +1,4 @@
+import { setTestHome } from "./helpers/test-home.js";
 /** Exercise the actual Node stdio worker shutdown used by Desktop and unattended hosts. */
 import { describe, expect, test } from "bun:test";
 import {
@@ -234,14 +235,12 @@ describe("built stdio worker native plugins", () => {
           ctx.effect(() => {});
         } };`,
       );
-      const previousHome = process.env.HOME;
-      process.env.HOME = home;
+      const restoreHome = setTestHome(home);
       try {
         await installPluginFromPath(source, "demo", "t1");
         approvePlugin("demo");
       } finally {
-        if (previousHome === undefined) delete process.env.HOME;
-        else process.env.HOME = previousHome;
+        restoreHome();
       }
       const pidDir = join(settings, "plugin-runtime", ".pids");
 
@@ -317,12 +316,11 @@ describe("built stdio worker native plugins", () => {
           expect(records[0]).toBe(`${pluginPid}-${record.token}.json`);
 
           // A cached global tools Engine must observe registry changes even before a chat opens.
-          process.env.HOME = home;
+          const restoreHome = setTestHome(home);
           try {
             revokePlugin("demo");
           } finally {
-            if (previousHome === undefined) delete process.env.HOME;
-            else process.env.HOME = previousHome;
+            restoreHome();
           }
           const revoked = await query("tools");
           expect(revoked.result.data.map((tool: { name: string }) => tool.name))

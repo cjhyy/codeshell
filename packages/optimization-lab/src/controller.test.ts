@@ -551,7 +551,11 @@ test("default Desktop controller reads user connections through full settings sc
       "-e",
       `import { OptimizationLabController } from ${JSON.stringify(modulePath)}; const controller = new OptimizationLabController(${JSON.stringify(cwd)}); process.stdout.write(JSON.stringify(controller.discover()));`,
     ],
-    { env: { ...process.env, HOME: join(cwd, "isolated-home") }, stdout: "pipe", stderr: "pipe" },
+    {
+      env: { ...process.env, HOME: join(cwd, "isolated-home"), CODE_SHELL_HOME: userDir },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
   );
   expect(result.exitCode).toBe(0);
   const discovered = JSON.parse(result.stdout.toString());

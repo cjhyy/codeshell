@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -26,14 +27,12 @@ function skill(root: string, name: string) {
 
 test("Desktop and Hub share effective toggles and project bindings, retaining independent grants", async () => {
   const dir = mkdtempSync(join(tmpdir(), "shared-skills-"));
-  const previous = process.env.HOME;
-  process.env.HOME = join(dir, "home");
+  const home = join(dir, "home");
+  const restoreHome = setTestHome(home);
   cleanup.push(() => {
-    if (previous === undefined) delete process.env.HOME;
-    else process.env.HOME = previous;
+    restoreHome();
     rmSync(dir, { recursive: true, force: true });
   });
-  const home = process.env.HOME;
   const cwd = join(dir, "one"),
     other = join(dir, "two");
   mkdirSync(other);

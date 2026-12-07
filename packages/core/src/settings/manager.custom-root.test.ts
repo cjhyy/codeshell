@@ -1,14 +1,10 @@
-/**
- * Task 1 (identity dimension foundations): SettingsManager must honor an
- * explicitly injected user-config dir — the seam a per-identity server
- * deployment uses instead of relocating $HOME. Default behavior (no override)
- * stays on `join(userHome(), ".code-shell")` and is covered by manager.test.ts.
- */
+/** User-layer settings can be scoped to one process profile or one server identity. */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SettingsManager } from "./manager.js";
+import { fullSettingsInputs, noRepoDir, SettingsManager } from "./manager.js";
+import { sessionsRoot } from "../session/session-paths.js";
 
 describe("SettingsManager — injected user config dir", () => {
   let userDir: string;
@@ -23,6 +19,40 @@ describe("SettingsManager — injected user config dir", () => {
     rmSync(projectDir, { recursive: true, force: true });
   });
 
+  test("a relocated profile keeps settings, watches, sessions and no-repo together", () => {
+    const osHome = join(projectDir, "user-home");
+    const defaultDir = join(osHome, ".code-shell");
+    mkdirSync(defaultDir, { recursive: true });
+    const original = JSON.stringify({ agent: { appendSystemPrompt: "default-profile" } });
+    writeFileSync(join(defaultDir, "settings.json"), original);
+    const prevHome = process.env.HOME,
+      prevState = process.env.CODE_SHELL_HOME;
+    try {
+      process.env.HOME = osHome;
+      process.env.CODE_SHELL_HOME = userDir;
+      const manager = new SettingsManager(projectDir, "full");
+      manager.saveUserSetting("agent.appendSystemPrompt", "active-profile");
+      expect(new SettingsManager(projectDir, "full").get().agent.appendSystemPrompt).toBe(
+        "active-profile",
+      );
+      expect(sessionsRoot()).toBe(join(userDir, "sessions"));
+      expect(noRepoDir()).toBe(join(userDir, "no-repo"));
+      expect(fullSettingsInputs(projectDir)).toContain(join(userDir, "settings.json"));
+      expect(
+        new SettingsManager(projectDir, "full", true, defaultDir).get().agent.appendSystemPrompt,
+      ).toBe("default-profile");
+      expect(readFileSync(join(defaultDir, "settings.json"), "utf8")).toBe(original);
+      delete process.env.CODE_SHELL_HOME;
+      expect(new SettingsManager(projectDir, "full").get().agent.appendSystemPrompt).toBe(
+        "default-profile",
+      );
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+      if (prevState === undefined) delete process.env.CODE_SHELL_HOME;
+      else process.env.CODE_SHELL_HOME = prevState;
+    }
+  });
   test("load() reads the user layer from the injected dir", () => {
     writeFileSync(
       join(userDir, "settings.json"),

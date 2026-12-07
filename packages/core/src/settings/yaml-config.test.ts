@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -10,15 +11,12 @@ import { SettingsManager } from "./manager.js";
  * (settings.yaml / settings.yml) as an alternative read format. Write-back
  * stays JSON — only reading gains YAML.
  *
- * HOME isolation mirrors manager.test.ts: point process.env.HOME at a temp
- * dir (userHome() reads env.HOME first) so we never touch the real
- * ~/.code-shell. mcpServers is a record merged key-by-key, so each layer that
- * was actually read leaves its own key in the merged result.
+ * User and project layers use separate temporary directories.
  */
 describe("SettingsManager YAML config", () => {
   let home: string;
   let cwd: string;
-  let prevHome: string | undefined;
+  let restoreHome: () => void;
 
   function serverFor(tag: string) {
     return { [tag]: { name: tag, command: "echo", transport: "stdio" as const } };
@@ -32,14 +30,13 @@ describe("SettingsManager YAML config", () => {
   }
 
   beforeEach(() => {
-    prevHome = process.env.HOME;
     home = mkdtempSync(join(tmpdir(), "cs-yaml-home-"));
     cwd = mkdtempSync(join(tmpdir(), "cs-yaml-cwd-"));
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
   });
 
   afterEach(() => {
-    process.env.HOME = prevHome;
+    restoreHome();
     rmSync(home, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
   });

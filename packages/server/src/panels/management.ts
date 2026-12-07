@@ -20,7 +20,7 @@ import {
   currentPanelAppPackagePins,
   installedPanelAppUpdatedAt,
   retainInstalledPanelApp,
-  userHome,
+  codeShellHome,
   panelAppsRoot,
   previewLocalPanelApp,
   inspectInstalledPanelAppDigest,
@@ -294,7 +294,7 @@ export function createPanelSnapshotReads(): PanelSnapshotReads {
 export function createPanelManagement(options: PanelManagementOptions) {
   const now = options.now ?? Date.now;
   const workspace = resolve(options.bindingCwd ?? options.cwd);
-  const hasProject = workspace !== resolve(join(userHome(), ".code-shell", "no-repo"));
+  const hasProject = workspace !== resolve(join(codeShellHome(), "no-repo"));
   const reviews = new Map<string, HeldReview>();
   const restores = new Map<
     string,

@@ -12,6 +12,7 @@
  *
  * We pin $HOME to a temp dir so the user-level settings read is deterministic.
  */
+import { setTestHome } from "../../../../../tests/helpers/test-home.js";
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -20,7 +21,7 @@ import { resolveSearchConfig } from "./web-search.js";
 
 describe("resolveSearchConfig — reads user-level (~/.code-shell) search key", () => {
   let home: string;
-  let prevHome: string | undefined;
+  let restoreHome: () => void;
   beforeEach(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), "ws-home-"));
     fs.mkdirSync(path.join(home, ".code-shell"), { recursive: true });
@@ -28,12 +29,10 @@ describe("resolveSearchConfig — reads user-level (~/.code-shell) search key", 
       path.join(home, ".code-shell", "settings.json"),
       JSON.stringify({ search: { provider: "serper", apiKey: "test-key-123" } }),
     );
-    prevHome = process.env.HOME;
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
   });
   afterEach(() => {
-    if (prevHome === undefined) delete process.env.HOME;
-    else process.env.HOME = prevHome;
+    restoreHome();
     fs.rmSync(home, { recursive: true, force: true });
   });
 

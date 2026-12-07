@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,15 +15,11 @@ const baseLlm = { provider: "openai", model: "gpt-5", apiKey: "test-key" } as an
  */
 describe("persistActiveModel writes settings.json owner-only (0o600)", () => {
   let home: string;
-  let prevHome: string | undefined;
-  let prevCsHome: string | undefined;
+  let restoreHome: () => void;
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), "persist-model-home-"));
-    prevHome = process.env.HOME;
-    prevCsHome = process.env.CODE_SHELL_HOME;
-    process.env.HOME = home;
-    process.env.CODE_SHELL_HOME = home;
+    restoreHome = setTestHome(home);
     // Seed a user settings.json with two text connections (unified catalog
     // shape) so switchModel resolves. Legacy models[]/activeKey were removed —
     // the pool now loads from modelConnections[] + credentials[].
@@ -43,10 +40,7 @@ describe("persistActiveModel writes settings.json owner-only (0o600)", () => {
   });
 
   afterEach(() => {
-    if (prevHome === undefined) delete process.env.HOME;
-    else process.env.HOME = prevHome;
-    if (prevCsHome === undefined) delete process.env.CODE_SHELL_HOME;
-    else process.env.CODE_SHELL_HOME = prevCsHome;
+    restoreHome();
     require("node:fs").rmSync(home, { recursive: true, force: true });
   });
 

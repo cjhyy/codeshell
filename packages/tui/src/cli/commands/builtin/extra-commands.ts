@@ -7,7 +7,7 @@ import type { SlashCommand } from "../registry.js";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { scanSkills } from "@cjhyy/code-shell-core";
+import { codeShellHome, scanSkills } from "@cjhyy/code-shell-core";
 
 const AUTH_KEYS = [
   "model",
@@ -54,7 +54,7 @@ export const extraCommands: SlashCommand[] = [
     execute: async (arg, ctx) => {
       const key = arg.trim();
       if (key) {
-        const settingsDir = join(homedir(), ".code-shell");
+        const settingsDir = codeShellHome();
         const settingsFile = join(settingsDir, "settings.json");
         mkdirSync(settingsDir, { recursive: true });
 
@@ -116,7 +116,7 @@ export const extraCommands: SlashCommand[] = [
     execute: async (_arg, ctx) => {
       try {
         const files = [
-          join(homedir(), ".code-shell", "settings.json"),
+          join(codeShellHome(), "settings.json"),
           join(process.cwd(), ".code-shell", "settings.json"),
           join(process.cwd(), ".code-shell", "settings.local.json"),
         ];

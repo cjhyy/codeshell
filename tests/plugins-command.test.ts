@@ -1,3 +1,4 @@
+import { setTestHome } from "./helpers/test-home.js";
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,21 +39,19 @@ function bareRepoWithFiles(scratch: string, name: string, files: Record<string, 
 
 describe("/plugin command", () => {
   let fakeHome: string;
-  let originalHome: string | undefined;
+  let restoreHome: () => void;
   let scratch: string;
 
   beforeEach(() => {
     fakeHome = mkdtempSync(join(tmpdir(), "plugin-cmd-home-"));
     scratch = mkdtempSync(join(tmpdir(), "plugin-cmd-fixture-"));
-    originalHome = process.env.HOME;
-    process.env.HOME = fakeHome;
+    restoreHome = setTestHome(fakeHome);
   });
 
   afterEach(() => {
     rmSync(fakeHome, { recursive: true, force: true });
     rmSync(scratch, { recursive: true, force: true });
-    if (originalHome !== undefined) process.env.HOME = originalHome;
-    else delete process.env.HOME;
+    restoreHome();
   });
 
   it("no args prints usage", async () => {

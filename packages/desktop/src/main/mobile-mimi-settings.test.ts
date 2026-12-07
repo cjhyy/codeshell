@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +8,6 @@ import type { MimiPresenceSnapshot } from "../shared/mimi-presence.js";
 import type { ImGatewayStatus } from "./im-gateway-service.js";
 
 test("phone edits share desktop settings, preserve concurrent siblings and validate every field", async () => {
-  const oldHome = process.env.HOME;
   const home = mkdtempSync(join(tmpdir(), "mimi-mobile-"));
   const dir = join(home, ".code-shell");
   mkdirSync(dir);
@@ -17,7 +17,7 @@ test("phone edits share desktop settings, preserve concurrent siblings and valid
     pet: { personalization: { userProfile: "saved" }, notifications: { maxPerHour: 11 } },
   };
   writeFileSync(file, JSON.stringify(initial));
-  process.env.HOME = home;
+  const restoreHome = setTestHome(home);
   const changed: string[] = [];
   const presence: MimiPresenceSnapshot = {
     visible: false,
@@ -95,8 +95,7 @@ test("phone edits share desktop settings, preserve concurrent siblings and valid
       "chatModelKey",
     ]);
   } finally {
-    if (oldHome === undefined) delete process.env.HOME;
-    else process.env.HOME = oldHome;
+    restoreHome();
     rmSync(home, { recursive: true, force: true });
   }
 });

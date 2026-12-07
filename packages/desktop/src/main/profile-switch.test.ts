@@ -187,7 +187,8 @@ describe("reviewed Desktop Profile switch", () => {
         },
       ],
     };
-    const userDir = join(process.env.HOME!, ".code-shell");
+    // User settings live in the active CodeShell home, not $HOME/.code-shell.
+    const userDir = process.env.CODE_SHELL_HOME!;
     mkdirSync(userDir, { recursive: true });
     writeFileSync(join(userDir, "settings.json"), JSON.stringify(legacy));
     const projectPath = join(target.cwd, ".code-shell", "settings.json");
