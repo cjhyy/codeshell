@@ -1,4 +1,4 @@
-import { markdownToPlainText } from "./plain-text.js";
+import { channelMessageFormat, formatOutgoingMessage } from "./message-format.js";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
@@ -229,12 +229,20 @@ export function createDesktopNotificationHandler(
         const supportedEventAttachments = (event.attachments ?? []).filter((attachment) =>
           capabilities.outbound.attachments.includes(attachment.kind),
         );
-        const plain = capabilities.outbound.textFormat === "plain";
-        const body =
-          plain && progress.formatsPlainText(eventKey)
-            ? markdownToPlainText(event.text)
-            : event.text;
-        const chunks = splitNotificationTextForChannel(body, channel, capabilities);
+        // A saved chunk index refers to the bytes produced by that event's formatter.
+        const policy = channelMessageFormat(channel, capabilities);
+        const plain =
+          policy.textFormat === "plain" ||
+          (channel === "wechat" && progress.formatsPlainText(eventKey, 1));
+        const body = formatOutgoingMessage(
+          {
+            text: event.text,
+            // Checkpoints without a format version counted unconverted source chunks.
+            ...(plain && !progress.formatsPlainText(eventKey) && { textFormat: "plain" }),
+          },
+          plain ? { ...policy, textFormat: "plain" } : policy,
+        );
+        const chunks = splitNotificationTextForChannel(body.text, channel, capabilities);
         let attachmentIndex = Math.min(
           progress.attachmentIndex(eventKey, targetKey),
           supportedEventAttachments.length,
@@ -263,8 +271,8 @@ export function createDesktopNotificationHandler(
           const isLast = chunkIndex === chunks.length - 1;
           await send(
             {
+              ...body,
               text: chunks[chunkIndex]!,
-              ...(plain && { textFormat: "plain" }),
               ...(chunkIndex === 0 && event.title ? { title: event.title } : {}),
               ...(isLast && event.button ? { button: event.button } : {}),
               ...(isLast && combineAttachments ? { attachments: combinedAttachments } : {}),

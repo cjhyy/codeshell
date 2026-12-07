@@ -26,12 +26,7 @@ export async function raceAbort(promise: Promise<unknown>, signal: AbortSignal):
   }
 }
 
-export function formatOutgoingMarkdown(
-  text: string,
-  button?: { text: string; url: string },
-): string {
-  return button ? `${text}\n\n[${button.text.replaceAll("]", "\\]")}](${button.url})` : text;
-}
+export { formatOutgoingMarkdown } from "./message-format.js";
 
 export async function dispatchSafely(
   handler: ChannelMessageHandler,

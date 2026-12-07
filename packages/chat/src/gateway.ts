@@ -1,4 +1,4 @@
-import { markdownToPlainText } from "./plain-text.js";
+import { channelMessageFormat, formatOutgoingMessage } from "./message-format.js";
 import type { MimiGatewayTyping } from "./mimi-gateway-typing.js";
 import type { ChatContext, ChatMiddleware } from "./chat-gateway.js";
 import {
@@ -267,15 +267,12 @@ async function buildMimiOutgoingReplies(
     },
   });
   if (result.suppressReply) return [];
-  const plain = capabilities.outbound.textFormat === "plain";
-  const body = result.text || "Mimi Pet 已处理，但没有返回文字内容。";
-  const chunks = splitNotificationTextForChannel(
-    plain ? markdownToPlainText(body) : body,
-    message.channel,
-    capabilities,
+  const body = formatOutgoingMessage(
+    { text: result.text || "Mimi Pet 已处理，但没有返回文字内容。" },
+    channelMessageFormat(message.channel, capabilities),
   );
-  const outgoing = chunks.map(
-    (text): OutgoingMessage => ({ text, ...(plain && { textFormat: "plain" }) }),
+  const outgoing = splitNotificationTextForChannel(body.text, message.channel, capabilities).map(
+    (text) => ({ ...body, text }),
   );
   const last = outgoing.at(-1)!;
   const button = normalizePetReplyButton(result.button);

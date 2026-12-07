@@ -1,3 +1,4 @@
+import { CHANNEL_MESSAGE_FORMATS, formatOutgoingMessage } from "./message-format.js";
 import type { ChannelRunLifecycle } from "./channel.js";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -119,7 +120,8 @@ export class LineAdapter implements WebhookChannelAdapter {
     sendResponse(response, 200, "OK");
   }
 
-  async send(target: string, message: OutgoingMessage): Promise<void> {
+  async send(target: string, source: OutgoingMessage): Promise<void> {
+    const message = formatOutgoingMessage(source, CHANNEL_MESSAGE_FORMATS[this.channel]);
     const messages: unknown[] = [{ type: "text", text: message.text }];
     if (
       message.button &&
@@ -128,7 +130,7 @@ export class LineAdapter implements WebhookChannelAdapter {
     ) {
       // LINE rejects the whole push when an action exceeds its field limits,
       // which would also lose the reply text. Deliver the link as text instead.
-      messages.push({ type: "text", text: `${message.button.text}\n${message.button.url}` });
+      messages.push({ type: "text", text: CHANNEL_MESSAGE_FORMATS.line.buttonText(message.button) });
     } else if (message.button) {
       messages.push({
         type: "template",

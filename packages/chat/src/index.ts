@@ -3,6 +3,7 @@ export * from "./channel.js";
 export * from "./attachments.js";
 export * from "./media.js";
 export * from "./lifecycle.js";
+export * from "./message-format.js";
 export * from "./webhook.js";
 export * from "./delivery-queue.js";
 export * from "./instance-lock.js";

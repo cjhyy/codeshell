@@ -136,12 +136,17 @@ Pet 的两层工具；Pet 不再按渠道名猜测能力。
 | 飞书 / Lark       | 图片、文件、音频、视频 | 文字、原生按钮      | 图片、文件、音频、视频 | 需消息资源读取和图片/文件上传权限                            |
 | 钉钉              | —                      | 文字、ActionCard    | —                      | Stream 临时 session webhook 不承载本地媒体                   |
 | 企业微信          | 图片、文件、视频       | 文字、Markdown 链接 | 图片、文件、音频、视频 | 入站语音当前协议只提供转写；出站音频按文件发送               |
-| 个人微信          | 图片、文件、音频、视频 | 文字、普通链接      | 图片、文件、音频、视频 | 音频按可播放文件发送；依赖 `context_token`                   |
+| 个人微信          | 图片、文件、音频、视频 | Markdown 原文、普通链接 | 图片、文件、音频、视频 | 音频按可播放文件发送；依赖 `context_token`                   |
 | Matrix            | 图片、文件、音频、视频 | 文字、HTML 链接     | 图片、文件、音频、视频 | 当前媒体管线不解密 E2EE 附件                                 |
 | Mattermost        | 图片、文件、音频、视频 | 文字、Markdown 链接 | 图片、文件、音频、视频 | 需 bot 文件上传权限                                          |
 | LINE              | 图片、文件、音频、视频 | 文字、按钮模板      | —                      | 出站媒体需另配公网 HTTPS 媒体存储，未虚报为已支持            |
 | WhatsApp Business | 图片、文件、音频、视频 | 文字、CTA 按钮      | 图片、文件、音频、视频 | 受 customer-care window 约束                                 |
 | Microsoft Teams   | 图片、文件、音频、视频 | 文字、Markdown 链接 | 图片                   | Bot Framework 内联图片；其他文件需另接 Graph/SharePoint 流程 |
+
+出站正文和按钮的文本表示集中在 `src/message-format.ts` 的 `CHANNEL_MESSAGE_FORMATS`。
+正文默认原样发送。渠道需要纯文本时设置 `textFormat: "plain"`，需要特定 Markdown 语法时提供
+`renderMarkdown`。回复和通知会先处理完整正文再分段；直接调用内置适配器也使用同一规则。
+`buttonText` 决定按钮以文字发送时的样子，平台原生按钮和附件仍由适配器组装。
 
 出站附件统一限制为每次最多 4 个、通常单个最多 10 MiB；Teams 内联图片遵循平台的 1 MiB
 上限。适配器遇到未声明的附件类型会明确报错，Gateway 在调用适配器前会按能力过滤
