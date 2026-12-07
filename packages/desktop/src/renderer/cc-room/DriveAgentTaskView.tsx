@@ -5,6 +5,7 @@ import { useT } from "../i18n/I18nProvider";
 import { CCConversationView } from "./CCConversationView";
 import { BACKGROUND_WORK_CHANGED_EVENT } from "../tool-cards/DriveAgentJobsContext";
 import type { OpenCliSessionRequest } from "./types";
+import { TaskDeliveryReview } from "../messages/TaskDeliveryReview";
 
 type Job = Extract<BackgroundWorkInfo, { kind: "job" }>;
 type TaskRequest = OpenCliSessionRequest & { jobId: string; sourceSessionId: string };
@@ -318,6 +319,13 @@ export function DriveAgentTaskView({
             {statusLabel}
           </span>
           <div className="ml-auto flex gap-1">
+            {job?.hasWorktreeDelivery && (
+              <TaskDeliveryReview
+                key={job.jobId}
+                parentSessionId={job.sourceSession.sessionId}
+                job={{ id: job.jobId, startedAt: job.startedAt }}
+              />
+            )}
             <Button size="sm" variant="ghost" onClick={refresh}>
               {t("panels.common.refresh")}
             </Button>
