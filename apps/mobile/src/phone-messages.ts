@@ -1,4 +1,5 @@
 import type { UILanguage } from "@codeshell/web/lib/uiLanguage";
+import { formatRemaining } from "@codeshell/web/approvalDeadline";
 
 const messages = {
   panels: ["面板", "Panels"],
@@ -134,6 +135,11 @@ const messages = {
   toolPermission: ["请求使用 {tool}", "Permission to use {tool}"],
   deadlinePassed: ["已到确认期限", "Approval expired"],
   deadlineTime: ["请在 {time} 前确认", "Confirm by {time}"],
+  autoChooseIn: [
+    "{time} 后未回答将自动选择「{choice}」",
+    "Chooses “{choice}” in {time} unless you answer",
+  ],
+  autoSkipIn: ["{time} 后未回答将自动跳过", "Skips in {time} unless you answer"],
   keepWaiting: ["一直等", "Wait indefinitely"],
   keepWaitingFailed: ["没能改为一直等，请重试。", "Could not extend the deadline. Try again."],
   recommended: ["（推荐）", " (Recommended)"],
@@ -345,4 +351,16 @@ export function phoneTranslate(
   return messages[key][language === "en" ? 1 : 0].replace(/{(\w+)}/g, (placeholder, name) =>
     args && Object.hasOwn(args, name) ? String(args[name]) : placeholder,
   );
+}
+
+/** Countdown wording for a model question that auto-resolves at its deadline. */
+export function phoneAutoResolveText(
+  t: PhoneTranslate,
+  remainingMs: number,
+  recommended: string | undefined,
+): string {
+  const time = formatRemaining(remainingMs);
+  return recommended !== undefined
+    ? t("autoChooseIn", { time, choice: recommended })
+    : t("autoSkipIn", { time });
 }

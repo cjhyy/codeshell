@@ -3,7 +3,8 @@ import { useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import type { PendingApproval, RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import type { ApprovalScope, ApprovalPathScope } from "@cjhyy/code-shell-core";
-import { autoResolveText, useNow } from "@codeshell/web/approvalDeadline";
+import { useNow } from "@codeshell/web/approvalDeadline";
+import { phoneAutoResolveText } from "./phone-messages";
 import { colors, ui } from "./theme";
 
 const RISK_COLOR = { low: colors.ok, medium: colors.warn, high: colors.err } as const;
@@ -109,7 +110,7 @@ export function ApprovalCard({
             {remainingMs <= 0
               ? t("deadlinePassed")
               : approval.keepWaitable
-                ? autoResolveText(remainingMs, approval.recommended)
+                ? phoneAutoResolveText(t, remainingMs, approval.recommended)
                 : t("deadlineTime", { time: new Date(deadline!).toLocaleTimeString(language) })}
           </Text>
           {canKeepWaiting && remainingMs > 0 ? (
