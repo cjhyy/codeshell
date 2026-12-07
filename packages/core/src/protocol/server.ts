@@ -3656,6 +3656,7 @@ export class AgentServer {
       this.retireSessionApproval(session, requestId, "cancelled");
       return Promise.reject(error);
     }
+    opts?.onOutcome?.({ status: "asked", requestId });
     return Promise.resolve(
       `Question displayed (requestId: ${requestId}). No answer has been received. ` +
         "Continue work that does not depend on the answer. The user's reply will arrive as a later user message; silence is not consent.",

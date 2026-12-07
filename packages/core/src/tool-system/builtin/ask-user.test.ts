@@ -195,7 +195,28 @@ describe("askUserAsyncTool", () => {
     const { ctx, lastQuestion, lastOpts } = ctxWith("Question q1 displayed", "askUserAsync");
     expect(await askUserAsyncTool({ question: "theme?" }, ctx)).toBe("Question q1 displayed");
     expect(lastQuestion()).toBe("theme?");
-    expect(lastOpts()).toBeUndefined();
+    // No presentation fields; only the runtime outcome receiver.
+    const { onOutcome, ...rest } = lastOpts() ?? {};
+    expect(rest).toEqual({});
+    expect(typeof onOutcome).toBe("function");
+  });
+
+  it("records the displayed request id so a later answer pairs with this call", async () => {
+    let opts: AskUserOptions | undefined;
+    const ctx = {
+      toolCallId: "call-async",
+      askUserAsync: async (_q: string, o?: AskUserOptions) => {
+        opts = o;
+        o?.onOutcome?.({ status: "asked", requestId: "req-1" });
+        return "Question displayed (requestId: req-1).";
+      },
+    } as unknown as ToolContext;
+    expect(await askUserAsyncTool({ question: "theme?" }, ctx)).toEqual({
+      ok: true,
+      result: "Question displayed (requestId: req-1).",
+      question: { status: "asked", requestId: "req-1" },
+    });
+    expect(opts?.toolCallId).toBe("call-async");
   });
 
   it("shares the input schema and strips untrusted option rendering hints", async () => {
@@ -215,7 +236,8 @@ describe("askUserAsyncTool", () => {
       },
       ctx,
     );
-    expect(lastOpts()).toEqual({
+    const { onOutcome: _onOutcome, ...presented } = lastOpts() ?? {};
+    expect(presented).toEqual({
       header: "配色",
       multiSelect: true,
       options: [

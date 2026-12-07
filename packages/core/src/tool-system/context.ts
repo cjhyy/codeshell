@@ -83,7 +83,8 @@ export interface AskUserOptions {
    */
   autoResolveMs?: number;
   /**
-   * Runtime-only: receives how a blocking question ended, so the owning tool
+   * Runtime-only: receives how a question ended (or, asynchronously, that it
+   * was displayed under a request id), so the owning tool
    * can record it beside its model-facing result. Never sent to clients.
    */
   onOutcome?: (outcome: import("../types.js").AskUserQuestionOutcome) => void;

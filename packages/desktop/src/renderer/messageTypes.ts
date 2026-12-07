@@ -17,7 +17,8 @@ import type { GoalQuestionDetail, GoalUserQuestion } from "../shared/goal-questi
 /** Mirrors Core's ToolResult.question; recorded beside the model-facing text. */
 export type AskUserQuestionOutcome =
   | { status: "answered"; answer: string }
-  | { status: "timed_out" | "skipped" | "cancelled" };
+  | { status: "timed_out" | "skipped" | "cancelled" }
+  | { status: "asked"; requestId: string };
 
 export type ToolStatus = "queued" | "running" | "succeeded" | "failed" | "denied" | "cancelled";
 
@@ -100,7 +101,7 @@ export interface ToolMessage {
   durationMs?: number;
   /** Optional natural-language summary emitted via `tool_summary`. */
   summary?: string;
-  /** How a blocking AskUserQuestion ended; redraws its card from history. */
+  /** How an AskUserQuestion(Async) call ended; redraws its card from history. */
   question?: AskUserQuestionOutcome;
   /**
    * Sandbox info for tools with sandbox visibility (Bash / background shell /

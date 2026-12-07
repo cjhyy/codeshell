@@ -45,6 +45,44 @@ describe("MessageStream — asynchronous question answers", () => {
     expect(html).not.toContain("User answer:");
   });
 
+  test("a reload without the local card still shows the answer at its user turn", () => {
+    const asked: ToolMessage = {
+      ...tool("ask-call"),
+      toolName: "AskUserQuestionAsync",
+      argsLive: { question: question.question },
+      result: "Question displayed (requestId: request-1).",
+      question: { status: "asked", requestId: "request-1" },
+    };
+    const messages: Message[] = [
+      { kind: "user", id: "start", text: "继续检查" },
+      asked,
+      { kind: "assistant", id: "independent", text: "我先继续其他工作。", done: true },
+      echo,
+    ];
+    const html = renderToStaticMarkup(<MessageStream messages={messages} />);
+    expect(html.split(question.answer!).length - 1).toBe(1);
+    expect(html.indexOf("我先继续其他工作。")).toBeLessThan(html.indexOf(question.answer!));
+    expect(html).not.toContain("Answer to your earlier question:");
+  });
+
+  test("a reloaded blocking question sits before the reply that used it", () => {
+    const asked: ToolMessage = {
+      ...tool("blocking-call"),
+      toolName: "AskUserQuestion",
+      argsLive: { header: "提问测试", question: "看到卡片了吗？" },
+      result: "看到了",
+      question: { status: "answered", answer: "看到了" },
+    };
+    const messages: Message[] = [
+      { kind: "user", id: "start", text: "现在再试一下提问" },
+      asked,
+      { kind: "assistant", id: "reply", text: "测试通过。", done: true },
+    ];
+    const html = renderToStaticMarkup(<MessageStream messages={messages} />);
+    expect(html).toContain("看到卡片了吗？");
+    expect(html.indexOf("看到了")).toBeLessThan(html.indexOf("测试通过。"));
+  });
+
   for (const liveTurnActive of [true, false]) {
     test(`a steered answer remains visible once in a ${liveTurnActive ? "live" : "collapsed"} process`, () => {
       const messages: Message[] = [

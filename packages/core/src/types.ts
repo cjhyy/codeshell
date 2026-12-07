@@ -135,17 +135,22 @@ export interface ToolResult {
     network?: "allow" | "deny";
   };
   /**
-   * Set by a blocking AskUserQuestion so clients can redraw the answered
+   * Set by AskUserQuestion / AskUserQuestionAsync so clients can redraw the
    * question from history. `result` stays the model-facing text and must not
    * be parsed to recover this outcome.
    */
   question?: AskUserQuestionOutcome;
 }
 
-/** How a blocking model question ended, recorded beside its model-facing result. */
+/**
+ * How a model question ended, recorded beside its model-facing result. An
+ * asynchronous question is only `asked`: its answer arrives later as the user
+ * message whose client id is `ask-user-<requestId>`.
+ */
 export type AskUserQuestionOutcome =
   | { status: "answered"; answer: string }
-  | { status: "timed_out" | "skipped" | "cancelled" };
+  | { status: "timed_out" | "skipped" | "cancelled" }
+  | { status: "asked"; requestId: string };
 
 export type ToolSource = "builtin" | "mcp";
 

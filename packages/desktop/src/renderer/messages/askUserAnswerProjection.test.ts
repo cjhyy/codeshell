@@ -274,6 +274,69 @@ describe("projectAskUserToolCards", () => {
     expect(projectAskUserToolCards([user, running], t)[1]).toBe(running);
   });
 
+  describe("asynchronous questions", () => {
+    const asyncTool = (overrides: Partial<ToolMessage> = {}): ToolMessage =>
+      askTool({
+        id: "call-async",
+        toolName: "AskUserQuestionAsync",
+        argsLive: {
+          header: "检查范围",
+          question: "先检查哪一部分？",
+          options: [{ label: "速度与流畅度", description: "检查首条回复与滚动。" }],
+        },
+        result: "Question displayed (requestId: req-async).",
+        question: { status: "asked", requestId: "req-async" },
+        ...overrides,
+      });
+    const answerMessage = (text: string): UserMessage => ({
+      kind: "user",
+      id: "answer-user",
+      clientMessageId: "ask-user-req-async",
+      steerId: "req-async",
+      text,
+      createdAt: 300,
+    });
+    const envelope =
+      "Answer to your earlier question:\n先检查哪一部分？\n\nUser answer:\n速度与流畅度";
+
+    test("rebuilds a reloaded question and answer at the later answer message", () => {
+      const tool = asyncTool();
+      const answer = answerMessage(envelope);
+      const messages: Message[] = [user, tool, reply, answer];
+      const projected = projectAskUserToolCards(messages, t);
+      expect(projected.map((message) => message.id)).toEqual([
+        "user",
+        "call-async",
+        "ask-tool-call-async",
+        "reply",
+        "answer-user",
+      ]);
+      expect(projected[2]).toMatchObject({
+        requestId: "req-async",
+        question: "先检查哪一部分？",
+        answer: "速度与流畅度",
+        asynchronous: true,
+      });
+      // The existing answer projection then draws it at the answer, once.
+      const answers = projectAskUserAnswers(projected);
+      expect(answers.answersByUserId.get("answer-user")).toBe(projected[2] as AskUserMessage);
+      expect(answers.hiddenAskIds.has("ask-tool-call-async")).toBe(true);
+    });
+
+    test("leaves a live card for the same request in charge", () => {
+      const live = question({ requestId: "req-async", answer: "速度与流畅度" });
+      const messages: Message[] = [user, asyncTool(), live, answerMessage(envelope)];
+      expect(projectAskUserToolCards(messages, t)).toBe(messages);
+    });
+
+    test("adds nothing without a matching answer envelope", () => {
+      const unanswered: Message[] = [user, asyncTool(), reply];
+      expect(projectAskUserToolCards(unanswered, t)).toBe(unanswered);
+      const unrelated: Message[] = [user, asyncTool(), answerMessage("速度与流畅度")];
+      expect(projectAskUserToolCards(unrelated, t)).toBe(unrelated);
+    });
+  });
+
   test("reuses a recorded card while its call is unchanged", () => {
     const tool = askTool();
     const first = projectAskUserToolCards([user, tool], t)[1];

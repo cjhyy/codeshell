@@ -140,7 +140,7 @@ export async function askUserTool(
 export async function askUserAsyncTool(
   args: Record<string, unknown>,
   ctx?: ToolContext,
-): Promise<string> {
+): Promise<string | ToolSuccess> {
   const question = args.question;
   if (typeof question !== "string" || !question.trim()) return "Error: question is required";
 
@@ -148,9 +148,20 @@ export async function askUserAsyncTool(
     return "Error: AskUserQuestionAsync is not available in this host. No question was displayed. Continue independent work, or use AskUserQuestion if you need to wait for an answer.";
   }
 
+  let outcome: AskUserQuestionOutcome | undefined;
+  const opts = parseOptions(args);
   try {
-    const receipt = await ctx.askUserAsync(question, parseOptions(args));
-    return receipt || "Question displayed. The user may answer later; no answer has been received.";
+    const receipt = await ctx.askUserAsync(question, {
+      ...opts,
+      ...(ctx.toolCallId ? { toolCallId: ctx.toolCallId } : {}),
+      onOutcome: (value) => {
+        outcome = value;
+      },
+    });
+    const result =
+      receipt || "Question displayed. The user may answer later; no answer has been received.";
+    // Clients pair the later answer message with this call by its request id.
+    return outcome ? { ok: true, result, question: outcome } : result;
   } catch (err) {
     return `Error displaying question: ${(err as Error).message}`;
   }
