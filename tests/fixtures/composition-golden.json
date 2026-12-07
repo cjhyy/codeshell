@@ -771,6 +771,15 @@
         ]
       },
       {
+        "name": "DecideTaskReceipt",
+        "moduleId": "pet",
+        "exposure": "preset-tags",
+        "presetTags": [
+          "harness-min",
+          "general"
+        ]
+      },
+      {
         "name": "DelegatedTasks",
         "moduleId": "pet",
         "exposure": "preset-tags",

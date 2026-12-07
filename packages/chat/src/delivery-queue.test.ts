@@ -212,6 +212,14 @@ describe("durable delivery queue", () => {
     await waitUntil(() => persistedPending(path) === 0);
     expect(await queue.enqueue("line@a", message)).toBe("duplicate");
     expect(await queue.enqueue("line@c", message)).toBe("queued");
+    const old = { ...message, messageId: "before-upgrade" };
+    expect(await queue.enqueue("line:0", old)).toBe("queued");
+    expect(await queue.enqueue("line@only", old, "line:0")).toBe("duplicate");
+    const threaded = { ...message, messageId: "per-topic", threadId: "one" };
+    expect(await queue.enqueue("line@a", { ...threaded, threadId: undefined })).toBe("queued");
+    expect(await queue.enqueue("line@a", threaded)).toBe("queued");
+    expect(await queue.enqueue("line@a", { ...threaded, threadId: "two" })).toBe("queued");
+    expect(await queue.enqueue("line@a", threaded)).toBe("duplicate");
     queue.stop();
   });
 
@@ -442,6 +450,44 @@ describe("attachment durability", () => {
       expect(readdirSync(path + ".attachments")).toEqual([dead.spooled[0].file]);
     } finally {
       await recovered.stop();
+    }
+  });
+
+  test("an archived legacy account key survives migration to a stable adapter identity", async () => {
+    const path = inboxPath();
+    const message = incoming("archived-id", "retained");
+    const legacyAccount = "line:0";
+    mkdirSync(dirname(path), { recursive: true });
+    const dead = {
+      id: randomUUID(),
+      adapterId: legacyAccount,
+      message,
+      attempts: 2,
+      nextAttemptAt: 0,
+      failedAt: Date.now(),
+      reason: "attempts-exhausted",
+      dedupeKey: [legacyAccount, message.channel, message.target, message.senderId, message.messageId]
+        .join("\0"),
+    };
+    writeFileSync(
+      path,
+      JSON.stringify({ version: 1, pending: [], completed: {}, deadLetters: [dead] }),
+    );
+    const delivered: string[] = [];
+    const queue = new DeliveryQueue(
+      config(path),
+      async (adapter) => void delivered.push(adapter),
+      () => {},
+    );
+    await queue.start();
+    try {
+      expect(queue.status().deadLetters).toBe(1);
+      expect(await queue.enqueue("line@stable", message, legacyAccount)).toBe("duplicate");
+      expect(await queue.enqueue("line@other", message)).toBe("queued");
+      await waitUntil(() => persistedPending(path) === 0);
+      expect(delivered).toEqual(["line@other"]);
+    } finally {
+      await queue.stop();
     }
   });
 

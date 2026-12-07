@@ -1,3 +1,4 @@
+import { GATEWAY_EVENT_CONTROL_CHARACTER_RE, isValidGatewayEventLabel, isValidGatewayEventButton, isValidGatewayEventTarget, isPlainRecord, hasOnlyKeys } from "./im-gateway-event-validation.js";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   chmodSync,
@@ -52,7 +53,6 @@ const MAX_GATEWAY_EVENTS = 200;
 const MAX_GATEWAY_EVENT_TEXT_LENGTH = 100_000;
 const MAX_GATEWAY_EVENT_OUTBOX_BYTES = 96 * 1024 * 1024;
 const MAX_GATEWAY_EVENT_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-const GATEWAY_EVENT_CONTROL_CHARACTER_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u;
 const GATEWAY_EVENT_DELIVERY_KEY_RE = /^[a-f0-9]{64}$/u;
 const GATEWAY_EVENT_STREAM_ID_RE = /^[a-f0-9]{32}$/u;
 const GATEWAY_EVENT_TYPES = new Set<GatewayControlEventInput["type"]>([
@@ -134,7 +134,7 @@ export interface GatewayControlEventInput {
   title?: string;
   button?: { text: string; url: string };
   attachments?: GatewayControlEventAttachment[];
-  target?: { channel: string; target: string };
+  target?: { channel: string; target: string; accountId?: string; threadId?: string };
   /** Epoch ms: never delivered at or after it; settled `expired` instead. */
   expiresAt?: number;
   /**
@@ -214,6 +214,8 @@ export interface PetChatControlRequest {
   message: string;
   attachments?: PetChatControlAttachment[];
   origin?: {
+    accountId?: string;
+    threadId?: string;
     channel: string;
     target: string;
     senderId: string;
@@ -1580,57 +1582,6 @@ function parseGatewayControlEventAttachment(value: unknown): GatewayControlEvent
     size: value.size as number,
     path: value.path,
   };
-}
-
-function isValidGatewayEventLabel(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    Boolean(value.trim()) &&
-    value.length <= 256 &&
-    !GATEWAY_EVENT_CONTROL_CHARACTER_RE.test(value)
-  );
-}
-
-function isValidGatewayEventButton(value: unknown): value is { text: string; url: string } {
-  if (
-    !isPlainRecord(value) ||
-    !hasOnlyKeys(value, ["text", "url"]) ||
-    !isValidGatewayEventLabel(value.text) ||
-    typeof value.url !== "string" ||
-    value.url.length > 2_048
-  ) {
-    return false;
-  }
-  try {
-    const url = new URL(value.url);
-    return (
-      (url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password
-    );
-  } catch {
-    return false;
-  }
-}
-
-function isValidGatewayEventTarget(value: unknown): value is { channel: string; target: string } {
-  return (
-    isPlainRecord(value) &&
-    hasOnlyKeys(value, ["channel", "target"]) &&
-    typeof value.channel === "string" &&
-    /^[a-z0-9_-]{1,64}$/u.test(value.channel) &&
-    typeof value.target === "string" &&
-    Boolean(value.target.trim()) &&
-    value.target.length <= 4_096 &&
-    !GATEWAY_EVENT_CONTROL_CHARACTER_RE.test(value.target)
-  );
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
-  const keys = Object.keys(value);
-  return keys.every((key) => allowed.includes(key));
 }
 
 function parseBoundedInteger(value: string | null, min: number, max: number): number {

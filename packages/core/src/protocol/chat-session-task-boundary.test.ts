@@ -10,6 +10,20 @@ test("scoped cancellation rejects stale input identities and preserves queued tu
   const engine = createFakeEngine({
     async run(task: string, options: EngineRunOptions) {
       runs.push(task);
+      options.onStream?.({
+        type: "session_started",
+        sessionId: "work",
+        runId: "physical-" + task,
+        clientMessageId: options.clientMessageId,
+        promptTokens: 0,
+      });
+      options.onStream?.({
+        type: "session_started",
+        sessionId: "work",
+        runId: "child-run",
+        agentId: "child",
+        promptTokens: 0,
+      } as StreamEvent);
       if (task === "first") {
         await new Promise<void>((_resolve, reject) => {
           options.signal!.addEventListener("abort", () =>
@@ -31,7 +45,10 @@ test("scoped cancellation rejects stale input identities and preserves queued tu
   const second = session.enqueueTurn("second", { clientMessageId: "second-input" });
   expect(session.matchesActiveTurn("second-input")).toBe(false);
   expect(session.cancelActiveTurn("second-input")).toBe(false);
-  expect(session.cancelActiveTurn("first-input")).toBe(true);
+  expect(session.cancelActiveTurn("first-input", "stale-run")).toBe(false);
+  expect(session.cancelActiveTurn("first-input", "child-run")).toBe(false);
+  expect(session.matchesActiveTurn("first-input", "physical-first")).toBe(true);
+  expect(session.cancelActiveTurn("first-input", "physical-first")).toBe(true);
   expect((await first).reason).toBe("aborted_streaming");
   expect((await second).text).toBe("done");
   expect(session.wasCancelledSinceLastTurn()).toBe(false);

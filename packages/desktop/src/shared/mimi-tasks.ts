@@ -9,10 +9,15 @@ export type DirectMimiTask = Pick<
   | "clearTerminal"
   | "clearTerminalTask"
   | "reconcileNow"
+  | "changeClosureClaim"
+  | "recordQueuedInput"
   | "recordClosureDecision"
   | "recordContinuationStarted"
 > &
-  Pick<PetLongTaskStore, "getSnapshot" | "get" | "query" | "activeForSession"> & {
+  Pick<
+    PetLongTaskStore,
+    "getSnapshot" | "get" | "hasClosureReply" | "query" | "activeForSession"
+  > & {
     observeSessionEvent: PetLongTaskCoordinator["observeTaskEvent"];
     start(): Promise<void>;
   };

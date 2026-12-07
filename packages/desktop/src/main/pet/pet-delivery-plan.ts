@@ -327,6 +327,8 @@ export function sameConversation(a: NoticeTarget, b: NoticeTarget): boolean {
   const right = b.route;
   return (
     (!left.senderId?.trim() || !right.senderId?.trim()) &&
+    left.accountId === right.accountId &&
+    left.threadId === right.threadId &&
     left.channel === right.channel &&
     left.target === right.target
   );
