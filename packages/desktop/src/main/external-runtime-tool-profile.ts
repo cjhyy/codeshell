@@ -13,7 +13,10 @@ import {
   type PermissionMode,
 } from "@cjhyy/code-shell-core";
 import { CODING_TOOLS } from "@cjhyy/code-shell-capability-coding/capability";
-import { claudePermissionModeFor, type ExternalRuntimeSessionOptions } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import {
+  claudePermissionModeFor,
+  type ExternalRuntimeSessionOptions,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { EXTERNAL_GOAL_TOOLS } from "./external-runtime-goals.js";
 import {
   EXTERNAL_MIMI_TOOL_CATALOG,
@@ -26,14 +29,18 @@ import {
   delegateExternalMainTools,
 } from "./external-runtime-interactive-tools.js";
 
-export function externalConfiguredMcpOptions(configuredMcp: boolean): Pick<
-  ExternalRuntimeSessionOptions, "configuredMcp" | "resolveConfiguredMcpServers"
-> {
+export function externalConfiguredMcpOptions(
+  configuredMcp: boolean,
+): Pick<ExternalRuntimeSessionOptions, "configuredMcp" | "resolveConfiguredMcpServers"> {
   return configuredMcp
     ? {
         configuredMcp: true,
         resolveConfiguredMcpServers: (settings, disabled) =>
-          mergePluginMcpServers(settings.mcpServers ?? {}, disabled, settings.mcpServerOverrides ?? {}),
+          mergePluginMcpServers(
+            settings.mcpServers ?? {},
+            disabled,
+            settings.mcpServerOverrides ?? {},
+          ),
       }
     : {};
 }
@@ -52,12 +59,20 @@ export interface ExternalRuntimeToolProfile {
   disableMemory?: boolean;
   sessionKind?: string;
   maxToolCalls?: number;
+  /**
+   * Tools that may still run once after maxToolCalls is used up, so the
+   * manager can answer with what it already found instead of ending silently.
+   */
+  finalReplyToolNames?: readonly string[];
 }
 
 /** External sessions discover the browser from a capability bit. The bridges stay in Main. */
 export function externalToolHostContext(context: Partial<ToolContext>): Partial<ToolContext> {
   const { browser, panels: _panels, injectCredentialToBrowser: _inject, ...host } = context;
-  return { ...host, delegatedBrowserAvailable: !!browser || context.delegatedBrowserAvailable === true };
+  return {
+    ...host,
+    delegatedBrowserAvailable: !!browser || context.delegatedBrowserAvailable === true,
+  };
 }
 
 /** Compose one capability's catalog, reviewed exposure and matching tool grants together. */

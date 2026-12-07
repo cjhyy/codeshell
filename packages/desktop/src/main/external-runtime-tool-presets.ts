@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { composeRunSystemPrompt } from "@cjhyy/code-shell-core/internal";
 import type { ImmediateDelegationRequest } from "@cjhyy/code-shell-pet/protocol";
-import { PET_BEHAVIOR_PROFILE } from "@cjhyy/code-shell-pet";
+import { GATEWAY_REPLY_TOOL_NAME, PET_BEHAVIOR_PROFILE } from "@cjhyy/code-shell-pet";
 import { PET_MANAGER_TOOL_CATALOG } from "@cjhyy/code-shell-pet/capability";
 import type { ExternalRuntimeToolProfile } from "./external-runtime-tool-profile.js";
 
@@ -127,6 +127,7 @@ export class ExternalRuntimeToolPresets {
       disableMemory: true,
       sessionKind: "pet",
       maxToolCalls: PET_BEHAVIOR_PROFILE.maxTurns ?? 6,
+      finalReplyToolNames: [GATEWAY_REPLY_TOOL_NAME],
     };
   }
 }
