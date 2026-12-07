@@ -62,25 +62,22 @@ export function transcriptUserDisplay(
       : `${options.cwd.replace(/[\\/]$/, "")}/${path}`;
   const imagePaths: string[] = [];
   let raw = textContent(data.content);
-  raw = raw.replace(
-    /<attached-file\s+path="([^"]*)">([\s\S]*?)<\/attached-file>/g,
-    (match, path: string, metadata: string) => {
-      if (!/^absolutePath:\s*.+$/m.test(metadata) || !/^origin:\s*.+$/m.test(metadata)) {
-        return match;
-      }
-      const mime = metadata.match(/^mime:\s*(.+)$/m)?.[1]?.trim();
-      attachments.push({
-        name: attachmentName(unescapeAttribute(path)),
-        path: unescapeAttribute(path),
-        ...(options.includeAbsolutePaths
-          ? { absPath: metadata.match(/^absolutePath:\s*(.+)$/m)![1]!.trim() }
-          : {}),
-        size: byteSize(metadata.match(/^size:\s*(\d+)\s*$/m)?.[1]),
-        ...(mime ? { mime } : {}),
-      });
-      return "";
-    },
-  );
+  raw = replaceAttachedFiles(raw, (match, path, metadata) => {
+    if (!/^absolutePath:\s*.+$/m.test(metadata) || !/^origin:\s*.+$/m.test(metadata)) {
+      return match;
+    }
+    const mime = metadata.match(/^mime:\s*(.+)$/m)?.[1]?.trim();
+    attachments.push({
+      name: attachmentName(unescapeAttribute(path)),
+      path: unescapeAttribute(path),
+      ...(options.includeAbsolutePaths
+        ? { absPath: metadata.match(/^absolutePath:\s*(.+)$/m)![1]!.trim() }
+        : {}),
+      size: byteSize(metadata.match(/^size:\s*(\d+)\s*$/m)?.[1]),
+      ...(mime ? { mime } : {}),
+    });
+    return "";
+  });
   raw = raw.replace(
     /<attached-directory\s+path="([^"]*)"[^>]*>[\s\S]*?<\/attached-directory>/g,
     (_match, path: string) => {
@@ -165,4 +162,31 @@ function trailingPadding(encoded: string): number {
   let count = 0;
   while (count < encoded.length && encoded[encoded.length - 1 - count] === "=") count += 1;
   return count;
+}
+
+/**
+ * Replace each `<attached-file path="…">metadata</attached-file>` block with
+ * the callback's result. A linear scan: the closing tag is the first one after
+ * the opening tag, as with a lazy pattern.
+ */
+function replaceAttachedFiles(
+  raw: string,
+  replace: (match: string, path: string, metadata: string) => string,
+): string {
+  const close = "</attached-file>";
+  const opening = /<attached-file\s+path="([^"]*)">/g;
+  let out = "";
+  let from = 0;
+  for (;;) {
+    opening.lastIndex = from;
+    const start = opening.exec(raw);
+    if (!start) break;
+    const metadataStart = start.index + start[0].length;
+    const end = raw.indexOf(close, metadataStart);
+    if (end < 0) break;
+    const match = raw.slice(start.index, end + close.length);
+    out += raw.slice(from, start.index) + replace(match, start[1]!, raw.slice(metadataStart, end));
+    from = end + close.length;
+  }
+  return out + raw.slice(from);
 }
