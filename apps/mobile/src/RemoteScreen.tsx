@@ -41,6 +41,7 @@ import { ChatSettings, modelRoute, NATIVE_PREFIX } from "./ChatSettings";
 import { SettingsPanel, type SettingsSection, type SettingsTarget } from "./SettingsPanel";
 import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
+import { formatSessionActivity } from "./session-activity";
 import { MobileMessageDraft } from "./message-draft";
 import { pickImages } from "./image-attachments";
 import { colors, ui } from "./theme";
@@ -52,14 +53,6 @@ const STATUS_LABEL: Record<RemoteApp["status"], string> = {
   online: "已连接",
   offline: "已断开，正在重连…",
 };
-
-function relativeTime(ms: number): string {
-  const diff = Date.now() - ms;
-  if (diff < 60_000) return "刚刚";
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
-  return `${Math.floor(diff / 86_400_000)} 天前`;
-}
 
 function projectName(cwd: string | null | undefined): string {
   if (!cwd) return "无项目";
@@ -79,6 +72,15 @@ function usesCliProvider(session?: MobileSessionMeta) {
     (!session?.provider && EXTERNAL_MODEL.test(session?.model ?? ""))
   );
 }
+
+type DotPage = "dot" | "panels" | "terminal";
+type Sheet =
+  | "sessions"
+  | "projects"
+  | "skills"
+  | "plugins"
+  | "chat-settings"
+  | { page: DotPage; sessionId: string };
 
 type Page = { kind: "home" | "sessions" | "projects" } | { kind: "project"; key: string };
 
@@ -121,17 +123,7 @@ export function RemoteScreen({
     if (next === "cloud") setCloudOpened(true);
     setPlaceState(next);
   }, []);
-  const [sheet, setSheet] = useState<
-    | "sessions"
-    | "projects"
-    | "skills"
-    | "plugins"
-    | "dot"
-    | "panels"
-    | "terminal"
-    | "chat-settings"
-    | null
-  >(null);
+  const [requestedSheet, setSheet] = useState<Sheet | null>(null);
   // Per-session model choice for the next message; "" keeps the session's model.
   const pendingModel = useRef<{ choice: string; label: string; text: string }>(undefined);
   const [models, setModels] = useState<Record<string, { choice: string; label: string }>>({});
@@ -165,7 +157,29 @@ export function RemoteScreen({
       active = false;
     };
   }, [sessionKey]);
-  const terminals = useTerminalList(app.terminal, app.status);
+  const panelSessionId =
+    place === "computer" &&
+    tab === "chat" &&
+    !mimiSettings &&
+    !app.activeRoomId &&
+    app.subagents?.view?.kind !== "session" &&
+    selection?.id === app.activeSessionId
+      ? selection?.id
+      : undefined;
+  const dotSheet = typeof requestedSheet === "object" ? requestedSheet : null;
+  const sheet =
+    typeof requestedSheet === "string"
+      ? requestedSheet
+      : dotSheet && dotSheet.sessionId === panelSessionId
+        ? dotSheet.page
+        : null;
+  useEffect(() => {
+    if (dotSheet && dotSheet.sessionId !== panelSessionId) setSheet(null);
+  }, [dotSheet, panelSessionId]);
+  const openDotPage = (page: DotPage) => {
+    if (panelSessionId) setSheet({ page, sessionId: panelSessionId });
+  };
+  const terminals = useTerminalList(app.terminal, app.status === "online" && sheet === "dot");
   const project =
     page.kind === "project" ? app.projects.find((p) => (p.id ?? p.path) === page.key) : undefined;
   const mimiVisible = place === "computer" && tab === "mimi" && !sheet && !mimiSettings;
@@ -338,8 +352,6 @@ export function RemoteScreen({
   const targetScope: SettingsTarget =
     settingsTarget ??
     (currentCwd || target.relay ? { kind: "project", cwd: currentCwd } : { kind: "global" });
-  const panelSessionId =
-    selection?.id === app.activeSessionId && !app.activeRoomId ? selection?.id : undefined;
   const panelCwd = selection
     ? (app.activeCwd ?? app.sessions.find((s) => s.id === selection.id)?.cwd ?? undefined)
     : currentProject?.path;
@@ -430,7 +442,7 @@ export function RemoteScreen({
           place={place}
           onPlace={setPlace}
           onPicker={openPicker}
-          onDot={() => setSheet("dot")}
+          onDot={panelSessionId ? () => openDotPage("dot") : undefined}
         />
         {cloudOpened ? (
           <View style={{ flex: 1, display: place === "cloud" ? "flex" : "none" }}>
@@ -602,12 +614,14 @@ export function RemoteScreen({
                     ? "面板"
                     : "终端"
           }
-          subtitle={[deviceName, currentProject?.name].filter(Boolean).join(" · ")}
+          subtitle={[deviceName, dotSheet ? selectedTitle || "未命名会话" : currentProject?.name]
+            .filter(Boolean)
+            .join(" · ")}
           side={picker ? "left" : sheet === "dot" || sheet === "chat-settings" ? "right" : "full"}
           onClose={closeSheet}
           onBack={
             !picker && sheet !== "dot" && sheet !== "chat-settings"
-              ? () => setSheet("dot")
+              ? () => openDotPage("dot")
               : undefined
           }
         >
@@ -684,6 +698,7 @@ export function RemoteScreen({
               ) : (
                 <SessionList
                   app={app}
+                  openSessionId={panelSessionId}
                   scoped={false}
                   compact
                   onOpen={(id) => {
@@ -708,6 +723,7 @@ export function RemoteScreen({
             </>
           ) : sheet === "terminal" ? (
             <NativeTerminal
+              key={panelSessionId}
               channel={app.terminal}
               online={app.status === "online"}
               project={currentProject}
@@ -753,8 +769,8 @@ export function RemoteScreen({
               <Row
                 icon="layers"
                 title="面板"
-                detail="打开当前电脑的面板"
-                onPress={() => setSheet("panels")}
+                detail="在当前会话中打开面板"
+                onPress={() => openDotPage("panels")}
               />
               <Row
                 icon="terminal"
@@ -770,7 +786,7 @@ export function RemoteScreen({
                       : "电脑尚未开启远程终端"
                     : "查看桌面终端共享状态"
                 }
-                onPress={() => setSheet("terminal")}
+                onPress={() => openDotPage("terminal")}
               />
             </ScrollView>
           )}
@@ -803,7 +819,7 @@ function Header({
   place: Place;
   onPlace: (place: Place) => void;
   onPicker: () => void;
-  onDot: () => void;
+  onDot?: () => void;
 }) {
   const online = app.status === "online";
   return (
@@ -858,7 +874,7 @@ function Header({
             );
           })}
         </View>
-        {place === "computer" ? (
+        {onDot ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="打开 Dot"
@@ -905,12 +921,14 @@ function SessionList({
   project,
   scoped,
   compact,
+  openSessionId,
   onOpen,
 }: {
   app: RemoteApp;
   project?: MobileProjectMeta;
   scoped: boolean;
   compact?: boolean;
+  openSessionId?: string;
   onOpen: (id?: string) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -929,29 +947,34 @@ function SessionList({
   const renderItem = useCallback(
     ({ item }: { item: MobileSessionMeta }) => {
       const unread = app.unreadSessionIds.has(item.id);
-      const active = item.id === app.activeSessionId;
+      const selected = item.id === openSessionId;
       return (
         <Pressable
-          style={[styles.sessionRow, active && { backgroundColor: colors.panelAlt }]}
+          accessibilityState={{ selected }}
+          style={[styles.sessionRow, selected && { backgroundColor: colors.panelAlt }]}
           disabled={app.status !== "online"}
           onPress={() => onOpen(item.id)}
         >
           <View style={ui.row}>
             {unread ? <View style={[styles.dot, { backgroundColor: colors.accent }]} /> : null}
-            <Text style={[ui.text, { flex: 1, fontWeight: "500" }]} numberOfLines={1}>
+            <Text style={[ui.text, { flex: 1, fontWeight: "500" }]} numberOfLines={2}>
               {item.title || "未命名会话"}
             </Text>
             {item.awaitingApproval ? <Text style={styles.badge}>待审批</Text> : null}
-            <Text style={ui.muted}>{relativeTime(item.updatedAt)}</Text>
           </View>
-          <Text style={[ui.muted, { marginTop: 2 }]} numberOfLines={1}>
-            {projectName(item.cwd)}
-            {item.model ? ` · ${item.model}` : ""}
-          </Text>
+          <View style={[ui.row, { marginTop: 2 }]}>
+            <Text style={[ui.muted, { flex: 1 }]} numberOfLines={1}>
+              {projectName(item.cwd)}
+              {item.model ? ` · ${item.model}` : ""}
+            </Text>
+            <Text style={ui.muted}>
+              {formatSessionActivity(item.lastActivityAt, item.createdAt)}
+            </Text>
+          </View>
         </Pressable>
       );
     },
-    [app.unreadSessionIds, app.activeSessionId, app.status, onOpen],
+    [app.unreadSessionIds, openSessionId, app.status, onOpen],
   );
 
   return (

@@ -385,6 +385,7 @@ function sessionList() {
       title,
       cwd,
       updatedAt,
+      lastActivityAt: updatedAt,
       awaitingApproval: [...pendingApprovals.values()].some((p) => p.sessionId === id),
       origin: "desktop" as const,
       ...(provider ? { provider } : {}),

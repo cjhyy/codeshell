@@ -7,11 +7,11 @@ import { colors, ui } from "./theme";
 
 type Terminals = { enabled: boolean; terminals: MobileTerminalInfo[] };
 
-export function useTerminalList(channel: RemoteApp["terminal"], status: RemoteApp["status"]) {
+export function useTerminalList(channel: RemoteApp["terminal"], enabled: boolean) {
   const [list, setList] = useState<Terminals>();
   useEffect(() => {
     setList(undefined);
-    if (status !== "online") return;
+    if (!enabled) return;
     const off = channel.subscribe((event) => {
       if (event.type === "terminal.list.ok") setList(event);
       if (event.type === "terminal.error" && event.code === "disabled")
@@ -27,8 +27,8 @@ export function useTerminalList(channel: RemoteApp["terminal"], status: RemoteAp
       off();
       reconnect();
     };
-  }, [channel, status]);
-  return status === "online" ? list : undefined;
+  }, [channel, enabled]);
+  return enabled ? list : undefined;
 }
 
 export function Row({
