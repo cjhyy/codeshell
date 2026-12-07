@@ -183,6 +183,17 @@ export class BackgroundParkLedger {
     );
   }
 
+  /**
+   * Return an unaccepted dispatch to `ready`. The provider never proved it saw
+   * the result (or the dispatching process died), so it stays deliverable and
+   * no longer reports the Session as waiting on it.
+   */
+  release(sessionId: string, expected: ParkRecord): ParkRecord | undefined {
+    return this.transition(sessionId, expected, (row) =>
+      row.stage === "dispatching" ? { ...row, stage: "ready", leaseUntil: undefined } : undefined,
+    );
+  }
+
   private transition(
     sessionId: string,
     expected: Pick<ParkRecord, "id" | "revision">,
