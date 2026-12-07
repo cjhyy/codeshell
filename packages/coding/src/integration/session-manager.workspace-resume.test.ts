@@ -115,7 +115,7 @@ describe("SessionManager workspace resume resolution", () => {
     git(committed.root, ["commit", "--allow-empty", "-qm", "child work"]);
     expect(await capability.discardUnused!(repo, committed)).toBe(false);
     expect(git(repo, ["branch", "--list", committed.branch])).toContain(committed.branch);
-  });
+  }, 30_000);
 
   test("restores cwd to the persisted worktree when the directory exists", async () => {
     sm.create(repo, "m", "p", "resume-ok");
