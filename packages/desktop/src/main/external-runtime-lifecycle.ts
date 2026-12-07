@@ -300,11 +300,10 @@ export class ExternalRuntimeLifecycle {
     const generation = this.workGeneration(sessionId, clientMessageId, expected.runId);
     if (!generation || generation.runtimeEpoch !== expected.runtimeEpoch) return false;
     const entry = this.sessions.get(sessionId)!;
-    if (action === "cancel") {
+    if (action === "cancel")
       return stopDelegatedWork(entry, () =>
         this.interruptCurrent(sessionId, undefined, expected, true, true),
       );
-    }
     const admitted = Promise.withResolvers<boolean>();
     const input = { text, displayText: text, clientMessageId: inputId };
     assertExternalSubmission(input);
