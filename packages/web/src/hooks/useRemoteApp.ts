@@ -51,7 +51,7 @@ import { MobileOutputClient } from "./mobileOutputClient.js";
 import { HistoryReadBusyError } from "./mobileHistoryReadQueue.js";
 import type { MobileRecoveryProgress } from "../lib/mobileOutputRecovery.js";
 import { MobileHistoryRecoveryRequests } from "./mobileHistoryRecoveryRequests.js";
-import { useRemoteSocket, type ConnStatus } from "./useRemoteSocket.js";
+import { useRemoteSocket, type ConnStatus, type ResyncReason } from "./useRemoteSocket.js";
 import { roomsThatStopped, SentRoomApprovals, useRoomAttention } from "./roomAttention.js";
 import {
   RoomHistoryPager,
@@ -922,6 +922,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     });
   }, []);
 
+  const legacySelectedSessionRef = useRef<string | undefined>(undefined);
   const requestSessionHistory = useCallback(
     (sessionId: string, select = false) => {
       if (
@@ -932,6 +933,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         setNotice(t("mobile.notice.sessionRecoveryIncomplete"));
         return false;
       }
+      if (select) legacySelectedSessionRef.current = sessionId;
       return true;
     },
     [setLoadingKey, setNotice],
@@ -1232,6 +1234,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           ) {
             clearTimeout(creation.timer);
             pendingCreateRef.current = null;
+            if (mayBind && event.sessionId) legacySelectedSessionRef.current = event.sessionId;
             if (event.clientRequestId && event.sessionId && mayBind) {
               const target =
                 event.projectId !== undefined
@@ -2022,6 +2025,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           ccHistoryCwdRef.current = request.cwd;
           ccBacklogLoadedRef.current = false;
           boundSessionRef.current = undefined;
+          legacySelectedSessionRef.current = undefined;
           roomCatchupRef.current = undefined;
           setApprovals([]);
           setLoadingKey("sessionHistory", false);
@@ -2265,63 +2269,74 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     ],
   );
 
-  const requestActiveResync = useCallback(() => {
-    if (applyingHistoryRef.current) return;
-    const roomId = activeRoomIdRef.current;
-    if (roomId) {
-      const ccSessionId = ccHistorySessionRef.current;
-      const ccCwd = ccHistoryCwdRef.current;
-      if (ccSessionId && ccCwd) {
+  const requestActiveResync = useCallback(
+    (reason?: ResyncReason) => {
+      if (applyingHistoryRef.current) return;
+      const roomId = activeRoomIdRef.current;
+      if (roomId) {
+        const ccSessionId = ccHistorySessionRef.current;
+        const ccCwd = ccHistoryCwdRef.current;
+        if (ccSessionId && ccCwd) {
+          setLoadingKey("roomHistory", true);
+          sendRef.current?.({
+            type: "ccRoom.subscribeTranscript",
+            roomId,
+            cwd: ccCwd,
+            sessionId: ccSessionId,
+            limit: 150,
+            kind: ccHistoryKindRef.current,
+          });
+          return;
+        }
+        if (ccHistorySessionRef.current && !ccBacklogLoadedRef.current) return;
         setLoadingKey("roomHistory", true);
-        sendRef.current?.({
-          type: "ccRoom.subscribeTranscript",
-          roomId,
-          cwd: ccCwd,
-          sessionId: ccSessionId,
-          limit: 150,
-          kind: ccHistoryKindRef.current,
-        });
+        requestRoomCatchup(roomId, lastRoomSeqRef.current.get(roomId) ?? 0);
         return;
       }
-      if (ccHistorySessionRef.current && !ccBacklogLoadedRef.current) return;
-      setLoadingKey("roomHistory", true);
-      requestRoomCatchup(roomId, lastRoomSeqRef.current.get(roomId) ?? 0);
-      return;
-    }
-    const sessionId = boundSessionRef.current;
-    if (!sessionId) return;
-    if (
-      emptySessionReplacementRef.current &&
-      emptySessionReplacementRef.current.status !== "complete"
-    )
-      return;
-    if (
-      unsentCreatedSessionRef.current?.sessionId === sessionId &&
-      unsentCreatedSessionRef.current.generation === connectionGenerationRef.current
-    )
-      return;
-    const cursor = sessionCursor(sessionId);
-    const recovery = outputClient.resync(sessionId);
-    if (recovery) {
-      if (recovery === "started") {
-        cursor.awaitingSnapshot = outputClient.pending(sessionId);
-        setLoadingKey("sessionHistory", cursor.awaitingSnapshot);
+      const sessionId = boundSessionRef.current;
+      if (!sessionId) return;
+      if (
+        emptySessionReplacementRef.current &&
+        emptySessionReplacementRef.current.status !== "complete"
+      )
+        return;
+      if (
+        unsentCreatedSessionRef.current?.sessionId === sessionId &&
+        unsentCreatedSessionRef.current.generation === connectionGenerationRef.current
+      )
+        return;
+      const cursor = sessionCursor(sessionId);
+      const recovery = outputClient.resync(sessionId);
+      if (recovery) {
+        if (recovery === "started") {
+          cursor.awaitingSnapshot = outputClient.pending(sessionId);
+          setLoadingKey("sessionHistory", cursor.awaitingSnapshot);
+        }
+        return;
       }
-      return;
-    }
-    if (epochHistorySessionRef.current === sessionId || cursor.historyUnpaired) {
-      epochHistorySessionRef.current = sessionId;
-      setLoadingKey("sessionHistory", true);
-      requestSessionHistory(sessionId);
-      return;
-    }
-    sendRef.current?.({
-      type: "session.sync",
-      sessionId,
-      sinceSeq: cursor.awaitingSnapshot ? 0 : cursor.appliedSeq,
-      ...(cursor.epoch ? { epoch: cursor.epoch } : {}),
-    });
-  }, [setLoadingKey, sessionCursor, requestRoomCatchup, requestSessionHistory]);
+      // Journal recovery already reselects. Legacy replay needs a new viewer grant
+      // after reconnect, but passively observed output never selects a session.
+      if (
+        reason === "online" &&
+        turnQueueSupportedRef.current &&
+        legacySelectedSessionRef.current === sessionId
+      )
+        sendRef.current?.({ type: "session.select", sessionId });
+      if (epochHistorySessionRef.current === sessionId || cursor.historyUnpaired) {
+        epochHistorySessionRef.current = sessionId;
+        setLoadingKey("sessionHistory", true);
+        requestSessionHistory(sessionId);
+        return;
+      }
+      sendRef.current?.({
+        type: "session.sync",
+        sessionId,
+        sinceSeq: cursor.awaitingSnapshot ? 0 : cursor.appliedSeq,
+        ...(cursor.epoch ? { epoch: cursor.epoch } : {}),
+      });
+    },
+    [setLoadingKey, sessionCursor, requestRoomCatchup, requestSessionHistory],
+  );
   requestActiveResyncRef.current = requestActiveResync;
 
   const socket = useRemoteSocket({
@@ -3121,6 +3136,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         );
       }
       boundSessionRef.current = undefined;
+      legacySelectedSessionRef.current = undefined;
       ccHistorySessionRef.current = undefined;
       ccHistoryCwdRef.current = undefined;
       ccBacklogLoadedRef.current = false;
@@ -3333,29 +3349,16 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     socket.send({ type: "ccRoom.listSessions", cwd: ccDiscoverCwd, kind: ccCliKind });
   }, [socket.status, socket.send, ccDiscoverCwd, ccCliKind, externalCliSessions, setLoadingKey]);
 
-  // Host-owned pending turns of the visible conversation. The Host also pushes
-  // a snapshot after session.select; this covers rooms and reconnects.
   const turnQueueTarget = activeTurnQueueTarget(activeRoomId, activeSessionId);
   const turnQueueTargetId = turnQueueTarget ? turnQueueKey(turnQueueTarget) : "";
   const turnQueueTargetRef = useRef(turnQueueTarget);
   turnQueueTargetRef.current = turnQueueTarget;
-  // A Session's command authority is re-established by its (recovery) selection;
-  // ask again once that load settles so a reconnect sees changes it missed.
-  const turnQueueSelectionSettled = !(
-    turnQueueTarget?.kind === "session" && loading.sessionHistory
-  );
+  // Session selection pushes queue.state once the Host has authorized this viewer.
+  // Rooms need an explicit snapshot when opened or reconnected.
   useEffect(() => {
-    const target = turnQueueTargetRef.current;
-    if (socket.status !== "online" || !turnQueueSupported || !target) return;
-    if (!turnQueueSelectionSettled) return;
-    socket.send({ type: "queue.sync", target });
-  }, [
-    socket.status,
-    socket.send,
-    turnQueueSupported,
-    turnQueueTargetId,
-    turnQueueSelectionSettled,
-  ]);
+    if (socket.status === "online" && turnQueueSupported && activeRoomId)
+      socket.send({ type: "queue.sync", target: { kind: "room", roomId: activeRoomId } });
+  }, [socket.status, socket.connectionGeneration, socket.send, turnQueueSupported, activeRoomId]);
   const controlTurnQueue = useCallback(
     (action: "queue.cancel" | "queue.retry" | "queue.resume" | "queue.clear", entryId?: string) => {
       const target = turnQueueTargetRef.current;

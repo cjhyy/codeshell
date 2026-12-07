@@ -6159,6 +6159,31 @@ describe("useRemoteApp CLI room controls", () => {
     }
   });
 
+  test("reconnecting a CLI room explicitly fetches its pending turns", async () => {
+    const { hook, ws } = await openRoom(true);
+    try {
+      await act(async () => {
+        ws.close();
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        window.dispatchEvent(new Event("online"));
+        await flushMicrotasks();
+      });
+      const next = FakeWebSocket.instances.at(-1)!;
+      await act(async () => {
+        next.open();
+        next.message({ type: "auth.ok", capabilities: { turnQueue: 1 } });
+        await flushMicrotasks();
+      });
+      expect(
+        next.sent.map((line) => JSON.parse(line)).filter((event) => event.type === "queue.sync"),
+      ).toEqual([{ type: "queue.sync", target: { kind: "room", roomId: room.id } }]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   for (const setting of ["model", "permission"] as const)
     test(`CLI ${setting} confirmation blocks sending and queue admission without consuming the draft`, async () => {
       const { hook, ws, sent } = await openRoom(true);
