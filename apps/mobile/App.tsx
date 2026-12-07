@@ -13,7 +13,8 @@ import { updateRecentComputer } from "./src/recent-computers";
 import { colors, ui } from "./src/theme";
 
 type Phase =
-  | { kind: "booting" | "account" | "cloud" }
+  | { kind: "booting" | "cloud" }
+  | { kind: "account"; autoReconnect?: boolean }
   | { kind: "connect"; error?: string }
   | { kind: "remote"; target: HostTarget };
 
@@ -43,14 +44,17 @@ export default function App() {
       releasing.current = false;
     }
   };
-  const connect = async (target: HostTarget) => {
+  const connect = async (target: HostTarget, remembered = false) => {
     if (connecting.current) return;
     connecting.current = true;
     setPicker(undefined);
     setPhase({ kind: "booting" });
     try {
       await installHostPlatform(target);
-      await AsyncStorage.setItem("app.lastConnection", target.relay ? "account" : "direct");
+      await AsyncStorage.setItem(
+        "app.lastConnection",
+        target.relay ? (remembered ? "remembered-account" : "account") : "direct",
+      );
       if (!target.relay) setLastOrigin(target.origin);
       setPhase({ kind: "remote", target: { origin: target.origin, relay: target.relay } });
     } catch (error) {
@@ -66,7 +70,8 @@ export default function App() {
     void Promise.all([loadLastHost(), AsyncStorage.getItem("app.lastConnection")])
       .then(([origin, mode]) => {
         setLastOrigin(origin ?? undefined);
-        if (mode === "account" && Platform.OS !== "web") setPhase({ kind: "account" });
+        if ((mode === "account" || mode === "remembered-account") && Platform.OS !== "web")
+          setPhase({ kind: "account", autoReconnect: mode === "remembered-account" });
         else if (origin) void connect({ origin });
         else setPhase({ kind: "connect" });
       })
@@ -111,7 +116,11 @@ export default function App() {
           <AccountScreen cloud onBack={() => setPhase({ kind: "connect" })} />
         </SafeAreaView>
       ) : phase.kind === "account" ? (
-        <AccountScreen onBack={() => setPhase({ kind: "connect" })} onConnect={connect} />
+        <AccountScreen
+          autoReconnect={phase.autoReconnect}
+          onBack={() => setPhase({ kind: "connect" })}
+          onConnect={connect}
+        />
       ) : phase.kind === "connect" ? (
         <ConnectScreen
           onConnect={connect}

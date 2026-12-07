@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
+  Switch,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -24,24 +25,32 @@ import { claimNativeRelay } from "./relay-session";
 import { relayFetch } from "./platform";
 import type { HostTarget } from "./host-target";
 
+import {
+  matchesComputer,
+  readRememberedComputer,
+  writeRememberedComputer,
+  type RememberedComputer,
+} from "./remembered-computer";
 import { CloudWorkspace } from "./CloudWorkspace";
 import { colors, ui } from "./theme";
 
 export function AccountScreen({
   cloud,
   onBack,
+  autoReconnect = false,
   currentOrigin,
   onCurrent,
   beforeClaim,
   onConnect,
 }: {
   onBack: () => void;
+  autoReconnect?: boolean;
   currentOrigin?: string;
   onCurrent?: () => void;
   beforeClaim?: () => Promise<boolean>;
 } & (
   | { cloud: true; onConnect?: never }
-  | { cloud?: false; onConnect: (target: HostTarget) => void }
+  | { cloud?: false; onConnect: (target: HostTarget, remembered?: boolean) => void }
 )) {
   const [api] = useState(mobileAccountClient);
   const [session, setSession] = useState<AccountWebSession>();
@@ -57,11 +66,28 @@ export function AccountScreen({
   const [attempt, setAttempt] = useState(0);
 
   const [codeEntry, setCodeEntry] = useState<{ hostId: string; value: string }>();
+  const [remember, setRemember] = useState(true);
+  const [saved, setSaved] = useState<RememberedComputer>();
+  const attemptedReconnect = useRef(false);
   const [enrolling, setEnrolling] = useState<WebsiteComputer>();
   const [currentPassword, setCurrentPassword] = useState("");
   const computerRequest = useRef<AbortController | null>(null);
-  async function connectComputer(host: WebsiteComputer, method: "passkey" | "create" | "code") {
-    if (!onConnect || computerRequest.current || !host.online) return;
+  async function connectComputer(
+    host: WebsiteComputer,
+    method: "passkey" | "create" | "code",
+    previous?: RememberedComputer,
+  ) {
+    const accountId = session?.account?.id;
+    if (
+      !onConnect ||
+      !accountId ||
+      computerRequest.current ||
+      !host.online ||
+      (previous && !matchesComputer(previous, host))
+    )
+      return;
+    attemptedReconnect.current = true;
+    let passcode: string | undefined;
     const operation = new AbortController();
     computerRequest.current = operation;
     setBusy(true);
@@ -75,7 +101,7 @@ export function AccountScreen({
       }
       let uri: string;
       if (method === "code") {
-        const passcode = codeEntry?.hostId === host.hostId ? codeEntry.value : "";
+        passcode = previous?.passcode ?? (codeEntry?.hostId === host.hostId ? codeEntry.value : "");
         if (passcode.length < 6) throw new Error("请输入至少 6 个字符的电脑口令。");
         setCodeEntry({ hostId: host.hostId, value: "" });
         uri = websiteComputerClaim(
@@ -99,9 +125,35 @@ export function AccountScreen({
         operation.signal,
       );
       operation.signal.throwIfAborted();
-      onConnect(target);
+      let reconnect = false;
+      if (passcode && (previous || remember) && Platform.OS !== "web") {
+        const record = {
+          hostId: host.hostId,
+          environmentId: host.environmentId,
+          publicOrigin: host.publicOrigin,
+          passcode,
+        };
+        try {
+          if (!previous) await writeRememberedComputer(ACCOUNT_ORIGIN, accountId, record);
+          reconnect = true;
+        } catch {
+          // Keychain unavailability only skips remembering this successful connection.
+        }
+      }
+      operation.signal.throwIfAborted();
+      onConnect(target, reconnect);
     } catch (cause) {
       if (!operation.signal.aborted) {
+        if (
+          previous &&
+          cause instanceof AccountWebError &&
+          ["computer_passcode_incorrect", "computer_passcode_off"].includes(cause.code ?? "")
+        ) {
+          setSaved(undefined);
+          setCodeEntry({ hostId: host.hostId, value: "" });
+          await writeRememberedComputer(ACCOUNT_ORIGIN, accountId).catch(() => undefined);
+          if (operation.signal.aborted) return;
+        }
         if (cause instanceof AccountWebError && cause.code === "passkey_not_configured")
           setEnrolling(host);
         else setError(cause instanceof Error ? cause.message : "无法打开这台电脑。");
@@ -127,6 +179,7 @@ export function AccountScreen({
         setSession(signedOut);
         computerRequest.current?.abort();
         setEnrolling(undefined);
+        setSaved(undefined);
         setCodeEntry(undefined);
         setCurrentPassword("");
         setHosts(undefined);
@@ -172,23 +225,34 @@ export function AccountScreen({
   }, [api, attempt]);
 
   useEffect(() => {
-    if (cloud || !session?.authenticated) return;
+    const accountId = session?.account?.id;
+    if (cloud || !accountId) return;
     let request: AbortController | undefined;
     function loadComputers() {
       request?.abort();
       const abort = new AbortController();
       request = abort;
-      void api
-        .request("/remote-hosts", "GET", undefined, abort.signal)
-        .then((value) => {
-          if (!abort.signal.aborted)
-            setHosts(parseWebsiteComputers(value, ACCOUNT_ORIGIN).filter((h) => !h.revoked));
+      void Promise.all([
+        api.request("/remote-hosts", "GET", undefined, abort.signal),
+        readRememberedComputer(ACCOUNT_ORIGIN, accountId!).catch(() => undefined),
+      ])
+        .then(([value, remembered]) => {
+          if (abort.signal.aborted) return;
+          const list = parseWebsiteComputers(value, ACCOUNT_ORIGIN).filter((h) => !h.revoked);
+          setHosts(list);
+          setSaved(remembered);
+          if (autoReconnect && !attemptedReconnect.current) {
+            attemptedReconnect.current = true;
+            const host = list.find((item) => item.online && matchesComputer(remembered, item));
+            if (host && remembered) void connectComputer(host, "code", remembered);
+          }
         })
         .catch((cause) => {
           if (!abort.signal.aborted)
             setError(cause instanceof Error ? cause.message : "无法读取电脑列表。");
         });
     }
+    setSaved(undefined);
     setHosts(undefined);
     setCodeEntry(undefined);
     loadComputers();
@@ -199,7 +263,7 @@ export function AccountScreen({
       subscription.remove();
       request?.abort();
     };
-  }, [api, session, cloud]);
+  }, [api, session, cloud, autoReconnect]);
 
   async function submit() {
     if (working.current || !session) return;
@@ -258,6 +322,9 @@ export function AccountScreen({
     setError("");
     try {
       const next = await api.logoutSession();
+      if (session?.account?.id)
+        await writeRememberedComputer(ACCOUNT_ORIGIN, session.account.id).catch(() => undefined);
+      setSaved(undefined);
       if (live.current) {
         api.setSession(next);
         setSession(next);
@@ -375,7 +442,16 @@ export function AccountScreen({
                       <>
                         {host.online && (
                           <>
-                            {codeHostId === host.hostId ? (
+                            {matchesComputer(saved, host) ? (
+                              <Pressable
+                                accessibilityRole="button"
+                                style={ui.button}
+                                disabled={busy}
+                                onPress={() => void connectComputer(host, "code", saved)}
+                              >
+                                <Text style={ui.buttonText}>{busy ? "正在连接…" : "直接连接"}</Text>
+                              </Pressable>
+                            ) : codeHostId === host.hostId ? (
                               <View style={{ gap: 8 }}>
                                 <TextInput
                                   accessibilityLabel="电脑口令"
@@ -412,6 +488,17 @@ export function AccountScreen({
                                 >
                                   <Text style={ui.buttonText}>用口令连接</Text>
                                 </Pressable>
+                                {Platform.OS !== "web" && (
+                                  <View style={[ui.row, { justifyContent: "space-between" }]}>
+                                    <Text style={ui.muted}>记住这台电脑，下次自动连接</Text>
+                                    <Switch
+                                      accessibilityLabel="记住这台电脑，下次自动连接"
+                                      value={remember}
+                                      onValueChange={setRemember}
+                                      disabled={busy}
+                                    />
+                                  </View>
+                                )}
                                 {!host.passcodeAvailable && (
                                   <Text style={ui.muted}>
                                     首次使用，请在电脑「设置 → 账号」开启电脑口令。
@@ -474,6 +561,26 @@ export function AccountScreen({
                           </View>
                         )}
                       </>
+                    )}
+                    {matchesComputer(saved, host) && (
+                      <Pressable
+                        accessibilityRole="button"
+                        style={ui.ghostButton}
+                        disabled={busy}
+                        onPress={async () => {
+                          if (!session.account?.id) return;
+                          attemptedReconnect.current = true;
+                          try {
+                            await writeRememberedComputer(ACCOUNT_ORIGIN, session.account.id);
+                            setSaved(undefined);
+                            setCodeEntry({ hostId: host.hostId, value: "" });
+                          } catch {
+                            setError("未能清除钥匙串中的电脑口令，请重试。");
+                          }
+                        }}
+                      >
+                        <Text style={ui.ghostText}>忘记这台电脑</Text>
+                      </Pressable>
                     )}
                   </View>
                 ))}
