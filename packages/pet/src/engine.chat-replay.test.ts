@@ -495,7 +495,7 @@ describe("Mimi mocked multi-turn chat replay", () => {
     expect(result.petWorkDelegation).toBeUndefined();
   });
 
-  test("expires turn context without losing earlier user constraints or re-delegating a complaint", async () => {
+  test("appends a changed turn context after the earlier one without losing user constraints or re-delegating a complaint", async () => {
     const replay = createReplay((_options, round) =>
       call("GatewayReply", {
         text:
@@ -518,13 +518,14 @@ describe("Mimi mocked multi-turn chat replay", () => {
     const latest = replay.replay.rounds[1]!;
     // Different worlds per run must not change the (cacheable) system prompt.
     expect(latest.systemPrompt).toBe(replay.replay.rounds[0]!.systemPrompt);
+    // The changed world follows this run's user task; the previous one stays
+    // where it was sent, so the previous request is this one's prefix.
     expect(JSON.stringify(latest.messages.at(-1))).toContain("<pet-world>");
-    expect(visibleWorld(latest)).toContain('\\"status\\":\\"paused\\"');
-    expect(visibleWorld(latest)).not.toContain('\\"status\\":\\"running\\"');
+    expect(JSON.stringify(latest.messages.at(-1))).toContain('\\"status\\":\\"paused\\"');
+    expect(JSON.stringify(latest.messages.at(-1))).toContain("as of ");
+    const earlier = replay.replay.rounds[0]!.messages;
+    expect(latest.messages.slice(0, earlier.length)).toEqual(earlier);
     expect(JSON.stringify(latest.messages)).toContain("只整理说明，不发布");
-    // The previous turn's reminder is retained on disk and dropped from the
-    // current model view. The new reminder appears after this run's user task.
-    expect(JSON.stringify(latest.messages.slice(0, -1))).not.toContain("release-ledger");
     expect(result.petWorkDelegation).toBeUndefined();
     expect(result.extensions?.pet).toEqual({
       hostActions: [
@@ -543,8 +544,9 @@ describe("Mimi mocked multi-turn chat replay", () => {
     for (const event of reminders) {
       expect(event.data).toMatchObject({
         injected: true,
-        hookReminder: { runContext: true, expiresWithRun: true },
+        hookReminder: { runContext: true, runContextStatus: expect.any(String) },
       });
+      expect(event.data.hookReminder).not.toHaveProperty("expiresWithRun");
     }
     expect(JSON.stringify(transcript.toConversationMessages())).not.toContain("release-ledger");
   });
@@ -658,7 +660,11 @@ describe("Mimi mocked multi-turn chat replay", () => {
         .getEvents("message")
         .findLast((event) => String(event.data.content).includes("release-note-ledger"))?.data
         .hookReminder,
-    ).toMatchObject({ runContext: true, expiresWithRun: true, beforeEventId: expect.any(String) });
+    ).toMatchObject({
+      runContext: true,
+      runContextStatus: expect.any(String),
+      beforeEventId: expect.any(String),
+    });
   });
 
   test("two injected instructions add then revise independent work in the same workspace and replay the final list once", async () => {

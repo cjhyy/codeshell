@@ -710,7 +710,7 @@ describe("TurnLoop goal lifecycle guardrails", () => {
     markContextMessage(runStatus, {
       kind: "hook-reminder",
       eventId: "run-status",
-      reminder: { runContext: true, expiresWithRun: true },
+      reminder: { runContext: true, runContextStatus: "status" },
     });
     // Context-ledger messages are history for the model but not conversation.
     const ledger: Message = { role: "user", content: "LEDGER_CONTEXT_SNAPSHOT" };

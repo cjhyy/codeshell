@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ContextManager } from "../context/manager.js";
 import type { Message } from "../types.js";
+import { readHookReminderData } from "../session/context-messages.js";
 import { Transcript } from "../session/transcript.js";
 import { persistContextReminder } from "./context-reminders.js";
 import { TurnLoop, type TurnLoopDeps } from "./turn-loop.js";
@@ -42,17 +43,20 @@ function resultText(messages: Message[], id: string): string | undefined {
 
 function contextHarness(contextManager: ContextManager, reminder: Message) {
   const transcript = Transcript.inMemory("prefix-context");
-  persistContextReminder(transcript, reminder, { runContext: true, expiresWithRun: true });
+  persistContextReminder(transcript, reminder, { runContext: true, runContextStatus: "status" });
   const loop = new TurnLoop({ contextManager, transcript } as TurnLoopDeps, {
     maxTurns: 10,
     maxToolCallsPerTurn: 10,
     retainedContextMessages: [reminder],
   });
   // Exercise the real manager/loop integration without an API or tool executor.
-  return loop as unknown as {
-    manageContextMessages(messages: Message[]): Promise<Message[]>;
-    manageContextMessagesSync(messages: Message[]): Message[];
-  };
+  return Object.assign(
+    loop as unknown as {
+      manageContextMessages(messages: Message[]): Promise<Message[]>;
+      manageContextMessagesSync(messages: Message[]): Message[];
+    },
+    { reminderEvents: () => transcript.getEvents("message").map(readHookReminderData) },
+  );
 }
 
 describe("TurnLoop retains marked run status during context management", () => {
@@ -160,5 +164,10 @@ describe("TurnLoop retains marked run status during context management", () => {
     expect(next.length).toBeLessThan(original.length);
     expect(next.at(-1)).toBe(runStatus);
     expect(next.filter((message) => message === runStatus)).toHaveLength(1);
+    // Reattached as the same status, which later runs keep instead of expiring.
+    expect(loop.reminderEvents()).toEqual([
+      { runContext: true, runContextStatus: "status" },
+      { runContext: true, runContextStatus: "status" },
+    ]);
   });
 });
