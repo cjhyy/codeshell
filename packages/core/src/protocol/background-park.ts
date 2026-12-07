@@ -57,11 +57,12 @@ export class BackgroundParkHost {
     this.checks.clear();
   }
 
-  prepare(sessionId: string, origin: string): PrepareBackgroundPark {
+  /** `chained` marks a turn that is itself delivering a parked result. */
+  prepare(sessionId: string, origin: string, chained = false): PrepareBackgroundPark {
     return (request) =>
       this.safely(sessionId, () => {
         if (this.closed || request.origin !== origin) return;
-        const row = this.ledger.prepare(sessionId, request);
+        const row = this.ledger.prepare(sessionId, request, chained);
         if (!row) return;
         return {
           id: row.id,

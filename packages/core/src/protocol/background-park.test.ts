@@ -8,7 +8,10 @@ import { join } from "node:path";
 import { backgroundShellManager } from "../runtime/background-shell.js";
 import { backgroundWaitRef } from "../runtime/background-wait.js";
 import { supportsOwnedServiceReadiness } from "../runtime/owned-service-readiness.js";
-import { BackgroundParkLedger } from "../session/background-park-ledger.js";
+import {
+  BackgroundParkLedger,
+  MAX_CHAINED_BACKGROUND_PARKS,
+} from "../session/background-park-ledger.js";
 import { createFakeEngine } from "../testing/create-fake-engine.js";
 import {
   NotificationQueue,
@@ -611,6 +614,74 @@ test("a workspace change during a long wait still delivers the result and says s
     armTimedOutPark(root, { workspaceKey: '["p",2]' });
     const same = host.claim(sessionId, root, '["p",2]')!;
     expect(same.message).not.toContain("workspace changed");
+  } finally {
+    host.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a wake turn can park again, but only within a bounded chain", async () => {
+  const { root } = createFixture();
+  const mailbox = new NotificationQueue();
+  const parks: (string | undefined)[] = [];
+  const reference = backgroundWaitRef("shell", "next-shell", {});
+  const engine = fakeWakeEngine((_task, options) => {
+    // The provider accepts the woken turn before any tool can park.
+    options?.onStream?.({ type: "text_delta", text: "waiting again" });
+    const parkOrigin = options?.backgroundParkOrigin;
+    expect(parkOrigin).toBeString();
+    const prepared = options?.prepareBackgroundPark?.({
+      origin: parkOrigin!,
+      cwd: root,
+      permissionMode: "default",
+      refs: [reference],
+      match: "all",
+      timeoutMs: 1,
+    });
+    parks.push(prepared?.id);
+    prepared?.activate();
+    return "completed";
+  });
+  const manager = new ChatSessionManager({ runtime: {} as never, engineFactory: () => engine });
+  const session = await manager.getOrCreate(sessionId, { cwd: root });
+  const host = new BackgroundParkHost(root, mailbox, () => {});
+  const runWake = () =>
+    wakeSessionForBackgroundResults({
+      sessionId,
+      manager,
+      rehydrate: async () => session,
+      approvalRouter: {} as never,
+      notificationMailbox: mailbox,
+      backgroundPark: host,
+      resolveWorkspace: async () => ({ cwd: root }),
+      onStream() {},
+    });
+  const ledger = new BackgroundParkLedger(root);
+  try {
+    armTimedOutPark(root);
+    for (let wake = 0; wake < MAX_CHAINED_BACKGROUND_PARKS + 1; wake++) {
+      expect(await runWake()).toBe(true);
+      await Promise.resolve();
+      const row = ledger.read(sessionId)!;
+      if (row.stage === "armed") ledger.ready(sessionId, row, '{"status":"timed_out"}');
+    }
+    expect(parks.slice(0, MAX_CHAINED_BACKGROUND_PARKS).every(Boolean)).toBe(true);
+    expect(parks[MAX_CHAINED_BACKGROUND_PARKS]).toBeUndefined();
+    expect(ledger.read(sessionId)?.stage).toBe("consumed");
+    // A user-originated wait starts a fresh chain.
+    expect(
+      host.prepare(
+        sessionId,
+        origin,
+      )({
+        origin,
+        cwd: root,
+        permissionMode: "default",
+        refs: [reference],
+        match: "all",
+        timeoutMs: 1,
+      }),
+    ).toBeDefined();
   } finally {
     host.close();
     rmSync(root, { recursive: true, force: true });

@@ -53,6 +53,7 @@ export interface TurnOpts {
   /** Stable id for this user-intent; forwarded to Engine.run for idempotency. */
   clientMessageId?: string;
   prepareBackgroundPark?: EngineRunOptions["prepareBackgroundPark"];
+  backgroundParkOrigin?: EngineRunOptions["backgroundParkOrigin"];
   /** Host-issued authority for an operation batch, scoped to this queued turn. */
   operationBatchToken?: string;
   /** Host-authored team brief persisted by the native session. */
@@ -607,6 +608,7 @@ export class ChatSession {
         injected: next.opts.injected,
         clientMessageId: next.opts.clientMessageId,
         prepareBackgroundPark: next.opts.prepareBackgroundPark,
+        backgroundParkOrigin: next.opts.backgroundParkOrigin,
         operationBatchToken: next.opts.operationBatchToken,
         sessionBrief: next.opts.sessionBrief,
         archiveBeforeCurrentTurn: next.opts.archiveBeforeCurrentTurn,

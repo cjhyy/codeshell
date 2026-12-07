@@ -144,6 +144,8 @@ export interface EngineRunOptions {
     signal?: AbortSignal,
   ) => Promise<{ input: string } | { cancelled: true }> | undefined;
   prepareBackgroundPark?: import("../runtime/background-wait.js").PrepareBackgroundPark;
+  /** Park origin for a host-synthesized run that carries no user message id. */
+  backgroundParkOrigin?: string;
   /** Host-owned implementations discarded with this turn. */
   registeredRunTools?: readonly RunToolRegistration[];
   /** The top-level loop now accepts steering for this exact run. */
