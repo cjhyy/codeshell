@@ -106,6 +106,52 @@ describe("ModelTraceStore", () => {
     await reader.flushMaintenance();
     await store.flushMaintenance();
   });
+  test("execution pages read only the event directories that can still reach the page", async () => {
+    const store = new ModelTraceStore({ storageDir: directory });
+    const now = Date.now();
+    const traces = Array.from({ length: 12 }, (_, index) => `run-${index}`);
+    for (const [index, traceId] of traces.entries()) {
+      const startedAt = now - (traces.length - index) * 60_000;
+      store.writeEvent({
+        kind: "lifecycle",
+        name: "execution",
+        startedAt,
+        status: "completed",
+        inputState: "not-recorded",
+        outputState: "not-recorded",
+        id: "span",
+        traceId,
+      });
+      // A directory is modified when its newest event file is written.
+      const hashed = createHash("sha256").update(traceId).digest("hex");
+      syncFs.utimesSync(
+        join(directory, "events", hashed),
+        new Date(startedAt),
+        new Date(startedAt),
+      );
+    }
+    await store.flushMaintenance();
+    const reader = new ModelTraceStore({ storageDir: directory });
+    const read = spyOn(fs, "open");
+    try {
+      const seen: string[] = [];
+      const opened: number[] = [];
+      let cursor: string | undefined;
+      do {
+        read.mockClear();
+        const page = await reader.executionEvents({ cursor, limit: 3 });
+        opened.push(read.mock.calls.length);
+        seen.push(...page.items.map((item) => item.traceId));
+        cursor = page.nextCursor;
+      } while (cursor);
+      expect(seen).toEqual([...traces].reverse());
+      // A page reads the directories down to its own and the one that proves
+      // it complete, not every retained event.
+      expect(opened).toEqual([4, 7, 10, 12]);
+    } finally {
+      read.mockRestore();
+    }
+  });
   test("configuration is private, validated and hot across store instances", () => {
     const store = new ModelTraceStore({ storageDir: directory });
     expect(store.getConfig()).toEqual({
