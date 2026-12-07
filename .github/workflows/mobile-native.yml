@@ -25,6 +25,10 @@ permissions:
 jobs:
   build:
     name: Mobile release (${{ matrix.platform }})
+    # Signing secrets live only in the protected `testflight` environment
+    # (required reviewers, deployment branch main), never at repository level:
+    # a workflow edited on another branch must not reach the distribution key.
+    environment: ${{ inputs.testflight_source_sha && 'testflight' || '' }}
     permissions:
       contents: read
       actions: read
@@ -54,6 +58,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "TestFlight uploads run only from the main workflow." >&2
+            exit 1
+          fi
           [[ "$SOURCE" =~ ^[a-f0-9]{40}$ && "$(git rev-parse HEAD)" == "$SOURCE" ]]
           git merge-base --is-ancestor "$SOURCE" refs/remotes/origin/main
           node scripts/require-green-ci.mjs "$SOURCE"
@@ -142,6 +150,8 @@ jobs:
           IOS_DISTRIBUTION_P12: ${{ secrets.IOS_DISTRIBUTION_P12 }}
           IOS_DISTRIBUTION_P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
           IOS_APPSTORE_PROFILE: ${{ secrets.IOS_APPSTORE_PROFILE }}
+          # Run numbers only grow, so each upload of one version gets a new build.
+          TESTFLIGHT_BUILD_SEQUENCE: ${{ github.run_number }}
         run: bash "$GITHUB_WORKSPACE/.testflight-tools/scripts/sign-ios-testflight.sh"
       - if: github.event_name == 'workflow_dispatch' && inputs.testflight_source_sha
         name: Upload to App Store Connect for TestFlight

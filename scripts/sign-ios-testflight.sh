@@ -4,6 +4,11 @@ set -euo pipefail
 umask 077
 
 bundle_id="$(node -p 'require("../app.json").expo.ios.bundleIdentifier')"
+base_build="$(node -p 'require("../app.json").expo.ios.buildNumber')"
+[[ "$base_build" =~ ^[0-9]+$ && "${TESTFLIGHT_BUILD_SEQUENCE:-}" =~ ^[0-9]+$ ]]
+# App Store Connect rejects a repeated build number for one version, and export
+# leaves it unmanaged, so append the growing run number to app.json's base.
+build_number="$base_build.$TESTFLIGHT_BUILD_SEQUENCE"
 keychain="$RUNNER_TEMP/testflight.keychain-db"
 private_dir="$(mktemp -d "$RUNNER_TEMP/testflight-signing.XXXXXX")"
 profile_dir="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
@@ -42,7 +47,7 @@ if ! ruby -e 'require "xcodeproj"' 2>/dev/null; then
   gem install --no-document --install-dir "$RUNNER_TEMP/testflight-gems" xcodeproj -v 1.27.0
   export GEM_PATH="$RUNNER_TEMP/testflight-gems:$(gem env gempath)"
 fi
-ruby - "$APPLE_TEAM_ID" "$profile_name" <<'RUBY'
+ruby - "$APPLE_TEAM_ID" "$profile_name" > "$private_dir/info-plist-path" <<'RUBY'
 require "xcodeproj"
 project = Xcodeproj::Project.open("CodeShell.xcodeproj")
 target = project.targets.find { |t| t.name == "CodeShell" } or abort "Missing CodeShell target"
@@ -53,7 +58,11 @@ config["DEVELOPMENT_TEAM"] = ARGV.fetch(0)
 config["CODE_SIGN_IDENTITY[sdk=iphoneos*]"] = "Apple Distribution"
 config["PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]"] = ARGV.fetch(1)
 project.save
+puts config.fetch("INFOPLIST_FILE")
 RUBY
+info_plist="$(cat "$private_dir/info-plist-path")"
+[[ -f "$info_plist" ]]
+plutil -replace CFBundleVersion -string "$build_number" "$info_plist"
 
 archive="$RUNNER_TEMP/CodeShell.xcarchive"
 xcodebuild -workspace CodeShell.xcworkspace -scheme CodeShell -configuration Release \
@@ -62,7 +71,7 @@ app="$archive/Products/Applications/CodeShell.app"
 test -s "$app/main.jsbundle"
 codesign --verify --deep --strict "$app"
 [[ "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" == "$bundle_id" ]]
-[[ "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" == "$(node -p 'require("../app.json").expo.ios.buildNumber')" ]]
+[[ "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" == "$build_number" ]]
 [[ "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" == "$(node -p 'require("../app.json").expo.version')" ]]
 
 options="$private_dir/export.plist"
