@@ -156,6 +156,7 @@ export interface ToolSuccess {
   sensitive?: boolean;
   displayResult?: string;
   transcriptResult?: string;
+  question?: import("../../types.js").AskUserQuestionOutcome;
 }
 
 export interface ToolFailure {

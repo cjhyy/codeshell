@@ -278,6 +278,26 @@ const turnComplete: StreamEvent = { type: "turn_complete", reason: "completed" }
 
 // ── tests ───────────────────────────────────────────────────────────
 
+test("a question's recorded outcome stays on its tool card for later redraws", () => {
+  let state = applyStreamEvent(INITIAL_STATE, {
+    type: "tool_use_start",
+    toolCall: { id: "ask", toolName: "AskUserQuestion", args: {} },
+  });
+  state = applyStreamEvent(state, {
+    type: "tool_result",
+    result: {
+      id: "ask",
+      toolName: "AskUserQuestion",
+      result: "看到了",
+      question: { status: "answered", answer: "看到了" },
+    },
+  });
+  expect(state.messages.find((item) => item.kind === "tool")).toMatchObject({
+    id: "ask",
+    question: { status: "answered", answer: "看到了" },
+  });
+});
+
 describe("applyStreamEvent — tool_use_start idempotency", () => {
   test("keeps live assistant text interleaved with external-runtime tool cards", () => {
     const s = dispatch(INITIAL_STATE, [

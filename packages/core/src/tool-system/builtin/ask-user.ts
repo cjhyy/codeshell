@@ -12,8 +12,9 @@
  * handler undefined; asynchronous questions never fall back to blocking.
  */
 
-import type { ToolDefinition } from "../../types.js";
+import type { AskUserQuestionOutcome, ToolDefinition } from "../../types.js";
 import type { ToolContext, AskUserOptions } from "../context.js";
+import type { ToolSuccess } from "./index.js";
 
 // Re-export AskUserFn from its canonical home in tool-system/context.ts so
 // existing imports of `AskUserFn` from this module keep working. Type-only.
@@ -107,7 +108,7 @@ export const askUserAsyncToolDef: ToolDefinition = {
 export async function askUserTool(
   args: Record<string, unknown>,
   ctx?: ToolContext,
-): Promise<string> {
+): Promise<string | ToolSuccess> {
   const question = args.question as string;
   if (!question) return "Error: question is required";
 
@@ -115,11 +116,21 @@ export async function askUserTool(
     return "Error: AskUserQuestion is not available in headless mode. Make a reasonable assumption and proceed.";
   }
 
-  const opts: AskUserOptions = { ...parseOptions(args), autoResolveMs: ASK_USER_AUTO_RESOLVE_MS };
+  let outcome: AskUserQuestionOutcome | undefined;
+  const opts: AskUserOptions = {
+    ...parseOptions(args),
+    autoResolveMs: ASK_USER_AUTO_RESOLVE_MS,
+    ...(ctx.toolCallId ? { toolCallId: ctx.toolCallId } : {}),
+    onOutcome: (value) => {
+      outcome = value;
+    },
+  };
 
   try {
     const answer = await ctx.askUser(question, opts);
-    return answer || "(user provided empty response)";
+    const result = answer || "(user provided empty response)";
+    // Clients redraw the answered card from this record, not from the text.
+    return outcome ? { ok: true, result, question: outcome } : result;
   } catch (err) {
     return `Error asking user: ${(err as Error).message}`;
   }

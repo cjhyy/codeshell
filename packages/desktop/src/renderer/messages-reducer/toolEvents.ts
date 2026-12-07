@@ -188,6 +188,7 @@ export function applyToolResult(
       error: event.result.error,
       sandbox: event.result.sandbox,
       uiVisibility: event.result.uiVisibility ?? t.uiVisibility,
+      ...(event.result.question ? { question: event.result.question } : {}),
       status: failed ? "failed" : "succeeded",
       endedAt: end,
       durationMs: t.durationMs ?? toolDurationMs(t.startedAt, end),

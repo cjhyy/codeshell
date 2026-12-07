@@ -82,6 +82,16 @@ export interface AskUserOptions {
    * the host's ordinary decision deadline and cannot be kept open.
    */
   autoResolveMs?: number;
+  /**
+   * Runtime-only: receives how a blocking question ended, so the owning tool
+   * can record it beside its model-facing result. Never sent to clients.
+   */
+  onOutcome?: (outcome: import("../types.js").AskUserQuestionOutcome) => void;
+  /**
+   * The tool call that asked this question. Sent to clients so a live card and
+   * the recorded tool call are recognized as one question.
+   */
+  toolCallId?: string;
   /** Short chip-style label (≤12 chars) shown above the question. */
   header?: string;
   /** Multiple-choice options. When omitted, the UI falls back to free-text. */

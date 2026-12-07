@@ -104,7 +104,7 @@ import {
 } from "./output-history-quiescence.js";
 import { logger } from "../logging/logger.js";
 import { nanoid } from "nanoid";
-import { UserDecisionLifecycle } from "./user-decision-lifecycle.js";
+import { clientQuestionOptions, UserDecisionLifecycle } from "./user-decision-lifecycle.js";
 import { withRunTrigger, type ChatSession, type TurnOpts } from "./chat-session.js";
 import type { ChatSessionManager, EngineConfigSlice } from "./chat-session-manager.js";
 import { wakeSessionForBackgroundResults } from "./background-result-wakeup.js";
@@ -3641,7 +3641,7 @@ export class AgentServer {
         });
       },
     );
-    const { signal: _s, throwOnFailure: _t, autoResolveMs: _a, ...questionOptions } = opts ?? {};
+    const questionOptions = clientQuestionOptions(opts);
     try {
       this.notify(Methods.ApprovalRequest, {
         ...routeEnvelope,

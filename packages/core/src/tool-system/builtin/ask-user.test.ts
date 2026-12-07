@@ -44,8 +44,48 @@ describe("askUserTool", () => {
     const out = await askUserTool({ question: "favorite color?" }, ctx);
     expect(out).toBe("blue");
     expect(lastQuestion()).toBe("favorite color?");
-    // No presentation fields; only the runtime auto-resolve deadline.
-    expect(lastOpts()).toEqual({ autoResolveMs: ASK_USER_AUTO_RESOLVE_MS });
+    // No presentation fields; only the runtime deadline and outcome receiver.
+    const { onOutcome, ...rest } = lastOpts() ?? {};
+    expect(rest).toEqual({ autoResolveMs: ASK_USER_AUTO_RESOLVE_MS });
+    expect(typeof onOutcome).toBe("function");
+  });
+
+  it("names its tool call so clients can match the card to the recorded call", async () => {
+    const { ctx, lastOpts } = ctxWith("blue");
+    await askUserTool({ question: "color?" }, { ...ctx, toolCallId: "call-1" } as ToolContext);
+    expect(lastOpts()?.toolCallId).toBe("call-1");
+  });
+
+  it("records the host-reported outcome beside the model-facing answer", async () => {
+    let opts: AskUserOptions | undefined;
+    const ctx = {
+      askUser: async (_q: string, o?: AskUserOptions) => {
+        opts = o;
+        o?.onOutcome?.({ status: "answered", answer: "看到了" });
+        return "看到了";
+      },
+    } as unknown as ToolContext;
+    expect(await askUserTool({ question: "q" }, ctx)).toEqual({
+      ok: true,
+      result: "看到了",
+      question: { status: "answered", answer: "看到了" },
+    });
+    expect(opts?.onOutcome).toBeDefined();
+  });
+
+  it("keeps a timed-out question's model text and records it as unanswered", async () => {
+    const reason = "(The user did not answer within 2 minute(s), so the question was skipped.)";
+    const ctx = {
+      askUser: async (_q: string, o?: AskUserOptions) => {
+        o?.onOutcome?.({ status: "timed_out" });
+        return reason;
+      },
+    } as unknown as ToolContext;
+    expect(await askUserTool({ question: "q" }, ctx)).toEqual({
+      ok: true,
+      result: reason,
+      question: { status: "timed_out" },
+    });
   });
 
   it("keeps only a boolean recommended flag on options", async () => {

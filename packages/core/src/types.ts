@@ -134,7 +134,18 @@ export interface ToolResult {
     backend: "off" | "seatbelt" | "bwrap";
     network?: "allow" | "deny";
   };
+  /**
+   * Set by a blocking AskUserQuestion so clients can redraw the answered
+   * question from history. `result` stays the model-facing text and must not
+   * be parsed to recover this outcome.
+   */
+  question?: AskUserQuestionOutcome;
 }
+
+/** How a blocking model question ended, recorded beside its model-facing result. */
+export type AskUserQuestionOutcome =
+  | { status: "answered"; answer: string }
+  | { status: "timed_out" | "skipped" | "cancelled" };
 
 export type ToolSource = "builtin" | "mcp";
 

@@ -5,6 +5,7 @@ import { ChatSessionManager } from "./chat-session-manager.js";
 import { Methods, USER_DECISION_TIMEOUT_MS } from "./types.js";
 import type { EngineResult } from "../engine/engine.js";
 import type { ApprovalRequest, ApprovalResult } from "../types.js";
+import type { AskUserOptions } from "../tool-system/context.js";
 
 const cleanup: AgentServer[] = [];
 afterEach(async () => {
@@ -207,6 +208,68 @@ describe("AgentServer AskUserQuestion timeout behavior", () => {
       timeoutSpy.mockRestore();
       clockSpy.mockRestore();
     }
+  });
+
+  it("names the asking tool call and reports how the question ended", async () => {
+    const outcomes: unknown[] = [];
+    let answer: string | undefined;
+    let ask: ((q: string, opts?: AskUserOptions) => Promise<string>) | undefined;
+    const engine = createFakeEngine({
+      dispose: undefined,
+      getComposition: undefined,
+      getHookRegistry: undefined,
+      getSessionManager: undefined,
+      prepareSessionCloseFinalization: undefined,
+      setAskUser(fn: (q: string, opts?: AskUserOptions) => Promise<string>) {
+        ask = fn;
+      },
+      isHeadless: () => false,
+      getGoal: () => undefined,
+      async run(): Promise<EngineResult> {
+        answer = await ask!("看到卡片了吗？", {
+          toolCallId: "call-9",
+          onOutcome: (outcome) => outcomes.push(outcome),
+        });
+        return result(answer, "outcome-sess");
+      },
+    });
+    const chatManager = new ChatSessionManager({
+      runtime: {} as never,
+      engineFactory: () => engine,
+    });
+    const t = makeTransport();
+    const server = new AgentServer({ transport: t.transport, chatManager });
+    cleanup.push(server);
+
+    t.deliver({
+      jsonrpc: "2.0",
+      id: 1,
+      method: Methods.Run,
+      params: { sessionId: "outcome-sess", task: "ask" },
+    });
+    await tick();
+
+    const request = t.sent.find(
+      (m) => m.method === Methods.ApprovalRequest && m.params?.request?.toolName === "__ask_user__",
+    );
+    expect(request?.params.request.args.toolCallId).toBe("call-9");
+    // The runtime-only receiver never reaches clients.
+    expect(JSON.stringify(request)).not.toContain("onOutcome");
+
+    t.deliver({
+      jsonrpc: "2.0",
+      id: 2,
+      method: Methods.Approve,
+      params: {
+        sessionId: "outcome-sess",
+        requestId: request.params.requestId,
+        decision: { approved: true, answer: "看到了" },
+      },
+    });
+    for (let i = 0; i < 20 && answer === undefined; i++) await tick();
+
+    expect(answer).toBe("看到了");
+    expect(outcomes).toEqual([{ status: "answered", answer: "看到了" }]);
   });
 
   it("keeps the approval timeout for real tool approvals", async () => {

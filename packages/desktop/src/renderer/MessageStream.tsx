@@ -15,6 +15,7 @@ import {
   projectAskUserAnswers,
   type AskUserAnswerProjection,
 } from "./messages/askUserAnswerProjection";
+import { projectAskUserToolCards } from "./messages/askUserToolProjection";
 import { ToolGroupCard } from "./messages/ToolGroupCard";
 import { TurnProcessGroupCard } from "./messages/TurnProcessGroupCard";
 import { FilesChangedCard } from "./messages/FilesChangedCard";
@@ -414,7 +415,16 @@ export function MessageStream({
   // reference — that's what lets their React.memo actually skip work on the
   // 50ms stream batches. prevItemsRef survives renders; the useMemo only
   // recomputes when messages/liveTurnActive change.
-  const streamMessages = selectionOpen ? messages : (displayMessages ?? messages);
+  const baseStreamMessages = selectionOpen ? messages : (displayMessages ?? messages);
+  // Context selection aligns raw turns; ordinary reading draws each blocking
+  // question at its recorded call (see askUserToolProjection).
+  const streamMessages = useMemo(
+    () =>
+      selectionOpen
+        ? baseStreamMessages
+        : (projectAskUserToolCards(baseStreamMessages, t) as Message[]),
+    [baseStreamMessages, selectionOpen, t],
+  );
   const previousAnswersRef = useRef<AskUserAnswerProjection | undefined>(undefined);
   const questionAnswers = useMemo(() => {
     const projection = projectAskUserAnswers(streamMessages, previousAnswersRef.current);

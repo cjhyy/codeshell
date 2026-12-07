@@ -14,6 +14,11 @@ import type { TaskInfo } from "@cjhyy/code-shell-core/internal";
 import type { PetChatAttachment } from "../shared/pet-chat-attachments";
 import type { GoalQuestionDetail, GoalUserQuestion } from "../shared/goal-questions";
 
+/** Mirrors Core's ToolResult.question; recorded beside the model-facing text. */
+export type AskUserQuestionOutcome =
+  | { status: "answered"; answer: string }
+  | { status: "timed_out" | "skipped" | "cancelled" };
+
 export type ToolStatus = "queued" | "running" | "succeeded" | "failed" | "denied" | "cancelled";
 
 export interface UserMessage {
@@ -95,6 +100,8 @@ export interface ToolMessage {
   durationMs?: number;
   /** Optional natural-language summary emitted via `tool_summary`. */
   summary?: string;
+  /** How a blocking AskUserQuestion ended; redraws its card from history. */
+  question?: AskUserQuestionOutcome;
   /**
    * Sandbox info for tools with sandbox visibility (Bash / background shell /
    * worktree / PowerShell). `backend: "off"` is set explicitly so the card
@@ -306,6 +313,8 @@ export interface AskUserMessage {
   kind: "ask_user";
   id: string;
   requestId: string;
+  /** The AskUserQuestion call that asked it; the card is drawn at that call. */
+  toolCallId?: string;
   /**
    * The engine sessionId that ORIGINATED this prompt. Carried so the answer
    * routes back to that exact session's pending-approval map — deriving it from
