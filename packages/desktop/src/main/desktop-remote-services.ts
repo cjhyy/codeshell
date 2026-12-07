@@ -194,7 +194,7 @@ export function createDesktopRemoteServices(options: {
       prepareSandboxSessionFork(
         draft,
         current,
-        async (detail) => {
+        async (detail, push) => {
           const { dialog } = await import("electron");
           current();
           const owner = [...options.windows()].find(
@@ -204,7 +204,10 @@ export function createDesktopRemoteServices(options: {
           const answer = await dialog.showMessageBox(owner, {
             type: "question",
             message: "将当前会话转到云端沙箱？",
-            detail: "将推送当前分支已提交的内容，并发送下列交接摘要。\n\n" + detail,
+            detail:
+              `将把分支 ${push.branch} 已提交的内容推送到远端仓库 ${push.repository}` +
+              "（会运行本仓库的推送钩子），并发送下列交接摘要。\n\n" +
+              detail,
             buttons: ["取消", "推送并启动"],
             defaultId: 0,
             cancelId: 0,

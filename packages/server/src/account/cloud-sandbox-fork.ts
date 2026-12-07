@@ -10,10 +10,13 @@ export interface CloudSandboxFork {
 }
 
 const atom = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;
+/** A fork pushes this branch to the shared remote, so a default branch name is never one. */
+const defaultBranchRefs = new Set(["refs/heads/main", "refs/heads/master"]);
 export function validCloudForkRef(ref: unknown): ref is string {
   return (
     typeof ref === "string" &&
     /^refs\/heads\/[A-Za-z0-9._/-]{1,180}$/.test(ref) &&
+    !defaultBranchRefs.has(ref) &&
     !ref.includes("..") &&
     ref
       .split("/")

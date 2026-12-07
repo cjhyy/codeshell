@@ -184,6 +184,7 @@ describe("Engine workspace cwd resolution", () => {
     const restarted = createEngine();
     let agentId: string | undefined;
     let deliveryId: string | undefined;
+    let agentText = "";
     try {
       scenarios.set(model, {
         calls: 0,
@@ -208,11 +209,16 @@ describe("Engine workspace cwd resolution", () => {
         sessionId: "parent-isolate",
         onStream: (event) => {
           if (event.type === "agent_start") agentId = event.agentId;
-          if (event.type === "agent_end") deliveryId = event.delivery?.id;
+          if (event.type === "agent_end") {
+            deliveryId = event.delivery?.id;
+            agentText = event.text;
+          }
         },
       });
       expect(agentId).toBeDefined();
       expect(deliveryId).toBeDefined();
+      // The child left its edit uncommitted; the parent is told it is not delivered.
+      expect(agentText).toContain("Uncommitted changes remain in the worktree");
       await parent.dispose();
       const worktree = restarted.getSessionManager().getSessionWorkspace(agentId!)!;
       expect(worktree.kind).toBe("worktree");
@@ -252,6 +258,73 @@ describe("Engine workspace cwd resolution", () => {
       scenarios.delete(model);
     }
   });
+
+  test.skipIf(process.platform !== "darwin")(
+    "a sandboxed worktree Agent commits on its own branch and delivers the commit",
+    async () => {
+      const model = uniqueModel("agent-worktree-sandboxed");
+      const engine = new Engine({
+        modules: [createCodingModule()],
+        llm: { provider, model, apiKey: "test" } as never,
+        cwd: repo,
+        sessionStorageDir: sessions,
+        headless: true,
+        permissionMode: "bypassPermissions",
+        preset: "terminal-coding",
+        sandbox: defaultSandboxConfig("seatbelt"),
+      });
+      const base = git(repo, ["rev-parse", "HEAD"]);
+      let agentId: string | undefined;
+      let deliveryId: string | undefined;
+      let agentText = "";
+      try {
+        scenarios.set(model, {
+          calls: 0,
+          responses: [
+            toolUse([
+              {
+                id: "sandboxed-child",
+                toolName: "Agent",
+                args: { description: "edit", prompt: "Edit", isolation: "worktree" },
+              },
+            ]),
+            toolUse([
+              {
+                id: "commit-1",
+                toolName: "Bash",
+                args: { command: "printf child > f.txt && git add -A && git commit -qm child" },
+              },
+            ]),
+            stop(),
+            stop(),
+          ],
+        });
+        await engine.run("Launch a sandboxed isolated agent", {
+          sessionId: "parent-sandboxed",
+          onStream: (event) => {
+            if (event.type === "agent_start") agentId = event.agentId;
+            if (event.type === "agent_end") {
+              deliveryId = event.delivery?.id;
+              agentText = event.text;
+            }
+          },
+        });
+        const worktree = engine.getSessionManager().getSessionWorkspace(agentId!)!;
+        const delivery = engine
+          .getSessionManager()
+          .readSubAgentDelivery("parent-sandboxed", agentId!, deliveryId!);
+        expect(delivery?.headRef).toBe(git(worktree.root, ["rev-parse", "HEAD"]));
+        expect(delivery?.headRef).not.toBe(base);
+        expect(delivery?.hasUncommittedChanges).toBe(false);
+        expect(agentText).not.toContain("Uncommitted changes remain");
+        expect(git(worktree.root, ["log", "-1", "--format=%s"])).toBe("child");
+        expect(git(repo, ["rev-parse", "HEAD"])).toBe(base);
+      } finally {
+        await engine.dispose();
+        scenarios.delete(model);
+      }
+    },
+  );
 
   test("resumed tools run from the persisted SessionWorkspace root", async () => {
     const model = uniqueModel("resume");

@@ -145,31 +145,22 @@ test("a task delivery reads the fixed child range through the authorized parent 
         : undefined,
   };
   const service = new ReviewService(options);
-  const filtered = (await service.getDiff("parent", selection)).repositories[0]!;
-  expect(filtered.delivery).toMatchObject({
-    worktree: child,
-    baseRef,
-    headRef,
-    totalFiles: 28,
-    omittedArchivedEvidence: 24,
-  });
-  expect(filtered.diff).toContain("deliveredChange");
-  expect(filtered.diff).toContain("last commit includes docs");
-  expect(filtered.diff).toContain("keep this changed file");
-  expect(filtered.diff).toContain("rename to retained-evidence.txt");
-  expect(filtered.diff).not.toContain("old-");
-  expect(filtered.diff).not.toContain("futureChange");
+  const delivered = (await service.getDiff("parent", selection)).repositories[0]!;
+  expect(delivered.delivery).toMatchObject({ worktree: child, baseRef, headRef, totalFiles: 28 });
+  expect(delivered.diff).toContain("deliveredChange");
+  expect(delivered.diff).toContain("last commit includes docs");
+  expect(delivered.diff).toContain("keep this changed file");
+  expect(delivered.diff).toContain("rename to retained-evidence.txt");
+  // A review shows everything the delivery changed, deletions under any path included.
+  for (let i = 0; i < 24; i++) expect(delivered.diff).toContain(`${archive}/old-${i}.json`);
+  expect(delivered.diff).not.toContain("futureChange");
   const external = { kind: "drive-delivery", jobId: "cc-fixture", startedAt: 123 } as const;
   const externalResult = await service.getDiff("parent", external);
-  expect(externalResult.repositories[0]).toEqual(filtered);
+  expect(externalResult.repositories[0]).toEqual(delivered);
   await expect(service.getDiff("parent", { ...external, startedAt: 124 })).rejects.toThrow(
     "does not belong",
   );
   const reopened = new ReviewService(options);
-  const full = await reopened.getDiff("parent", { ...selection, includeArchivedEvidence: true });
-  expect(full.repositories[0]?.delivery?.omittedArchivedEvidence).toBe(0);
-  expect(full.repositories[0]?.diff).toContain("old-0.json");
-  expect(full.repositories[0]?.diff).not.toContain("futureChange");
   await expect(reopened.getDiff("other", selection)).rejects.toThrow("does not belong");
   const foreign = new ReviewService({
     ...options,

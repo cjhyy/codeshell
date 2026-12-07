@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
+import { validCloudForkRef } from "../account/cloud-sandbox-fork.js";
 import { OneShotTasks, type OneShotTaskConfig } from "./one-shot.js";
 
 const taskId = "0bfb2f13-9559-43b6-85f5-8553b5a271c4";
@@ -170,4 +171,11 @@ test("an accepted sandbox fork survives revocation of the initiating Desktop ses
     await service.close();
     await rm(data, { recursive: true, force: true });
   }
+});
+
+test("a sandbox fork never targets main or master", () => {
+  expect(validCloudForkRef("refs/heads/topic")).toBe(true);
+  expect(validCloudForkRef("refs/heads/main")).toBe(false);
+  expect(validCloudForkRef("refs/heads/master")).toBe(false);
+  expect(validCloudForkRef("refs/heads/team/main")).toBe(true);
 });
