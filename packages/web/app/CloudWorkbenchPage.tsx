@@ -1,11 +1,12 @@
 import React from "react";
 import type { WorkbenchController } from "./workbench-types.js";
+import { useWorkbenchLanguage, type WorkbenchMessage } from "./workbench-i18n.js";
 
 const projectTools = {
-  files: { title: "文件", description: "打开云端项目，浏览和编辑项目里的文件。" },
-  skills: { title: "Skills", description: "打开云端项目，查看和管理这个项目的 Skills。" },
-  panels: { title: "面板", description: "打开云端项目，使用绑定在项目中的面板。" },
-};
+  files: { title: "files", description: "cloudFilesHint" },
+  skills: { title: undefined, description: "cloudSkillsHint" },
+  panels: { title: "panels", description: "cloudPanelsHint" },
+} satisfies Record<string, { title?: WorkbenchMessage; description: WorkbenchMessage }>;
 
 export type CloudProjectTool = keyof typeof projectTools;
 
@@ -22,43 +23,47 @@ export function CloudWorkbenchPage({
   onOpen: (id: string) => void;
   onProject?: (tool: CloudProjectTool) => void;
 }) {
+  const { translate } = useWorkbenchLanguage();
   if (page !== "history") {
     const tool = projectTools[page];
+    const title = tool.title ? translate(tool.title) : "Skills";
     return (
-      <section className="hub-library" aria-label={tool.title}>
+      <section className="hub-library" aria-label={title}>
         <header className="library-heading">
-          <h1>{tool.title}</h1>
+          <h1>{title}</h1>
         </header>
         <p className="library-hint">
-          {onProject ? tool.description : "当前账号尚未开通云端项目。"}
+          {onProject ? translate(tool.description) : translate("cloudProjectsUnavailable")}
         </p>
         {onProject && (
           <button className="library-button primary" onClick={() => onProject(page)}>
-            打开云端项目
+            {translate("openCloudProject")}
           </button>
         )}
       </section>
     );
   }
-  const title = taskMode ? "历史任务" : "历史对话";
+  const title = taskMode ? translate("taskHistory") : translate("history");
   return (
     <section className="hub-library" aria-label={title}>
       <header className="library-heading">
         <h1>{title}</h1>
         <button className="library-button" onClick={() => void controller.refreshSessions()}>
-          刷新
+          {translate("refreshHistory")}
         </button>
       </header>
       {controller.connection === "closed" && (
         <p className="library-error" role="alert">
-          {controller.error || "暂时无法读取历史，请刷新重试。"}
+          {controller.error || translate("historyUnavailable")}
         </p>
       )}
       <div className="session-history-list" aria-busy={controller.connection === "connecting"}>
-        {controller.connection === "connecting" && <p role="status">正在读取历史…</p>}
+        {controller.connection === "connecting" && (
+          <p role="status">{translate("loadingHistory")}</p>
+        )}
         {controller.connection === "open" && !controller.sessions.length && (
           <p className="library-empty">
-            {taskMode ? "你还没有保存的云端任务。" : "发出第一条消息后，可以在这里继续对话。"}
+            {taskMode ? translate("cloudTaskHistoryEmpty") : translate("cloudChatHistoryEmpty")}
           </p>
         )}
         {controller.sessions.map((item) => (
@@ -69,7 +74,7 @@ export function CloudWorkbenchPage({
               </button>
               <div className="session-history-meta">
                 <span>{new Date(item.lastActiveAt ?? item.startedAt).toLocaleString()}</span>
-                <span>{item.turnCount} 轮</span>
+                <span>{translate("turnCount", { count: item.turnCount })}</span>
               </div>
             </div>
           </article>

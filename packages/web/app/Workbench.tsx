@@ -1,4 +1,3 @@
-import { LogoutPrompt } from "./LogoutPrompt.js";
 import { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
 import { localizedPanelTitle } from "./panel-title.js";
 import { useWorkbenchLanguage } from "./workbench-i18n.js";
@@ -23,6 +22,7 @@ import { HubLinks } from "./HubLinks.js";
 import { HubPanels } from "./HubPanels.js";
 import { PanelHost } from "./PanelHost.js";
 import { usePanelDock } from "./usePanelDock.js";
+import { WorkbenchNav } from "./WorkbenchNav.js";
 import { loadPage } from "./deferred-page.js";
 import { PanelSessionBar } from "./PanelSessionBar.js";
 import type { ManagedPanel } from "../src/panels.js";
@@ -69,7 +69,9 @@ import "./workbench-desktop.css";
 
 export { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
 
-const RemoteTerminal = loadPage(() => import("./RemoteTerminal.js").then(module => module.RemoteTerminal));
+const RemoteTerminal = loadPage(() =>
+  import("./RemoteTerminal.js").then((module) => module.RemoteTerminal),
+);
 
 export function Workbench({
   controller,
@@ -204,7 +206,11 @@ export function Workbench({
     !!openedPanel &&
     route.panel?.id === openedPanel.panel.id &&
     route.panel.revision === openedPanel.panel.revision;
-  const panelDock = usePanelDock(panelVisible, !!route.preview || !!controller.subagentView);
+  const panelDock = usePanelDock(
+    panelVisible,
+    !!route.preview || !!controller.subagentView,
+    openedPanel && `${openedPanel.workspaceKey}\0${openedPanel.panel.id}`,
+  );
   const chatVisible = view === "chat" || panelDock.docked;
   React.useEffect(() => {
     setNavigationDirty(pageDirty || (panelVisible && panelDirty));
@@ -813,135 +819,54 @@ export function Workbench({
               }}
             />
           )}
-          <nav className="workbench-nav" aria-label={translate("primaryNavigation")}>
-            <button
-              type="button"
-              className="nav-button"
-              aria-haspopup="dialog"
-              aria-keyshortcuts="Meta+K Control+K"
-              onClick={() => setCommandView("commands")}
-            >
-              <WorkbenchIcon name="search" />
-              <span>{translate("commandPalette")}</span>
-            </button>
-            {plainChat && newSessionButton}
-            {!plainChat && onChat && (
-              <button className="nav-button" onClick={() => leaveWorkspace(onChat)}>
-                <WorkbenchIcon name="chat" />
-                <span>{translate("backToChat")}</span>
-              </button>
-            )}
-            {!plainChat && onBackToProjects ? (
-              <button
-                className="nav-button"
-                title={projectName}
-                onClick={() => {
-                  const go = () => {
-                    if (confirmPanelReplacement()) onBackToProjects();
-                  };
-                  if (navigationDirty || controller.hasUnsent || controller.uploadBusy)
-                    navigation.prompt(go);
-                  else go();
-                }}
-              >
-                <WorkbenchIcon name="folder" />
-                <span>{translate("backToProjects")}</span>
-              </button>
-            ) : null}
-            {!plainChat && newSessionButton}
-            {onComputers && (
-              <button
-                className="nav-button"
-                onClick={() => {
-                  closeMobileSidebar();
-                  onComputers();
-                }}
-              >
-                <WorkbenchIcon name="computer" />
-                <span>{translate("myComputers")}</span>
-              </button>
-            )}
-            <button
-              className={`nav-button${view === "chat" ? " active" : ""}`}
-              onClick={() => {
-                requestNavigation(() => {
-                  setView("chat");
-                  closeMobileSidebar();
-                });
-              }}
-              aria-current={view === "chat" ? "page" : undefined}
-            >
-              <WorkbenchIcon name="chat" />
-              <span>{translate("conversation")}</span>
-            </button>
-            {controller.terminal ? (
-              <button
-                className={`nav-button${view === "terminal" ? " active" : ""}`}
-                onClick={() => requestNavigation(() => (setView("terminal"), closeMobileSidebar()))}
-                aria-current={view === "terminal" ? "page" : undefined}
-              >
-                <WorkbenchIcon name="terminal" />
-                <span>{translate("terminal")}</span>
-              </button>
-            ) : null}
-            {hub || plainChat ? (
-              <>
-                <button
-                  className={`nav-button${view === "history" ? " active" : ""}`}
-                  onClick={() =>
-                    requestNavigation(() => {
-                      setView("history");
-                      closeMobileSidebar();
-                    })
-                  }
-                  aria-current={view === "history" ? "page" : undefined}
-                >
-                  <WorkbenchIcon name="history" />
-                  <span>{plainChat && taskMode ? translate("taskHistory") : translate("history")}</span>
-                </button>
-                <button
-                  className={`nav-button${view === "files" ? " active" : ""}`}
-                  onClick={() => openFiles()}
-                  aria-current={view === "files" ? "page" : undefined}
-                >
-                  <WorkbenchIcon name="folder" />
-                  <span>{translate("files")}</span>
-                </button>
-                <button
-                  className={`nav-button${view === "settings" && settingsSection === "skills" ? " active" : ""}`}
-                  onClick={() => openSettings("skills")}
-                  aria-current={
-                    view === "settings" && settingsSection === "skills" ? "page" : undefined
-                  }
-                >
-                  <WorkbenchIcon name="skills" />
-                  <span>Skills</span>
-                </button>
-                <button
-                  className={`nav-button${view === "panels" || view === "panel" ? " active" : ""}`}
-                  onClick={showPanel}
-                  aria-current={view === "panels" || view === "panel" ? "page" : undefined}
-                >
-                  <WorkbenchIcon name="panels" />
-                  <span>{translate("panels")}</span>
-                </button>
-                <button
-                  className={`nav-button${settingsNavActive ? " active" : ""}`}
-                  onClick={() => {
-                    if (plainChat && onAccountSettings) {
-                      closeMobileSidebar();
-                      onAccountSettings();
-                    } else openSettings("overview");
-                  }}
-                  aria-current={settingsNavActive ? "page" : undefined}
-                >
-                  <WorkbenchIcon name="settings" />
-                  <span>{translate("settings")}</span>
-                </button>
-              </>
-            ) : null}
-          </nav>
-          {(!plainChat || onBackToProjects) && <div className="rail-section-label">{translate("workspace")}</div>}
+          <WorkbenchNav
+            plainChat={plainChat}
+            hub={!!hub}
+            taskMode={taskMode}
+            terminal={!!controller.terminal}
+            view={view}
+            settingsSection={settingsSection}
+            settingsNavActive={settingsNavActive}
+            projectName={projectName}
+            newSessionButton={newSessionButton}
+            onCommands={() => setCommandView("commands")}
+            onChat={onChat && (() => leaveWorkspace(onChat))}
+            onBackToProjects={
+              onBackToProjects &&
+              (() => {
+                const go = () => {
+                  if (confirmPanelReplacement()) onBackToProjects();
+                };
+                if (navigationDirty || controller.hasUnsent || controller.uploadBusy)
+                  navigation.prompt(go);
+                else go();
+              })
+            }
+            onComputers={
+              onComputers &&
+              (() => {
+                closeMobileSidebar();
+                onComputers();
+              })
+            }
+            onNavigate={(next) =>
+              requestNavigation(() => {
+                setView(next);
+                closeMobileSidebar();
+              })
+            }
+            onFiles={() => openFiles()}
+            onSettings={(section) => {
+              if (section === "overview" && plainChat && onAccountSettings) {
+                closeMobileSidebar();
+                onAccountSettings();
+              } else openSettings(section);
+            }}
+            onPanels={showPanel}
+          />
+          {(!plainChat || onBackToProjects) && (
+            <div className="rail-section-label">{translate("workspace")}</div>
+          )}
           {plainChat ? (
             onBackToProjects && (
               <button
