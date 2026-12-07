@@ -400,6 +400,8 @@ export interface ToolContext {
     args: Record<string, unknown>;
     /** Shown to the user: who is asking, on behalf of which task. */
     reason: string;
+    /** Ask even in full-access mode: the request creates standing authority. */
+    requireExplicitApproval?: boolean;
     /**
      * Abort when the worker no longer awaits the answer (it ended, was stopped
      * or timed out): the prompt is withdrawn from every client.

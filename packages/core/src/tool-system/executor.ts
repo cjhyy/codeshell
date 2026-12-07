@@ -840,6 +840,7 @@ export class ToolExecutor {
                   {
                     ...(delegatedSessionId ? { sessionId: delegatedSessionId } : {}),
                     ...(request.signal ? { signal: request.signal } : {}),
+                    ...(request.requireExplicitApproval ? { requireExplicitApproval: true } : {}),
                   },
                 );
                 return decision.approved

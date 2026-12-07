@@ -547,6 +547,10 @@ describe("native plugin runtime", () => {
           permissionLevel: "read-only",
           timezone: "UTC",
         });
+        // A standing unattended job is never approved by full-access mode alone.
+        expect(approval.requireExplicitApproval).toBe(true);
+        expect(approval.reason).toContain(key);
+        expect(approval.reason).toContain("read-only");
         return { approved: true };
       }),
     ).toEqual({ ok: true, result: JSON.stringify(summary) });
