@@ -232,6 +232,11 @@ export class BackgroundJobHistory {
         continue;
       }
       const reason = this.unknownReason(item);
+      // Host-owned work outlives its worker; the next worker for the session follows it again.
+      if (reason === undefined && item.hostHeld === true) {
+        snapshots.push({ ...normalizeSnapshot(item), unknownReason: "orphaned-process" });
+        continue;
+      }
       if (reason === undefined) {
         snapshots.push(normalizeSnapshot(this.finalizeInterrupted(item)));
         continue;
@@ -239,6 +244,19 @@ export class BackgroundJobHistory {
       snapshots.push({ ...normalizeSnapshot(item), unknownReason: reason });
     }
     return snapshots;
+  }
+
+  /** Host-owned jobs of `sessionId` whose worker exited before they settled. */
+  hostHeldOrphans(sessionId: string): Array<{ jobId: string; startedAt: number }> {
+    return this.readAll()
+      .filter(
+        (item) =>
+          item.sessionId === sessionId &&
+          item.hostHeld === true &&
+          isActive(item.status) &&
+          this.unknownReason(item) === undefined,
+      )
+      .map(({ jobId, startedAt }) => ({ jobId, startedAt }));
   }
 
   readDelivery(sessionId: string, jobId: string, startedAt: number) {

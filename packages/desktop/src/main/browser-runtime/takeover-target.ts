@@ -86,7 +86,22 @@ export async function openTakeoverTarget(
       await dispatch("resumeControl");
       return (await dispatch("snapshot")) as BrowserSnapshot;
     };
-    return captureTakeoverTarget(record.guest, show, resume, () => {});
+    const target = captureTakeoverTarget(record.guest, show, resume, () => {});
+    const closed = target.closed;
+    // Selecting another tab or stopping the selection ends the handoff like closing the tab.
+    target.closed = (listener) => {
+      const stopTab = closed(listener);
+      const stopSelection = builtInTabClaimBackend.onSelectionEnded(
+        sessionId,
+        record.guestId,
+        listener,
+      );
+      return () => {
+        stopTab();
+        stopSelection();
+      };
+    };
+    return target;
   }
   // Never fall through from a revoked panel selection to a new background window.
   if (!child && builtInTabClaimBackend.selectionEnded(sessionId))

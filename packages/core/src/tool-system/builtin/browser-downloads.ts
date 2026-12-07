@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { BrowserBridge, BrowserDownloadReceipt, BrowserResult } from "../browser-bridge.js";
 import { notificationQueue } from "./agent-notifications.js";
 import { backgroundJobRegistry } from "./background-jobs.js";
+import { browserFollowLimits, followHostState, type BrowserFollowEnd } from "./browser-follow.js";
 
 export function downloadMessage(receipt: BrowserDownloadReceipt): string {
   if (receipt.state === "completed" && receipt.path) return `Downloaded to ${receipt.path}`;
@@ -9,67 +10,87 @@ export function downloadMessage(receipt: BrowserDownloadReceipt): string {
   return `Download ${receipt.id} (${JSON.stringify(receipt.filename)}): ${receipt.state}, ${progress}`;
 }
 
-/** Long-poll the owning Host outside the turn. The existing job lifecycle wakes the session. */
-async function followDownload(
+const downloadPending = (id: string) => (reply: BrowserResult) =>
+  reply.download?.state === "running" || (!reply.download && reply.pendingDownload === id);
+
+/**
+ * Long-poll the owning Host outside the turn. The existing job lifecycle wakes
+ * the session. A job exists only once the Host reports a real transfer.
+ */
+export async function followDownload(
   status: NonNullable<BrowserBridge["downloadStatus"]>,
   sessionId: string,
   id: string,
   first?: BrowserDownloadReceipt,
 ): Promise<void> {
   const key = `browser-download-${id}`;
-  let receipt = first;
+  if (backgroundJobRegistry.get(key)?.sessionId === sessionId) return; // Already followed here.
+  const pending = downloadPending(id);
   let eventCount = 0;
   let registered = false;
-  let finalText: string;
-  let outcome: "completed" | "failed" | "cancelled" = "failed";
-  try {
-    for (;;) {
-      if (registered && !backgroundJobRegistry.get(key)) return; // Session deletion.
-      if (receipt) {
-        if (!registered) {
-          backgroundJobRegistry.start(
-            key,
-            sessionId,
-            `Download ${JSON.stringify(receipt.filename)}`,
-            {
-              kind: "job",
-              abort: async () => {
-                const reply = await status(id, 3_000, true);
-                const transfer = reply.download;
-                if (transfer && transfer.state !== "running")
-                  return { status: transfer.state, finalText: downloadMessage(transfer) };
-              },
-            },
-          );
-          registered = true;
-        }
-        finalText = downloadMessage(receipt);
-        if (receipt.state !== "running") {
-          outcome = receipt.state;
-          break;
-        }
-        backgroundJobRegistry.updateProgress(key, {
-          lastActivityAt: Date.now(),
-          eventCount: ++eventCount,
-          summary: finalText,
+  const register = (receipt: BrowserDownloadReceipt) => {
+    if (registered) return;
+    registered = true;
+    backgroundJobRegistry.start(key, sessionId, `Download ${JSON.stringify(receipt.filename)}`, {
+      kind: "job",
+      hostHeld: true,
+      abort: async () => {
+        const reply = await status(id, 3_000, true);
+        const transfer = reply.download;
+        if (transfer && transfer.state !== "running")
+          return { status: transfer.state, finalText: downloadMessage(transfer) };
+      },
+    });
+  };
+  const track = (receipt: BrowserDownloadReceipt) => {
+    register(receipt);
+    if (receipt.state === "running")
+      backgroundJobRegistry.updateProgress(key, {
+        lastActivityAt: Date.now(),
+        eventCount: ++eventCount,
+        summary: downloadMessage(receipt),
+      });
+  };
+  if (first) track(first);
+  const end: BrowserFollowEnd =
+    first && first.state !== "running"
+      ? { kind: "reply", reply: { ok: true, download: first } }
+      : await followHostState({
+          read: () => status(id, 5_000),
+          pending,
+          // Before a transfer exists there is no job to cancel; the Host ends the match window.
+          live: () => !registered || backgroundJobRegistry.get(key)?.status === "running",
+          lifetimeMs: browserFollowLimits.downloadLifetimeMs,
+          onPending: (reply) => reply.download && track(reply.download),
         });
-      }
-      const next = await status(id, 5_000);
-      if (!next.ok || (!next.download && next.pendingDownload !== id)) {
-        if (next.code === "TARGET_CLOSED") {
-          if (registered)
-            backgroundJobRegistry.finish(key, { status: "cancelled", finalText: next.detail });
-          return;
-        }
-        finalText = next.detail ?? "Download tracking ended before a final receipt was available.";
-        break;
-      }
-      receipt = next.download;
+  if (end.kind === "detached") return;
+  let outcome: "completed" | "failed" | "cancelled" = "failed";
+  let finalText: string;
+  if (end.kind === "reply") {
+    const receipt = end.reply.download;
+    if (receipt) {
+      register(receipt);
+      if (receipt.state !== "running") outcome = receipt.state;
+      finalText = downloadMessage(receipt);
+    } else if (end.reply.code === "TARGET_CLOSED") {
+      // No transfer, or the owner released it: nothing to report unless one was tracked.
+      if (registered && backgroundJobRegistry.get(key)?.status === "running")
+        backgroundJobRegistry.finish(key, { status: "cancelled", finalText: end.reply.detail });
+      return;
+    } else {
+      finalText =
+        end.reply.detail ?? "Download tracking ended before a final receipt was available.";
     }
-  } catch (error) {
-    finalText = `Could not read the download status: ${String(error)}`;
+  } else if (end.kind === "expired") {
+    finalText =
+      `Stopped tracking download ${id} after a long time without a final state. It may still be ` +
+      "running; check it with browser_act download_status before relying on the file.";
+  } else {
+    finalText =
+      `Lost contact with the host while tracking download ${id} (${end.detail.slice(0, 300)}). ` +
+      "Check it with browser_act download_status before relying on the file.";
   }
-  if (!registered || !backgroundJobRegistry.get(key)) return;
+  if (!registered || backgroundJobRegistry.get(key)?.status !== "running") return;
   backgroundJobRegistry.finish(key, { status: outcome, finalText });
   notificationQueue.enqueue(
     {

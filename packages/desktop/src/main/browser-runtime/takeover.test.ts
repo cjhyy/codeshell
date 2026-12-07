@@ -98,3 +98,39 @@ test("a window that loses session ownership during tab opening cannot return the
   expect((await jobs.status("s", "one")).takeover?.state).toBe("waiting");
   jobs.cancelSession("s");
 });
+
+test("the user can cancel a waiting handoff, including one whose tab is gone", async () => {
+  const jobs = new BrowserTakeovers();
+  const browser = target();
+  await jobs.start("s", "s", "id", "login", async () => browser.resource);
+  const waiter = jobs.status("s", "id", 5_000);
+  expect((await jobs.present("s", "id", "cancel"))?.state).toBe("cancelled");
+  expect((await waiter).takeover?.state).toBe("cancelled");
+  expect(jobs.waiting("s")).toBe(false);
+  expect(browser.dispose).toHaveBeenCalledTimes(1);
+  expect(browser.resume).not.toHaveBeenCalled();
+});
+
+test("selecting another panel tab ends a panel handoff instead of leaving it waiting", async () => {
+  const { BuiltInBrowserHandoffGrants } = await import("./built-in-handoff.js");
+  const guest = { id: 42, once: () => guest, removeListener: () => guest } as never;
+  const record = (guestId: number) => ({ guest, guestId, bucket: "b", windowId: 7 }) as never;
+  const grants = new BuiltInBrowserHandoffGrants({
+    guestRecordForId: (id: number) => record(id),
+    bucketForSession: () => "b",
+    authorizeGuest: () => {},
+    releaseGuest: () => {},
+  });
+  grants.grant({ sessionId: "s", guestId: 42, sourceWindowId: 7, lifetime: "session" });
+  const jobs = new BrowserTakeovers();
+  const browser = target();
+  const resource = {
+    ...browser.resource,
+    closed: (fn: () => void) => grants.onSelectionEnded("s", 42, fn),
+  };
+  await jobs.start("s", "s", "id", "login", async () => resource);
+  const waiter = jobs.status("s", "id", 5_000);
+  grants.grant({ sessionId: "s", guestId: 43, sourceWindowId: 7, lifetime: "session" });
+  expect((await waiter).takeover?.state).toBe("cancelled");
+  expect(jobs.waiting("s")).toBe(false);
+});
