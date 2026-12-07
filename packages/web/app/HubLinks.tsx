@@ -3,7 +3,6 @@ import {
   useWorkbenchLanguage,
   type WorkbenchMessage,
 } from "./workbench-i18n.js";
-import { localizeLinkText } from "@cjhyy/code-shell-link";
 import { englishLinkAuthorizationLabels } from "./link-authorization-labels.js";
 import { websiteLocale } from "./website-language.js";
 import { rememberRemoteLink } from "./remote-link-authorization.js";
@@ -13,6 +12,7 @@ import type {
   LinkAuthMode,
   LinkAuthorization,
   LinkConnectionInput,
+  LinkLocalizedText,
   LinkProviderView,
   LinkSnapshot,
   MaskedLinkConnection,
@@ -36,6 +36,9 @@ import { accountLinkMethods } from "./account-link-methods.js";
 import { useOptionalAccountFeature, accountFeatureMessage } from "./useAccountFeature.js";
 
 const ROOT = "/api/v1/links";
+// Link text in the interface language. Inline: the browser bundle keeps
+// workspace packages type-only.
+const localizeLinkText = (value: LinkLocalizedText, locale: "zh" | "en") => value[locale];
 const statuses = {
   connected: "connected",
   expired: "linkExpired",
