@@ -714,8 +714,7 @@ function Models({
                   aria-labelledby={removalTitleId}
                 >
                   <h3 id={removalTitleId}>
-                    {translate("manageDeleteConnection")}
-                    {connection.id}？
+                    {translate("manageDeleteConnection")} {connection.id}？
                   </h3>
                   <p>{translate("manageDeleteModelExplanation")}</p>
                   {connections.length === 1 && <p>{translate("manageDeleteLastTextModel")}</p>}
