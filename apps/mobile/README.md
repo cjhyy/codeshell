@@ -8,8 +8,16 @@ the platform glue (`src/platform.ts`) live here.
 
 Version 1.0.1. LAN pairing, session list, history, new chat,
 streamed replies, tool cards, approvals / AskUser options, stop, reconnect and
-resume after restart. Not yet: attachments, Markdown rendering, multi-question
-forms, in-app account relay, Panels. The connection screen can open the account workbench in the system browser for Passkey-based relay.
+resume after restart. Add images from Photos or Files. Each turn supports up to
+four images, with a 10 MiB limit per image and a 20 MiB total. Assistant replies
+render Markdown with selectable text, code blocks, and tables.
+
+Open Claude Code and Codex transcripts by project. You can review a read-only
+transcript, confirm takeover, and continue in the original CLI session. Choose
+Chinese, English, or the system language. Open Web-compatible workspace Panels
+from the session list over LAN or account relay. For account relay, open the
+account workbench in the system browser, use your passkey to generate an app
+connection link, and paste the link into the connection screen.
 
 ## Approval and reminder notifications
 

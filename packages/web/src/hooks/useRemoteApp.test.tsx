@@ -5982,6 +5982,26 @@ describe("useRemoteApp CLI room controls", () => {
     return { hook, ws, sent, approval };
   }
 
+  test("a send owned by a previous CLI room reaches neither the current room nor a native Session", async () => {
+    const { hook, sent } = await openRoom(true);
+    try {
+      let accepted: boolean | undefined;
+      await act(async () => {
+        accepted = await hook.result.current.sendChat({
+          expectedRoomId: "previous-room",
+          text: "keep this in the original room",
+          attachments: [],
+        });
+      });
+      expect(accepted).toBe(false);
+      expect(sent().some((event) => event.type === "room.send" || event.type === "chat.send")).toBe(
+        false,
+      );
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("CLI model switching preserves transcript and accepts only the exact Host selection acknowledgement", async () => {
     const { hook, ws, sent } = await openRoom(true);
     try {
