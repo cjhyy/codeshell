@@ -174,7 +174,9 @@ export class PetImmediateTurn {
     if (original.kind !== kind) throw Error("Mimi invocation already has different arguments");
     if (original.phase === "completed" && !original.ok) throw Error(original.error);
     let submitted = false;
-    const claimStart = async () => (await turn.receipts.claim(turn.sessionId, id, 0, kind)).claimed;
+    let claimed = false;
+    const claimStart = async () =>
+      (claimed = (await turn.receipts.claim(turn.sessionId, id, 0, kind)).claimed);
     const refuse = (error: unknown) =>
       turn.receipts.record(turn.sessionId, id, 0, {
         kind,
@@ -214,7 +216,9 @@ export class PetImmediateTurn {
             requestClientMessageId: turn.messageId,
             workspacePath,
             task: entry.objective,
-            ...(entry.estimatedMinutes !== undefined && { estimatedMinutes: entry.estimatedMinutes }),
+            ...(entry.estimatedMinutes !== undefined && {
+              estimatedMinutes: entry.estimatedMinutes,
+            }),
             ...(reusable && { targetSessionId: reusable.sessionId }),
             ...(selected.length && {
               inputAttachments: { cwd: turn.cwd, sessionId: turn.sessionId, attachments: selected },
@@ -225,8 +229,13 @@ export class PetImmediateTurn {
       }
     } catch (error) {
       if (!submitted) {
-        this.assertCurrent();
-        if (original.phase === "prepared" && (await claimStart())) await refuse(error);
+        // This turn's claim never reached start: journal the refusal even if
+        // the turn has closed, or the claim would block every retry.
+        if (claimed) await refuse(error);
+        else {
+          this.assertCurrent();
+          if (original.phase === "prepared" && (await claimStart())) await refuse(error);
+        }
         throw error;
       }
       // The target may already have admitted the original input before its reply was lost.

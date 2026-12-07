@@ -176,6 +176,62 @@ test("manager retries recover exact launches, journal refusals and keep later ca
   }
 });
 
+test("a turn that closes right after the start claim journals a refusal instead of a stuck claim", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "mimi-immediate-close-"));
+  let current = true;
+  const starts: string[] = [];
+  class ClosingReceipts extends PetHostActionReceiptStore {
+    override async claim(...args: Parameters<PetHostActionReceiptStore["claim"]>) {
+      const claim = await super.claim(...args);
+      current = false;
+      return claim;
+    }
+  }
+  const filename = join(directory, "receipts.json");
+  const setup = (receipts: PetHostActionReceiptStore) =>
+    PetImmediateTurn.open({
+      externalManager: false,
+      sessionId: "manager",
+      messageId: "desktop-input",
+      route: "desktop",
+      cwd: "/manager",
+      workspaces: new Map([["one", "/one"]]),
+      disclosed: [],
+      reusable: new Map(),
+      current: () => current,
+      attachments: async () => [],
+      refreshWorkspace: async () => true,
+      refreshSession: async () => false,
+      native: async () => true,
+      control: async () => ({ status: "stopped", detail: "", allowedActions: ["inspect"] }),
+      receipts,
+      readTask: async () => undefined,
+      start: async (request: PetAutoDelegation) => {
+        starts.push(request.clientMessageId);
+        throw Error("must not start after the turn closed");
+      },
+    });
+  try {
+    const turn = await setup(new ClosingReceipts(filename));
+    const call = {
+      token: turn.token,
+      callId: "first",
+      delegation: { workspaceId: "one", objective: "review the document" },
+    };
+    await expect(turn.request("manager", call)).rejects.toThrow("no longer owns");
+    current = true;
+    // The retried manager input sees the recorded refusal, not an endless
+    // "awaiting confirmation" for a launch that never happened.
+    const retry = await setup(new PetHostActionReceiptStore(filename));
+    await expect(retry.request("manager", { ...call, token: retry.token })).rejects.toThrow(
+      "no longer owns",
+    );
+    expect(starts).toEqual([]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test.each(["registered", "claimed", "admitted", "recorded"])(
   "recovers the original delegation after process exit at %s",
   async (boundary) => {
