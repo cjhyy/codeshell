@@ -1967,6 +1967,11 @@ export class PermissionClassifier {
     }
   }
 
+  /** The decision of the first explicit rule matching this call, if any. */
+  ruleDecision(toolName: string, args: Record<string, unknown>): PermissionDecision | undefined {
+    return this.rules.find((rule) => this.matchesRule(rule, toolName, args))?.decision;
+  }
+
   async handleAsk(
     toolName: string,
     args: Record<string, unknown>,

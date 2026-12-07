@@ -265,6 +265,81 @@ describe("SessionToolHost live capability policy", () => {
     expect(calls).toEqual([]);
   });
 
+  test("configured MCP calls honor the inner tool's own ask and allow rules", async () => {
+    const fixture = join(root, "mcp.mjs");
+    writeFileSync(
+      fixture,
+      `
+import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const req = JSON.parse(line);
+  if (req.id === undefined) return;
+  const result = req.method === "initialize" ? {
+    protocolVersion: req.params.protocolVersion,
+    capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" }
+  } : req.method === "tools/list" ? { tools: ["guarded", "open", "plain"].map(name => ({
+    name, inputSchema: { type: "object", properties: {} },
+  })) } : req.method === "tools/call" ? {
+    content: [{ type: "text", text: "fixture called " + req.params.name }]
+  } : {};
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result }) + "\\n");
+});
+`,
+    );
+    settings({ mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
+    registry = new ToolRegistry({ builtinTools: ["MCPTool"] });
+    const asks: string[] = [];
+    let approve = false;
+    // Permission rules are composed when the host starts, so each case gets its own.
+    const hostWith = (rules: unknown[]) => {
+      settings({ permissions: { rules } }, "user");
+      const host = makeHost({
+        configuredMcp: true,
+        exposure: { mode: "allowlist", toolNames: new Set(["MCPTool"]) },
+        approvalBackend: {
+          requestApproval: async (request) => {
+            asks.push(request.toolName);
+            return { approved: approve };
+          },
+        },
+      });
+      return (tool: string) => invoke(host, "MCPTool", { server: "fixture", tool });
+    };
+    const text = (result: { result?: string }) => String(result.result);
+
+    // MCPTool itself is allowed, but the user asked to confirm this one tool.
+    let call = hostWith([
+      { tool: "MCPTool", decision: "allow" },
+      { tool: "mcp_fixture_guarded", decision: "ask" },
+    ]);
+    expect((await call("guarded")).isError).toBe(true);
+    expect(asks).toEqual(["mcp_fixture_guarded"]);
+    approve = true;
+    expect(text(await call("guarded"))).toContain("fixture called guarded");
+    expect(asks).toEqual(["mcp_fixture_guarded", "mcp_fixture_guarded"]);
+    expect(text(await call("plain"))).toContain("fixture called plain");
+    expect(asks).toHaveLength(2);
+
+    // No MCPTool rule (the mode would ask), but this one tool is allowed.
+    asks.length = 0;
+    approve = false;
+    call = hostWith([{ tool: "mcp_fixture_open", decision: "allow" }]);
+    expect(text(await call("open"))).toContain("fixture called open");
+    expect(asks).toEqual([]);
+    // Without a rule of its own, the MCPTool decision still applies.
+    expect((await call("plain")).isError).toBe(true);
+    expect(asks).toEqual(["MCPTool"]);
+
+    // An explicit MCPTool deny binds every inner tool, even an allowed one.
+    asks.length = 0;
+    call = hostWith([
+      { tool: "MCPTool", decision: "deny" },
+      { tool: "mcp_fixture_open", decision: "allow" },
+    ]);
+    expect((await call("open")).isError).toBe(true);
+    expect(asks).toEqual([]);
+  }, 20000);
+
   test("nested bound calls refresh their own context after the parent has started", async () => {
     const entered = deferred();
     const resume = deferred();

@@ -673,6 +673,11 @@ export function hostSessionMeta(
   return { _meta: { [HOST_MCP_SESSION_META_KEY]: lineage } };
 }
 
+/** The registry name a server's MCP tool is exposed under, and that permission rules name. */
+export function mcpRegisteredToolName(serverName: string, toolName: string): string {
+  return toOpenAIToolName(`mcp_${serverName}_${toolName}`);
+}
+
 export function buildRegisteredTool(
   serverName: string,
   tool: McpTool,
@@ -680,7 +685,7 @@ export function buildRegisteredTool(
 ): RegisteredTool {
   const readOnly = tool.annotations?.readOnlyHint === true;
   return {
-    name: toOpenAIToolName(`mcp_${serverName}_${tool.name}`),
+    name: mcpRegisteredToolName(serverName, tool.name),
     description: `[${serverName}] ${tool.description ?? tool.name}`,
     inputSchema: (adaptMcpToolSchema(implementation, tool) as Record<string, unknown>) ?? {
       type: "object",
