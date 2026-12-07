@@ -4,7 +4,7 @@
 
 import { assistantHistoryContent } from "./assistant-history-content.js";
 import type { LLMClientBase } from "../llm/client-base.js";
-import { ModelAttemptBudget } from "../llm/model-attempt-budget.js";
+import { ModelAttemptBudget, withAttemptBudgetOption } from "../llm/model-attempt-budget.js";
 import { withUsageReceiptCapture } from "../cost-ledger/context.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -149,6 +149,7 @@ export class ModelFacade {
   ): Promise<LLMResponse> {
     const attemptBudget = recordingOptions?.attemptBudget;
     attemptBudget?.assertCapacity();
+    const callerSignal = signal;
     if (attemptBudget) signal = attemptBudget.signal(signal);
     const startMs = Date.now();
     const msgCount = messages.length;
@@ -180,52 +181,59 @@ export class ModelFacade {
         signal,
         (requestSignal) => {
           recordingOptions?.observeDispatch?.(reqId, systemPrompt, tools, messages);
-          return this.client.createMessage({
-            requestBoundaryId: reqId,
-            ...(attemptBudget ? { attemptBudget, maxAttempts: attemptBudget.remaining } : {}),
-            diagnosticRedactions: recordingOptions?.sensitiveToolResultRedactions,
-            systemPrompt,
-            messages,
-            tools,
-            stream: true,
-            onChunk: (chunk) => {
-              if (!onStream) return;
-              if (chunk.type === "text" && chunk.text) {
-                onStream({ type: "text_delta", text: chunk.text, tokens: chunk.tokens });
-              } else if (chunk.type === "thinking" && chunk.text) {
-                onStream({ type: "thinking_delta", text: chunk.text });
-              } else if (chunk.type === "tool_use_start" && chunk.toolCall) {
-                // Forward tool_use_start immediately so the UI can show progress
-                // while JSON args are still streaming
-                onStream({
-                  type: "tool_use_start",
-                  toolCall: {
-                    id: chunk.toolCall.id ?? "",
-                    toolName: chunk.toolCall.toolName ?? "",
-                    args: chunk.toolCall.args ?? {},
-                  },
-                });
-              } else if (chunk.type === "tool_use_delta" && chunk.toolCall?.id) {
-                onStream({
-                  type: "tool_use_args_delta",
-                  toolCallId: chunk.toolCall.id,
-                  args: chunk.toolCall.args ?? {},
-                });
-              }
-            },
-            signal: requestSignal,
-            promptCache: {
-              scopeId: sid,
-              headId: this.headId(systemPrompt, tools),
-              ...recordingOptions?.promptCache,
-            },
-          });
+          return this.client.createMessage(
+            withAttemptBudgetOption(
+              {
+                requestBoundaryId: reqId,
+                ...(attemptBudget ? { maxAttempts: attemptBudget.remaining } : {}),
+                diagnosticRedactions: recordingOptions?.sensitiveToolResultRedactions,
+                systemPrompt,
+                messages,
+                tools,
+                stream: true,
+                onChunk: (chunk) => {
+                  if (!onStream) return;
+                  if (chunk.type === "text" && chunk.text) {
+                    onStream({ type: "text_delta", text: chunk.text, tokens: chunk.tokens });
+                  } else if (chunk.type === "thinking" && chunk.text) {
+                    onStream({ type: "thinking_delta", text: chunk.text });
+                  } else if (chunk.type === "tool_use_start" && chunk.toolCall) {
+                    // Forward tool_use_start immediately so the UI can show progress
+                    // while JSON args are still streaming
+                    onStream({
+                      type: "tool_use_start",
+                      toolCall: {
+                        id: chunk.toolCall.id ?? "",
+                        toolName: chunk.toolCall.toolName ?? "",
+                        args: chunk.toolCall.args ?? {},
+                      },
+                    });
+                  } else if (chunk.type === "tool_use_delta" && chunk.toolCall?.id) {
+                    onStream({
+                      type: "tool_use_args_delta",
+                      toolCallId: chunk.toolCall.id,
+                      args: chunk.toolCall.args ?? {},
+                    });
+                  }
+                },
+                signal: requestSignal,
+                promptCache: {
+                  scopeId: sid,
+                  headId: this.headId(systemPrompt, tools),
+                  ...recordingOptions?.promptCache,
+                },
+              },
+              attemptBudget,
+            ),
+          );
         },
       );
-      attemptBudget?.assertDeadline();
     } catch (err) {
-      recordLLMError(sid, reqId, err, Date.now() - startMs);
-      throw err;
+      // A completed provider answer is kept even if the budget expired while it
+      // was delivered; only a request the deadline actually cut is restated.
+      const failure = attemptBudget ? attemptBudget.explainFailure(err, callerSignal) : err;
+      recordLLMError(sid, reqId, failure, Date.now() - startMs);
+      throw failure;
     }
 
     this.onPrimaryResponse?.(startMs);
@@ -270,6 +278,7 @@ export class ModelFacade {
   ): Promise<LLMResponse> {
     const attemptBudget = recordingOptions?.attemptBudget;
     attemptBudget?.assertCapacity();
+    const callerSignal = signal;
     if (attemptBudget) signal = attemptBudget.signal(signal);
     const startMs = Date.now();
     const msgCount = messages.length;
@@ -300,27 +309,34 @@ export class ModelFacade {
         signal,
         (requestSignal) => {
           recordingOptions?.observeDispatch?.(reqId, systemPrompt, tools, messages);
-          return this.client.createMessage({
-            requestBoundaryId: reqId,
-            ...(attemptBudget ? { attemptBudget, maxAttempts: attemptBudget.remaining } : {}),
-            diagnosticRedactions: recordingOptions?.sensitiveToolResultRedactions,
-            systemPrompt,
-            messages,
-            tools,
-            stream: false,
-            signal: requestSignal,
-            promptCache: {
-              scopeId: sid,
-              headId: this.headId(systemPrompt, tools),
-              ...recordingOptions?.promptCache,
-            },
-          });
+          return this.client.createMessage(
+            withAttemptBudgetOption(
+              {
+                requestBoundaryId: reqId,
+                ...(attemptBudget ? { maxAttempts: attemptBudget.remaining } : {}),
+                diagnosticRedactions: recordingOptions?.sensitiveToolResultRedactions,
+                systemPrompt,
+                messages,
+                tools,
+                stream: false,
+                signal: requestSignal,
+                promptCache: {
+                  scopeId: sid,
+                  headId: this.headId(systemPrompt, tools),
+                  ...recordingOptions?.promptCache,
+                },
+              },
+              attemptBudget,
+            ),
+          );
         },
       );
-      attemptBudget?.assertDeadline();
     } catch (err) {
-      recordLLMError(sid, reqId, err, Date.now() - startMs);
-      throw err;
+      // A completed provider answer is kept even if the budget expired while it
+      // was delivered; only a request the deadline actually cut is restated.
+      const failure = attemptBudget ? attemptBudget.explainFailure(err, callerSignal) : err;
+      recordLLMError(sid, reqId, failure, Date.now() - startMs);
+      throw failure;
     }
 
     this.onPrimaryResponse?.(startMs);

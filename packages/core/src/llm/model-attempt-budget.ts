@@ -3,11 +3,12 @@ import { randomUUID } from "node:crypto";
 import { markCurrentUsageAttemptNotSent } from "../cost-ledger/context.js";
 
 export class ModelAttemptBudgetError extends Error {
-  constructor(reason: "deadline" | "attempts") {
+  constructor(reason: "deadline" | "attempts", options?: { cause?: unknown }) {
     super(
       reason === "deadline"
         ? "Model request deadline expired"
         : "Model request attempt budget exhausted",
+      options,
     );
     this.name = "ModelAttemptBudgetError";
   }
@@ -52,10 +53,47 @@ export class ModelAttemptBudget {
     return caller ? AbortSignal.any([caller, this.deadline]) : this.deadline;
   }
 
+  /**
+   * The budget deadline aborts the request through the same signal as a
+   * caller Stop, so the SDK reports it as a cancellation. Restate that abort
+   * as a budget failure while the caller still wants the request; a caller
+   * Stop and any answer the provider actually returned stay untouched.
+   */
+  explainFailure(error: unknown, caller?: AbortSignal): unknown {
+    if (!this.deadline.aborted || caller?.aborted) return error;
+    if (error instanceof ModelAttemptBudgetError || providerStatus(error) !== undefined)
+      return error;
+    return new ModelAttemptBudgetError("deadline", { cause: error });
+  }
+
   consumeAttempt(): void {
     this.assertCapacity();
     this.attempts -= 1;
   }
+}
+
+function providerStatus(error: unknown): number | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const top = (error as { status?: unknown }).status;
+  const buried = (error as { details?: { status?: unknown } }).details?.status;
+  return typeof top === "number" ? top : typeof buried === "number" ? buried : undefined;
+}
+
+// Request options are a public, cloneable contract. The budget holds a private
+// AbortSignal, so it travels beside the options object instead of inside it.
+const optionBudgets = new WeakMap<object, ModelAttemptBudget>();
+
+/** Associate the engine-owned budget with one createMessage options object. */
+export function withAttemptBudgetOption<T extends object>(
+  options: T,
+  budget: ModelAttemptBudget | undefined,
+): T {
+  if (budget) optionBudgets.set(options, budget);
+  return options;
+}
+
+export function attemptBudgetOf(options: object): ModelAttemptBudget | undefined {
+  return optionBudgets.get(options);
 }
 
 const budgets = new AsyncLocalStorage<ModelAttemptBudget>();

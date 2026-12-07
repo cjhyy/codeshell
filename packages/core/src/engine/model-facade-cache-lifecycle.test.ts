@@ -3,6 +3,7 @@ import { currentUsageOwner, withUsageOwner, type UsageOwner } from "../cost-ledg
 import { LLMError } from "../exceptions.js";
 import { LLMClientBase } from "../llm/client-base.js";
 import type { CreateMessageOptions } from "../llm/types.js";
+import { currentModelAttemptBudget, ModelAttemptBudget } from "../llm/model-attempt-budget.js";
 import { logger } from "../logging/logger.js";
 import type { SessionBundle } from "../session/session-manager.js";
 import { Transcript } from "../session/transcript.js";
@@ -102,6 +103,25 @@ describe("ModelFacade primary cache lifecycle", () => {
       await expect(facade[method]("system", [], [])).rejects.toThrow("offline transport failure");
       expect(stamps).toEqual([]);
       expect(transcript.toMessages()).toEqual([]);
+    });
+
+  for (const method of ["call", "callWithoutStreaming"] as const)
+    it(`${method} keeps the shared attempt budget out of cloneable request options`, async () => {
+      let inside: ModelAttemptBudget | undefined;
+      const client = new OfflineClient(async () => {
+        inside = currentModelAttemptBudget();
+        return response();
+      });
+      const facade = new ModelFacade(client, Transcript.inMemory(`budget-options-${method}`));
+      const attemptBudget = new ModelAttemptBudget(3, 60_000);
+      if (method === "call")
+        await facade.call("system", [], [], undefined, undefined, { attemptBudget });
+      else await facade.callWithoutStreaming("system", [], [], undefined, { attemptBudget });
+      const { signal: _signal, onChunk: _onChunk, ...options } = client.calls[0]!;
+      expect(() => structuredClone(options)).not.toThrow();
+      expect(options).not.toHaveProperty("attemptBudget");
+      expect(options.maxAttempts).toBe(3);
+      expect(inside).toBe(attemptBudget);
     });
 
   it("records only the successful nonstreaming fallback, using its own request start", async () => {
