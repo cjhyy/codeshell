@@ -1,12 +1,14 @@
 import Feather from "@expo/vector-icons/Feather";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { updateRecentComputer } from "./recent-computers";
 import { type HostTarget } from "./host-target";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
   BackHandler,
   FlatList,
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -24,11 +26,20 @@ import { useRemoteApp, type RemoteApp } from "@codeshell/web/hooks/useRemoteApp"
 import type { MobileProjectMeta, MobileSessionMeta } from "@cjhyy/code-shell-core";
 import { projectForCwd } from "@codeshell/web/lib/format";
 import { remotePlatform } from "@codeshell/web/lib/platform";
-import { HostHome, Row, ProjectList, TerminalList, useTerminalList } from "./HostHome";
+import { HostHome, Row, ProjectList, useTerminalList } from "./HostHome";
+import { WorkbenchSheet } from "./WorkbenchSheet";
+import { Catalog, Mimi } from "./WorkspaceTools";
+import { workbenchApi } from "./workbench-api";
+import { PanelsTool } from "./PanelsTool";
+import { NativeTerminal } from "./NativeTerminal";
 import { ChatItemView } from "./ChatItemView";
+import { AccountScreen } from "./AccountScreen";
+import { ChatSettings, modelRoute, NATIVE_PREFIX } from "./ChatSettings";
+import { SettingsPanel } from "./SettingsPanel";
 import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
 import { MobileMessageDraft } from "./message-draft";
+import { pickImages } from "./image-attachments";
 import { colors, ui } from "./theme";
 
 const STATUS_LABEL: Record<RemoteApp["status"], string> = {
@@ -52,9 +63,20 @@ function projectName(cwd: string | null | undefined): string {
   return cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
 }
 
-type Page =
-  | { kind: "home" | "sessions" | "projects" | "terminals" | "more" }
-  | { kind: "project"; key: string };
+type Place = "computer" | "cloud";
+
+const EXTERNAL_MODEL = /^(codex|claude-code)\//;
+
+/** Sessions produced by an external coding CLI rather than CodeShell itself. */
+function isExternalSession(session?: MobileSessionMeta) {
+  return (
+    session?.provider === "codex" ||
+    session?.provider === "claude-code" ||
+    (!session?.provider && EXTERNAL_MODEL.test(session?.model ?? ""))
+  );
+}
+
+type Page = { kind: "home" | "sessions" | "projects" } | { kind: "project"; key: string };
 
 export function RemoteScreen({
   target,
@@ -62,7 +84,7 @@ export function RemoteScreen({
   onDisconnect,
 }: {
   target: HostTarget;
-  onSwitchHost: () => void;
+  onSwitchHost: (current?: { name: string; release: () => Promise<boolean> }) => void;
   onDisconnect: (reason?: string) => void;
 }) {
   const app = useRemoteApp();
@@ -71,9 +93,37 @@ export function RemoteScreen({
   const drafts = useRef(new Map<string, MobileMessageDraft>());
   const [, refreshDraft] = useReducer((revision: number) => revision + 1, 0);
   const [page, setPage] = useState<Page>({ kind: "home" });
+  const [tab, setTab] = useState<"chat" | "mimi" | "settings">("chat");
+  // Where tasks run. Switching only changes the visible surface: the computer
+  // workbench stays mounted, so its session, scroll position and draft survive.
+  const [place, setPlaceState] = useState<Place>("computer");
+  const [cloudOpened, setCloudOpened] = useState(false);
+  const setPlace = useCallback((next: Place) => {
+    if (next === "cloud") setCloudOpened(true);
+    setPlaceState(next);
+  }, []);
+  const [sheet, setSheet] = useState<
+    | "sessions"
+    | "projects"
+    | "skills"
+    | "plugins"
+    | "dot"
+    | "panels"
+    | "terminal"
+    | "chat-settings"
+    | null
+  >(null);
+  // Per-session model choice for the next message; "" keeps the session's model.
+  const pendingModel = useRef<{ choice: string; label: string; text: string }>(undefined);
+  const [models, setModels] = useState<Record<string, { choice: string; label: string }>>({});
   const { origin } = target;
+  const api = useMemo(() => workbenchApi(origin), [origin]);
   const environmentId = target.relay?.environmentId ?? app.hostIdentity?.environmentId;
   const deviceName = target.relay?.name ?? app.hostIdentity?.name ?? new URL(origin).host;
+  useEffect(() => {
+    if (!target.relay && app.status === "online")
+      void updateRecentComputer(origin, deviceName).catch(() => {});
+  }, [origin, deviceName, target.relay, app.status]);
   const [lastSession, setLastSession] = useState<{ id: string; title?: string } | null>(() => {
     const id = remotePlatform().storage()?.getItem("cs.lastSession");
     return id ? { id } : null;
@@ -109,12 +159,25 @@ export function RemoteScreen({
       (selection.id && app.activeSessionId !== selection.id) ||
       (!selection.id && (app.sessionCreationFailures ?? 0) !== selection.creationFailures)
     ) {
+      // A failed switch must not hand its model and draft to a later new chat.
+      if (!selection.id) pendingModel.current = undefined;
       setSelection(undefined);
     } else if (!selection.id && app.activeSessionId) {
       setSelection({ ...selection, id: app.activeSessionId });
     }
     if (sessionId && !drafts.current.has(sessionId)) {
-      drafts.current.set(sessionId, new MobileMessageDraft());
+      const next = new MobileMessageDraft();
+      const carried = pendingModel.current;
+      if (carried && selection && !selection.id) {
+        // The native session created by a model switch inherits the draft.
+        pendingModel.current = undefined;
+        next.edit(carried.text);
+        setModels((current) => ({
+          ...current,
+          [sessionId]: { choice: carried.choice, label: carried.label },
+        }));
+      }
+      drafts.current.set(sessionId, next);
       refreshDraft();
     }
   }, [selection, sessionId, app.activeSessionId, app.sessionCreationFailures]);
@@ -131,6 +194,14 @@ export function RemoteScreen({
     }
   }, [selection?.id, app.activeSessionId, app.status, selectedTitle, sessionKey]);
   const back = useCallback(() => {
+    if (place === "cloud") {
+      setPlace("computer");
+      return true;
+    }
+    if (tab !== "chat") {
+      setTab("chat");
+      return true;
+    }
     if (selection) {
       app.subagents?.close();
       setSelection(undefined);
@@ -138,10 +209,9 @@ export function RemoteScreen({
     else if (page.kind === "project") {
       setPage({ kind: "projects" });
       app.refreshSessions([]);
-    } else if (page.kind === "terminals") setPage({ kind: "more" });
-    else setPage({ kind: "home" });
+    } else setPage({ kind: "home" });
     return true;
-  }, [selection, page.kind, app.refreshSessions, app.subagents]);
+  }, [place, setPlace, tab, selection, page.kind, app.refreshSessions, app.subagents]);
 
   useEffect(() => {
     const listener = BackHandler.addEventListener("hardwareBackPress", back);
@@ -155,12 +225,18 @@ export function RemoteScreen({
       : app.newSession(
           target?.id ? { projectId: target.id } : (target?.path ?? { projectId: null }),
         );
-    if (opened) setSelection({ id, creationFailures: app.sessionCreationFailures ?? 0 });
+    if (opened) {
+      setPlace("computer");
+      setTab("chat");
+      setSelection({ id, creationFailures: app.sessionCreationFailures ?? 0 });
+    }
   };
 
   const openProject = (item: MobileProjectMeta) => {
     if (app.status !== "online") return;
     app.refreshSessions([item.path, ...(item.roots ?? []).map((root) => root.path)]);
+    setPlace("computer");
+    setTab("chat");
     setPage({ kind: "project", key: item.id ?? item.path });
   };
 
@@ -171,7 +247,7 @@ export function RemoteScreen({
   }, [app.status]);
 
   useEffect(() => {
-    if (view !== "home" || app.status !== "online") return;
+    if (view !== "home" || sheet || app.status !== "online") return;
     const refresh = () => {
       if (AppState.currentState !== "background" && AppState.currentState !== "inactive")
         app.refreshSessions([]);
@@ -179,7 +255,7 @@ export function RemoteScreen({
     refresh();
     const timer = setInterval(refresh, 15000);
     return () => clearInterval(timer);
-  }, [view, app.status, app.refreshSessions]);
+  }, [view, sheet, app.status, app.refreshSessions]);
   const leaving = useRef(false);
   const [endingRelay, setEndingRelay] = useState(false);
   const logout = async () => {
@@ -193,9 +269,46 @@ export function RemoteScreen({
       setEndingRelay(false);
     }
   };
-  const chooseComputer = target.relay ? logout : onSwitchHost;
+  const chooseComputer = () => {
+    setCloudOpened(false);
+    onSwitchHost({
+      name: deviceName,
+      release: async () => !target.relay || (await app.logout()) !== false,
+    });
+  };
+  const picker =
+    sheet === "sessions" || sheet === "projects" || sheet === "plugins" || sheet === "skills";
+  const currentProject = selection
+    ? projectForCwd(
+        app.sessions.find((s) => s.id === sessionId)?.cwd ?? app.activeCwd,
+        app.projects,
+      )
+    : project;
+  const panelSessionId =
+    selection?.id === app.activeSessionId && !app.activeRoomId ? selection?.id : undefined;
+  const panelCwd = selection
+    ? (app.activeCwd ?? app.sessions.find((s) => s.id === selection.id)?.cwd ?? undefined)
+    : currentProject?.path;
+  const openPicker = () => {
+    app.refreshSessions([]);
+    setSheet("sessions");
+  };
+  const closeSheet = () => {
+    if (picker && project)
+      app.refreshSessions([project.path, ...(project.roots ?? []).map((root) => root.path)]);
+    setSheet(null);
+  };
+  const leaveChat = () => {
+    app.subagents?.close();
+    setSelection(undefined);
+    setSheet(null);
+  };
 
-  if (target.relay && (app.accountAccessRequired || app.status === "unpaired")) {
+  if (
+    place === "computer" &&
+    target.relay &&
+    (app.accountAccessRequired || app.status === "unpaired")
+  ) {
     return (
       <View style={[ui.screen, styles.center]}>
         <Text style={ui.title}>请重新验证这台电脑</Text>
@@ -205,14 +318,21 @@ export function RemoteScreen({
         <Pressable
           style={ui.button}
           disabled={endingRelay}
-          onPress={app.logoutError ? logout : onSwitchHost}
+          onPress={app.logoutError ? logout : () => onSwitchHost()}
         >
           <Text style={ui.buttonText}>{app.logoutError ? "重试退出" : "返回我的电脑"}</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          style={ui.ghostButton}
+          onPress={() => setPlace("cloud")}
+        >
+          <Text style={ui.ghostText}>打开云端工作区</Text>
         </Pressable>
       </View>
     );
   }
-  if (app.status === "unpaired") {
+  if (place === "computer" && app.status === "unpaired") {
     return (
       <View style={[ui.screen, styles.center, { paddingTop: insets.top }]}>
         <Text style={ui.title}>这台手机还没有和电脑配对</Text>
@@ -223,128 +343,339 @@ export function RemoteScreen({
         <Pressable style={ui.button} onPress={() => onDisconnect()}>
           <Text style={ui.buttonText}>重新扫码</Text>
         </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          style={ui.ghostButton}
+          onPress={() => setPlace("cloud")}
+        >
+          <Text style={ui.ghostText}>打开云端工作区</Text>
+        </Pressable>
       </View>
     );
   }
 
   return (
     <View style={[ui.screen, { paddingTop: insets.top }]}>
-      <Header
-        app={app}
-        deviceName={deviceName}
-        view={view}
-        projectName={project?.name}
-        onBack={back}
-        onSwitchHost={chooseComputer}
-      />
-      {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
-      {view === "home" ? (
-        <HostHome
+      <View style={{ flex: 1, width: "100%", maxWidth: 1100, alignSelf: "center" }}>
+        <Header
           app={app}
-          lastSession={lastSession}
-          onOpenSession={openSession}
-          onOpenProject={openProject}
-          onProjects={() => setPage({ kind: "projects" })}
+          deviceName={deviceName}
+          title={
+            tab === "mimi"
+              ? "Mimi"
+              : tab === "settings"
+                ? "设置"
+                : view === "chat"
+                  ? selectedTitle || "新会话"
+                  : view === "project"
+                    ? project?.name || "项目"
+                    : view === "projects"
+                      ? "项目"
+                      : "会话"
+          }
+          place={place}
+          onPlace={setPlace}
+          onPicker={openPicker}
+          onDot={() => setSheet("dot")}
         />
-      ) : view === "more" ? (
-        <ScrollView contentContainerStyle={{ padding: 18, gap: 12 }}>
-          <Text style={styles.sectionTitle}>更多</Text>
-          <Text style={ui.muted}>连接详情</Text>
-          <Text style={ui.text}>
-            {deviceName} · {target.relay ? "账号中继" : "扫码 / 直连"}
-          </Text>
-          <Text style={ui.muted} selectable>
-            {origin}
-          </Text>
-          {terminals && (
-            <Row
-              icon="terminal"
-              title="运行中的终端"
-              detail={terminals.length + " 个终端"}
-              onPress={() => setPage({ kind: "terminals" })}
+        {cloudOpened ? (
+          <View style={{ flex: 1, display: place === "cloud" ? "flex" : "none" }}>
+            <AccountScreen cloud onBack={() => setPlace("computer")} />
+          </View>
+        ) : null}
+        <View style={{ flex: 1, display: place === "computer" ? "flex" : "none" }}>
+          {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
+          <View style={{ flex: 1, display: tab === "mimi" ? "flex" : "none" }}>
+            <Mimi
+              api={api}
+              onOpen={openSession}
+              visible={tab === "mimi" && app.status === "online"}
+              online={app.status === "online"}
             />
+          </View>
+          {tab === "chat" && view !== "home" && (
+            <Pressable
+              accessibilityRole="button"
+              style={{ paddingHorizontal: 16, paddingVertical: 8, alignSelf: "flex-start" }}
+              onPress={back}
+            >
+              <Text style={ui.muted}>
+                ‹{" "}
+                {view === "project"
+                  ? "项目列表"
+                  : view === "chat" && project
+                    ? project.name
+                    : "会话工作台"}
+              </Text>
+            </Pressable>
           )}
-          <Row icon="monitor" title="切换电脑" onPress={chooseComputer} />
-          <Row
-            icon="log-out"
-            title={target.relay ? "结束本次授权" : "断开并忘记这台电脑"}
-            onPress={logout}
-          />
-        </ScrollView>
-      ) : view === "projects" ? (
-        <ProjectList
-          projects={app.projects}
-          online={app.status === "online"}
-          onOpen={openProject}
-        />
-      ) : view === "terminals" ? (
-        <TerminalList terminals={terminals} />
-      ) : view === "sessions" || view === "project" ? (
-        <SessionList
-          app={app}
-          project={project}
-          scoped={view === "project"}
-          onOpen={(id) => openSession(id, project)}
-        />
-      ) : app.subagents?.view?.kind === "session" ? (
-        <SubagentScreen
-          agents={app.subagents}
-          view={app.subagents.view}
-          parentItems={app.chat.items}
-          activeSessionId={app.activeSessionId}
-          online={app.status === "online"}
-        />
-      ) : sessionId && sessionId === app.activeSessionId && draft ? (
-        <ChatView
-          key={sessionId}
-          app={app}
-          sessionId={sessionId}
-          composer={draft}
-          refreshDraft={refreshDraft}
-          bottomInset={insets.bottom}
-        />
-      ) : (
-        <ActivityIndicator accessibilityLabel="正在打开会话" color={colors.muted} />
-      )}
-      {view !== "chat" && (
-        <View style={[styles.tabs, { paddingBottom: Math.max(6, insets.bottom) }]}>
-          {(["home", "sessions", "more"] as const).map((kind, index) => {
-            const active =
-              kind ===
-              (view === "terminals"
-                ? "more"
-                : view === "sessions"
-                  ? "sessions"
-                  : view === "more"
-                    ? "more"
-                    : "home");
-            const label = ["工作台", "历史", "更多"][index];
-            return (
+          {tab === "mimi" ? null : tab === "chat" && view === "home" ? (
+            <HostHome
+              app={app}
+              lastSession={lastSession}
+              onOpenSession={openSession}
+              onOpenProject={openProject}
+              onProjects={() => setPage({ kind: "projects" })}
+            />
+          ) : tab === "settings" ? (
+            <SettingsPanel
+              app={app}
+              api={api}
+              cwd={currentProject?.path ?? app.activeCwd ?? undefined}
+              deviceName={deviceName}
+              origin={origin}
+              relay={!!target.relay}
+              onSwitchComputer={() => void chooseComputer()}
+              onLogout={() => void logout()}
+            />
+          ) : view === "projects" ? (
+            <ProjectList
+              projects={app.projects}
+              online={app.status === "online"}
+              onOpen={openProject}
+            />
+          ) : view === "sessions" || view === "project" ? (
+            <SessionList
+              app={app}
+              project={project}
+              scoped={view === "project"}
+              onOpen={(id) => openSession(id, project)}
+            />
+          ) : app.subagents?.view?.kind === "session" ? (
+            <SubagentScreen
+              agents={app.subagents}
+              view={app.subagents.view}
+              parentItems={app.chat.items}
+              activeSessionId={app.activeSessionId}
+              online={app.status === "online"}
+            />
+          ) : sessionId && sessionId === app.activeSessionId && draft ? (
+            <ChatView
+              key={sessionId}
+              app={app}
+              sessionId={sessionId}
+              composer={draft}
+              refreshDraft={refreshDraft}
+              bottomInset={0}
+              model={models[sessionId]?.choice ?? ""}
+              modelName={models[sessionId]?.label}
+              onSettings={() => setSheet("chat-settings")}
+            />
+          ) : (
+            <ActivityIndicator accessibilityLabel="正在打开会话" color={colors.muted} />
+          )}
+        </View>
+      </View>
+      <View style={[styles.tabs, { paddingBottom: Math.max(6, insets.bottom) }]}>
+        {(
+          [
+            { kind: "chat", label: "会话", icon: "message-square" },
+            { kind: "mimi", label: "Mimi", icon: "aperture" },
+            { kind: "settings", label: "设置", icon: "settings" },
+          ] as const
+        ).map((item) => (
+          <Pressable
+            key={item.kind}
+            style={styles.tab}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: place === "computer" && tab === item.kind }}
+            accessibilityLabel={item.label}
+            onPress={() => {
+              setPlace("computer");
+              setTab(item.kind);
+            }}
+          >
+            <Feather
+              name={item.icon}
+              size={21}
+              color={place === "computer" && tab === item.kind ? colors.accent : colors.muted}
+            />
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: "500",
+                color: place === "computer" && tab === item.kind ? colors.accent : colors.muted,
+              }}
+            >
+              {item.label}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      {sheet && (
+        <WorkbenchSheet
+          title={
+            sheet === "chat-settings"
+              ? "对话设置"
+              : picker
+                ? "会话与能力"
+                : sheet === "dot"
+                  ? "Dot"
+                  : sheet === "panels"
+                    ? "面板"
+                    : "终端"
+          }
+          subtitle={[deviceName, currentProject?.name].filter(Boolean).join(" · ")}
+          side={picker ? "left" : sheet === "dot" || sheet === "chat-settings" ? "right" : "full"}
+          onClose={closeSheet}
+          onBack={
+            !picker && sheet !== "dot" && sheet !== "chat-settings"
+              ? () => setSheet("dot")
+              : undefined
+          }
+        >
+          {sheet === "chat-settings" ? (
+            <ChatSettings
+              app={app}
+              api={api}
+              cwd={currentProject?.path}
+              sessionId={sessionId}
+              model={(sessionId && models[sessionId]?.choice) || ""}
+              onModel={(choice, label) => {
+                if (!sessionId) return;
+                const session = app.sessions.find((item) => item.id === sessionId);
+                const previous = models[sessionId]?.choice ?? "";
+                // "" on a CLI session keeps that CLI model; only a native pick leaves it.
+                // A native session that already ran on a CLI override leaves it for "" too.
+                const leavesCli = isExternalSession(session)
+                  ? choice.startsWith(NATIVE_PREFIX)
+                  : EXTERNAL_MODEL.test(previous) &&
+                    app.chat.items.length > 0 &&
+                    (!choice || choice.startsWith(NATIVE_PREFIX));
+                if (leavesCli) {
+                  // Leaving Codex / Claude Code needs an explicit native
+                  // session; the CLI session is never silently reused.
+                  // The old draft stays too, in case the new session cannot be created.
+                  pendingModel.current = { choice, label, text: draft?.text ?? "" };
+                  setSheet(null);
+                  openSession(undefined, currentProject);
+                  return;
+                }
+                setModels((current) => ({ ...current, [sessionId]: { choice, label } }));
+              }}
+            />
+          ) : picker ? (
+            <>
+              <View style={styles.segments}>
+                {(["sessions", "projects", "plugins", "skills"] as const).map((tab, i) => (
+                  <Pressable
+                    key={tab}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: sheet === tab }}
+                    style={[styles.segment, sheet === tab && { backgroundColor: colors.panelAlt }]}
+                    onPress={() => setSheet(tab)}
+                  >
+                    <Text style={sheet === tab ? ui.text : ui.muted}>
+                      {["会话", "项目", "插件", "Skill"][i]}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              {sheet === "plugins" || sheet === "skills" ? (
+                <Catalog key={sheet} api={api} kind={sheet} cwd={currentProject?.path} />
+              ) : sheet === "projects" ? (
+                <ProjectList
+                  projects={app.projects}
+                  online={app.status === "online"}
+                  onOpen={(item) => {
+                    leaveChat();
+                    openProject(item);
+                  }}
+                />
+              ) : (
+                <SessionList
+                  app={app}
+                  scoped={false}
+                  compact
+                  onOpen={(id) => {
+                    app.subagents?.close();
+                    setSheet(null);
+                    setPage({ kind: "sessions" });
+                    openSession(id);
+                  }}
+                />
+              )}
               <Pressable
-                key={kind}
-                style={styles.tab}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: active }}
-                accessibilityLabel={label}
+                accessibilityRole="button"
+                style={styles.switchHost}
                 onPress={() => {
-                  if (page.kind === "project") app.refreshSessions([]);
-                  setPage({ kind });
+                  closeSheet();
+                  void chooseComputer();
                 }}
               >
-                <Feather
-                  name={
-                    kind === "home" ? "home" : kind === "sessions" ? "clock" : "more-horizontal"
-                  }
-                  size={21}
-                  color={active ? colors.accent : colors.muted}
-                />
-                <Text style={{ fontSize: 12, color: active ? colors.accent : colors.muted }}>
-                  {label}
-                </Text>
+                <Feather name="monitor" size={16} color={colors.muted} />
+                <Text style={ui.muted}>切换电脑</Text>
               </Pressable>
-            );
-          })}
-        </View>
+            </>
+          ) : sheet === "terminal" ? (
+            <NativeTerminal
+              channel={app.terminal}
+              online={app.status === "online"}
+              project={currentProject}
+            />
+          ) : sheet === "panels" ? (
+            <PanelsTool
+              online={app.status === "online"}
+              api={api}
+              origin={origin}
+              key={JSON.stringify([origin, panelCwd, panelSessionId])}
+              cwd={panelCwd}
+              sessionId={panelSessionId}
+              onSubmit={async (request) => {
+                if (
+                  !panelSessionId ||
+                  request.sessionId !== panelSessionId ||
+                  app.status !== "online" ||
+                  app.loading.sessionHistory ||
+                  app.outputHistoryFailed ||
+                  !draft ||
+                  draft.sending ||
+                  !draft.empty ||
+                  app.chat.run === "running" ||
+                  app.chat.run === "waiting" ||
+                  app.approvals.some(
+                    (a) => !a.asynchronous && (!a.sessionId || a.sessionId === panelSessionId),
+                  )
+                )
+                  throw new Error("请先处理当前会话中的任务、审批或草稿，再发送面板任务。");
+                const accepted = await app.sendChat({
+                  text: request.prompt,
+                  attachments: [],
+                  expectedSessionId: panelSessionId,
+                  modelTraceSource: request.modelTraceSource,
+                  ...modelRoute(models[panelSessionId]?.choice),
+                  permissionMode: app.permissionMode,
+                });
+                if (!accepted) throw new Error("未确认送达，请先在当前会话查看发送结果。");
+              }}
+            />
+          ) : (
+            <ScrollView contentContainerStyle={{ padding: 16, gap: 10 }}>
+              <Row
+                icon="layers"
+                title="面板"
+                detail="打开当前电脑的面板"
+                onPress={() => setSheet("panels")}
+              />
+              <Row
+                icon="terminal"
+                title="终端"
+                detail={
+                  terminals
+                    ? terminals.enabled
+                      ? (currentProject
+                          ? terminals.terminals.filter((t) =>
+                              projectForCwd(t.cwd, [currentProject]),
+                            ).length
+                          : terminals.terminals.length) + " 个运行中的终端"
+                      : "电脑尚未开启远程终端"
+                    : "查看桌面终端共享状态"
+                }
+                onPress={() => setSheet("terminal")}
+              />
+            </ScrollView>
+          )}
+        </WorkbenchSheet>
       )}
     </View>
   );
@@ -353,54 +684,110 @@ export function RemoteScreen({
 function Header({
   app,
   deviceName,
-  view,
-  projectName,
-  onBack,
-  onSwitchHost,
+  title,
+  place,
+  onPlace,
+  onPicker,
+  onDot,
 }: {
   app: RemoteApp;
   deviceName: string;
-  view: Page["kind"] | "chat";
-  projectName?: string;
-  onBack: () => void;
-  onSwitchHost: () => void;
+  title: string;
+  place: Place;
+  onPlace: (place: Place) => void;
+  onPicker: () => void;
+  onDot: () => void;
 }) {
-  const top = view === "home" || view === "sessions" || view === "more";
-  const title =
-    view === "chat"
-      ? app.chat.title || app.sessions.find((s) => s.id === app.activeSessionId)?.title || "新对话"
-      : view === "project"
-        ? projectName || "项目会话"
-        : view === "projects"
-          ? "项目"
-          : "运行中的终端";
+  const online = app.status === "online";
   return (
     <View style={styles.header}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={top ? "切换电脑，" + deviceName : "返回上一级，" + title}
-        onPress={top ? onSwitchHost : onBack}
-        style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minHeight: 36 }}
-      >
-        <Feather name={top ? "monitor" : "chevron-left"} size={20} color={colors.text} />
-        <Text style={[ui.title, { flexShrink: 1 }]} numberOfLines={1}>
-          {top ? deviceName : title}
-        </Text>
-        {top && <Feather name="chevron-down" size={15} color={colors.muted} />}
-      </Pressable>
-      <View style={ui.row}>
-        <View
-          style={[
-            styles.dot,
-            { backgroundColor: app.status === "online" ? colors.ok : colors.warn },
-          ]}
-        />
-        <Text style={ui.muted}>{STATUS_LABEL[app.status]}</Text>
+      <View style={styles.headerBar}>
+        {place === "computer" ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="会话、项目、插件和 Skill"
+            onPress={onPicker}
+            style={styles.headerIcon}
+          >
+            <Feather name="sidebar" size={21} color={colors.text} />
+          </Pressable>
+        ) : (
+          <View style={styles.headerIcon} />
+        )}
+        <View accessibilityRole="tablist" style={styles.placeSwitch}>
+          {(
+            [
+              { kind: "computer", label: "电脑", hint: "任务在所选电脑上执行" },
+              { kind: "cloud", label: "云端", hint: "使用账号下的云端工作区" },
+            ] as const
+          ).map((item) => {
+            const selected = place === item.kind;
+            return (
+              <Pressable
+                key={item.kind}
+                accessibilityRole="tab"
+                accessibilityState={{ selected }}
+                accessibilityLabel={item.label}
+                accessibilityHint={item.hint}
+                onPress={() => onPlace(item.kind)}
+                style={[styles.placeOption, selected && styles.placeSelected]}
+              >
+                {item.kind === "computer" ? (
+                  <View
+                    style={[styles.dot, { backgroundColor: online ? colors.ok : colors.warn }]}
+                  />
+                ) : (
+                  <Feather
+                    name="cloud"
+                    size={13}
+                    color={selected ? colors.accentText : colors.muted}
+                    style={{ marginRight: 5 }}
+                  />
+                )}
+                <Text style={[styles.placeText, selected && { color: colors.accentText }]}>
+                  {item.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        {place === "computer" ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="打开 Dot"
+            style={styles.headerIcon}
+            onPress={onDot}
+          >
+            <Feather name="grid" size={21} color={colors.text} />
+          </Pressable>
+        ) : (
+          <View style={styles.headerIcon} />
+        )}
       </View>
-      {app.status === "offline" && (
-        <Pressable onPress={app.reconnectNow} hitSlop={8}>
-          <Text style={styles.headerAction}> 重连</Text>
+      {place === "computer" ? (
+        <Pressable
+          disabled={app.status !== "offline"}
+          onPress={app.reconnectNow}
+          accessibilityLabel={title + "，" + deviceName + "，" + STATUS_LABEL[app.status]}
+          style={styles.headerCaption}
+        >
+          <Text style={styles.headerTitle} numberOfLines={1}>
+            {title}
+          </Text>
+          <Text style={ui.muted} numberOfLines={1}>
+            {" · "}
+            {online ? deviceName : STATUS_LABEL[app.status]}
+          </Text>
         </Pressable>
+      ) : (
+        <View style={styles.headerCaption}>
+          <Text style={styles.headerTitle} numberOfLines={1}>
+            云端工作区
+          </Text>
+          <Text style={ui.muted} numberOfLines={1}>
+            {" · 账号"}
+          </Text>
+        </View>
       )}
     </View>
   );
@@ -410,16 +797,27 @@ function SessionList({
   app,
   project,
   scoped,
+  compact,
   onOpen,
 }: {
   app: RemoteApp;
   project?: MobileProjectMeta;
   scoped: boolean;
+  compact?: boolean;
   onOpen: (id?: string) => void;
 }) {
-  const sessions = scoped
-    ? app.sessions.filter((s) => project && projectForCwd(s.cwd, app.projects) === project)
-    : app.sessions;
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
+  const sessions = (
+    scoped
+      ? app.sessions.filter((s) => project && projectForCwd(s.cwd, app.projects) === project)
+      : app.sessions
+  ).filter(
+    (s) =>
+      !needle ||
+      (s.title || "").toLowerCase().includes(needle) ||
+      projectName(s.cwd).toLowerCase().includes(needle),
+  );
   const canCreate = app.status === "online" && (!scoped || !!project);
   const renderItem = useCallback(
     ({ item }: { item: MobileSessionMeta }) => {
@@ -436,6 +834,7 @@ function SessionList({
             <Text style={[ui.text, { flex: 1, fontWeight: "500" }]} numberOfLines={1}>
               {item.title || "未命名会话"}
             </Text>
+            {item.awaitingApproval ? <Text style={styles.badge}>待审批</Text> : null}
             <Text style={ui.muted}>{relativeTime(item.updatedAt)}</Text>
           </View>
           <Text style={[ui.muted, { marginTop: 2 }]} numberOfLines={1}>
@@ -450,10 +849,34 @@ function SessionList({
 
   return (
     <View style={{ flex: 1 }}>
-      {!scoped && <Text style={[styles.sectionTitle, { margin: 16, marginBottom: 0 }]}>历史</Text>}
-      <Pressable style={[ui.button, { margin: 12 }]} onPress={() => onOpen()} disabled={!canCreate}>
-        <Text style={ui.buttonText}>{scoped ? "在此项目中新建会话" : "新对话"}</Text>
-      </Pressable>
+      {!compact && !scoped && (
+        <Text style={[styles.sectionTitle, { margin: 16, marginBottom: 0 }]}>历史</Text>
+      )}
+      <View style={styles.listTools}>
+        <View style={styles.search}>
+          <Feather name="search" size={15} color={colors.muted} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="搜索会话或项目"
+            placeholderTextColor={colors.muted}
+            style={styles.searchInput}
+            autoCorrect={false}
+            autoCapitalize="none"
+            clearButtonMode="while-editing"
+            accessibilityLabel="搜索会话"
+          />
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={scoped ? "在此项目中新建会话" : "新对话"}
+          style={[styles.newButton, !canCreate && { opacity: 0.5 }]}
+          onPress={() => onOpen()}
+          disabled={!canCreate}
+        >
+          <Feather name="edit-3" size={17} color={colors.accentText} />
+        </Pressable>
+      </View>
       <FlatList
         data={sessions}
         keyExtractor={(s) => s.id}
@@ -471,7 +894,9 @@ function SessionList({
             {app.status === "online"
               ? app.loading.sessions
                 ? "正在读取会话…"
-                : "还没有会话"
+                : needle
+                  ? "没有匹配的会话"
+                  : "还没有会话"
               : "连接后显示电脑上的会话"}
           </Text>
         }
@@ -486,16 +911,45 @@ function ChatView({
   composer,
   refreshDraft,
   bottomInset,
+  model,
+  modelName,
+  onSettings,
 }: {
   app: RemoteApp;
   sessionId: string;
   composer: MobileMessageDraft;
   refreshDraft: () => void;
   bottomInset: number;
+  model: string;
+  modelName?: string;
+  onSettings: () => void;
 }) {
   const list = useRef<FlatList>(null);
   const atBottom = useRef(true);
-  const { text: draft, sending } = composer;
+  const [showJump, setShowJump] = useState(false);
+  const session = app.sessions.find((item) => item.id === sessionId);
+  const modelLabel = !model ? session?.model || "默认模型" : modelName || model;
+  const permissionLabel =
+    app.permissionMode === "bypassPermissions"
+      ? "全部放行"
+      : app.permissionMode === "acceptEdits"
+        ? "自动编辑"
+        : "每次询问";
+  const { text: draft, sending, images } = composer;
+  const canSend = !composer.empty;
+  const [imageError, setImageError] = useState("");
+  const addImages = async () => {
+    setImageError("");
+    try {
+      const picked = await pickImages(composer.images.length);
+      if (picked.length) {
+        composer.setImages([...composer.images, ...picked]);
+        refreshDraft();
+      }
+    } catch (cause) {
+      setImageError(cause instanceof Error ? cause.message : "无法添加图片。");
+    }
+  };
   const running = app.chat.run === "running" || app.chat.run === "waiting";
   const approvals = app.approvals.filter(
     (a) => !a.sessionId || !app.activeSessionId || a.sessionId === app.activeSessionId,
@@ -508,11 +962,23 @@ function ChatView({
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     atBottom.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 80;
+    // Only re-render when the button actually appears or disappears.
+    const far = contentOffset.y + layoutMeasurement.height < contentSize.height - 400;
+    setShowJump((shown) => (shown === far ? shown : far));
   };
+  const renderItem = useCallback(
+    ({ item }: { item: (typeof app.chat.items)[number] }) => (
+      <ChatItemView item={item} load={app.loadHistoryDetail} />
+    ),
+    [app.loadHistoryDetail],
+  );
 
   const send = () => {
     atBottom.current = true;
-    return composer.send(app.sendChat, sessionId, refreshDraft);
+    return composer.send(app.sendChat, sessionId, refreshDraft, {
+      ...modelRoute(model),
+      permissionMode: app.permissionMode,
+    });
   };
 
   return (
@@ -537,7 +1003,8 @@ function ChatView({
         style={{ flex: 1 }}
         data={app.chat.items}
         keyExtractor={(item) => item.id}
-        renderItem={({ item }) => <ChatItemView item={item} load={app.loadHistoryDetail} />}
+        renderItem={renderItem}
+        contentContainerStyle={{ paddingTop: 8, paddingBottom: 12 }}
         onScroll={onScroll}
         scrollEventThrottle={64}
         onContentSizeChange={() => {
@@ -563,6 +1030,20 @@ function ChatView({
         }
         keyboardDismissMode="interactive"
       />
+      {showJump ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="回到最新消息"
+          style={styles.jump}
+          onPress={() => {
+            atBottom.current = true;
+            setShowJump(false);
+            list.current?.scrollToEnd({ animated: true });
+          }}
+        >
+          <Feather name="arrow-down" size={18} color={colors.text} />
+        </Pressable>
+      ) : null}
       {approvals.map((approval) => (
         <ApprovalCard key={approval.requestId} approval={approval} respond={app.respondApproval} />
       ))}
@@ -592,39 +1073,134 @@ function ChatView({
             </View>
           ))}
       <View style={[styles.composer, { paddingBottom: Math.max(bottomInset, 8) }]}>
-        <TextInput
-          style={[ui.input, styles.composerInput]}
-          value={draft}
-          onChangeText={(text) => {
-            composer.edit(text);
-            refreshDraft();
-          }}
-          placeholder={app.status === "online" ? "给 CodeShell 发消息" : "连接恢复后可发送"}
-          placeholderTextColor={colors.muted}
-          multiline
-          accessibilityLabel="消息输入框"
-        />
-        {running && !draft.trim() ? (
+        <View style={styles.chips}>
           <Pressable
-            style={[ui.button, styles.sendButton, { backgroundColor: colors.err }]}
-            onPress={app.stopRun}
+            accessibilityRole="button"
+            accessibilityLabel={"模型：" + modelLabel + "，打开对话设置"}
+            style={styles.chip}
+            onPress={onSettings}
           >
-            <Text style={ui.buttonText}>停止</Text>
+            <Feather name="cpu" size={13} color={colors.muted} />
+            <Text style={styles.chipText} numberOfLines={1}>
+              {modelLabel}
+            </Text>
+            <Feather name="chevron-down" size={13} color={colors.muted} />
           </Pressable>
-        ) : (
           <Pressable
-            style={[
-              ui.button,
-              styles.sendButton,
-              (!draft.trim() || app.status !== "online") && { opacity: 0.5 },
-            ]}
-            onPress={send}
-            disabled={!draft.trim() || app.status !== "online" || sending}
-            accessibilityLabel="发送"
+            accessibilityRole="button"
+            accessibilityLabel={"权限：" + permissionLabel + "，打开对话设置"}
+            style={[styles.chip, app.permissionMode === "bypassPermissions" && styles.chipDanger]}
+            onPress={onSettings}
           >
-            <Text style={ui.buttonText}>{sending ? "…" : "发送"}</Text>
+            <Feather
+              name="shield"
+              size={13}
+              color={app.permissionMode === "bypassPermissions" ? colors.err : colors.muted}
+            />
+            <Text
+              style={[
+                styles.chipText,
+                app.permissionMode === "bypassPermissions" && { color: colors.err },
+              ]}
+              numberOfLines={1}
+            >
+              {permissionLabel}
+            </Text>
           </Pressable>
-        )}
+        </View>
+        {images.length || imageError ? (
+          <ScrollView
+            horizontal
+            contentContainerStyle={styles.thumbs}
+            keyboardShouldPersistTaps="handled"
+          >
+            {images.map((image) => (
+              <View key={image.clientId}>
+                <Image
+                  source={{ uri: image.uri }}
+                  style={styles.thumb}
+                  accessibilityLabel="待发送的图片"
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="移除图片"
+                  hitSlop={6}
+                  disabled={sending}
+                  style={styles.thumbRemove}
+                  onPress={() => {
+                    composer.setImages(composer.images.filter((item) => item !== image));
+                    refreshDraft();
+                  }}
+                >
+                  <Feather name="x" size={12} color={colors.text} />
+                </Pressable>
+              </View>
+            ))}
+            {imageError ? (
+              <Text style={[ui.muted, { color: colors.err, alignSelf: "center" }]}>
+                {imageError}
+              </Text>
+            ) : null}
+          </ScrollView>
+        ) : null}
+        <View style={styles.composerBox}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="添加图片"
+            style={styles.attachButton}
+            disabled={sending || images.length >= 4}
+            onPress={() => void addImages()}
+          >
+            <Feather
+              name="plus"
+              size={20}
+              color={images.length >= 4 ? colors.border : colors.muted}
+            />
+          </Pressable>
+          <TextInput
+            style={styles.composerInput}
+            value={draft}
+            onChangeText={(text) => {
+              composer.edit(text);
+              refreshDraft();
+            }}
+            placeholder={app.status === "online" ? "给 CodeShell 发消息" : "连接恢复后可发送"}
+            placeholderTextColor={colors.muted}
+            multiline
+            accessibilityLabel="消息输入框"
+          />
+          {running && !canSend ? (
+            <Pressable
+              style={[styles.sendButton, { backgroundColor: colors.text }]}
+              onPress={app.stopRun}
+              accessibilityRole="button"
+              accessibilityLabel="停止"
+            >
+              <View style={styles.stopGlyph} />
+            </Pressable>
+          ) : (
+            <Pressable
+              style={[
+                styles.sendButton,
+                (!canSend || app.status !== "online") && { backgroundColor: colors.panelAlt },
+              ]}
+              onPress={send}
+              disabled={!canSend || app.status !== "online" || sending}
+              accessibilityRole="button"
+              accessibilityLabel="发送"
+            >
+              {sending ? (
+                <ActivityIndicator size="small" color={colors.accentText} />
+              ) : (
+                <Feather
+                  name="arrow-up"
+                  size={18}
+                  color={canSend && app.status === "online" ? colors.accentText : colors.muted}
+                />
+              )}
+            </Pressable>
+          )}
+        </View>
       </View>
     </KeyboardAvoidingView>
   );
@@ -643,27 +1219,99 @@ const styles = StyleSheet.create({
   center: { alignItems: "center", justifyContent: "center", paddingHorizontal: 28 },
   centerText: { textAlign: "center", marginVertical: 20, lineHeight: 20 },
   header: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingHorizontal: 8,
+    paddingTop: 4,
+    paddingBottom: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
+  },
+  headerBar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  headerCaption: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 48,
+    marginTop: 2,
+  },
+  headerTitle: { color: colors.text, fontSize: 13, fontWeight: "600", flexShrink: 1 },
+  placeSwitch: {
+    flexDirection: "row",
+    padding: 3,
+    borderRadius: 999,
+    backgroundColor: colors.panel,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  placeOption: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 32,
+    minWidth: 76,
+    justifyContent: "center",
+    paddingHorizontal: 14,
+    borderRadius: 999,
+  },
+  placeSelected: { backgroundColor: colors.accent },
+  placeText: { color: colors.muted, fontSize: 14, fontWeight: "600" },
+  segments: {
+    flexDirection: "row",
+    gap: 4,
+    margin: 12,
+    padding: 3,
+    backgroundColor: colors.panel,
+    borderRadius: 10,
+  },
+  segment: {
+    flex: 1,
+    minHeight: 40,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 8,
+  },
+  switchHost: {
+    flexDirection: "row",
+    gap: 8,
+    alignItems: "center",
+    padding: 16,
+    borderTopColor: colors.border,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  headerIcon: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  dotButton: {
+    flexDirection: "row",
+    gap: 6,
+    minHeight: 40,
+    alignItems: "center",
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    marginLeft: 8,
+    backgroundColor: colors.panelAlt,
   },
   headerAction: { color: colors.accent, fontSize: 15 },
   dot: { width: 7, height: 7, borderRadius: 4, marginRight: 6 },
   notice: {
     color: colors.err,
-    backgroundColor: "#3a1f24",
+    backgroundColor: "rgba(255,107,107,0.12)",
     paddingHorizontal: 14,
     paddingVertical: 8,
     fontSize: 13,
   },
   sessionRow: {
-    paddingHorizontal: 16,
+    marginHorizontal: 8,
+    paddingHorizontal: 12,
     paddingVertical: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
+    borderRadius: 12,
+  },
+  badge: {
+    color: colors.warn,
+    fontSize: 11,
+    fontWeight: "600",
+    marginRight: 8,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    overflow: "hidden",
+    backgroundColor: "rgba(245,165,36,0.14)",
   },
   goal: {
     color: colors.text,
@@ -673,16 +1321,104 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   loading: { paddingHorizontal: 14, paddingVertical: 8 },
+  listTools: { flexDirection: "row", alignItems: "center", gap: 8, margin: 12 },
+  search: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 12,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: colors.panel,
+  },
+  searchInput: { flex: 1, color: colors.text, fontSize: 15, paddingVertical: 0 },
+  newButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.accent,
+  },
+  chips: { flexDirection: "row", gap: 6, paddingBottom: 6, paddingHorizontal: 2 },
+  chip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    maxWidth: "60%",
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: colors.panel,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  chipDanger: { borderColor: colors.err },
+  chipText: { color: colors.muted, fontSize: 12, fontWeight: "500", flexShrink: 1 },
   composer: {
+    paddingHorizontal: 12,
+    paddingTop: 6,
+    backgroundColor: colors.bg,
+  },
+  composerBox: {
     flexDirection: "row",
     alignItems: "flex-end",
     gap: 8,
-    paddingHorizontal: 10,
-    paddingTop: 8,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-    backgroundColor: colors.bg,
+    paddingLeft: 4,
+    paddingRight: 6,
+    paddingVertical: 6,
+    borderRadius: 24,
+    backgroundColor: colors.panel,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
   },
-  composerInput: { flex: 1, maxHeight: 140 },
-  sendButton: { minWidth: 64 },
+  composerInput: {
+    flex: 1,
+    maxHeight: 140,
+    minHeight: 36,
+    paddingTop: 8,
+    paddingBottom: 8,
+    color: colors.text,
+    fontSize: 16,
+    lineHeight: 21,
+  },
+  sendButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.accent,
+  },
+  attachButton: { width: 36, height: 36, alignItems: "center", justifyContent: "center" },
+  thumbs: { gap: 8, paddingTop: 6, paddingBottom: 8, paddingHorizontal: 6 },
+  thumb: { width: 56, height: 56, borderRadius: 12, backgroundColor: colors.panel },
+  thumbRemove: {
+    position: "absolute",
+    top: -4,
+    right: -4,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.panelAlt,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  stopGlyph: { width: 12, height: 12, borderRadius: 2, backgroundColor: colors.bg },
+  jump: {
+    position: "absolute",
+    alignSelf: "center",
+    bottom: 110,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.panelAlt,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
 });

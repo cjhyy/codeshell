@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
 import type { MobileHistoryDetail } from "@cjhyy/code-shell-core";
 import type { ChatItem } from "@codeshell/web/lib/streamReducer";
@@ -92,17 +92,23 @@ function ToolCard({ item, load }: { item: Extract<ChatItem, { kind: "tool" }>; l
         accessibilityState={{ expanded: open }}
         onPress={() => setOpen((v) => !v)}
       >
-        <Feather name="tool" size={14} color={colors.muted} />
-        <Text numberOfLines={1} style={[ui.muted, { fontWeight: "600" }]}>
+        {!item.done ? (
+          <ActivityIndicator size="small" color={colors.muted} style={styles.toolIcon} />
+        ) : (
+          <Feather
+            name={item.error ? "x-circle" : "check"}
+            size={14}
+            color={item.error ? colors.err : colors.muted}
+            style={styles.toolIcon}
+          />
+        )}
+        <Text numberOfLines={1} style={[ui.muted, { color: colors.text, fontWeight: "500" }]}>
           {item.name}
         </Text>
-        <Text numberOfLines={1} style={[ui.muted, { flex: 1 }]}>
+        <Text numberOfLines={1} style={[ui.muted, styles.toolSummary]}>
           {typeof summary === "string" ? summary : ""}
         </Text>
-        <Text style={{ color: item.error ? colors.err : colors.muted, fontSize: 12 }}>
-          {status}
-        </Text>
-        <Feather name={open ? "chevron-up" : "chevron-down"} size={14} color={colors.muted} />
+        <Feather name={open ? "chevron-up" : "chevron-right"} size={14} color={colors.muted} />
       </Pressable>
       {open && (
         <Detail key={item.detailRef ?? "inline"} reference={item.detailRef} load={load}>
@@ -183,9 +189,14 @@ export const ChatItemView = memo(function ChatItemView({
       return (
         <View style={styles.userWrap}>
           <View style={styles.userBubble}>
-            <CollapsedText text={item.text} reference={item.textDetailRef} load={load} />
+            {item.text || item.textDetailRef ? (
+              <CollapsedText text={item.text} reference={item.textDetailRef} load={load} />
+            ) : null}
             {item.attachments?.length ? (
-              <Text style={ui.muted}>{`📎 ${item.attachments.length} 个附件`}</Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Feather name="image" size={14} color={colors.muted} />
+                <Text style={ui.muted}>{`${item.attachments.length} 张图片`}</Text>
+              </View>
             ) : null}
           </View>
         </View>
@@ -239,36 +250,39 @@ export const ChatItemView = memo(function ChatItemView({
 });
 
 const styles = StyleSheet.create({
-  action: { color: colors.accent, fontSize: 13, paddingVertical: 8 },
-  block: { paddingHorizontal: 14, paddingVertical: 6 },
-  userWrap: { alignItems: "flex-end", paddingHorizontal: 12, paddingVertical: 6 },
+  action: { color: colors.link, fontSize: 13, paddingVertical: 8 },
+  block: { paddingHorizontal: 16, paddingVertical: 8 },
+  userWrap: { alignItems: "flex-end", paddingHorizontal: 14, paddingVertical: 8 },
   userBubble: {
     backgroundColor: colors.userBubble,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    maxWidth: "88%",
+    borderRadius: 20,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    maxWidth: "85%",
   },
+  // Tool calls read as quiet activity lines, not cards, so the answer text
+  // stays the visual focus; the raw arguments and output open on demand.
   tool: {
-    marginHorizontal: 12,
-    marginVertical: 4,
-    paddingHorizontal: 10,
-    borderRadius: 10,
-    backgroundColor: colors.panel,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    marginHorizontal: 16,
+    marginVertical: 1,
     gap: 4,
   },
+  toolIcon: { width: 16 },
+  toolSummary: { flex: 1, fontFamily: "Menlo", fontSize: 12 },
   toolName: { color: colors.text, fontSize: 14, fontWeight: "600", flex: 1 },
   toolStatus: { fontSize: 12, marginLeft: 8 },
   toolResult: {
     color: colors.text,
+    backgroundColor: colors.panel,
+    borderRadius: 10,
+    padding: 10,
+    overflow: "hidden",
     fontFamily: "Menlo",
     fontSize: 12,
     lineHeight: 17,
     marginTop: 6,
   },
   reasoning: { marginBottom: 4 },
-  agentTag: { color: colors.accent, fontSize: 12, marginBottom: 2 },
+  agentTag: { color: colors.link, fontSize: 12, marginBottom: 2 },
   system: { textAlign: "center", paddingHorizontal: 16, paddingVertical: 6, fontSize: 12 },
 });

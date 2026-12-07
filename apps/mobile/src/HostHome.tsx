@@ -14,7 +14,8 @@ export function useTerminalList(channel: RemoteApp["terminal"], status: RemoteAp
     if (status !== "online") return;
     const off = channel.subscribe((event) => {
       if (event.type === "terminal.list.ok") setList(event);
-      if (event.type === "terminal.error" && event.code === "disabled") setList(undefined);
+      if (event.type === "terminal.error" && event.code === "disabled")
+        setList({ enabled: false, terminals: [] });
     });
     const refresh = () => {
       setList(undefined);
@@ -27,7 +28,7 @@ export function useTerminalList(channel: RemoteApp["terminal"], status: RemoteAp
       reconnect();
     };
   }, [channel, status]);
-  return status === "online" && list?.enabled ? list.terminals : undefined;
+  return status === "online" ? list : undefined;
 }
 
 export function Row({
@@ -50,7 +51,7 @@ export function Row({
       onPress={onPress}
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.panelAlt }]}
     >
-      {icon && <Feather name={icon} size={20} color={colors.accent} />}
+      {icon && <Feather name={icon} size={19} color={colors.muted} />}
       <View style={{ flex: 1, gap: 4 }}>
         <Text style={ui.text} numberOfLines={2}>
           {title}
@@ -212,32 +213,6 @@ export function ProjectList({
         <Text style={ui.muted}>
           {online ? "尚未收到项目。可在电脑上打开项目。" : "连接后显示项目"}
         </Text>
-      }
-    />
-  );
-}
-
-export function TerminalList({ terminals }: { terminals?: MobileTerminalInfo[] }) {
-  return (
-    <FlatList
-      data={terminals ?? []}
-      keyExtractor={(item) => item.id}
-      contentContainerStyle={styles.content}
-      renderItem={({ item }) => (
-        <View style={styles.row}>
-          <View style={{ flex: 1, gap: 4 }}>
-            <Text style={ui.text}>{item.title}</Text>
-            <Text style={ui.muted} selectable>
-              {item.cwd}
-            </Text>
-            <Text style={ui.muted}>
-              PID {item.pid} · {item.origin === "desktop" ? "从电脑打开" : "从远程打开"}
-            </Text>
-          </View>
-        </View>
-      )}
-      ListEmptyComponent={
-        <Text style={ui.muted}>{terminals ? "当前没有运行中的终端" : "终端列表当前不可用"}</Text>
       }
     />
   );

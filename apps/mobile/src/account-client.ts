@@ -1,5 +1,6 @@
 import { fetch as nativeFetch } from "expo/fetch";
 import { Platform } from "react-native";
+import { readAccountFeatures } from "@codeshell/web/account/features";
 import { AccountWebClient } from "@codeshell/account-ui/account-api";
 import { withAccountCookieLock } from "@codeshell/account-ui/account-cookie-lock";
 
@@ -14,15 +15,10 @@ function nativeCookieLock<T>(operation: () => Promise<T>): Promise<T> {
   return next;
 }
 
-const accountFetch: typeof fetch = async (path, init) => {
-  if (typeof path !== "string" || !path.startsWith("/api/v1/account/"))
-    throw new Error("账号请求地址无效。");
-  const url = new URL(path, ACCOUNT_ORIGIN);
-  if (url.origin !== ACCOUNT_ORIGIN || !url.pathname.startsWith("/api/v1/account/"))
-    throw new Error("账号请求地址无效。");
+async function fetchService(url: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);
   if (Platform.OS !== "web") headers.set("Origin", ACCOUNT_ORIGIN);
-  const response = await nativeFetch(url.href, {
+  const response = await nativeFetch(url, {
     method: init?.method,
     body: init?.body,
     signal: init?.signal,
@@ -31,13 +27,36 @@ const accountFetch: typeof fetch = async (path, init) => {
     redirect: "error",
   });
   return response as unknown as Response;
+}
+
+const accountFetch: typeof fetch = async (path, init) => {
+  if (typeof path !== "string" || !path.startsWith("/api/v1/account/"))
+    throw new Error("账号请求地址无效。");
+  const url = new URL(path, ACCOUNT_ORIGIN);
+  if (url.origin !== ACCOUNT_ORIGIN || !url.pathname.startsWith("/api/v1/account/"))
+    throw new Error("账号请求地址无效。");
+  return fetchService(url.href, init);
+};
+
+export const mobileCookieLock = Platform.OS === "web" ? withAccountCookieLock : nativeCookieLock;
+
+export const cloudFetch: typeof fetch = async (path, init) => {
+  if (
+    typeof path !== "string" ||
+    ![
+      "/api/v1/cloud-browser/capabilities",
+      "/api/v1/cloud-browser/session",
+      "/api/v1/cloud-browser/status",
+      "/api/v1/cloud-browser/logout",
+      "/api/v1/projects",
+    ].includes(path)
+  )
+    throw new Error("云端请求地址无效。");
+  return fetchService(ACCOUNT_ORIGIN + path, init);
 };
 
 export function mobileAccountClient() {
-  return new AccountWebClient(
-    accountFetch,
-    Platform.OS === "web" ? withAccountCookieLock : nativeCookieLock,
-  );
+  return new AccountWebClient(accountFetch, mobileCookieLock);
 }
 
 export async function registrationPolicy(signal: AbortSignal) {
@@ -47,6 +66,7 @@ export async function registrationPolicy(signal: AbortSignal) {
   if (typeof data.registrationAllowed !== "boolean")
     throw new Error("账号服务返回的注册方式无效。");
   return {
+    cloudProjects: readAccountFeatures(data)["cloud.projects"],
     allowed: data.registrationAllowed === true,
     invitation: data.invitationRequired === true,
   };

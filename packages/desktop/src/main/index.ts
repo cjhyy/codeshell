@@ -415,7 +415,18 @@ desktopHost.onPluginJobsChanged((jobs) => {
 let prepareAccountGitHubLink:
   | ReturnType<typeof registerRemoteLinkIpc>["prepareGitHubLink"]
   | undefined = undefined;
+const mobileMimiChat = (request: Parameters<typeof dispatchGatewayPetChat>[1]) => dispatchGatewayPetChat(
+            {
+              host: desktopHost.mimiDispatch,
+              dispatcher: () => mimiRuntime.dispatcher,
+              decisions: () => mimiRuntime.decisions,
+              notices: () => mimiRuntime.notices,
+              windows: mimiEventWindows,
+            },
+            request,
+          );
 const mobileShell = createMobileGatewayShell({
+  mimiChat: message => mobileMimiChat({message}),
   host: desktopHost,
   mainDirectory: __dirname,
   mainWindows,
@@ -720,17 +731,7 @@ const nativeStartup = registerNativeStartup({
         close: () => stopMobileRemote(),
         status: () => getMobileRemoteGatewayStatus(),
         pairingUrl: () => createMobileRemotePairingUrl(),
-        petChat: (request) =>
-          dispatchGatewayPetChat(
-            {
-              host: desktopHost.mimiDispatch,
-              dispatcher: () => mimiRuntime.dispatcher,
-              decisions: () => mimiRuntime.decisions,
-              notices: () => mimiRuntime.notices,
-              windows: mimiEventWindows,
-            },
-            request,
-          ),
+        petChat: mobileMimiChat,
         isPetChatReady: () => mimiRuntime.ready,
         isSessionRouteReady: () => mimiRuntime.ready && mimiRuntime.sessions !== undefined,
         routeSession: sessionRouteHandler({

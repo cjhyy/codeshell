@@ -1,24 +1,51 @@
-import { useEffect, useState } from "react";
-import { ActivityIndicator, Linking, Platform, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { ActivityIndicator, Linking, Modal, Platform, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
-import { SafeAreaProvider } from "react-native-safe-area-context";
+import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { ConnectScreen } from "./src/ConnectScreen";
 import { AccountScreen } from "./src/AccountScreen";
 import { RemoteScreen } from "./src/RemoteScreen";
 import { forgetLastHost, installHostPlatform, loadLastHost } from "./src/platform";
 import type { HostTarget } from "./src/host-target";
+import { updateRecentComputer } from "./src/recent-computers";
 import { colors, ui } from "./src/theme";
 
 type Phase =
-  | { kind: "booting" | "account" }
+  | { kind: "booting" | "account" | "cloud" }
   | { kind: "connect"; error?: string }
   | { kind: "remote"; target: HostTarget };
 
 export default function App() {
   const [phase, setPhase] = useState<Phase>({ kind: "booting" });
   const [lastOrigin, setLastOrigin] = useState<string>();
+  const [picker, setPicker] = useState<{
+    name: string;
+    release: () => Promise<boolean>;
+    account?: boolean;
+    released?: boolean;
+  }>();
+  const releasing = useRef(false);
+  const connecting = useRef(false);
+  const closePicker = () => {
+    if (!releasing.current) setPicker(undefined);
+  };
+  const releaseCurrent = async () => {
+    if (!picker || picker.released || phase.kind !== "remote" || !phase.target.relay) return true;
+    if (releasing.current) return false;
+    releasing.current = true;
+    try {
+      const ended = await picker.release();
+      setPicker((current) => (ended && current ? { ...current, released: true } : undefined));
+      return ended;
+    } finally {
+      releasing.current = false;
+    }
+  };
   const connect = async (target: HostTarget) => {
+    if (connecting.current) return;
+    connecting.current = true;
+    setPicker(undefined);
     setPhase({ kind: "booting" });
     try {
       await installHostPlatform(target);
@@ -30,6 +57,8 @@ export default function App() {
         kind: "connect",
         error: error instanceof Error ? error.message : "无法连接电脑。",
       });
+    } finally {
+      connecting.current = false;
     }
   };
   useEffect(() => {
@@ -44,6 +73,7 @@ export default function App() {
   }, []);
   const chooseAccount = () => {
     if (Platform.OS === "web") void Linking.openURL("https://codeshell.site/app?target=choose");
+    else if (picker) setPicker({ ...picker, account: true });
     else setPhase({ kind: "account" });
   };
   return (
@@ -53,13 +83,19 @@ export default function App() {
         <RemoteScreen
           key={phase.target.origin}
           target={phase.target}
-          onSwitchHost={() => setPhase({ kind: phase.target.relay ? "account" : "connect" })}
+          onSwitchHost={(current) => {
+            if (!current) {
+              setPhase({ kind: "account" });
+              return;
+            }
+            setPicker(current);
+          }}
           onDisconnect={() => {
             if (phase.target.relay) {
               setPhase({ kind: "account" });
               return;
             }
-            void forgetLastHost().then(
+            void Promise.all([forgetLastHost(), updateRecentComputer(phase.target.origin)]).then(
               () => {
                 setLastOrigin(undefined);
                 setPhase({ kind: "connect" });
@@ -68,24 +104,68 @@ export default function App() {
             );
           }}
         />
+      ) : phase.kind === "cloud" ? (
+        <SafeAreaView style={ui.screen}>
+          <AccountScreen cloud onBack={() => setPhase({ kind: "connect" })} />
+        </SafeAreaView>
       ) : phase.kind === "account" ? (
-        <AccountScreen
-          onBack={() => setPhase({ kind: "connect" })}
-          lastOrigin={lastOrigin}
-          onReconnect={() => lastOrigin && void connect({ origin: lastOrigin })}
-          onConnect={connect}
-        />
+        <AccountScreen onBack={() => setPhase({ kind: "connect" })} onConnect={connect} />
       ) : phase.kind === "connect" ? (
         <ConnectScreen
           onConnect={connect}
           onAccount={chooseAccount}
           lastOrigin={lastOrigin}
+          onCloud={() => setPhase({ kind: "cloud" })}
           initialError={phase.error}
         />
       ) : (
         <View style={[ui.screen, { alignItems: "center", justifyContent: "center" }]}>
           <ActivityIndicator color={colors.muted} />
         </View>
+      )}
+      {phase.kind === "remote" && picker && (
+        <Modal visible animationType="slide" onRequestClose={closePicker}>
+          <SafeAreaProvider>
+            {picker.account ? (
+              <AccountScreen
+                onBack={() => setPicker({ ...picker, account: false })}
+                currentOrigin={
+                  phase.target.relay && !picker.released ? phase.target.origin : undefined
+                }
+                onCurrent={closePicker}
+                beforeClaim={releaseCurrent}
+                onConnect={connect}
+              />
+            ) : (
+              <ConnectScreen
+                lastOrigin={lastOrigin}
+                current={
+                  picker.released
+                    ? undefined
+                    : {
+                        origin: phase.target.origin,
+                        name: picker.name,
+                        relay: !!phase.target.relay,
+                      }
+                }
+                onBack={closePicker}
+                onAccount={chooseAccount}
+                onConnect={async (target) => {
+                  if (
+                    !picker.released &&
+                    !target.pairingToken &&
+                    !phase.target.relay &&
+                    target.origin === phase.target.origin
+                  ) {
+                    closePicker();
+                    return;
+                  }
+                  if (await releaseCurrent()) await connect(target);
+                }}
+              />
+            )}
+          </SafeAreaProvider>
+        </Modal>
       )}
     </SafeAreaProvider>
   );

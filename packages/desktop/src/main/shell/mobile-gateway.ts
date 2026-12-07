@@ -1,4 +1,6 @@
 import { app, BrowserWindow, ipcMain, safeStorage, shell } from "electron";
+import { mobileWorkbench } from "../mobile-remote/workbench.js";
+import { listDiskSessions } from "@cjhyy/code-shell-server/storage";
 import { hostname } from "node:os";
 import { environmentIdentity } from "@cjhyy/code-shell-server/remote-relay";
 import { codeShellHome } from "@cjhyy/code-shell-core";
@@ -57,6 +59,7 @@ type MobileShellOptions = Required<
     ReturnType<typeof createDesktopHost>,
     "remote" | "im" | "callBusiness" | "documentSignal" | "setRemoteTerminals"
   >;
+  mimiChat: (message:string)=>Promise<{text:string; suppressReply?:boolean}>;
   mainDirectory: string;
   mainWindows: Set<BrowserWindow>;
   panel: Pick<PanelAppBridge, "sharedToolJobs" | "authorizePanelDirectory">;
@@ -94,6 +97,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     devices: mobileDevices,
     uploads: mobileUploads,
     webApi: createDesktopWebService({
+      workbench: mobileWorkbench({windows:mainWindows,list:options.listDiskSessions ?? listDiskSessions,chat:options.mimiChat}),
       devices: mobileDevices,
       automations: options.automations,
       sharedToolJobs: options.panel.sharedToolJobs(),

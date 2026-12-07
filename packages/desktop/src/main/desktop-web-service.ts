@@ -46,6 +46,7 @@ export function deploymentRemoteLink(
 
 /** Host wiring only. Pages and management services live in shared packages. */
 export function createDesktopWebService(options: {
+  workbench?: (req:IncomingMessage,res:ServerResponse,ctx:DesktopWebRequestContext)=>Promise<boolean>;
   devices: TrustedDeviceStore;
   sharedToolJobs: SharedPanelToolHost;
   automations?: PanelAutomationHost;
@@ -111,6 +112,7 @@ export function createDesktopWebService(options: {
     },
     async handleExtra(request, response, context) {
       const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+      if (pathname.startsWith("/api/v1/mobile-workbench/") && options.workbench) return options.workbench(request,response,context);
       if (pathname === "/api/v1/panels" || pathname.startsWith("/api/v1/panels/")) {
         contexts.set(request, context);
         let entry = panels.get(context.cwd);

@@ -508,7 +508,9 @@ export class AccountWebClient {
     const requestRoot = this.rootId;
     const controller = new AbortController();
     this.requests.add(controller);
-    const timeout = AbortSignal.timeout(path === "/github/poll" ? 20000 : 10000);
+    // A cloud model turn can take up to 45 seconds on the account server.
+    const chatTurn = method === "POST" && /^\/chat\/(?:dialogs|tasks)\/[0-9a-f-]{36}$/.test(path);
+    const timeout = AbortSignal.timeout(chatTurn ? 60000 : path === "/github/poll" ? 20000 : 10000);
     try {
       const response = await this.fetcher(ACCOUNT_WEB_PREFIX + path, {
         method,

@@ -1,4 +1,6 @@
-import { useRef, useState } from "react";
+import Feather from "@expo/vector-icons/Feather";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { recentComputers, type RecentComputer } from "./recent-computers";
 import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { parseHostInput, type HostTarget } from "./host-target";
@@ -6,16 +8,38 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { colors, ui } from "./theme";
 
 export function ConnectScreen({
+  current,
+  onBack,
   initialError,
   onAccount,
+  onCloud,
   lastOrigin,
   onConnect,
 }: {
+  current?: { origin: string; name: string; relay: boolean };
+  onBack?: () => void;
   initialError?: string;
   onAccount: () => void;
+  onCloud?: () => void;
   lastOrigin?: string;
   onConnect: (target: HostTarget) => void;
 }) {
+  const [recent, setRecent] = useState<RecentComputer[]>([]);
+  const [manual, setManual] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void recentComputers(lastOrigin)
+      .then((list) => {
+        if (active) setRecent(list);
+      })
+      .catch(() => {
+        if (active && lastOrigin)
+          setRecent([{ origin: lastOrigin, name: new URL(lastOrigin).host }]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [lastOrigin]);
   const [text, setText] = useState("");
   const [error, setError] = useState(initialError);
   const scanningActive = useRef(false);
@@ -46,7 +70,7 @@ export function ConnectScreen({
 
   const helpLink = (
     <Pressable
-      style={[ui.ghostButton, { marginTop: 16 }]}
+      style={styles.help}
       accessibilityRole="link"
       onPress={() =>
         void Linking.openURL("https://codeshell.site/help/mobile/").catch(() => {
@@ -56,7 +80,8 @@ export function ConnectScreen({
         })
       }
     >
-      <Text style={ui.ghostText}>使用说明、隐私与支持</Text>
+      <Feather name="help-circle" size={15} color={colors.muted} />
+      <Text style={ui.muted}>使用说明、隐私与支持</Text>
     </Pressable>
   );
 
@@ -76,7 +101,13 @@ export function ConnectScreen({
         />
         <View style={styles.scanFooter}>
           <Text style={[ui.text, { marginBottom: 12 }]}>对准桌面端「手机遥控」里的二维码</Text>
-          <Pressable style={ui.ghostButton} onPress={() => setScanning(false)}>
+          <Pressable
+            style={ui.ghostButton}
+            onPress={() => {
+              scanningActive.current = false;
+              setScanning(false);
+            }}
+          >
             <Text style={ui.ghostText}>取消</Text>
           </Pressable>
           {helpLink}
@@ -85,93 +116,260 @@ export function ConnectScreen({
     );
   }
 
+  const others = recent.filter((item) => current?.relay || item.origin !== current?.origin);
   return (
     <SafeAreaView style={ui.screen}>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.container}>
-        <Text style={styles.brand}>CodeShell</Text>
-        <Text style={[ui.title, { marginBottom: 8 }]}>我的电脑</Text>
-        <Text style={[ui.muted, { marginBottom: 24 }]}>
-          手机与电脑连接同一 Wi-Fi，在桌面端打开「手机遥控」，选择局域网并生成配对码。
-        </Text>
-
-        {lastOrigin && (
-          <Pressable
-            style={[ui.ghostButton, { marginBottom: 12 }]}
-            onPress={() => onConnect({ origin: lastOrigin })}
-            accessibilityRole="button"
-          >
-            <Text style={ui.text}>打开上次直连的电脑</Text>
-            <Text style={ui.muted}>{new URL(lastOrigin).host}</Text>
-          </Pressable>
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
+        contentContainerStyle={styles.container}
+      >
+        <View style={styles.heading}>
+          <Text accessibilityRole="header" style={styles.title}>
+            {current ? "切换电脑" : "我的电脑"}
+          </Text>
+          {onBack && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="关闭电脑选择"
+              onPress={onBack}
+              style={styles.close}
+            >
+              <Feather name="x" size={21} color={colors.text} />
+            </Pressable>
+          )}
+        </View>
+        {current && onBack && (
+          <View style={styles.section}>
+            <Text style={styles.label}>当前电脑</Text>
+            <View style={styles.group}>
+              <Choice
+                icon="monitor"
+                title={current.name}
+                detail={(current.relay ? "账号中继" : "直连") + " · 返回工作台"}
+                onPress={onBack}
+                featured
+              />
+            </View>
+          </View>
         )}
-        <Pressable
-          style={ui.button}
-          onPress={() =>
-            void startScan().catch(() => setError("相机暂时不可用，可以粘贴配对链接。"))
-          }
-          accessibilityRole="button"
-        >
-          <Text style={ui.buttonText}>扫码配对</Text>
-        </Pressable>
-
-        <Text style={[ui.muted, { marginTop: 28, marginBottom: 8 }]}>
-          或粘贴配对链接 / 电脑地址
-        </Text>
-        <TextInput
-          style={ui.input}
-          value={text}
-          onChangeText={setText}
-          maxLength={2048}
-          placeholder="http://192.168.1.5:7788/mobile?pairing=…"
-          placeholderTextColor={colors.muted}
-          autoCapitalize="none"
-          autoCorrect={false}
-          keyboardType="url"
-          onSubmitEditing={() => submit(text)}
-          accessibilityLabel="配对链接"
-        />
-        <Pressable
-          style={[ui.ghostButton, { marginTop: 12 }]}
-          onPress={() => submit(text)}
-          accessibilityRole="button"
-        >
-          <Text style={ui.ghostText}>连接</Text>
-        </Pressable>
-
-        {error ? (
+        {others.length > 0 && (
+          <View style={styles.section}>
+            <Text style={styles.label}>最近直连</Text>
+            <View style={styles.group}>
+              {others.map((item, index) => (
+                <Choice
+                  key={item.origin}
+                  icon="monitor"
+                  title={item.name}
+                  detail={
+                    item.name === new URL(item.origin).host
+                      ? "打开工作台"
+                      : new URL(item.origin).host
+                  }
+                  divider={index > 0}
+                  onPress={() => onConnect({ origin: item.origin })}
+                />
+              ))}
+            </View>
+          </View>
+        )}
+        <View style={styles.section}>
+          <Text style={styles.label}>连接电脑</Text>
+          <View style={styles.group}>
+            <Choice
+              icon="users"
+              title="账号里的电脑"
+              detail="通过中继连接，可使用蜂窝网络"
+              onPress={onAccount}
+            />
+            <Choice
+              divider
+              icon="maximize"
+              title="扫码配对"
+              detail="扫描电脑端「手机遥控」的二维码"
+              onPress={() =>
+                void startScan().catch(() => setError("相机暂时不可用，可以粘贴配对链接。"))
+              }
+            />
+            <Choice
+              divider
+              icon="link"
+              title="粘贴配对链接"
+              detail="也可以输入电脑地址"
+              expanded={manual}
+              onPress={() => {
+                setManual(!manual);
+                setError(undefined);
+              }}
+            />
+            {manual && (
+              <View style={styles.form}>
+                <TextInput
+                  style={ui.input}
+                  accessibilityLabel="配对链接或电脑地址"
+                  placeholder="https://…"
+                  placeholderTextColor={colors.muted}
+                  autoFocus
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="url"
+                  returnKeyType="go"
+                  value={text}
+                  onChangeText={setText}
+                  maxLength={2048}
+                  onSubmitEditing={() => submit(text)}
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={!text.trim()}
+                  style={[ui.button, !text.trim() && { opacity: 0.45 }]}
+                  onPress={() => submit(text)}
+                >
+                  <Text style={ui.buttonText}>连接电脑</Text>
+                </Pressable>
+              </View>
+            )}
+          </View>
+        </View>
+        {error && (
           <Text accessibilityRole="alert" style={styles.error}>
             {error}
           </Text>
-        ) : null}
-        <View style={styles.remote}>
-          <Text style={ui.title}>账号里的电脑</Text>
-          <Text style={ui.muted}>选择已开启账号中继的电脑，验证后继续工作。</Text>
-          <Pressable style={ui.ghostButton} accessibilityRole="button" onPress={onAccount}>
-            <Text style={ui.ghostText}>从账号选择电脑</Text>
-          </Pressable>
-        </View>
+        )}
+        {onCloud && (
+          <View style={styles.section}>
+            <Text style={styles.label}>云端</Text>
+            <View style={styles.group}>
+              <Choice
+                icon="cloud"
+                title="云端工作区"
+                detail="登录账号，继续云端对话和任务"
+                onPress={onCloud}
+              />
+            </View>
+          </View>
+        )}
         {helpLink}
       </ScrollView>
     </SafeAreaView>
   );
 }
 
+function Choice({
+  icon,
+  title,
+  detail,
+  onPress,
+  divider,
+  featured,
+  expanded,
+}: {
+  icon: ComponentProps<typeof Feather>["name"];
+  title: string;
+  detail: string;
+  onPress: () => void;
+  divider?: boolean;
+  featured?: boolean;
+  expanded?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={title + "，" + detail}
+      accessibilityState={expanded === undefined ? undefined : { expanded }}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.choice,
+        divider && styles.divider,
+        pressed && { backgroundColor: colors.panelAlt },
+      ]}
+    >
+      <View style={[styles.icon, featured && styles.featured]}>
+        <Feather
+          name={icon}
+          size={featured ? 24 : 19}
+          color={featured ? colors.accentText : colors.text}
+        />
+      </View>
+      <View style={{ flex: 1, gap: 4 }}>
+        <Text style={styles.rowTitle}>{title}</Text>
+        <Text style={styles.detail}>{detail}</Text>
+      </View>
+      <Feather
+        name={
+          expanded === true ? "chevron-up" : expanded === false ? "chevron-down" : "chevron-right"
+        }
+        size={17}
+        color={colors.muted}
+      />
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
-  container: { flexGrow: 1, padding: 24, justifyContent: "center" },
-  remote: {
-    marginTop: 26,
-    paddingTop: 18,
-    gap: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
+  container: {
+    flexGrow: 1,
+    width: "100%",
+    maxWidth: 600,
+    alignSelf: "center",
+    paddingHorizontal: 22,
+    paddingTop: 20,
+    paddingBottom: 32,
   },
-  brand: { color: colors.text, fontSize: 30, fontWeight: "700", marginBottom: 6 },
-  error: { color: colors.err, marginTop: 16, fontSize: 14, lineHeight: 20 },
-  scanFooter: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    bottom: 48,
+  heading: {
+    flexDirection: "row",
+    justifyContent: "space-between",
     alignItems: "center",
+    marginBottom: 6,
   },
+  title: { color: colors.text, fontSize: 30, fontWeight: "700" },
+  close: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.panel,
+  },
+  section: { marginTop: 26, gap: 9 },
+  label: { color: colors.muted, fontSize: 14, fontWeight: "600", marginLeft: 3 },
+  group: {
+    backgroundColor: colors.panel,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 18,
+    overflow: "hidden",
+  },
+  choice: {
+    minHeight: 76,
+    paddingHorizontal: 16,
+    paddingVertical: 15,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 13,
+  },
+  divider: { borderTopColor: colors.border, borderTopWidth: StyleSheet.hairlineWidth },
+  icon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: colors.panelAlt,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  featured: { width: 46, height: 46, borderRadius: 14, backgroundColor: colors.accent },
+  rowTitle: { color: colors.text, fontSize: 16, fontWeight: "600" },
+  detail: { color: colors.muted, fontSize: 13, lineHeight: 19 },
+  form: { gap: 10, paddingHorizontal: 16, paddingBottom: 16 },
+  help: {
+    minHeight: 44,
+    flexDirection: "row",
+    gap: 7,
+    alignItems: "center",
+    alignSelf: "center",
+    marginTop: 16,
+  },
+  error: { color: colors.err, fontSize: 14, lineHeight: 20, marginTop: 12 },
+  scanFooter: { position: "absolute", left: 0, right: 0, bottom: 48, alignItems: "center" },
 });

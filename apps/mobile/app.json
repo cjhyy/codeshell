@@ -3,7 +3,7 @@
     "name": "CodeShell",
     "slug": "codeshell-mobile",
     "version": "1.0.1",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "ios": {
@@ -59,7 +59,15 @@
         }
       ],
       "expo-secure-store",
-      "./plugins/with-lan-transport.cjs"
+      "./plugins/with-lan-transport.cjs",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "允许 CodeShell 读取你选择的照片，把它们作为图片发给电脑上的会话。",
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ]
     ],
     "scheme": "codeshell"
   }

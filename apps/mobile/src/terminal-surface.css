@@ -1,0 +1,8 @@
+:root { color-scheme: dark; --muted: #a4adbe; --border: #2a303b; --accent: #658cff; --accent-text: #fff; }
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; background: #0e1014; color: #eef0f7; font: 15px "Helvetica Neue", "PingFang SC", sans-serif; }
+.remote-terminal { height: 100dvh; padding: 12px; }
+.remote-terminal-bar select, .remote-terminal button { color: inherit; background: #20242d; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font: inherit; }
+.remote-terminal button:disabled { opacity: .5; }
+.remote-terminal-bar select { flex: 1 1 100%; max-width: 100%; }
+.remote-terminal-screen { min-height: 65px; }
