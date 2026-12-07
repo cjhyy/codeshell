@@ -8,10 +8,57 @@ breaking.
 
 ## [Unreleased]
 
+## [0.12.0]
+
+### Added
+
+- Desktop code review can review a patch in batches in a separate read-only session. Findings link to the lines in the reviewed patch, and a repair can be checked against the updated patch.
+- Web can start one-shot cloud tasks. Authorized GitHub events and configured schedules can also start tasks. Finished tasks retain their results and logs after the container is removed.
+- MCP can request structured form replies or ask permission to open an authorization page. The native runtime updates the available tools when a server reports changes.
+- Trusted Codex and Claude Code sessions can call CodeShell-configured MCP tools through the Host under the session's tool and approval policies.
+- OpenAI model connections can opt in to the native Responses API, with local replay of tool results and encrypted reasoning supplied by the provider.
+- Native sessions can wait for background work or a service they started, then resume when the selected condition is met. Long waits can resume from a persisted receipt.
+- Native plugins can receive separate grants to send desktop notifications, open HTTPS links, reveal workspace files, and manage workspace automations. External actions and automation creation use the owning session's approval policy.
+- Native plugin tools with an explicit installation grant can call tools through the owning session's permissions, hooks, and cancellation.
+- A separate grant lets native plugin tools use the session's configured main or auxiliary model. The worker handles credentials and records usage for the session and plugin.
+- With a session-read grant, native plugin tools can list visible sessions in the current workspace and read their recent conversation text.
+- With a lifecycle-events grant, native plugins can subscribe to turn starts, turn ends, and explicit session closes.
+- With a session-injection grant, native plugins can record attributed conversation text or queue one follow-up turn in an authorized session.
+- Native plugin tools can discover panels and call explicitly granted Panel App tools through their owning session. Writable calls require session confirmation.
+- On iOS and Android, demo mode is available before pairing. Pairing help is available before granting camera access.
+- The built-in browser keeps long downloads running after the turn ends. When a download finishes, the Host resumes the session with the saved path.
+- When a page needs the user's sign-in, two-factor code or verification, the agent hands that tab over with a card in the conversation. "Done, return control" gives the page back to the original session with a fresh observation. Scheduled browser tasks can continue after the login.
+- Consecutive browser steps appear as one activity card. The Host-captured preview is shown only to the user, and the agent's next sentence states the result.
+- The browser panel and pop-out windows show the agent's pointer where it clicks and types.
+
+### Changed
+
+- macOS builds are signed with Apple Developer ID and notarized for Apple Silicon and Intel. Follow the current installation instructions when upgrading from an older signing identity. Enable Computer Use again in Settings if you use it after upgrading.
+- Desktop Workbench can take over and manage a Claude Code or Codex room. It shows when a disconnected runtime leaves the delivery status of a message unknown.
+- Desktop Workbench can group related sessions into a Focus item, track an acceptance checklist, and link back to evidence in those sessions.
+- Web registration needs a username and password. Profile settings show active sessions and login methods. Administrators can see registrations in the past seven days on compatible Account services.
+- Mobile 1.0.1 adds a browser entry for account relay, limits HTTP pairing to local addresses, and saves pairing credentials for the exact Host origin. Scan a new pairing code once when upgrading.
 - The self-hosted Docker image includes the Host workspace and locked dependency patches.
-- On iOS and Android, reconnecting preserves the selected conversation. Retrying an unconfirmed send reuses its message ID, and late acknowledgements preserve later edits. Pairing help is available before granting camera access.
-- Web registration now needs only a username and password. Profile settings show active sessions and login methods. Administrators can see registrations in the past seven days on compatible Account services.
-- Mobile 1.0.1 adds a browser entry for account relay, limits HTTP pairing to local addresses, and namespaces saved pairing credentials by the exact Host origin. Scan a new pairing code once when upgrading.
+- Browser and desktop actions follow one confirmation policy. The agent asks before it sends, pays, deletes or discloses something, names the recipient, account or amount, and leaves credentials and human checks to the user.
+
+### Fixed
+
+- On iOS and Android, reconnecting preserves the selected conversation. Retrying an unconfirmed send reuses its message ID, and late acknowledgements preserve later edits.
+- `code-shell run` returns when its tracked background work settles. At the deadline, it reports pending work and includes any results already available.
+- DriveAgent checks the actual working directory against the caller's path permissions, including on resume. For writable runs in a worktree, extra directories resolve inside that checkout.
+- Goal completion and confirmed cancellation are saved when the same tool batch commits a host reply.
+- A buffered native Goal control expires if the Host has not accepted it by its deadline. The Host also rechecks the caller's authority before accepting the control.
+- Tools loaded through ToolSearch also accept their arguments in an `arguments` field, and the error names the expected `args` field.
+- In the terminal UI, `/review`, `/commit`, `/autofix-pr`, `/security-review` and `/init` stream their reply, and keep the partial reply when the connection drops.
+
+### Panel source revisions
+
+| Panel | Version | Source commit |
+| --- | --- | --- |
+| `design-studio` | `0.23.0` | [`6036db38c713ed9c84591c0ec9eb547af37249bd`](https://github.com/cjhyy/codeshell-panel-apps/tree/6036db38c713ed9c84591c0ec9eb547af37249bd/apps/design-studio) |
+| `job-hunt-hq` | `5.1.0` | [`6036db38c713ed9c84591c0ec9eb547af37249bd`](https://github.com/cjhyy/codeshell-panel-apps/tree/6036db38c713ed9c84591c0ec9eb547af37249bd/apps/job-hunt-hq) |
+| `quant-lab` | `0.51.0` | [`6036db38c713ed9c84591c0ec9eb547af37249bd`](https://github.com/cjhyy/codeshell-panel-apps/tree/6036db38c713ed9c84591c0ec9eb547af37249bd/apps/quant-lab) |
+| `video-download` | `0.24.3` | [`6036db38c713ed9c84591c0ec9eb547af37249bd`](https://github.com/cjhyy/codeshell-panel-apps/tree/6036db38c713ed9c84591c0ec9eb547af37249bd/apps/video-download) |
 
 ## [0.12.0-rc.6] - 2026-12-04
 

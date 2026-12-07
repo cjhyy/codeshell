@@ -461,6 +461,7 @@ function releaseFixture() {
     "release.ts",
     "package-release-audit-config.ts",
     "release-push-guard.ts",
+    "release-changelog.ts",
     "verify-release-versions.ts",
   ])
     write(`scripts/${file}`, readFileSync(join(repoRoot, "scripts", file), "utf8"));

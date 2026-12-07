@@ -29,11 +29,11 @@
     },
     "packages/browser-devtools": {
       "name": "@cjhyy/code-shell-browser-devtools",
-      "version": "0.12.0-rc.6",
+      "version": "0.12.0",
     },
     "packages/chat": {
       "name": "@cjhyy/code-shell-chat",
-      "version": "0.12.0-rc.6",
+      "version": "0.12.0",
       "dependencies": {
         "@larksuiteoapi/node-sdk": "1.77.0",
         "@microsoft/teams.api": "2.0.12",
@@ -56,14 +56,14 @@
     },
     "packages/coding": {
       "name": "@cjhyy/code-shell-capability-coding",
-      "version": "0.12.0-rc.6",
+      "version": "0.12.0",
       "dependencies": {
         "@cjhyy/code-shell-core": "workspace:*",
       },
     },
     "packages/core": {
       "name": "@cjhyy/code-shell-core",
-      "version": "0.12.0-rc.6",
+      "version": "0.12.0",
       "bin": {
         "code-shell-output-journal": "./dist/cli/output-journal-repair.js",
       },
@@ -95,7 +95,7 @@
     },
     "packages/desktop": {
       "name": "@cjhyy/code-shell-desktop",
-      "version": "0.12.0-rc.6",
+      "version": "0.12.0",
       "dependencies": {
         "@cjhyy/code-shell-capability-coding": "workspace:*",
         "@cjhyy/code-shell-capability-optimization-lab": "workspace:*",
@@ -164,18 +164,18 @@
     },
     "packages/host": {
       "name": "@cjhyy/code-shell-host",
-      "version": "0.12.0-rc.6",
+      "version": "0.12.0",
       "dependencies": {
         "@cjhyy/code-shell-core": "workspace:*",
       },
     },
     "packages/link": {
       "name": "@cjhyy/code-shell-link",
-      "version": "0.12.0-rc.6",
+      "version": "0.12.0",
     },
     "packages/optimization-lab": {
       "name": "@cjhyy/code-shell-capability-optimization-lab",
-      "version": "0.12.0-rc.6",
+      "version": "0.12.0",
       "dependencies": {
         "@cjhyy/code-shell-core": "workspace:*",
         "zod": "^4.6.6",
@@ -183,7 +183,7 @@
     },
     "packages/pet": {
       "name": "@cjhyy/code-shell-pet",
-      "version": "0.12.0-rc.6",
+      "version": "0.12.0",
       "dependencies": {
         "@cjhyy/code-shell-core": "workspace:*",
         "tldts": "^7.4.19",
@@ -192,7 +192,7 @@
     },
     "packages/server": {
       "name": "@cjhyy/code-shell-server",
-      "version": "0.12.0-rc.6",
+      "version": "0.12.0",
       "bin": {
         "code-shell-serve": "./dist/bin/code-shell-serve.js",
         "code-shell-settings-recovery": "./dist/bin/code-shell-settings-recovery.js",
@@ -212,7 +212,7 @@
     },
     "packages/tui": {
       "name": "@cjhyy/code-shell-tui",
-      "version": "0.12.0-rc.6",
+      "version": "0.12.0",
       "bin": {
         "code-shell": "./dist/cli/main.js",
       },
@@ -249,7 +249,7 @@
     },
     "packages/web": {
       "name": "@cjhyy/code-shell-web",
-      "version": "0.12.0-rc.6",
+      "version": "0.12.0",
       "dependencies": {
         "@cjhyy/code-shell-core": "workspace:*",
         "@cjhyy/code-shell-link": "workspace:*",
