@@ -273,6 +273,7 @@ export const agentToolDef: ToolDefinition = {
         enum: ["worktree"],
         description:
           "Start the native child in a separate Git worktree from the current commit. " +
+          "The child is told to commit its work on the worktree branch; only committed changes are delivered for review. " +
           "The worktree is retained with the child's changes for review and follow-up.",
       },
       background_behavior: {
@@ -378,12 +379,24 @@ async function runSubAgent(
   // that no longer exists. The child Engine is a fresh instance; plan-mode
   // isolation between parent and child is enforced via separate Engine
   // instances (finalized in T6).
-  const { text, usage, deliveryId, sessionId } = await spawner.spawn({ ...opts, streamOverride });
+  const { text, usage, deliveryId, sessionId, uncommittedChanges } = await spawner.spawn({
+    ...opts,
+    streamOverride,
+  });
   if (usage) opts.recordBilledUsage?.(usage);
   const output = text || "Agent completed but produced no text output.";
   const worktree = opts.continuation?.worktree;
   const finalText = worktree
-    ? `Worktree: ${worktree.root} (branch ${worktree.branch})\n\n${output}`
+    ? [
+        `Worktree: ${worktree.root} (branch ${worktree.branch})`,
+        ...(uncommittedChanges
+          ? [
+              "Uncommitted changes remain in the worktree. They are not part of the delivery review until committed on the branch.",
+            ]
+          : []),
+        "",
+        output,
+      ].join("\n")
     : output;
   safeEmit(startEndSink, {
     type: "agent_end",

@@ -1,4 +1,5 @@
 import { realpath } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { createWorktree } from "./crud.js";
 import { execGit } from "./git-exec.js";
 import {
@@ -71,4 +72,36 @@ async function captureDelivery(
   return { headRef, hasUncommittedChanges: status.length > 0 };
 }
 
-export const subAgentWorktree = { create, validate, captureDelivery };
+/**
+ * A linked worktree keeps its Git metadata in the main repository: its own
+ * admin directory (index, HEAD log), the shared object store, and the loose
+ * ref and reflog of its branch. A commit writes exactly these, so the child's
+ * sandbox allows them and nothing else of the main repository. The branch's
+ * directory (not the ref file) is granted because Git writes `<ref>.lock`
+ * beside it.
+ */
+async function commitPaths(
+  worktree: Awaited<ReturnType<typeof create>>,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const gitPath = async (flag: string) =>
+    realpath(
+      resolve(
+        worktree.root,
+        (await execGit(worktree.root, ["rev-parse", flag], 5000, signal)).trim(),
+      ),
+    );
+  const [gitDir, commonDir] = await Promise.all([
+    gitPath("--git-dir"),
+    gitPath("--git-common-dir"),
+  ]);
+  const branchDir = dirname(worktree.branch);
+  return [
+    gitDir,
+    join(commonDir, "objects"),
+    join(commonDir, "refs", "heads", branchDir),
+    join(commonDir, "logs", "refs", "heads", branchDir),
+  ];
+}
+
+export const subAgentWorktree = { create, validate, captureDelivery, commitPaths };

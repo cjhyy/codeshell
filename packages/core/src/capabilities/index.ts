@@ -138,6 +138,11 @@ export interface SessionWorkspaceCapability {
       worktree: import("../types.js").SubAgentWorktree,
       signal: AbortSignal,
     ): Promise<Omit<import("../types.js").SubAgentDelivery, "id"> | undefined>;
+    /** Git metadata a commit in the worktree writes; the child's sandbox allows these. */
+    commitPaths?(
+      worktree: import("../types.js").SubAgentWorktree,
+      signal?: AbortSignal,
+    ): Promise<string[]>;
   };
 }
 

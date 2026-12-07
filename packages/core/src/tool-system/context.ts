@@ -230,6 +230,8 @@ export interface SubAgentSpawnResult {
   /** Complete billed usage returned by the child Engine run. */
   usage?: TokenUsage;
   deliveryId?: string;
+  /** The child left uncommitted work in its worktree; the delivery covers commits only. */
+  uncommittedChanges?: boolean;
 }
 
 /**
