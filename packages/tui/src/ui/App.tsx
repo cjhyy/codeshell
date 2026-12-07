@@ -867,7 +867,7 @@ export function App({
               .filter(
                 (e) =>
                   !(e.type === "thinking" && e.agentId === agentId) &&
-                  !(e.type === "tool_running" && e.agentId === agentId),
+                  !(e.type === "tool_running" && e.agentId === agentId && e.toolCallId === tc.id),
               );
             return [
               ...updated,
@@ -878,7 +878,7 @@ export function App({
                 toolCallId: tc.id,
                 agentId,
               }),
-              entry({ type: "tool_running", toolName: tc.toolName, agentId }),
+              entry({ type: "tool_running", toolName: tc.toolName, toolCallId: tc.id, agentId }),
             ];
           });
           break;
@@ -896,6 +896,21 @@ export function App({
           break;
         }
 
+        case "tool_execution_settled": {
+          if (agentId !== undefined) break;
+          chatStore.update((prev) =>
+            prev.filter(
+              (entry) =>
+                !(
+                  entry.type === "tool_running" &&
+                  entry.agentId === agentId &&
+                  entry.toolCallId === event.toolCallId
+                ),
+            ),
+          );
+          break;
+        }
+
         case "tool_result": {
           // See note in tool_use_start: hide sub-agent tool I/O.
           if (agentId !== undefined) break;
@@ -904,7 +919,7 @@ export function App({
 
           chatStore.update((prev) => {
             const filtered = prev.filter(
-              (e) => !(e.type === "tool_running" && e.agentId === agentId),
+              (e) => !(e.type === "tool_running" && e.agentId === agentId && e.toolCallId === r.id),
             );
             return [
               ...filtered,
