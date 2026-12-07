@@ -12,8 +12,9 @@ import type { LLMResponse, Message, TranscriptEvent } from "../types.js";
 import type { AgentModule } from "../composition/types.js";
 import { LEDGER_UPDATE_PREAMBLE } from "../context/context-ledger.js";
 import { installPromptPrefixGuard } from "../testing/prompt-prefix-guard.js";
+import { persistContextReminder } from "./context-reminders.js";
 
-installPromptPrefixGuard({ beforeEach, afterEach });
+const prefixGuard = installPromptPrefixGuard({ beforeEach, afterEach });
 
 const provider = "fake-engine-context-ledger-hardening";
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
@@ -428,14 +429,32 @@ describe("Engine context ledger hardening", () => {
   });
 
   describe("run-scoped profile context", () => {
+    let captured = 0;
     const worldProfile = {
       id: "world-test",
       runtimeContextTag: "test-world",
-      buildRunContextReminder: (params: Readonly<Record<string, unknown>>) =>
-        `<test-world>${params.runtimeContext}</test-world>`,
+      // The text states when it was captured; the status leaves that out.
+      buildRunContextReminder: (params: Readonly<Record<string, unknown>>) => ({
+        text: `<test-world capture="${(captured += 1)}">${params.runtimeContext}</test-world>`,
+        status: String(params.runtimeContext),
+      }),
     };
     const isWorld = (message: Message | undefined): boolean =>
-      message !== undefined && textOf(message).includes("<test-world>");
+      message !== undefined && textOf(message).includes("<test-world");
+    const worldEngine = (llmExtra: Record<string, unknown> = {}): Engine =>
+      newEngine({
+        llm: { provider, model, apiKey: "test", ...llmExtra } as never,
+        behaviorProfiles: [worldProfile],
+      });
+    const runWorld = (engine: Engine, sessionId: string, task: string, world: string) =>
+      engine.run(task, {
+        sessionId,
+        cwd: repo,
+        behaviorMode: worldProfile.id,
+        profileParams: { runtimeContext: world },
+      } as never);
+    const worldEvents = (sessionId: string) =>
+      events(sessionId).filter((event) => String(event.data.content).includes("<test-world"));
     const runTwo = async (llmExtra: Record<string, unknown>): Promise<Scenario> => {
       const sessionId = "s-hardening-world";
       const state = scenario([
@@ -444,42 +463,81 @@ describe("Engine context ledger hardening", () => {
         stop("first done"),
         stop("second done"),
       ]);
-      const engine = newEngine({
-        llm: { provider, model, apiKey: "test", ...llmExtra } as never,
-        behaviorProfiles: [worldProfile],
-      });
-      const run = (task: string, world: string) =>
-        engine.run(task, {
-          sessionId,
-          cwd: repo,
-          behaviorMode: worldProfile.id,
-          profileParams: { runtimeContext: world },
-        } as never);
-      await run("first task", "WORLD-ONE");
-      await run("second task", "WORLD-TWO");
+      const engine = worldEngine(llmExtra);
+      await runWorld(engine, sessionId, "first task", "WORLD-ONE");
+      await runWorld(engine, sessionId, "second task", "WORLD-TWO");
       expect(state.requests).toHaveLength(4);
-      const reminders = events(sessionId).filter((event) =>
-        String(event.data.content).includes("<test-world>"),
-      );
+      const reminders = worldEvents(sessionId);
       expect(reminders.map((event) => event.data.hookReminder)).toEqual([
-        { runContext: true, expiresWithRun: true },
-        { runContext: true, expiresWithRun: true },
+        { runContext: true, runContextStatus: expect.any(String) },
+        { runContext: true, runContextStatus: expect.any(String) },
       ]);
-      expect(JSON.stringify(state.requests[3])).not.toContain("WORLD-ONE");
       return state;
     };
 
     for (const promptCaching of ["anthropic-explicit", undefined]) {
-      it(`keeps the reminder in place within a run on ${promptCaching ?? "the implicit route"}`, async () => {
+      it(`keeps every run's messages as the next run's prefix on ${promptCaching ?? "the implicit route"}`, async () => {
         const { requests, stablePrefix } = await runTwo({ promptCaching });
         for (const [index, request] of requests.entries()) {
-          expect(request.filter(isWorld)).toHaveLength(1);
+          expect(request.filter(isWorld)).toHaveLength(index === 3 ? 2 : 1);
           const task = index === 3 ? "second task" : "first task";
-          expect(stablePrefix[index]).toBe(request.findIndex((message) => textOf(message) === task));
+          expect(stablePrefix[index]).toBe(
+            request.findIndex((message) => textOf(message) === task),
+          );
         }
-        expectAppendOnly(requests.slice(0, 3));
+        // The first world stays where it was sent; the changed one follows the new task.
+        expectAppendOnly(requests);
         expect(textOf(requests[3]!.at(-1)!)).toContain("WORLD-TWO");
+        expect(prefixGuard.current.rewrites).not.toContain("run_reminder_expired");
       });
     }
+
+    it("sends the world only when its status changed, also after a restart", async () => {
+      const sessionId = "s-hardening-world-unchanged";
+      const { requests } = scenario([stop("done")]);
+      let engine = worldEngine();
+      await runWorld(engine, sessionId, "one", "WORLD-ONE");
+      // Same status, newer capture time: nothing new is sent.
+      await runWorld(engine, sessionId, "two", "WORLD-ONE");
+      expect(requests[1]!.filter(isWorld)).toHaveLength(1);
+      expect(textOf(requests[1]!.at(-1)!)).toBe("two");
+      // A new process reads the status digest back from the transcript.
+      engine = worldEngine();
+      await runWorld(engine, sessionId, "three", "WORLD-ONE");
+      expect(requests[2]!.filter(isWorld)).toHaveLength(1);
+      await runWorld(engine, sessionId, "four", "WORLD-TWO");
+      expect(requests[3]!.filter(isWorld).map(textOf)).toEqual([
+        expect.stringContaining("WORLD-ONE"),
+        expect.stringContaining("WORLD-TWO"),
+      ]);
+      expect(isWorld(requests[3]!.at(-1))).toBe(true);
+      expectAppendOnly(requests);
+      expect(worldEvents(sessionId)).toHaveLength(2);
+      expect(prefixGuard.current.rewrites).not.toContain("run_reminder_expired");
+    });
+
+    it("expires a world written before worlds were kept, once", async () => {
+      const sessionId = "s-hardening-world-legacy";
+      const { requests } = scenario([stop("done")]);
+      const first = worldEngine();
+      await runWorld(first, sessionId, "one", "WORLD-ONE");
+      await first.dispose();
+      // The previous version marked its run-context reminder expiresWithRun.
+      const engine = worldEngine();
+      const transcript = engine.getSessionManager().resume(sessionId).transcript;
+      persistContextReminder(
+        transcript,
+        { role: "user", content: "<test-world>LEGACY-WORLD</test-world>" },
+        { runContext: true, expiresWithRun: true },
+      );
+      await runWorld(engine, sessionId, "two", "WORLD-TWO");
+      await runWorld(engine, sessionId, "three", "WORLD-TWO");
+      expect(JSON.stringify(requests[1])).not.toContain("LEGACY-WORLD");
+      expect(requests[2]!.filter(isWorld)).toHaveLength(2);
+      expectAppendOnly(requests.slice(1));
+      expect(
+        prefixGuard.current.rewrites.filter((kind) => kind === "run_reminder_expired"),
+      ).toHaveLength(1);
+    });
   });
 });

@@ -14,6 +14,8 @@
  * history about to be sent. Compaction, a notes rollover, an archive or a
  * cleared context can drop them; the next sync then starts a new snapshot.
  */
+import { createHash } from "node:crypto";
+
 import {
   parseLedgerState,
   planLedgerEmission,
@@ -306,7 +308,8 @@ export function injectHookReminder(args: {
 /**
  * Lay out a run's message list around the history it resumed: the user
  * context at the head, the hook reminder before the user task, the context
- * ledger's snapshot or update after it, and the profile's run context last.
+ * ledger's snapshot or update after it, and the profile's run context last
+ * (when it changed since the one in history).
  * Mutates `messages`.
  *
  * Returns `retained`, the messages a notes rollover must re-attach
@@ -326,7 +329,7 @@ export function assembleRunMessages(args: {
   /** See {@link injectHookReminder}. */
   previousPromptSubmit?: readonly string[];
   ledger: RunContextLedger;
-  runContextReminder?: string;
+  runContextReminder?: string | { text: string; status: string };
 }): { retained: Message[]; runStartMessage: Message | undefined } {
   // The user task is the last message; everything before it is resumed history.
   const historyCount = args.messages.length - 1;
@@ -335,14 +338,45 @@ export function assembleRunMessages(args: {
   // Prepend userContext (CLAUDE.md) as first message (sync, fast)
   if (args.userContextMsg) args.messages.unshift(args.userContextMsg);
   args.ledger.sync(args.messages);
-  if (args.runContextReminder) {
-    const message: Message = { role: "user", content: args.runContextReminder };
-    persistContextReminder(args.transcript, message, { runContext: true, expiresWithRun: true });
-    args.messages.push(message);
-    reminders.push(message);
-  }
+  const runContext = appendRunContextReminder(
+    args.messages,
+    args.transcript,
+    args.runContextReminder,
+  );
+  if (runContext) reminders.push(runContext);
   return {
     retained: [...(args.userContextMsg ? [args.userContextMsg] : []), ...reminders],
     runStartMessage,
   };
+}
+
+function statusDigest(status: string): string {
+  return createHash("sha256").update(status).digest("hex");
+}
+
+/**
+ * Append the profile's run status unless the latest one still in history
+ * carries the same status. Earlier reminders stay where they are: deleting
+ * one would rewrite the request prefix after the previous user task and lose
+ * the cache for that whole run. Returns the reminder in effect, new or not.
+ */
+function appendRunContextReminder(
+  messages: Message[],
+  transcript: Transcript,
+  reminder: string | { text: string; status: string } | undefined,
+): Message | undefined {
+  const { text, status } =
+    typeof reminder === "string" ? { text: reminder, status: reminder } : (reminder ?? {});
+  if (!text || status === undefined) return undefined;
+  const digest = statusDigest(status);
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const mark = contextMessageMark(messages[index]!);
+    if (mark?.kind !== "hook-reminder" || !mark.reminder.runContext) continue;
+    if (mark.reminder.runContextStatus === digest) return messages[index];
+    break;
+  }
+  const message: Message = { role: "user", content: text };
+  persistContextReminder(transcript, message, { runContext: true, runContextStatus: digest });
+  messages.push(message);
+  return message;
 }
