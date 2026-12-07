@@ -100,6 +100,10 @@ const messages: Record<string, string> = {
   chat_changed: "对话已在其他页面更新，请重新打开后再发送。",
   chat_limit: "已达到对话容量，请新建对话或清理旧对话。",
   invalid_chat_message: "消息为空或超出长度限制，请缩短后再发送。",
+  computer_passcode_incorrect: "电脑口令不正确，请重新输入。",
+  computer_passcode_wait: "口令验证次数过多或正在验证，请稍后重试。",
+  computer_passcode_off: "这台电脑还没有开启口令。请在电脑「设置 → 账号」开启电脑口令后重试。",
+  invalid_computer_passcode: "请输入 6 至 128 个字符的电脑口令。",
   relay_unavailable: "电脑连接服务暂时不可用，请稍后重试。",
 };
 
@@ -543,7 +547,11 @@ export class AccountWebClient {
         const remoteAccessBusinessFailure =
           /^\/remote-access\/(?:request(?:\?|$)|approve$|deny$)/.test(path) &&
           value?.error === "remote_access_expired";
-        const businessFailure = passkeyBusinessFailure || remoteAccessBusinessFailure;
+        const wrongComputerPasscode =
+          /^\/remote-hosts\/[a-f0-9-]{36}\/passcode-access$/.test(path) &&
+          value?.error === "computer_passcode_incorrect";
+        const businessFailure =
+          passkeyBusinessFailure || remoteAccessBusinessFailure || wrongComputerPasscode;
         let sessionLost = response.status === 401 && !businessFailure;
         let retry = false;
         if (

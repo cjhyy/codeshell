@@ -2,6 +2,7 @@ import { EdgeBack } from "./EdgeBack";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  AppState,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -55,15 +56,11 @@ export function AccountScreen({
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
 
-  const [passcodeHost, setPasscodeHost] = useState<WebsiteComputer>();
-  const [hostCode, setHostCode] = useState("");
+  const [codeEntry, setCodeEntry] = useState<{ hostId: string; value: string }>();
   const [enrolling, setEnrolling] = useState<WebsiteComputer>();
   const [currentPassword, setCurrentPassword] = useState("");
   const computerRequest = useRef<AbortController | null>(null);
-  async function connectComputer(
-    host: WebsiteComputer,
-    method: "passkey" | "create" | "code" = "passkey",
-  ) {
+  async function connectComputer(host: WebsiteComputer, method: "passkey" | "create" | "code") {
     if (!onConnect || computerRequest.current || !host.online) return;
     const operation = new AbortController();
     computerRequest.current = operation;
@@ -78,8 +75,9 @@ export function AccountScreen({
       }
       let uri: string;
       if (method === "code") {
-        const passcode = hostCode;
-        setHostCode("");
+        const passcode = codeEntry?.hostId === host.hostId ? codeEntry.value : "";
+        if (passcode.length < 6) throw new Error("请输入至少 6 个字符的电脑口令。");
+        setCodeEntry({ hostId: host.hostId, value: "" });
         uri = websiteComputerClaim(
           await api.request(
             "/remote-hosts/" + host.hostId + "/passcode-access",
@@ -89,7 +87,7 @@ export function AccountScreen({
           ),
           host,
         );
-        setPasscodeHost(undefined);
+        setCodeEntry(undefined);
       } else uri = await claimComputer(api, host, operation.signal);
       operation.signal.throwIfAborted();
       if (beforeClaim && !(await beforeClaim())) return;
@@ -129,9 +127,8 @@ export function AccountScreen({
         setSession(signedOut);
         computerRequest.current?.abort();
         setEnrolling(undefined);
-        setPasscodeHost(undefined);
+        setCodeEntry(undefined);
         setCurrentPassword("");
-        setHostCode("");
         setHosts(undefined);
         setError("登录已过期，请重新登录。");
       }
@@ -176,19 +173,32 @@ export function AccountScreen({
 
   useEffect(() => {
     if (cloud || !session?.authenticated) return;
-    const abort = new AbortController();
+    let request: AbortController | undefined;
+    function loadComputers() {
+      request?.abort();
+      const abort = new AbortController();
+      request = abort;
+      void api
+        .request("/remote-hosts", "GET", undefined, abort.signal)
+        .then((value) => {
+          if (!abort.signal.aborted)
+            setHosts(parseWebsiteComputers(value, ACCOUNT_ORIGIN).filter((h) => !h.revoked));
+        })
+        .catch((cause) => {
+          if (!abort.signal.aborted)
+            setError(cause instanceof Error ? cause.message : "无法读取电脑列表。");
+        });
+    }
     setHosts(undefined);
-    void api
-      .request("/remote-hosts", "GET", undefined, abort.signal)
-      .then((value) => {
-        if (!abort.signal.aborted)
-          setHosts(parseWebsiteComputers(value, ACCOUNT_ORIGIN).filter((h) => !h.revoked));
-      })
-      .catch((cause) => {
-        if (!abort.signal.aborted)
-          setError(cause instanceof Error ? cause.message : "无法读取电脑列表。");
-      });
-    return () => abort.abort();
+    setCodeEntry(undefined);
+    loadComputers();
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active" && !computerRequest.current) loadComputers();
+    });
+    return () => {
+      subscription.remove();
+      request?.abort();
+    };
   }, [api, session, cloud]);
 
   async function submit() {
@@ -265,6 +275,10 @@ export function AccountScreen({
     setError("");
     setAttempt((n) => n + 1);
   };
+  const online = hosts?.filter((host) => host.online && host.publicOrigin !== currentOrigin);
+  const codeHostId =
+    online?.find((host) => host.hostId === codeEntry?.hostId)?.hostId ??
+    (online?.length === 1 ? online[0]?.hostId : undefined);
   if (cloud && session?.authenticated)
     return (
       <CloudWorkspace
@@ -359,67 +373,78 @@ export function AccountScreen({
                       </Pressable>
                     ) : (
                       <>
-                        {host.online && !host.passcodeAvailable && (
-                          <Text style={ui.muted}>
-                            在电脑端的「账号远程访问」开启口令后，就能用电脑口令连接。
-                          </Text>
-                        )}
-                        {host.online && host.passcodeAvailable && (
-                          <Pressable
-                            accessibilityRole="button"
-                            disabled={busy}
-                            style={ui.button}
-                            onPress={() => {
-                              setEnrolling(undefined);
-                              setCurrentPassword("");
-                              setPasscodeHost(host);
-                              setHostCode("");
-                              setError("");
-                            }}
-                          >
-                            <Text style={ui.buttonText}>用电脑口令连接</Text>
-                          </Pressable>
-                        )}
-                        {passcodeHost?.hostId === host.hostId &&
-                          host.online &&
-                          host.passcodeAvailable && (
-                            <View style={{ gap: 8 }}>
-                              <TextInput
-                                accessibilityLabel="电脑访问口令"
-                                secureTextEntry
-                                autoCorrect={false}
-                                autoCapitalize="none"
-                                placeholder="输入电脑主人设置的口令"
-                                placeholderTextColor={colors.muted}
-                                maxLength={128}
-                                style={ui.input}
-                                value={hostCode}
-                                onChangeText={setHostCode}
-                                onSubmitEditing={() => {
-                                  if (hostCode.length >= 6) void connectComputer(host, "code");
-                                }}
-                              />
+                        {host.online && (
+                          <>
+                            {codeHostId === host.hostId ? (
+                              <View style={{ gap: 8 }}>
+                                <TextInput
+                                  accessibilityLabel="电脑口令"
+                                  secureTextEntry
+                                  autoCorrect={false}
+                                  autoCapitalize="none"
+                                  returnKeyType="go"
+                                  placeholder="输入电脑口令"
+                                  placeholderTextColor={colors.muted}
+                                  maxLength={128}
+                                  style={ui.input}
+                                  editable={!busy}
+                                  value={codeEntry?.hostId === host.hostId ? codeEntry.value : ""}
+                                  onChangeText={(value) =>
+                                    setCodeEntry({ hostId: host.hostId, value })
+                                  }
+                                  onSubmitEditing={() => {
+                                    if (
+                                      codeEntry?.hostId === host.hostId &&
+                                      codeEntry.value.length >= 6
+                                    )
+                                      void connectComputer(host, "code");
+                                  }}
+                                />
+                                <Pressable
+                                  accessibilityRole="button"
+                                  disabled={
+                                    busy ||
+                                    codeEntry?.hostId !== host.hostId ||
+                                    codeEntry.value.length < 6
+                                  }
+                                  onPress={() => void connectComputer(host, "code")}
+                                  style={ui.button}
+                                >
+                                  <Text style={ui.buttonText}>用口令连接</Text>
+                                </Pressable>
+                                {!host.passcodeAvailable && (
+                                  <Text style={ui.muted}>
+                                    首次使用，请在电脑「设置 → 账号」开启电脑口令。
+                                  </Text>
+                                )}
+                              </View>
+                            ) : (
                               <Pressable
                                 accessibilityRole="button"
-                                disabled={busy || hostCode.length < 6}
-                                onPress={() => void connectComputer(host, "code")}
+                                disabled={busy}
                                 style={ui.button}
+                                onPress={() => {
+                                  setEnrolling(undefined);
+                                  setCurrentPassword("");
+                                  setCodeEntry({ hostId: host.hostId, value: "" });
+                                  setError("");
+                                }}
                               >
-                                <Text style={ui.buttonText}>
-                                  {busy ? "正在连接…" : "连接这台电脑"}
-                                </Text>
+                                <Text style={ui.buttonText}>用电脑口令连接</Text>
                               </Pressable>
-                            </View>
-                          )}
-                        {host.online && (
-                          <Pressable
-                            accessibilityRole="button"
-                            disabled={busy}
-                            style={ui.ghostButton}
-                            onPress={() => void connectComputer(host)}
-                          >
-                            <Text style={ui.ghostText}>使用通行密钥连接</Text>
-                          </Pressable>
+                            )}
+                            <Pressable
+                              accessibilityRole="button"
+                              disabled={busy}
+                              style={ui.ghostButton}
+                              onPress={() => {
+                                setCodeEntry(undefined);
+                                void connectComputer(host, "passkey");
+                              }}
+                            >
+                              <Text style={ui.ghostText}>改用通行密钥</Text>
+                            </Pressable>
+                          </>
                         )}
                         {enrolling?.hostId === host.hostId && (
                           <View style={{ gap: 9 }}>
