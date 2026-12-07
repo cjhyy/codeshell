@@ -14,6 +14,7 @@ import type { AccountIdentity } from "./cloud-account.js";
 
 export type MobileAction =
   | { op: "initialize" | "forget" | "stop" | "dispose" }
+  | { op: "computerPasscode"; passcode: string | null }
   | { op: "enroll"; input: DesktopRelayEnrollment }
   | { op: "start"; mode: MobileMode }
   | { op: "activate" | "retire"; identity: AccountIdentity };
@@ -176,6 +177,8 @@ export class HostedMobile {
           return m.activateAccountRelay(action.identity, current);
         case "retire":
           return m.retireAccountRelay(action.identity);
+        case "computerPasscode":
+          return m.configureComputerPasscode(action.passcode, signal);
         case "enroll":
           return m.enroll(action.input, current);
         case "start":

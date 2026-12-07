@@ -20,13 +20,14 @@ export async function accountRelayBootstrap(
   signal: AbortSignal,
   renew = false,
   expectedAccount = false,
+  requestFetch: typeof fetch = fetch,
 ): Promise<AccountRelayBootstrapResult> {
   const maximumAge = 10 * 60_000;
   const clockSkew = 30_000;
   let entry: string | undefined;
   const request = async (path: string, body?: object) => {
     signal.throwIfAborted();
-    const response = await fetch(path, {
+    const response = await requestFetch(path, {
       ...(body
         ? {
             method: "POST",

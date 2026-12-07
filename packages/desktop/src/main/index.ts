@@ -5,6 +5,7 @@ import { dispatchGatewayPetChat } from "./shell/mimi-gateway.js";
 import { trustedMimiWindows } from "./shell/mimi-windows.js";
 import { assertQuickChatClaim, registerSessionLifecycle } from "./shell/session-lifecycle.js";
 import { createDesktopTaskInbox } from "./shell/task-inbox.js";
+import { createMobileMimiSettings } from "./mobile-mimi-settings.js";
 import { createMimiPresenceShell } from "./shell/mimi-presence.js";
 import { createPanelCookieAdapter, registerPanelWindowShell } from "./shell/panel-app.js";
 import { registerPluginLibraryIpc } from "./plugin-library-ipc.js";
@@ -428,7 +429,28 @@ desktopHost.onPluginJobsChanged((jobs) => {
 let prepareAccountGitHubLink:
   | ReturnType<typeof registerRemoteLinkIpc>["prepareGitHubLink"]
   | undefined = undefined;
+const mobileMimiChat = (request: Parameters<typeof dispatchGatewayPetChat>[1]) => dispatchGatewayPetChat(
+            {
+              host: desktopHost.mimiDispatch,
+              dispatcher: () => mimiRuntime.dispatcher,
+              decisions: () => mimiRuntime.decisions,
+              notices: () => mimiRuntime.notices,
+              windows: mimiEventWindows,
+            },
+            request,
+          );
 const mobileShell = createMobileGatewayShell({
+  mimi: createMobileMimiSettings({
+    presence: mimiShell.owner,
+    controls: () => mimiRuntime.noticeControls,
+    gateway: imGatewayService,
+    async changed(field) {
+      mimiRuntime.notices?.settingsChanged();
+      if (field === "showExternalCodexSessions" || field === "showExternalClaudeSessions")
+        await mimiRuntime.reconcileSources();
+    },
+  }),
+  mimiChat: message => mobileMimiChat({message}),
   displayWindows: () => [
     ...mimiShell.windows(),
     ...BrowserWindow.getAllWindows().filter(
@@ -741,17 +763,7 @@ const nativeStartup = registerNativeStartup({
         close: () => stopMobileRemote(),
         status: () => getMobileRemoteGatewayStatus(),
         pairingUrl: () => createMobileRemotePairingUrl(),
-        petChat: (request) =>
-          dispatchGatewayPetChat(
-            {
-              host: desktopHost.mimiDispatch,
-              dispatcher: () => mimiRuntime.dispatcher,
-              decisions: () => mimiRuntime.decisions,
-              notices: () => mimiRuntime.notices,
-              windows: mimiEventWindows,
-            },
-            request,
-          ),
+        petChat: mobileMimiChat,
         isPetChatReady: () => mimiRuntime.ready,
         isSessionRouteReady: () => mimiRuntime.ready && mimiRuntime.sessions !== undefined,
         routeSession: sessionRouteHandler({

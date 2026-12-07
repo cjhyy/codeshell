@@ -6,7 +6,7 @@ export function forwardAgentSideEffectEvent(
   method: string | undefined,
   dispatch: (eventName: "codeshell:settings-changed") => void,
 ): boolean {
-  if (method !== "agent/settingsChanged") return false;
+  if (method !== "agent/settingsChanged" && method !== "serve/configurationChanged") return false;
   dispatch("codeshell:settings-changed");
   return true;
 }

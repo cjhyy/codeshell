@@ -2,6 +2,35 @@ import type { UILanguage } from "@codeshell/web/lib/uiLanguage";
 import { formatRemaining } from "@codeshell/web/approvalDeadline";
 
 const messages = {
+  conversationDetails: ["会话设置", "Session settings"],
+  changeHost: ["切换电脑", "Switch computer"],
+  closePicker: ["关闭电脑选择", "Close computer picker"],
+  checkingNow: ["检测中…", "Checking…"],
+  checkAgain: ["重新检测", "Check again"],
+  checkAddresses: ["重新检测直连地址", "Check direct connections again"],
+  cloudHeading: ["云端", "Cloud"],
+  cloudDescription: [
+    "登录账号，继续云端对话和任务",
+    "Sign in to continue cloud conversations and tasks",
+  ],
+  cloudWorkspace: ["云端工作区", "Cloud workspace"],
+  scanDesktop: [
+    "扫描电脑端「手机遥控」的二维码",
+    "Scan the QR code in Mobile Remote on your computer",
+  ],
+  relayCellular: [
+    "通过中继连接，可使用蜂窝网络",
+    "Connect through the relay, including over cellular",
+  ],
+  alsoAddress: ["也可以输入电脑地址", "You can also enter a computer address"],
+  connectHost: ["连接电脑", "Connect to computer"],
+  recentDirect: ["最近直连", "Recent direct connections"],
+  currentComputer: ["当前电脑", "Current computer"],
+  accountComputers: ["账号里的电脑", "Computers in my account"],
+  pasteLink: ["粘贴配对链接", "Paste pairing link"],
+  pairAddress: ["配对链接或电脑地址", "Pairing link or computer address"],
+  myComputer: ["我的电脑", "My computers"],
+  desktopPanels: ["电脑版面板", "Desktop panels"],
   panels: ["面板", "Panels"],
   panelOpenFailed: [
     "无法打开这台电脑的面板，请确认电脑已更新并重新连接。",

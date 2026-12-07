@@ -155,8 +155,12 @@ try {
     });
   });
   await page.goto(url.href);
-  await page.getByLabel("配对链接").fill(url.origin + "/mobile?pairing=" + "A".repeat(43));
-  await page.getByText("连接", { exact: true }).click();
+  await page.getByText("粘贴配对链接", { exact: true }).click();
+  await page
+    .getByLabel("配对链接或电脑地址")
+    .fill(url.origin + "/mobile?pairing=" + "A".repeat(43));
+  await page.getByRole("button", { name: "连接电脑", exact: true }).click();
+  await page.getByRole("tab", { name: "Mimi", exact: true }).click();
   await page.getByRole("button", { name: "Claude Code / Codex 会话" }).click();
   await page.getByRole("radio", { name: "读书会" }).click();
   await page.getByText("Claude 读书笔记", { exact: true }).waitFor();

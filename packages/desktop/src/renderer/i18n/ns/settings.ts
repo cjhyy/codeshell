@@ -87,6 +87,14 @@ export const settingsNs = {
         remoteAccessOff: "远程访问已关闭。你仍可以访问账号下其他已开启远程访问的电脑。",
         remoteAccessOn: "已允许远程访问这台电脑。",
         remoteAccessRetry: "重试连接",
+        manageRemoteAccess: "在账号设置中管理远程访问",
+        computerPasscode: "电脑口令",
+        computerPasscodePlaceholder: "输入 6 至 128 个字符",
+        passcodeEnableHint: "开启后将允许同一账号的手机凭口令远程连接这台电脑。",
+        passcodePhoneHint: "在手机的「账号里的电脑」中选择这台电脑，即可使用口令连接。",
+        enablePasscode: "开启电脑口令",
+        rotatePasscode: "更换电脑口令",
+        disablePasscode: "关闭电脑口令",
         profileTitle: "账号资料",
         editProfile: "编辑账号资料",
         displayName: "昵称",
@@ -1177,8 +1185,7 @@ export const settingsNs = {
         relayAccountEnroll: "通过当前账号登记电脑",
         relayAccountHint: "默认在登录时自动连接到 {origin}；此处手动重新登记会替换旧授权。",
         relayPhoneEntry: "用手机打开我的电脑列表",
-        relayPhoneEntryHint:
-          "手机扫码后用同一账号登录，在列表里点“打开”即可连接这台电脑；二维码只包含账号服务地址，不含任何凭据。",
+        relayPhoneEntryHint: "手机 App 中选择「账号里的电脑」，也可以在浏览器打开以下地址。",
         relayState_unavailable: "设备协作暂不可用，请检查服务能力和网络后恢复连接。",
         relayState_unregistered: "尚未登记",
         relayState_stopped: "已登记，连接已停止",
@@ -1231,7 +1238,7 @@ export const settingsNs = {
         stopped: "已关闭",
         tunnelConnected: "隧道已连接",
         tunnelDisconnected: "隧道已断开 — 地址已失效,请重新开启",
-        regenQr: "重新生成配对二维码",
+        regenQr: "显示配对二维码",
         regenQrHint: "已连接的可信手机无需二维码,直接打开网址即可;二维码仅用于配对新手机。",
         pairingQrLabel: "配对二维码(10 分钟内有效,用手机扫码):",
         refresh: "刷新",
@@ -1346,6 +1353,16 @@ export const settingsNs = {
           "Remote access is off. You can still access your other available computers.",
         remoteAccessOn: "Remote access to this computer is allowed.",
         remoteAccessRetry: "Retry connection",
+        manageRemoteAccess: "Manage remote access in account settings",
+        computerPasscode: "Computer passcode",
+        computerPasscodePlaceholder: "Enter 6 to 128 characters",
+        passcodeEnableHint:
+          "Enabling a passcode allows phones signed in to your account to connect remotely to this computer.",
+        passcodePhoneHint:
+          "Select this computer in your phone’s account computer list to connect with the passcode.",
+        enablePasscode: "Enable computer passcode",
+        rotatePasscode: "Change computer passcode",
+        disablePasscode: "Turn off computer passcode",
         profileTitle: "Account profile",
         editProfile: "Edit account profile",
         displayName: "Nickname",
@@ -2532,7 +2549,7 @@ export const settingsNs = {
           "Register with the current account at {origin}. Registration does not start the connection.",
         relayPhoneEntry: "Open my computers on a phone",
         relayPhoneEntryHint:
-          "Scan with a phone, sign in with the same account, then tap Open next to this computer. The code holds only the account service address, no credentials.",
+          "Choose the account computer list in the phone app, or open this address in a browser.",
         relayState_unavailable:
           "Device collaboration is unavailable. Check service support and connection.",
         relayState_unregistered: "Not registered",
@@ -2592,7 +2609,7 @@ export const settingsNs = {
         tunnelConnected: "Tunnel connected",
         tunnelDisconnected:
           "Tunnel disconnected — the address is no longer valid, please re-enable",
-        regenQr: "Regenerate pairing QR code",
+        regenQr: "Show pairing QR code",
         regenQrHint:
           "Already-connected trusted phones don't need the QR code, just open the URL; the QR code is only for pairing a new phone.",
         pairingQrLabel: "Pairing QR code (valid for 10 minutes, scan with your phone):",

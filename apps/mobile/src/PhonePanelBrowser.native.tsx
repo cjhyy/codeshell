@@ -50,12 +50,12 @@ export function PhonePanelBrowser({ origin, workspace }: Props) {
   return (
     <>
       <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={open}>
-        <Text style={ui.ghostText}>{t("panels")}</Text>
+        <Text style={ui.ghostText}>{t("desktopPanels")}</Text>
       </Pressable>
       <Modal visible={visible} presentationStyle="fullScreen" onRequestClose={close}>
         <SafeAreaView style={ui.screen}>
           <View style={[ui.row, { justifyContent: "space-between", padding: 12 }]}>
-            <Text style={ui.title}>{t("panels")}</Text>
+            <Text style={ui.title}>{t("desktopPanels")}</Text>
             <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={close}>
               <Text style={ui.ghostText}>{t("close")}</Text>
             </Pressable>

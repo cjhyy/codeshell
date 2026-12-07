@@ -5,7 +5,12 @@ import { isAbsolute } from "node:path";
 import { join } from "node:path";
 import { createModelTraceHttp } from "../model-trace-http.js";
 import type { ModelTraceListQuery } from "@cjhyy/code-shell-core/internal";
-import { createHubConfiguration, HubConfigurationError } from "../hub/configuration.js";
+import {
+  createHubConfiguration,
+  GLOBAL_CONFIGURATION,
+  type HubConfigurationOptions,
+  HubConfigurationError,
+} from "../hub/configuration.js";
 import { createHubFiles, HTML_PREVIEW_ASSETS } from "../hub/files.js";
 import { createHubMcpConfiguration } from "../hub/mcp-configuration.js";
 import { createHubSessions, type HubSessionRemoval } from "../hub/session-management.js";
@@ -41,6 +46,12 @@ export interface DesktopWebRequestContext {
 }
 
 export interface DesktopWebApiOptions {
+  mimi?: HubConfigurationOptions["mimi"];
+  usage?: {
+    listProviders(): unknown;
+    query(id: string): Promise<unknown>;
+    history(range: "24h" | "7d" | "30d" | "all", cancelled: () => boolean): Promise<unknown>;
+  };
   devices: TrustedDeviceStore;
   /** Desktop's existing title store directory: codeShellHome()/desktop. */
   dataDir: string;
@@ -127,6 +138,7 @@ interface RequestIdentity {
   session: BrowserSession;
   input: string | undefined;
   cwd: string;
+  global: boolean;
   generation: number;
   isAccessAuthorized?: () => boolean;
   isCapabilityAuthorized?: () => boolean;
@@ -302,6 +314,7 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
     try {
       if (access?.() === false) return false;
       if (principal(identity.token)?.session !== identity.session) return false;
+      if (identity.global) return !options.devices.isEphemeralDevice(identity.session.deviceId);
       const resolved = await options.resolveWorkspace(identity.input, identity.session.deviceId);
       // The resolver can yield while a device is revoked or the host is stopped.
       return (
@@ -320,8 +333,8 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
     return (await authorized(request)) ? identities.get(request)?.session.id : undefined;
   }
 
-  function createServices(cwd: string) {
-    const shared = {
+  function configurationOptions(cwd: string) {
+    return {
       cwd,
       traceStorageDir: join(options.sessionRootDir, ".model-traces"),
       traceSource: "desktop-web",
@@ -344,6 +357,12 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
         }
       },
     };
+  }
+
+  let globalConfiguration: ReturnType<typeof createHubConfiguration> | undefined;
+
+  function createServices(cwd: string) {
+    const shared = configurationOptions(cwd);
     const configuration = createHubConfiguration(shared);
     const skills = createHubSkills({
       ...shared,
@@ -478,6 +497,8 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
     async close() {
       if (closed) return;
       closed = true;
+      globalConfiguration?.close();
+      globalConfiguration = undefined;
       generation++;
       panelTickets.clear();
       for (const session of sessions.values()) cancelSession(session);
@@ -681,7 +702,22 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
         )
           throw new HubConfigurationError(403, "此面板会话仅用于其原始工作区。");
         const input = panelWorkspace ?? requestedWorkspace;
-        const cwd = await options.resolveWorkspace(input, current.device.id);
+        const usage = url.pathname.startsWith("/api/v1/usage/");
+        const global =
+          usage ||
+          url.pathname === GLOBAL_CONFIGURATION ||
+          url.pathname.startsWith(GLOBAL_CONFIGURATION + "/");
+        if (
+          global &&
+          (panelWorkspace ||
+            context.accessDeviceId ||
+            options.devices.isEphemeralDevice(current.device.id))
+        )
+          throw new HubConfigurationError(
+            403,
+            usage ? "请直接配对这台电脑以查看本机用量。" : "请直接配对本机以管理电脑的全局配置。",
+          );
+        const cwd = global ? "" : await options.resolveWorkspace(input, current.device.id);
         if (
           closed ||
           generation !== requestGeneration ||
@@ -689,17 +725,57 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
           principal(token)?.session !== current.session
         )
           throw new HubConfigurationError(401, "设备连接已失效，请重新连接桌面。");
-        if (!cwd || !isAbsolute(cwd) || (panelWorkspace && cwd !== panelWorkspace))
+        if (
+          cwd === undefined ||
+          (!global && (!cwd || !isAbsolute(cwd))) ||
+          (panelWorkspace && cwd !== panelWorkspace)
+        )
           throw new HubConfigurationError(403, "只能访问桌面已知的项目或会话工作区。");
         identities.set(request, {
           token,
           session: current.session,
           input,
           cwd,
+          global,
           generation,
           isAccessAuthorized: context.isAccessAuthorized,
           isCapabilityAuthorized: context.isCapabilityAuthorized,
         });
+        if (usage) {
+          const service = options.usage;
+          if (!service) throw new HubConfigurationError(404, "桌面用量服务不可用。");
+          const revoked = () =>
+            response.destroyed ||
+            closed ||
+            generation !== requestGeneration ||
+            context.isAccessAuthorized?.() === false ||
+            principal(token)?.session !== current.session;
+          let result: unknown;
+          if (request.method === "GET" && url.pathname === "/api/v1/usage/providers") {
+            result = service.listProviders();
+          } else if (request.method === "GET" && url.pathname === "/api/v1/usage/history") {
+            const range = url.searchParams.get("range") ?? "30d";
+            if (range !== "24h" && range !== "7d" && range !== "30d" && range !== "all")
+              throw new HubConfigurationError(400, "用量时间范围无效。");
+            result = await service.history(range, revoked);
+          } else {
+            const match = /^\/api\/v1\/usage\/providers\/(cli:[a-z0-9-]+)$/.exec(url.pathname);
+            if (!match || request.method !== "POST")
+              throw new HubConfigurationError(404, "用量接口不存在。");
+            result = await service.query(match[1]!);
+          }
+          if (revoked()) throw new HubConfigurationError(401, "设备连接已失效，请重新连接桌面。");
+          json(response, 200, result);
+          return true;
+        }
+        if (global) {
+          globalConfiguration ??= createHubConfiguration({
+            ...configurationOptions(""),
+            userScope: true,
+            mimi: options.mimi,
+          });
+          return await globalConfiguration.handle(request, response);
+        }
         const services = servicesFor(cwd);
         services.active++;
         try {

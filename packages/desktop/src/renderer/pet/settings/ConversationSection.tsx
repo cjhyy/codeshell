@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ModelPill, type ModelOption } from "../../chat/ModelPill";
 import { useT } from "../../i18n";
-import { writeSettings } from "../../settingsBus";
+import { onRemoteSettingsChange, writeSettings } from "../../settingsBus";
 import { useTargetedDebouncedSave } from "../../settings/useTargetedDebouncedSave";
 import { useToast } from "../../ui/ToastProvider";
 import { DelegatedPermissionCard } from "./DelegatedPermissionCard";
@@ -54,7 +54,8 @@ function PetPersonalizationForm({ appearance }: { appearance?: string }) {
   const loadGeneration = useRef(0);
   const alive = useRef(false);
   draftRef.current = draft;
-  const persist = (value: PetPersonalizationDraft) => {
+  const dirty = useRef<PetPersonalization>({});
+  const persist = (value: PetPersonalization) => {
     // A slow earlier write must finish before a newer draft is persisted.
     const operation = personalizationWrites.then(() =>
       writeSettings("user", petPersonalizationSettingsPatch(value)),
@@ -62,6 +63,9 @@ function PetPersonalizationForm({ appearance }: { appearance?: string }) {
     personalizationWrites = operation.catch(() => {});
     return operation.then(
       () => {
+        for (const key of Object.keys(value) as Array<keyof PetPersonalization>) {
+          if (dirty.current[key] === value[key]) delete dirty.current[key];
+        }
         if (alive.current) setSaveError("");
       },
       (cause) => {
@@ -74,15 +78,18 @@ function PetPersonalizationForm({ appearance }: { appearance?: string }) {
   };
   const { schedule, flush } = useTargetedDebouncedSave("user:pet-personalization", persist);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (background = false) => {
     const generation = ++loadGeneration.current;
-    setLoadState("loading");
+    if (!background) setLoadState("loading");
     setLoadError("");
     try {
       await Promise.all([personalizationWrites, pendingPersonaWrites()]);
       const settings = await window.codeshell.getSettings("user");
       if (!alive.current || generation !== loadGeneration.current) return;
-      const next = personalizationDraft(petPersonalizationFromSettings(settings));
+      const next = {
+        ...personalizationDraft(petPersonalizationFromSettings(settings)),
+        ...dirty.current,
+      };
       draftRef.current = next;
       setDraft(next);
       setPersona(window.codeshell.pet.personaEditor?.(petPersonaSettingValue(settings)) ?? null);
@@ -97,7 +104,9 @@ function PetPersonalizationForm({ appearance }: { appearance?: string }) {
   useEffect(() => {
     alive.current = true;
     void load();
+    const unsubscribe = onRemoteSettingsChange(() => void load(true));
     return () => {
+      unsubscribe();
       alive.current = false;
       loadGeneration.current += 1;
     };
@@ -108,7 +117,8 @@ function PetPersonalizationForm({ appearance }: { appearance?: string }) {
     const next = { ...draftRef.current, [key]: value };
     draftRef.current = next;
     setDraft(next);
-    schedule(next);
+    dirty.current[key] = value;
+    schedule({ ...dirty.current });
   };
 
   return (
@@ -207,7 +217,7 @@ function PetPersonalizationForm({ appearance }: { appearance?: string }) {
               type="button"
               className="justify-self-start"
               onClick={() => {
-                schedule(draftRef.current);
+                schedule({ ...dirty.current });
                 flush();
               }}
             >

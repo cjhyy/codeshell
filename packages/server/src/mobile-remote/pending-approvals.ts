@@ -81,6 +81,11 @@ export class PendingMobileApprovals {
     }
   }
 
+  pendingSessions(ids: string[]): string[] {
+    this.pruneExpired();
+    return ids.filter((id) => this.bySession.has(id));
+  }
+
   replayLines(sessionId: string): string[] {
     this.pruneExpired();
     return [...(this.bySession.get(sessionId)?.values() ?? [])];

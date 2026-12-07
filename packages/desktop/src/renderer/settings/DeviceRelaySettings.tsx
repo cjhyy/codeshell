@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useAccountFeature } from "../account/useAccountFeature";
+import { openAccountSettings, useAccountFeature } from "../account/useAccountFeature";
 import { AccountFeatureEntry } from "../account/AccountFeatureEntry";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,6 @@ import { useToast } from "../ui/ToastProvider";
 import { useConfirm } from "../ui/ConfirmDialog";
 import type { CloudAccountStatus } from "../../shared/cloud-account.js";
 import { accountComputerListUrl, type DesktopRelayStatus } from "../../shared/device-relay.js";
-import { AccountRemoteAccessSettings } from "./AccountRemoteAccessSettings";
 
 export function DeviceRelaySettings({
   status,
@@ -28,9 +27,7 @@ export function DeviceRelaySettings({
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
   const [account, setAccount] = useState<CloudAccountStatus>({ state: "signed-out" });
-  const [phoneEntryQr, setPhoneEntryQr] = useState<string>();
-  // Account registrations are opened from the account's computer list; the
-  // phone signs in there, so the QR carries only the public directory URL.
+  // The phone signs into the public directory to select an account computer.
   const phoneEntryUrl = accountComputerListUrl(status, phoneFeature);
   useEffect(() => {
     let active = true;
@@ -44,24 +41,6 @@ export function DeviceRelaySettings({
       off();
     };
   }, []);
-  useEffect(() => {
-    if (!phoneEntryUrl) {
-      setPhoneEntryQr(undefined);
-      return;
-    }
-    let cancelled = false;
-    void import("qrcode")
-      .then(({ default: QRCode }) => QRCode.toDataURL(phoneEntryUrl, { width: 180, margin: 1 }))
-      .then((url) => {
-        if (!cancelled) setPhoneEntryQr(url);
-      })
-      .catch(() => {
-        if (!cancelled) setPhoneEntryQr(undefined);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [phoneEntryUrl]);
   const enroll = async () => {
     setSaving(true);
     const input = {
@@ -107,29 +86,23 @@ export function DeviceRelaySettings({
       setSaving(false);
     }
   };
+  const phoneEntry = (
+    <AccountFeatureEntry feature={phoneFeature} label={t("settingsX.adv.relayPhoneEntry")}>
+      {phoneEntryUrl && (
+        <div className="text-xs text-muted-foreground">
+          <p>{t("settingsX.adv.relayPhoneEntryHint")}</p>
+          <p className="select-all break-all">{phoneEntryUrl}</p>
+        </div>
+      )}
+    </AccountFeatureEntry>
+  );
   if (account.state === "signed-in" && account.origin && account.account) {
     return (
       <div className="mt-3 space-y-3">
-        <AccountRemoteAccessSettings
-          key={`${account.origin}:${account.account.id}`}
-          identity={{ origin: account.origin, accountId: account.account.id }}
-        />
-        <AccountFeatureEntry feature={phoneFeature} label={t("settingsX.adv.relayPhoneEntry")}>
-          <span />
-        </AccountFeatureEntry>
-        {phoneEntryUrl && (
-          <div className="space-y-2 text-sm">
-            <p>{t("settingsX.adv.relayPhoneEntryHint")}</p>
-            {phoneEntryQr && (
-              <img
-                src={phoneEntryQr}
-                alt={t("settingsX.adv.relayPhoneEntry")}
-                className="h-[180px] w-[180px] rounded border border-border bg-white"
-              />
-            )}
-            <p className="break-all text-xs text-muted-foreground">{phoneEntryUrl}</p>
-          </div>
-        )}
+        <Button type="button" variant="outline" onClick={openAccountSettings}>
+          {t("settingsX.cloudAccount.manageRemoteAccess")}
+        </Button>
+        {phoneEntry}
       </div>
     );
   }
@@ -139,9 +112,7 @@ export function DeviceRelaySettings({
       <p role="status" className="text-sm">
         {status.message ?? t(`settingsX.adv.relayState_${status.state}`)}
       </p>
-      <AccountFeatureEntry feature={phoneFeature} label={t("settingsX.adv.relayPhoneEntry")}>
-        <span />
-      </AccountFeatureEntry>
+      {phoneEntry}
       {phoneFeature.state === "pending" && (
         <Button
           variant="outline"
@@ -173,22 +144,6 @@ export function DeviceRelaySettings({
             {status.name} · {status.relayOrigin}
           </p>
           <p className="break-all text-xs text-muted-foreground">{status.publicOrigin}</p>
-          {phoneEntryUrl ? (
-            <div className="space-y-1 py-1">
-              <p className="text-sm font-medium">{t("settingsX.adv.relayPhoneEntry")}</p>
-              {phoneEntryQr ? (
-                <img
-                  src={phoneEntryQr}
-                  alt={t("settingsX.adv.relayPhoneEntry")}
-                  className="h-[180px] w-[180px] rounded border border-border bg-white"
-                />
-              ) : null}
-              <p className="text-xs text-muted-foreground">
-                {t("settingsX.adv.relayPhoneEntryHint")}
-              </p>
-              <p className="break-all text-xs text-muted-foreground">{phoneEntryUrl}</p>
-            </div>
-          ) : null}
           <Button
             variant="outline"
             size="sm"

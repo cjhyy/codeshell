@@ -39,6 +39,8 @@ export interface RemotePlatform {
     logout(): Promise<void>;
   };
   openWebSocket?: (url: string) => WebSocket;
+  /** A selected account computer must never enter durable pairing. */
+  requireAccountRelay?: boolean;
   storage(): RemoteKeyValueStore | undefined;
   isHidden(): boolean;
   subscribeLifecycle(handlers: RemoteLifecycleHandlers): () => void;

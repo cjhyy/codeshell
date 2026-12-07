@@ -70,6 +70,8 @@ import {
   type MobileUploadTicket,
 } from "../lib/mobileAttachments.js";
 import {
+  isStandaloneRoomEvent,
+  type RemoteAppOptions,
   filterNewRoomMessages,
   clearUnreadSession,
   markSessionUnread,
@@ -147,6 +149,7 @@ export interface RemoteApp {
   accountAccessRequired?: boolean;
   accountEntryUrl?: string;
   logoutError?: string;
+  hostIdentity?: { name: string; environmentId: string };
   deviceName: string;
   chat: ChatState;
   sessions: MobileSessionMeta[];
@@ -214,7 +217,7 @@ export interface RemoteApp {
     sessionId: string,
     acceptance: OutputHistoryRecoveryAcceptance,
   ) => Promise<OutputHistoryRecoveryResult>;
-  logout: () => void;
+  logout: () => void | Promise<boolean>;
   /** Reconnect immediately instead of waiting for the next backoff retry. */
   reconnectNow: () => void;
   // actions
@@ -320,16 +323,11 @@ export type MobileSessionCreateTarget =
 /** How long a 一直等 waits for Core's deadline-free republish before it reports failure. */
 const KEEP_WAITING_ACK_MS = 15_000;
 
-export interface RemoteAppOptions {
-  /** Browser host features may observe notifications without opening a second
-   * transport or changing the session/room reducer's ownership. */
-  onNotification?: (method: string, params: Record<string, unknown>) => void;
-  /** Keep navigation across projects independent of the selected conversation.
-   * Omitted for legacy clients whose session catalog follows the selected project. */
-  sessionCatalog?: "all";
-}
+export type { RemoteAppOptions } from "./remoteAppSync.js";
 
 export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
+  const externalCliSessions = options.externalCliSessions !== false;
+  const requestRoomList = externalCliSessions || options.externalRoomApprovals === true;
   const optionsRef = useRef(options);
   optionsRef.current = options;
   // Token deltas are batched per frame; flush before any other inbound message.
@@ -1123,6 +1121,13 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const terminal = useMemo(() => new RemoteTerminalChannel(), []);
   const onServerEvent = useCallback(
     (event: MobileServerEvent) => {
+      if (optionsRef.current.externalCliSessions === false && isStandaloneRoomEvent(event)) {
+        if (optionsRef.current.externalRoomApprovals) {
+          observeRoomAttention(event, activeRoomIdRef.current);
+          observeRoomReview(event);
+        }
+        return;
+      }
       streamBatcher.flush();
       if (observePush(event)) return;
       if (terminal.accept(event)) return;
@@ -2911,6 +2916,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
 
   const openCcSession = useCallback(
     (sessionId: string, cwd: string, mode: PermissionMode, kind = ccCliKindRef.current) => {
+      if (optionsRef.current.externalCliSessions === false) return;
       if (!socketOnlineRef.current) {
         setNotice(t("mobile.connection.offlineTitle"));
         return;
@@ -3292,29 +3298,25 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
 
   useEffect(() => {
     if (socket.status !== "online") return;
-    setLoadingKey("rooms", true);
-    socket.send({ type: "room.list", includePendingApprovals: true });
+    if (requestRoomList) {
+      if (externalCliSessions) setLoadingKey("rooms", true);
+      socket.send({ type: "room.list", includePendingApprovals: true });
+    }
     // Pull the disk project list on connect; main re-broadcasts room.projects.ok
     // on every disk change, so a desktop add/remove/pin reaches us live too.
     socket.send({ type: "room.projects" });
-  }, [socket.status, socket.send, activeCwd, setLoadingKey]);
+  }, [socket.status, socket.send, activeCwd, requestRoomList, externalCliSessions, setLoadingKey]);
 
-  // Auto-discover CC (external claude CLI) sessions for the effective project cwd
-  // — mirrors the desktop CCRoomView, which probes + lists on mount/cwd-change.
-  // Without this, the CcSessionList shows (its cwd derives from activeCwd) but the
-  // probe is never sent unless the user happens to tap a project via
-  // selectProject, so it hangs on "正在检测…" forever. selectProject still does an
-  // eager refresh on explicit project switches; this covers the implicit cwd.
   const ccDiscoverCwd = activeProjectCwd ?? activeContextCwd ?? null;
   const loadAllCcSessions = useCallback(() => {
-    if (socket.status !== "online" || !ccDiscoverCwd) return;
+    if (!externalCliSessions || socket.status !== "online" || !ccDiscoverCwd) return;
     ccShowAllRef.current = true;
     setLoadingKey("ccSessions", true);
     if (
       !socket.send({ type: "ccRoom.listSessions", cwd: ccDiscoverCwd, kind: ccCliKind, all: true })
     )
       setLoadingKey("ccSessions", false);
-  }, [socket, ccDiscoverCwd, ccCliKind, setLoadingKey]);
+  }, [socket, ccDiscoverCwd, ccCliKind, externalCliSessions, setLoadingKey]);
   useEffect(() => {
     if (socket.status !== "online" || !ccDiscoverCwd) return;
     // Adopt this cwd as the project context so the listSessions echo guard
@@ -3322,13 +3324,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     setActiveProjectCwd(ccDiscoverCwd);
     const project = projectForCwd(ccDiscoverCwd, projectsRef.current);
     if (project?.id) setActiveProjectId(project.id);
+    if (!externalCliSessions) return;
     setCcProbe(null);
     ccShowAllRef.current = false;
     setCcCatalog(undefined);
     setLoadingKey("ccSessions", true);
     socket.send({ type: "ccRoom.probe", kind: ccCliKind });
     socket.send({ type: "ccRoom.listSessions", cwd: ccDiscoverCwd, kind: ccCliKind });
-  }, [socket.status, socket.send, ccDiscoverCwd, ccCliKind, setLoadingKey]);
+  }, [socket.status, socket.send, ccDiscoverCwd, ccCliKind, externalCliSessions, setLoadingKey]);
 
   // Host-owned pending turns of the visible conversation. The Host also pushes
   // a snapshot after session.select; this covers rooms and reconnects.
@@ -3396,6 +3399,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     accountEntryUrl: socket.accountEntryUrl,
     logoutError: socket.logoutError,
     deviceName: socket.deviceName,
+    hostIdentity: socket.hostIdentity,
     chat,
     sessions,
     sessionsHasMore,

@@ -1,280 +1,201 @@
-import type { PhoneMessageKey } from "./phone-messages";
-import { usePhoneLanguage } from "./phone-language";
-import { useState } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import Feather from "@expo/vector-icons/Feather";
+import { useEffect } from "react";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
-import { cliSessionControlBlock } from "@codeshell/web/lib/cliSessionControls";
-import type { PhoneApp } from "./demo-app";
-import type { MobileMessageDraft, PhoneModelChoice } from "./message-draft";
+import { Choice, ModelChoices } from "./ModelChoices";
+import { modelOptions } from "./model-options";
+import { useHostConfiguration } from "./host-configuration";
+import type { WorkbenchApi } from "./workbench-api";
 import { colors, ui } from "./theme";
 
-type Mode = RemoteApp["permissionMode"];
+/** "" keeps the session's own model; "native:<id>" picks a Desktop connection. */
+export const NATIVE_PREFIX = "native:";
 
-const permissions: { value: Mode; label: PhoneMessageKey }[] = [
-  { value: "default", label: "confirmEach" },
-  { value: "acceptEdits", label: "allowEdits" },
-  { value: "bypassPermissions", label: "skipConfirmation" },
-];
-const codexPermissions = ["readOnly", "workspaceWrite", "fullAccess"] as const;
+export function modelRoute(choice: string | undefined) {
+  if (!choice) return {};
+  return choice.startsWith(NATIVE_PREFIX)
+    ? { nativeConnectionId: choice.slice(NATIVE_PREFIX.length) }
+    : { modelKey: choice };
+}
 
-function Option({
-  label,
-  selected,
-  disabled,
-  onPress,
+export function Section({
+  title,
+  action,
+  children,
 }: {
-  label: string;
-  selected?: boolean;
-  disabled: boolean;
-  onPress: () => void;
+  title: string;
+  action?: React.ReactNode;
+  children: React.ReactNode;
 }) {
   return (
-    <Pressable
-      accessibilityRole="radio"
-      accessibilityState={{ checked: selected, disabled }}
-      disabled={disabled}
-      style={[styles.option, disabled && styles.disabled]}
-      onPress={onPress}
-    >
-      <Text style={ui.text}>{label}</Text>
-      {selected ? <Text style={styles.check}>✓</Text> : null}
-    </Pressable>
+    <View style={{ gap: 6 }}>
+      <View style={styles.sectionHead}>
+        <Text style={styles.sectionTitle}>{title}</Text>
+        {action}
+      </View>
+      <View style={styles.group}>{children}</View>
+    </View>
   );
 }
 
 export function ChatSettings({
   app,
+  api,
+  cwd,
   sessionId,
-  composer,
-  onChange,
-  onNewNativeSession,
+  model,
+  onModel,
+  draftLocked,
 }: {
-  app: PhoneApp;
-  sessionId: string;
-  composer: MobileMessageDraft;
-  onChange: () => void;
-  onNewNativeSession?: () => void;
+  app: RemoteApp;
+  api: WorkbenchApi;
+  cwd?: string;
+  sessionId?: string;
+  model: string;
+  draftLocked: boolean;
+  onModel: (choice: string, label: string) => void;
 }) {
-  const { t, language } = usePhoneLanguage();
-  const [visible, setVisible] = useState(false);
-  const [confirmBypass, setConfirmBypass] = useState(false);
-  const inRoom = app.activeRoomId === sessionId;
-  const room = inRoom ? app.activeRoom : undefined;
-  const mode = inRoom ? room?.permissionMode : app.permissionMode;
-  const roomBlock = inRoom ? cliSessionControlBlock(app, language) : undefined;
-  const roomModelSupported = !inRoom || Boolean(app.ccRoomModelSelection && app.setCcRoomModel);
-  const session = app.sessions.find((item) => item.id === sessionId);
-  const externalProvider =
-    session?.provider === "codex" || session?.provider === "claude-code"
-      ? session.provider
-      : !session?.provider && /^(codex|claude-code)\//.test(session?.model ?? "")
-        ? session!.model!.split("/")[0]
-        : undefined;
-  const pending =
-    app.chat.run === "running" ||
-    app.chat.run === "waiting" ||
+  const online = app.status === "online";
+  const running = app.chat.run === "running" || app.chat.run === "waiting";
+  const locked =
+    !online ||
+    running ||
+    draftLocked ||
     !!app.turnQueue?.entries.length ||
-    composer.sending ||
-    composer.deliveryUncertain;
-  const blocked =
-    app.status !== "online" || pending || app.loading.sessionHistory || !!app.outputHistoryFailed;
-  const nativeConnections =
-    !inRoom && app.nativeModelSelection && app.nativeModelCatalog?.sessionId === sessionId
-      ? app.nativeModelCatalog.connections
-      : undefined;
-  const externalModels = (app.runtimeModels ?? []).filter(
-    (model) => !inRoom || model.kind === room?.kind,
-  );
-  const codexMode = inRoom
-    ? room?.kind === "codex"
-    : composer.model?.kind === "external"
-      ? composer.model.id.startsWith("codex/")
-      : !composer.model && externalProvider === "codex";
-  const modeOptions = codexMode
-    ? permissions.map((entry, index) => ({ ...entry, label: codexPermissions[index]! }))
-    : permissions;
-  const modeLabel = t(
-    modeOptions.find(({ value }) => value === mode)?.label ?? "loadingPermissions",
-  );
-  const modelLabel = inRoom
-    ? (externalModels.find((item) => item.key === room?.modelKey)?.label ??
-      room?.modelKey ??
-      t("cliDefaultModel"))
-    : (composer.model?.label ?? session?.model ?? t("sessionModel"));
-  const close = () => {
-    setVisible(false);
-    setConfirmBypass(false);
-  };
-  const choose = (model?: PhoneModelChoice) => {
-    if (blocked || !roomModelSupported) return;
-    if (inRoom) {
-      const next = model?.id ?? null;
-      if (next !== (room?.modelKey ?? null)) app.setCcRoomModel?.(next);
-      return;
-    }
-    composer.model = model;
-    onChange();
-  };
-  const applyMode = (next: Mode) => {
-    if (blocked || next === mode) return;
-    if (inRoom) app.setCcRoomPermissionMode?.(next);
-    else app.setPermissionMode?.(next);
-  };
-  const refresh = () => app.refreshRuntimeModels?.(inRoom ? undefined : sessionId);
+    app.loading.sessionHistory ||
+    !!app.outputHistoryFailed;
+  const loadModels = !app.runtimeModels && !app.runtimeModelsLoading && online;
+  useEffect(() => {
+    if (loadModels) app.refreshRuntimeModels?.();
+    // Ask once per opening; the refresh button retries explicitly.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const configuration = useHostConfiguration(api, cwd, online && !!app.nativeModelSelection);
+  const session = app.sessions.find((item) => item.id === sessionId);
+  const current = [session?.provider, session?.model].filter(Boolean).join(" · ");
+  const options = modelOptions(configuration.value, app.runtimeModels, NATIVE_PREFIX);
 
   return (
-    <View style={styles.row}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t("modelAndPermission")}
-        style={ui.ghostButton}
-        onPress={() => {
-          setVisible(true);
-          refresh();
-        }}
+    <ScrollView contentContainerStyle={styles.content}>
+      <Section
+        title="模型"
+        action={
+          app.refreshRuntimeModels ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="刷新模型列表"
+              hitSlop={8}
+              disabled={!online || app.runtimeModelsLoading}
+              onPress={() => {
+                app.refreshRuntimeModels?.();
+                void configuration.refresh();
+              }}
+            >
+              {app.runtimeModelsLoading || configuration.loading ? (
+                <ActivityIndicator size="small" color={colors.muted} />
+              ) : (
+                <Feather name="refresh-cw" size={15} color={colors.muted} />
+              )}
+            </Pressable>
+          ) : null
+        }
       >
-        <Text style={ui.ghostText} numberOfLines={1}>
-          {modelLabel} · {modeLabel}
-        </Text>
-      </Pressable>
-      <Modal transparent visible={visible} animationType="slide" onRequestClose={close}>
-        <View style={styles.backdrop}>
-          <View style={styles.sheet} accessibilityViewIsModal>
-            <View style={styles.header}>
-              <Text style={ui.title}>{t("modelAndPermission")}</Text>
-              <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={close}>
-                <Text style={ui.ghostText}>{t("close")}</Text>
-              </Pressable>
-            </View>
-            <ScrollView style={styles.list}>
-              <Text style={styles.section}>{t("nextModel")}</Text>
-              {blocked && <Text style={ui.muted}>{roomBlock ?? t("settingsWhenIdle")}</Text>}
-              {!roomModelSupported && <Text style={ui.muted}>{t("roomModelUnsupported")}</Text>}
-              <Option
-                label={inRoom ? t("cliDefaultModel") : t("useSessionModel")}
-                selected={inRoom ? !room?.modelKey : !composer.model}
-                disabled={blocked || !roomModelSupported}
-                onPress={() => choose()}
-              />
-              {nativeConnections?.map((model) => (
-                <Option
-                  key={model.id}
-                  label={`${model.label} · ${model.id}`}
-                  selected={composer.model?.kind === "native" && composer.model.id === model.id}
-                  disabled={blocked}
-                  onPress={() => choose({ kind: "native", ...model })}
-                />
-              ))}
-              {externalModels.map((model) => (
-                <Option
-                  key={model.key}
-                  label={model.label}
-                  selected={
-                    inRoom
-                      ? room?.modelKey === model.key
-                      : composer.model?.kind === "external" && composer.model.id === model.key
-                  }
-                  disabled={blocked || !roomModelSupported}
-                  onPress={() => choose({ kind: "external", id: model.key, label: model.label })}
-                />
-              ))}
-              {externalProvider && !inRoom && !nativeConnections && onNewNativeSession && (
-                <Pressable
-                  accessibilityRole="button"
-                  style={ui.ghostButton}
-                  disabled={blocked}
-                  onPress={() => {
-                    close();
-                    onNewNativeSession();
-                  }}
-                >
-                  <Text style={ui.ghostText}>{t("newDefaultModelSession")}</Text>
-                </Pressable>
-              )}
-              {app.runtimeModelsLoading && <Text style={ui.muted}>{t("loadingModels")}</Text>}
-              {app.runtimeModelsError && (
-                <Text accessibilityRole="alert" style={ui.muted}>
-                  {app.runtimeModelsError}
-                </Text>
-              )}
-              <Pressable
-                accessibilityRole="button"
-                style={styles.option}
-                disabled={app.status !== "online" || app.runtimeModelsLoading}
-                onPress={refresh}
-              >
-                <Text style={ui.ghostText}>{t("refreshModels")}</Text>
-              </Pressable>
-              <Text style={styles.section}>{t("permissionMode")}</Text>
-              {modeOptions.map(({ value, label }) => (
-                <Option
-                  key={value}
-                  label={t(label)}
-                  selected={value === mode}
-                  disabled={blocked || (inRoom && !app.setCcRoomPermissionMode)}
-                  onPress={() => {
-                    if (blocked || value === mode) return;
-                    setConfirmBypass(value === "bypassPermissions");
-                    if (value !== "bypassPermissions") applyMode(value);
-                  }}
-                />
-              ))}
-              {confirmBypass && (
-                <View style={styles.confirm}>
-                  <Text style={ui.text}>{t("bypassCaution")}</Text>
-                  <View style={styles.header}>
-                    <Pressable
-                      accessibilityRole="button"
-                      style={ui.ghostButton}
-                      onPress={() => setConfirmBypass(false)}
-                    >
-                      <Text style={ui.ghostText}>{t("cancel")}</Text>
-                    </Pressable>
-                    <Pressable
-                      accessibilityRole="button"
-                      style={ui.button}
-                      disabled={blocked}
-                      onPress={() => {
-                        if (blocked) return;
-                        applyMode("bypassPermissions");
-                        setConfirmBypass(false);
-                      }}
-                    >
-                      <Text style={ui.buttonText}>{t("confirmSwitch")}</Text>
-                    </Pressable>
-                  </View>
-                </View>
-              )}
-            </ScrollView>
+        <Choice
+          title="会话当前模型"
+          detail={current || "使用电脑上的默认模型"}
+          selected={!model}
+          disabled={locked}
+          onPress={() => onModel("", "")}
+        />
+        <ModelChoices
+          options={options}
+          value={model}
+          disabled={locked}
+          onSelect={(o) => onModel(o.value, o.label)}
+        />
+        {app.runtimeModelsError || configuration.error ? (
+          <Text style={[ui.muted, styles.note, { color: colors.err }]}>
+            {app.runtimeModelsError || configuration.error}
+          </Text>
+        ) : null}
+      </Section>
+      <Text style={[ui.muted, styles.note]}>
+        {running
+          ? "当前回复结束后才能切换模型。"
+          : "选择的模型从下一条消息开始使用。从 Codex / Claude Code 切回原生模型会新建会话，草稿会带过去。"}
+      </Text>
+
+      {app.chat.goal && sessionId ? (
+        <Section title="目标">
+          <View style={styles.choice}>
+            <Text style={[ui.text, { flex: 1 }]} numberOfLines={4}>
+              {app.chat.goal}
+            </Text>
           </View>
-        </View>
-      </Modal>
-    </View>
+          <View style={[styles.choice, { gap: 10 }]}>
+            <Pressable
+              accessibilityRole="button"
+              style={ui.ghostButton}
+              disabled={app.goalControlBusy || !online}
+              onPress={() => app.extendGoal(sessionId)}
+            >
+              <Text style={ui.ghostText}>继续追加轮次</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              style={ui.ghostButton}
+              disabled={app.goalControlBusy || !online}
+              onPress={() => app.clearGoal(sessionId)}
+            >
+              <Text style={[ui.ghostText, { color: colors.err }]}>结束目标</Text>
+            </Pressable>
+          </View>
+        </Section>
+      ) : null}
+
+      {session ? (
+        <Section title="会话">
+          <View style={[styles.choice, { flexDirection: "column", alignItems: "stretch" }]}>
+            <Text style={ui.muted}>项目</Text>
+            <Text style={ui.text} selectable numberOfLines={2}>
+              {session.cwd || "无项目"}
+            </Text>
+          </View>
+          <View style={[styles.choice, { flexDirection: "column", alignItems: "stretch" }]}>
+            <Text style={ui.muted}>来源</Text>
+            <Text style={ui.text}>
+              {session.origin === "automation" ? "自动化任务" : "桌面会话"}
+            </Text>
+          </View>
+        </Section>
+      ) : null}
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  row: { paddingHorizontal: 12, paddingTop: 6, alignItems: "flex-start" },
-  backdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "#0008" },
-  sheet: {
-    padding: 16,
-    paddingBottom: 32,
-    maxHeight: "80%",
-    backgroundColor: colors.panel,
-    borderTopLeftRadius: 16,
-    borderTopRightRadius: 16,
-  },
-  header: { ...ui.row, justifyContent: "space-between", gap: 8 },
-  list: { marginTop: 8 },
-  section: { ...ui.muted, marginTop: 12, marginBottom: 6 },
-  option: {
-    ...ui.row,
+  content: { padding: 16, paddingBottom: 40, gap: 18 },
+  sectionHead: {
+    flexDirection: "row",
+    alignItems: "center",
     justifyContent: "space-between",
-    gap: 8,
-    paddingVertical: 10,
-    paddingHorizontal: 6,
+    paddingHorizontal: 4,
   },
-  check: { color: colors.accent, fontWeight: "700" },
-  disabled: { opacity: 0.5 },
-  confirm: { padding: 10, gap: 10, backgroundColor: colors.panelAlt, borderRadius: 10 },
+  sectionTitle: { color: colors.muted, fontSize: 13, fontWeight: "600" },
+  group: {
+    backgroundColor: colors.panel,
+    borderRadius: 14,
+    overflow: "hidden",
+  },
+  choice: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    minHeight: 48,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  note: { paddingHorizontal: 4 },
 });

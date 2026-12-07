@@ -386,7 +386,14 @@ describe("architecture growth budgets", () => {
         "packages/desktop/src/main/quota-ipc.ts": /handle\("quota:/g,
         "packages/desktop/src/main/cloud-account-ipc.ts": /handle\("cloudAccount:/g,
       }),
-    ).toBeLessThanOrEqual(424);
+    ).toBeLessThanOrEqual(425);
+    // The account page has one owner-window IPC for setting, rotating or clearing its computer passcode.
+    expect(
+      matches(
+        "packages/desktop/src/main/device-relay-ipc.ts",
+        /ipcMain\.handle\("mobileRemote:computerPasscode"/g,
+      ),
+    ).toBe(1);
     // The three shared-terminal fallback channels are included in the total.
     expect(
       matches(
@@ -404,6 +411,12 @@ describe("architecture growth budgets", () => {
         "packages/desktop/src/preload/account-device-api.ts": /\binvoke(?:Raw)?\("/g,
       }),
     ).toBeLessThanOrEqual(429);
+    expect(
+      matches(
+        "packages/desktop/src/preload/device-relay-api.ts",
+        /ipcRenderer\.invoke\("mobileRemote:computerPasscode"/g,
+      ),
+    ).toBe(1);
     expect(matches("packages/desktop/src/preload/quota-api.ts", /ipc\.invoke\(/g)).toBe(3);
     expect(
       matches("packages/desktop/src/preload/account-device-api.ts", /\binvoke(?:Raw)?\("/g),

@@ -28,6 +28,10 @@ export class MobileMessageDraft {
   model?: PhoneModelChoice;
   private uncertain?: { id: string; options: SendOptions };
 
+  get empty(): boolean {
+    return !this.text.trim() && !this.attachments.length;
+  }
+
   get deliveryUncertain(): boolean {
     return !!this.uncertain;
   }

@@ -10,7 +10,7 @@ const cliKinds: { id: CcCliKind; name: string }[] = [
   { id: "codex", name: "Codex" },
 ];
 
-export function CliSessionBrowser({ app }: { app: PhoneApp }) {
+export function CliSessionBrowser({ app, onBrowse }: { app: PhoneApp; onBrowse?: () => void }) {
   const { t } = usePhoneLanguage();
   const [visible, setVisible] = useState(false);
   const project = app.projects?.find((item) => item.path === app.activeProjectCwd);
@@ -24,7 +24,10 @@ export function CliSessionBrowser({ app }: { app: PhoneApp }) {
         accessibilityRole="button"
         style={ui.ghostButton}
         disabled={!online || opening}
-        onPress={() => setVisible(true)}
+        onPress={() => {
+          onBrowse?.();
+          setVisible(true);
+        }}
       >
         <Text style={ui.ghostText}>{t("cliSessions")}</Text>
       </Pressable>

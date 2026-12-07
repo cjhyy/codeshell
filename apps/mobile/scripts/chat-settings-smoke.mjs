@@ -111,9 +111,12 @@ try {
   });
 
   await page.goto(url.href);
-  await page.getByLabel("配对链接").fill(url.origin + "/mobile?pairing=" + "A".repeat(43));
-  await page.getByText("连接", { exact: true }).click();
-  await page.getByText("读书笔记", { exact: true }).click();
+  await page.getByText("粘贴配对链接", { exact: true }).click();
+  await page
+    .getByLabel("配对链接或电脑地址")
+    .fill(url.origin + "/mobile?pairing=" + "A".repeat(43));
+  await page.getByRole("button", { name: "连接电脑", exact: true }).click();
+  await page.getByRole("button", { name: "继续会话" }).click();
   await page.getByRole("button", { name: "模型和权限" }).click();
   await page.getByRole("radio", { name: "本地模型 · fixture-text" }).click();
   await page.getByRole("radio", { name: "允许编辑" }).click();

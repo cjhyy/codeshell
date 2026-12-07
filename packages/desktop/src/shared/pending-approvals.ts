@@ -7,6 +7,7 @@ type NativeApprovalRead =
   | { scope: "mimi" }
   | { scope: "window"; owner: number };
 export interface PendingApprovalOperations {
+  "approvals/pendingSessions": { input: { sessionIds: string[] }; result: string[] };
   "approvals/replay": { input: NativeApprovalRead; result: string[] };
   "approvals/find": { input: { sessionId: string; requestId: string }; result: Route | undefined };
   "approvals/resolve": {
@@ -19,6 +20,7 @@ type MaybeAsync<F extends (...args: never[]) => unknown> = (
   ...args: Parameters<F>
 ) => ReturnType<F> | Promise<ReturnType<F>>;
 export interface MobileApprovalAccess {
+  pendingSessions?: MaybeAsync<PendingMobileApprovals["pendingSessions"]>;
   find: MaybeAsync<PendingMobileApprovals["find"]>;
   resolve(
     requestId: string,
@@ -30,6 +32,7 @@ export interface MobileApprovalAccess {
 }
 export function nativePendingApprovals(call: CallShellBusiness) {
   return {
+    pendingSessions: (sessionIds: string[]) => call("approvals/pendingSessions", { sessionIds }),
     find: (sessionId: string, requestId: string) =>
       call("approvals/find", { sessionId, requestId }),
     resolve: (

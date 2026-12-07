@@ -16,7 +16,7 @@ export function PhonePanelBrowser({ origin }: Props) {
       style={ui.ghostButton}
       onPress={() => void Linking.openURL(new URL("/mobile/", origin).href).catch(() => {})}
     >
-      <Text style={ui.ghostText}>{t("panels")}</Text>
+      <Text style={ui.ghostText}>{t("desktopPanels")}</Text>
     </Pressable>
   );
 }

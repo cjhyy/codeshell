@@ -105,6 +105,63 @@ afterEach(() => {
   visibilityState = "visible";
 });
 
+test("the phone lists CodeShell sessions across providers and ignores standalone CLI rooms", async () => {
+  setupBrowser();
+  const hook = await renderHook(() => useRemoteApp({ externalCliSessions: false }));
+  const ws = FakeWebSocket.instances[0]!;
+  const sent = () => ws.sent.map((line) => JSON.parse(line));
+  const rows = ["claude-code", "codex"].map((provider) => ({
+    id: `owned-${provider}`,
+    cwd: "/repo",
+    title: provider,
+    updatedAt: 1,
+    origin: "desktop",
+    provider,
+  }));
+  try {
+    await act(async () => {
+      ws.open();
+      ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
+      ws.message({ type: "room.projects.ok", projects: [{ path: "/repo", name: "Project" }] });
+      await flushMicrotasks();
+      hook.result.current.selectProject("/repo");
+      await flushMicrotasks();
+    });
+    const list = sent().findLast((event) => event.type === "session.list");
+    await act(async () => {
+      ws.message({ type: "session.list.ok", requestId: list.requestId, sessions: rows });
+      ws.message({
+        type: "ccRoom.listSessions.ok",
+        cwd: "/repo",
+        kind: "claude-code",
+        sessions: [{ sessionId: "standalone" }],
+      });
+      ws.message({
+        type: "room.list.ok",
+        rooms: [{ id: "room", sessionId: "standalone", open: true, pendingApprovalIds: ["a"] }],
+      });
+      ws.message({ type: "room.error", message: "CLI failed" });
+      await flushMicrotasks();
+      hook.result.current.loadAllCcSessions?.();
+      hook.result.current.openCcSession("standalone", "/repo", "default", "codex");
+      for (const row of rows) expect(hook.result.current.selectSession(row.id)).toBe(true);
+      await flushMicrotasks();
+    });
+    expect(hook.result.current.sessions).toEqual(rows);
+    expect(hook.result.current.ccSessions).toEqual([]);
+    expect(hook.result.current.roomAttention).toEqual([]);
+    expect(hook.result.current.notice).not.toBe("CLI failed");
+    expect(hook.result.current.projects[0]?.name).toBe("Project");
+    expect(sent().filter((e) => e.type === "session.select").map((e) => e.sessionId)).toEqual(
+      rows.map((row) => row.id),
+    );
+    const cliRequests = sent().filter((e) => e.type === "room.list" || e.type.startsWith("ccRoom."));
+    expect(cliRequests).toEqual([]);
+  } finally {
+    await hook.unmount();
+  }
+});
+
 test("all-project navigation keeps loaded pages while another project's history loads", async () => {
   setupBrowser();
   const hook = await renderHook(() => {

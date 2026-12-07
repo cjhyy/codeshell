@@ -3,7 +3,7 @@
     "name": "CodeShell",
     "slug": "codeshell-mobile",
     "version": "1.0.1",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "locales": {
@@ -32,7 +32,10 @@
           "NSAllowsLocalNetworking": true
         },
         "NSLocalNetworkUsageDescription": "连接同一局域网内电脑上的 CodeShell"
-      }
+      },
+      "associatedDomains": [
+        "webcredentials:codeshell.site"
+      ]
     },
     "android": {
       "adaptiveIcon": {
@@ -71,16 +74,16 @@
           "backgroundColor": "#F6F6EF"
         }
       ],
+      "expo-secure-store",
+      "./plugins/with-lan-transport.cjs",
       [
         "expo-image-picker",
         {
-          "photosPermission": "选择要发给当前对话的图片",
+          "photosPermission": "允许 CodeShell 读取你选择的照片，把它们作为图片发给电脑上的会话。",
           "cameraPermission": "扫描电脑上的配对二维码",
           "microphonePermission": false
         }
-      ],
-      "expo-secure-store",
-      "./plugins/with-lan-transport.cjs"
+      ]
     ],
     "scheme": "codeshell"
   }

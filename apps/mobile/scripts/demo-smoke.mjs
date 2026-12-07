@@ -95,15 +95,15 @@ try {
     new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort(),
   );
   await localized.goto(url.href);
-  await localized.getByText("Connect your computer", { exact: true }).waitFor();
+  await localized.getByText("My computers", { exact: true }).waitFor();
   await localized.getByRole("button", { name: "App language" }).click();
   await localized.getByRole("radio", { name: "中文" }).click();
-  await localized.getByText("连接自己的电脑", { exact: true }).waitFor();
+  await localized.getByText("我的电脑", { exact: true }).waitFor();
   await localized.reload();
-  await localized.getByText("连接自己的电脑", { exact: true }).waitFor();
+  await localized.getByText("我的电脑", { exact: true }).waitFor();
   await localized.getByRole("button", { name: "界面语言" }).click();
   await localized.getByRole("radio", { name: "跟随系统" }).click();
-  await localized.getByText("Connect your computer", { exact: true }).waitFor();
+  await localized.getByText("My computers", { exact: true }).waitFor();
   await englishContext.close();
   console.log(
     "PASS: offline sessions, chat, stop, both approval decisions, reset and pairing isolation.",

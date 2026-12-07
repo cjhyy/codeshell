@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import type { DesktopRelayStatus } from "../../shared/device-relay.js";
@@ -17,6 +18,7 @@ export function AccountRemoteAccessSettings({
   const feature = useAccountFeature("devices.directory");
   const relay = window.codeshell.mobileRemote?.relay;
   const [status, setStatus] = useState<DesktopRelayStatus>();
+  const [passcode, setPasscode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const active = useRef(false);
@@ -115,6 +117,70 @@ export function AccountRemoteAccessSettings({
         >
           {t("settingsX.cloudAccount.remoteAccessRetry")}
         </Button>
+      )}
+      {bound && relay.configureComputerPasscode && (
+        <form
+          className="space-y-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (passcode.length < 6 || (enabled && status.state !== "ready")) return;
+            const value = passcode;
+            setPasscode("");
+            void perform(async () => {
+              if (!enabled) await window.codeshell.mobileRemote.start({ mode: "relay" });
+              if (active.current) await relay.configureComputerPasscode!(value);
+            });
+          }}
+        >
+          <label className="block space-y-1">
+            <span>{t("settingsX.cloudAccount.computerPasscode")}</span>
+            <Input
+              type="password"
+              autoComplete="new-password"
+              minLength={6}
+              maxLength={128}
+              value={passcode}
+              disabled={pending || busy}
+              onChange={(event) => setPasscode(event.target.value)}
+              placeholder={t("settingsX.cloudAccount.computerPasscodePlaceholder")}
+              className="max-w-xs"
+            />
+          </label>
+          <p className="text-xs text-muted-foreground">
+            {t(
+              enabled
+                ? "settingsX.cloudAccount.passcodePhoneHint"
+                : "settingsX.cloudAccount.passcodeEnableHint",
+            )}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="submit"
+              disabled={
+                pending || busy || passcode.length < 6 || (enabled && status.state !== "ready")
+              }
+            >
+              {t(
+                status.computerPasscodeEnabled
+                  ? "settingsX.cloudAccount.rotatePasscode"
+                  : "settingsX.cloudAccount.enablePasscode",
+              )}
+            </Button>
+            {status.computerPasscodeEnabled && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pending || busy}
+                onClick={() => {
+                  setPasscode("");
+                  void perform(() => relay.configureComputerPasscode!(null));
+                }}
+              >
+                {t("settingsX.cloudAccount.disablePasscode")}
+              </Button>
+            )}
+          </div>
+        </form>
       )}
       {error && <p role="alert">{error}</p>}
     </section>

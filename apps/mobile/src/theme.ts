@@ -1,18 +1,21 @@
 import { StyleSheet } from "react-native";
 
 export const colors = {
-  bg: "#0f1115",
-  panel: "#171a21",
-  panelAlt: "#1e222b",
-  border: "#2a2f3a",
-  text: "#e6e8ee",
-  muted: "#8b93a5",
-  accent: "#5b8cff",
-  accentText: "#ffffff",
+  // Monochrome surfaces, close to the Codex app: the primary action is the
+  // brightest thing on screen and colour is reserved for status.
+  bg: "#0d0d0d",
+  panel: "#171717",
+  panelAlt: "#232323",
+  border: "#2c2c2c",
+  text: "#ececec",
+  muted: "#8e8e8e",
+  accent: "#ececec",
+  accentText: "#0d0d0d",
+  link: "#9db7ff",
   ok: "#3ecf8e",
   warn: "#f5a524",
-  err: "#ff5d5d",
-  userBubble: "#2b3a5c",
+  err: "#ff6b6b",
+  userBubble: "#262626",
 };
 
 export const ui = StyleSheet.create({
@@ -23,15 +26,15 @@ export const ui = StyleSheet.create({
   title: { color: colors.text, fontSize: 17, fontWeight: "600" },
   button: {
     backgroundColor: colors.accent,
-    borderRadius: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    borderRadius: 999,
+    paddingHorizontal: 18,
+    paddingVertical: 11,
     alignItems: "center",
     justifyContent: "center",
   },
   buttonText: { color: colors.accentText, fontSize: 15, fontWeight: "600" },
   ghostButton: {
-    borderRadius: 10,
+    borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
     paddingHorizontal: 12,
@@ -43,11 +46,11 @@ export const ui = StyleSheet.create({
   input: {
     color: colors.text,
     backgroundColor: colors.panelAlt,
-    borderRadius: 10,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
     fontSize: 15,
   },
 });

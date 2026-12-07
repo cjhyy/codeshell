@@ -324,7 +324,7 @@ ipcRenderer.on("agent:msg", (_e: IpcRendererEvent, line: string) => {
   const params = msg.params as Record<string, unknown> | undefined;
   if (
     forwardAgentSideEffectEvent(method, (eventName) => {
-      window.dispatchEvent(new Event(eventName));
+      window.dispatchEvent(method === "serve/configurationChanged" ? new CustomEvent(eventName, { detail: { workerReloaded: true } }) : new Event(eventName));
     })
   ) {
     return;
@@ -1927,3 +1927,19 @@ contextBridge.exposeInMainWorld("codeshell", {
   // ── Provider discovery and subscription quota ──
   quota: createQuotaApi(ipcRenderer),
 } satisfies CodeshellApi);
+
+// Only the registered main workbench windows receive this private request. Return tab kinds, never tab contents.
+ipcRenderer.on("mobile:open-panel-summary", event => {
+  const port=event.ports[0]; if(!port)return;
+  const rows:Array<[string,string[]]>=[];
+  try {
+    for(const key of Object.keys(localStorage)){
+      if(!key.startsWith("codeshell.panelState."))continue;
+      const id=key.slice(key.lastIndexOf("::")+2);
+      if(!id || id==="_none_")continue;
+      try {const state=JSON.parse(localStorage.getItem(key)??"null");
+        if(state?.open && Array.isArray(state.tabs) && state.tabs.length)rows.push([id,state.tabs.slice(0,32).map((tab:{kind?:string})=>tab.kind).filter((v:unknown)=>typeof v==="string")]);
+      }catch{}
+    }
+  }finally{port.postMessage(rows);port.close();}
+});

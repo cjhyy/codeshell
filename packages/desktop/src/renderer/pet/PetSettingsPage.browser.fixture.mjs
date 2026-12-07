@@ -35,12 +35,14 @@ let reads=[],writes=[],settings={responseLanguage:'中文',userProfile:'Existing
 let persona={preset:"follow-character",overrides:{}}, personaWrites=[];
 window.fixture={
   get personaWrites(){return personaWrites;},get persona(){return persona;},
+  get personalization(){return structuredClone(settings);},
+  editFromPhone(patch){Object.assign(settings,patch);},
   get reads(){return reads.length},get writes(){return writes.map(({value})=>value)},
   finishRead(index,success){const operation=reads[index];if(!operation)throw new Error('Missing read');
     if(success)operation.resolve({pet:{personalization:structuredClone(settings),persona:structuredClone(persona)}});
     else operation.reject(new Error('Fixture settings read denied: '+'LongIdentifier'.repeat(40)));},
   finishWrite(index,success){const operation=writes[index];if(!operation)throw new Error('Missing write');
-    if(success){settings=structuredClone(operation.value);operation.resolve();}else operation.reject(new Error('Fixture settings write denied'));},
+    if(success){Object.assign(settings,structuredClone(operation.value));operation.resolve();}else operation.reject(new Error('Fixture settings write denied'));},
 };
 const notices={channels:[{id:'wechat',label:'个人微信 '+'LongChannelName'.repeat(6),ready:'ready'}],
   systemRule:{state:'active',channel:'auto',events:['done','failed','blocked']},
@@ -273,15 +275,11 @@ try {
         await page.locator("#pet-custom-instructions").inputValue(),
         "Existing instructions",
       );
+      await page.evaluate(() => window.fixture.editFromPhone({ communicationStyle: "Updated on phone" }));
       await retry.click();
       await page.waitForFunction(() => window.fixture.writes.length === 2);
       const retryDraft = await page.evaluate(() => window.fixture.writes[1]);
-      assert.deepEqual(retryDraft, {
-        responseLanguage: "中文",
-        userProfile: "My latest profile",
-        communicationStyle: "Concise",
-        customInstructions: "Existing instructions",
-      });
+      assert.deepEqual(retryDraft, { userProfile: "My latest profile" });
       // Save a newer draft while the previous write is still in flight.
       await page.locator("#pet-user-profile").fill("Newest profile");
       await page.locator("#pet-user-profile").blur();
@@ -298,6 +296,12 @@ try {
         "Newest profile",
       );
       await page.evaluate(() => window.fixture.finishWrite(2, true));
+      assert.deepEqual(await page.evaluate(() => window.fixture.personalization), {
+        responseLanguage: "中文",
+        userProfile: "Newest profile",
+        communicationStyle: "Updated on phone",
+        customInstructions: "Existing instructions",
+      });
       await page
         .locator('[data-pet-personalization-fields] [role="alert"]')
         .waitFor({ state: "hidden" });

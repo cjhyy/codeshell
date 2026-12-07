@@ -8,7 +8,7 @@ import {
   type SubagentView,
 } from "@codeshell/web/hooks/useRemoteSubagents";
 import type { ChatItem } from "@codeshell/web/lib/streamReducer";
-import { ChatItemView } from "./ChatItemView";
+import { ChatItemView, transcriptRows } from "./ChatItemView";
 import { ui } from "./theme";
 
 function ChildControls({
@@ -108,20 +108,21 @@ export function SubagentScreen({
                 {view.controlNotice}
               </Text>
             )}
-            {view.transcript?.items.map((item) =>
-              item.kind === "subagent" ? (
-                <Pressable
-                  key={item.id}
-                  accessibilityRole="button"
-                  onPress={() => agents.select(item.agentId)}
-                >
-                  <ChatItemView item={item} />
-                  <Text style={ui.ghostText}>{t("viewSubagent", { name: item.label })}</Text>
-                </Pressable>
-              ) : (
-                <ChatItemView key={item.id} item={item} />
-              ),
-            )}
+            {view.transcript &&
+              transcriptRows(view.transcript.items).map((item) =>
+                item.kind === "subagent" ? (
+                  <Pressable
+                    key={item.id}
+                    accessibilityRole="button"
+                    onPress={() => agents.select(item.agentId)}
+                  >
+                    <ChatItemView item={item} />
+                    <Text style={ui.ghostText}>{t("viewSubagent", { name: item.label })}</Text>
+                  </Pressable>
+                ) : (
+                  <ChatItemView key={item.id} item={item} />
+                ),
+              )}
             {!view.transcript?.items.length && !error && (
               <Text style={ui.muted}>
                 {view.transcriptLoading ? t("loadingAgentHistory") : t("noAgentHistory")}
