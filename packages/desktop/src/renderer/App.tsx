@@ -2264,11 +2264,14 @@ function App() {
   // A completion the user already looked at in the main window is read: opening
   // a Session from the sidebar (or watching it finish) must clear its Mimi dot,
   // not only navigating there from Mimi. Mimi keys work by engine session id.
+  // Only a settled selection counts: arrowing through the sidebar passes over
+  // Sessions the user never looked at.
+  const viewedEngineSessionId = settledSession === activeEngineSessionId ? settledSession : null;
   useEffect(() => {
-    if (!isChatView || cloudSelected || !activeEngineSessionId) return;
+    if (!isChatView || cloudSelected || !viewedEngineSessionId) return;
     const markIfVisible = (): void => {
       if (document.visibilityState === "visible" && document.hasFocus()) {
-        markViewedPetCompletions(activeEngineSessionId);
+        markViewedPetCompletions(viewedEngineSessionId);
       }
     };
     markIfVisible();
@@ -2278,7 +2281,7 @@ function App() {
       window.removeEventListener("focus", markIfVisible);
       document.removeEventListener("visibilitychange", markIfVisible);
     };
-  }, [activeEngineSessionId, cloudSelected, isChatView, markViewedPetCompletions]);
+  }, [viewedEngineSessionId, cloudSelected, isChatView, markViewedPetCompletions]);
   // Re-render when pages register/unregister; builtin-only today, but the
   // seam is what plugin pages will use.
   React.useSyncExternalStore(
