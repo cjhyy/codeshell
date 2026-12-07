@@ -80,11 +80,12 @@ test("mobile session pages retain older project sessions and reply only to the r
         parentSessionId: null,
         cwd,
         title: name,
+        runActivityAt: at,
         provider,
         model: `${provider}:model`,
       }),
     );
-    utimesSync(directory, new Date(at), new Date(at));
+    utimesSync(directory, new Date(99_000), new Date(99_000));
     return id;
   };
   try {
@@ -128,6 +129,7 @@ test("mobile session pages retain older project sessions and reply only to the r
     expect(first.event.sessions[0]).toMatchObject({
       cwd: project,
       provider: "claude-code",
+      lastActivityAt: 10_100,
       model: "claude-code:model",
     });
     expect(first.event.nextCursor).toBeString();
@@ -144,8 +146,8 @@ test("mobile session pages retain older project sessions and reply only to the r
     ]);
     expect(replies[1]!.event.nextCursor).toBeNull();
     expect(indexedQueries).toEqual([
-      { limit: 100, cwds: [project], cursor: undefined },
-      { limit: 100, cwds: [project], cursor: first.event.nextCursor },
+      { limit: 100, orderBy: "activity", cwds: [project], cursor: undefined },
+      { limit: 100, orderBy: "activity", cwds: [project], cursor: first.event.nextCursor },
     ]);
   } finally {
     for (const directory of owned) rmSync(directory, { recursive: true, force: true });

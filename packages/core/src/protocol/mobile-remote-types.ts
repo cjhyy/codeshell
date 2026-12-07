@@ -907,6 +907,9 @@ export interface RoomPublic {
 
 /** A desktop session the phone can see + drive (from listDiskSessions). */
 export interface MobileSessionMeta {
+  /** Durable activity clock. Legacy sessions can supply only their creation time. */
+  lastActivityAt?: number;
+  createdAt?: number;
   id: string;
   title: string;
   cwd: string;
