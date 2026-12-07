@@ -7,6 +7,7 @@ import type {
   CloudManagementRequest,
   CloudManagementResult,
   CloudSandboxForkDraft,
+  CloudSandboxForkResult,
   CloudProject,
 } from "../../shared/cloud-management.js";
 import { useAccountFeature, openAccountSettings } from "../account/useAccountFeature";
@@ -71,8 +72,7 @@ export function CloudProjectManager({
   const [name, setName] = useState("");
   const [forkPrompt, setForkPrompt] = useState("");
   const [forkContext, setForkContext] = useState("");
-  const [forkResult, setForkResult] =
-    useState<Extract<CloudManagementResult, { action: "forkTask" }>>();
+  const [forkResult, setForkResult] = useState<CloudSandboxForkResult>();
   const forkDraft = useRef<{ identity: string; id: string } | undefined>(undefined);
   useEffect(() => {
     forkDraft.current = undefined;
@@ -166,7 +166,10 @@ export function CloudProjectManager({
     )
       event.preventDefault();
   };
-  const act = async (action: CloudManagementRequest["action"], projectId?: string) => {
+  const act = async (
+    action: CloudManagementRequest["action"] | CloudSandboxForkDraft["action"],
+    projectId?: string,
+  ) => {
     if (
       pending.current ||
       (!["logout", "stop"].includes(action) && featureRef.current.state !== "ready")
@@ -256,7 +259,10 @@ export function CloudProjectManager({
             : action === "list" || action === "logout"
               ? { ...identity, action }
               : { ...identity, action, projectId: projectId! };
-      const result = await window.codeshell.openCloudWorkbench(request);
+      const result: CloudManagementResult | CloudSandboxForkResult =
+        request.action === "forkTask"
+          ? await window.codeshell.openCloudWorkbench(request)
+          : await window.codeshell.openCloudWorkbench(request);
       if (!current()) return;
       if (result.action !== action) throw new Error(t("cloudManager.invalidResponse"));
       if (result.action === "list") {
