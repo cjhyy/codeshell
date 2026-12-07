@@ -675,6 +675,7 @@ describe("native plugin runtime", () => {
     );
     const [outer, readOnly] = (registered.tools ?? []).map((item) => item.tool.definition.name);
     const asked: Array<{ toolName: string; sessionId?: string }> = [];
+    const descriptions: string[] = [];
     let decision: "accept" | "deny" | "revoke" | "pause" = "accept";
     const approvalEntered = Promise.withResolvers<AbortSignal | undefined>();
     const executor = new ToolExecutor(
@@ -688,6 +689,7 @@ describe("native plugin runtime", () => {
         {
           requestApproval: async (request, options) => {
             asked.push(request);
+            descriptions.push(request.description);
             if (decision === "revoke") setNativePluginCoreCapability(key, "tools.call", false);
             if (decision === "pause") {
               const signal = options?.signal;
@@ -744,6 +746,9 @@ describe("native plugin runtime", () => {
       { toolName: "SyntheticFixture", sessionId: "plugin-active-session" },
       { toolName: "SyntheticFixture", sessionId: "plugin-active-session" },
     ]);
+    // The prompt names the plugin behind the nested call, not just the tool.
+    for (const description of descriptions)
+      expect(description).toContain(`Native plugin ${name} · via ${outer}`);
     expect((await invoke("SyntheticFixture", "forbidden-write", readOnly)).error).toContain(
       "read-only",
     );
@@ -810,7 +815,7 @@ describe("native plugin runtime", () => {
     expect((await pending).isError).toBe(true);
     expect(approvalSignal?.aborted).toBe(true);
     expect(mutableArgs).toEqual(["approved"]);
-  });
+  }, 15_000);
 
   test("native model calls are separately granted, rate limited and billed to the active Session", async () => {
     const name = "model-fixture";

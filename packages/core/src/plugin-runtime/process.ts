@@ -681,7 +681,13 @@ export class PluginProcess {
             break;
           }
           case "tools.call":
-            result = await this.callNestedTool(parent, raw.input, check, lifetime.signal);
+            result = await this.callNestedTool(
+              parent,
+              raw.input,
+              check,
+              lifetime.signal,
+              `Native plugin ${this.spec.plugin} · via ${parent.chain.at(-1)}`,
+            );
             break;
         }
         this.post({ t: "core-call-result", id: raw.id, result });

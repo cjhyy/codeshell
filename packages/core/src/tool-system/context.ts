@@ -380,6 +380,8 @@ export interface ToolContext {
       requireConcurrencySafe?: boolean;
       /** Trusted per-call services keyed by private symbols; never model or hook input. */
       privateServices?: ReadonlyMap<symbol, unknown>;
+      /** Trusted requester label shown on this call's approval prompt. */
+      origin?: string;
     },
   ): Promise<ToolResult>;
   /**

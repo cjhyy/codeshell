@@ -165,7 +165,7 @@ export class ToolExecutor {
 
   async executeSingle(
     callIn: ToolCall,
-    constraint?: { pinnedInput?: string; assertAuthorized?: () => void },
+    constraint?: { pinnedInput?: string; assertAuthorized?: () => void; origin?: string },
     batchTiming?: ToolTiming,
   ): Promise<ToolResult> {
     const timing = batchTiming ?? new ToolTiming(callIn);
@@ -376,7 +376,9 @@ export class ToolExecutor {
 
   private async executeSingleAuthorized(
     callIn: ToolCall,
-    constraint: { pinnedInput?: string; assertAuthorized?: () => void } | undefined,
+    constraint:
+      | { pinnedInput?: string; assertAuthorized?: () => void; origin?: string }
+      | undefined,
     trace: { id: string; timing: ToolTiming; onEffectiveInput: (args: ToolCall["args"]) => void },
   ): Promise<ToolResult> {
     // Local `call` so we can rewrite args via pre_tool_use updatedInput
@@ -686,7 +688,9 @@ export class ToolExecutor {
       const reason = permissionAskReason(
         hookResult.decision === "ask" ? hookResult.messages : undefined,
         permHook.decision === "ask" ? permHook.messages : undefined,
-        clientHosted ? `Client-hosted tool · ${clientHosted.label} · this call only` : undefined,
+        clientHosted
+          ? `Client-hosted tool · ${clientHosted.label} · this call only`
+          : constraint?.origin,
       );
       const approval = await trace.timing.approve(() =>
         this.permission.handleAskResult(
@@ -889,6 +893,7 @@ export class ToolExecutor {
                   { ...nestedCall, args: JSON.parse(pinnedInput) },
                   {
                     pinnedInput,
+                    ...(options?.origin ? { origin: options.origin } : {}),
                     assertAuthorized: () => {
                       if (!honorsParentTraits()) throw new Error("Bound tool traits changed.");
                       options?.assertAuthorized?.();
