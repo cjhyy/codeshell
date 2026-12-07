@@ -12,7 +12,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 export function parseArgs(args) {
   const parsed = {};
-  const flags = new Set(["live", "list", "validate", "help", "judge"]);
+  const flags = new Set(["live", "list", "validate", "help", "judge", "operation-replay"]);
   const values = new Set([
     "executable",
     "renderer-source-root",
@@ -98,11 +98,24 @@ export async function main(args = process.argv.slice(2)) {
   const options = parseArgs(args);
   if (options.help || !args.length) {
     console.log(
-      "Usage: bun run evals:list | bun run evals:validate | bun run evals:live --executable PATH [--connection ID] [--cases ID,ID] [--trials 1] [--seed 20260912] [--renderer-source-root FROZEN_SOURCE] [--judge]",
+      "Usage: bun run evals:list | bun run evals:validate | bun run evals:replay | bun run evals:live --executable PATH [--connection ID] [--cases ID,ID] [--trials 1] [--seed 20260912] [--renderer-source-root FROZEN_SOURCE] [--judge]",
     );
     console.log(
       "Live runs use paid real requests. Defaults: 30 requests, 4096 output tokens/request, 180 seconds/case; stop starting requests after $3 of REPORTED cost. Missing usage means total cost is unknown.",
     );
+    return;
+  }
+  if (options["operation-replay"]) {
+    if (options.live || options.judge || options.connection || options.executable || options.cases)
+      throw new Error("Operation replay uses the isolated repository fixture.");
+    const { reportOperationReplay } = await import("./operation-replay.mjs");
+    const { directory, results } = await reportOperationReplay({
+      root,
+      output: options.output && resolve(options.output),
+      timeout: options["timeout-ms"],
+    });
+    if (!runSucceeded(results)) process.exitCode = 1;
+    console.log(`Report: ${join(directory, "REPORT.md")}`);
     return;
   }
   const suiteBytes = await readFile(join(root, "evals/harness/cases.json"));

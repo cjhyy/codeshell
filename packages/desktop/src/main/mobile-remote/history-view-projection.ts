@@ -53,10 +53,11 @@ export function projectHistoryView(chat: ChatState, groups: ReadonlyMap<string, 
     throw new UnsupportedHistoryView("History input identity exceeds its bound");
   const items: MobileHistoryItem[] = chat.items.map((item) => {
     if (item.kind === "tool") {
-      const { args, result, ...summary } = item;
+      const { sourceRunId: _runId, executionOutcome: _outcome, ...display } = item;
+      const { args, result, ...summary } = display;
       if (args !== undefined && (!args || typeof args !== "object" || Array.isArray(args)))
         throw new UnsupportedHistoryView("History tool arguments are not a supported object");
-      if (!item.done) return { ...item };
+      if (!item.done) return display;
       return {
         ...summary,
         ...(args !== undefined || result !== undefined

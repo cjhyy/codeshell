@@ -1,4 +1,5 @@
 import React from "react";
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import { ToolMessage } from "./MessageContent.js";
 import type { ActivityTool } from "./toolActivityGroups.js";
 import type { HistoryDetailLoader } from "./workbench-types.js";
@@ -18,6 +19,7 @@ export function ToolActivity({
   loadHistoryDetail?: HistoryDetailLoader;
   reloadHistory?: () => void;
 }) {
+  const { translate } = useWorkbenchLanguage();
   const [open, setOpen] = React.useState(false);
   const single = items.length === 1;
   const wasSingle = React.useRef(single);
@@ -52,8 +54,8 @@ export function ToolActivity({
             </span>
             <span className="message-tool-name">
               {presentation === "records"
-                ? `工具记录 · ${items.length} 项已完成`
-                : `已完成 ${items.length} 项操作`}
+                ? translate("completedToolRecords", { count: items.length })
+                : translate("completedActions", { count: items.length })}
             </span>
             <span className="message-tool-summary">{names}</span>
           </>

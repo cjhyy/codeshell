@@ -12,6 +12,7 @@ import { requestBoundaryFetch } from "../model-request-boundary/context.js";
 import { currentUsageAttempt, markCurrentUsageAttemptNotSent } from "../cost-ledger/context.js";
 import { modelTraceFetch, withModelTrace } from "../model-traces/context.js";
 import {
+  attemptBudgetOf,
   budgetedModelFetch,
   currentModelAttemptBudget,
   withModelAttemptBudget,
@@ -103,7 +104,7 @@ export abstract class LLMClientBase {
     const original = this.createMessage;
     if (typeof original !== "function" || accountingWrappers.has(original)) return;
     const wrapped = (options: CreateMessageOptions) =>
-      withModelAttemptBudget(options.attemptBudget, () =>
+      withModelAttemptBudget(attemptBudgetOf(options), () =>
         observeRequestTiming(this.provider, options, (observed) =>
           withModelTrace(
             {

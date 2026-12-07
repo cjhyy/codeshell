@@ -1,3 +1,4 @@
+import { usePhoneLanguage } from "./phone-language";
 import { Pressable, Text, View } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { ApprovalCard } from "./ApprovalCard";
@@ -8,6 +9,7 @@ export function RoomApprovalInbox({
 }: {
   app: Pick<RemoteApp, "roomAttention" | "roomApprovalReview" | "status">;
 }) {
+  const { t } = usePhoneLanguage();
   const client = app.roomApprovalReview;
   if (app.status !== "online" || !client) return null;
   const review = client.review;
@@ -17,22 +19,24 @@ export function RoomApprovalInbox({
   if (!rooms.length && !review) return null;
   return (
     <View style={{ marginHorizontal: 12, marginBottom: 12, gap: 8 }}>
-      <Text style={ui.title}>待审批的外部会话</Text>
+      <Text style={ui.title}>{t("externalApprovals")}</Text>
       {rooms.map((room) => (
         <View key={room.roomId} style={{ gap: 6 }}>
           <Text style={ui.text}>
-            {room.name} · {room.approvalIds.length} 项待审批
+            {t("approvalCount", { room: room.name, count: room.approvalIds.length })}
           </Text>
           {room.approvalIds.map((id, index) => (
             <Pressable
               key={id}
               style={ui.ghostButton}
               accessibilityRole="button"
-              accessibilityLabel={room.name + "，查看第 " + (index + 1) + " 项审批"}
+              accessibilityLabel={t("roomApprovalNumber", { room: room.name, index: index + 1 })}
               onPress={() => client.inspect(room.roomId, id)}
             >
               <Text style={ui.ghostText}>
-                {room.approvalIds.length === 1 ? "查看审批" : "查看第 " + (index + 1) + " 项审批"}
+                {room.approvalIds.length === 1
+                  ? t("viewApproval")
+                  : t("approvalNumber", { index: index + 1 })}
               </Text>
             </Pressable>
           ))}
@@ -51,7 +55,7 @@ export function RoomApprovalInbox({
                   id,
                   decision === "approve"
                     ? { behavior: "allow", ...(opts?.answer ? { answer: opts.answer } : {}) }
-                    : { behavior: "deny", message: "用户拒绝" },
+                    : { behavior: "deny", message: t("userDenied") },
                 )
               }
               respondQuestions={(answers) =>
@@ -61,10 +65,10 @@ export function RoomApprovalInbox({
           ) : (
             <Text style={ui.muted}>
               {review.status === "loading"
-                ? "正在读取审批…"
+                ? t("loadingApproval")
                 : review.status === "sending"
-                  ? "等待电脑确认…"
-                  : "这项审批已失效或暂不可用。"}
+                  ? t("waitingHost")
+                  : t("approvalUnavailable")}
             </Text>
           )}
           {review.error ? (
@@ -73,7 +77,7 @@ export function RoomApprovalInbox({
             </Text>
           ) : null}
           <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={client.close}>
-            <Text style={ui.ghostText}>收起审批</Text>
+            <Text style={ui.ghostText}>{t("collapseApproval")}</Text>
           </Pressable>
         </View>
       ) : null}

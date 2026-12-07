@@ -1,3 +1,4 @@
+import { petDelegationSessionId } from "../../main/pet/pet-work-delegation-host.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { renameSync } from "node:fs";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import {
   type PetLongTaskWorker,
 } from "../../main/pet/pet-long-task-coordinator.js";
 import { PetLongTaskStore } from "../../main/pet/pet-long-task-store.js";
-import { PrivateHostPeer, type PrivatePort } from "../native-peer.js";
+import { PrivateHostReplyLost, PrivateHostPeer, type PrivatePort } from "../native-peer.js";
 import type { MimiTaskCommand } from "../../shared/mimi-tasks.js";
 import type { BusinessGrant } from "./business-calls.js";
 import { dlog } from "../../main/desktop-logger.js";
@@ -27,7 +28,8 @@ export class HostedMimiTasks {
   private stopped = false;
   constructor(
     directory: string,
-    projection: import("../../main/pet/pet-long-task-coordinator.js").PetLongTaskCoordinatorOptions["projection"],
+    projection: PetLongTaskCoordinatorOptions["projection"],
+    externalWork?: PetLongTaskCoordinatorOptions["externalWork"],
     onChanged?: () => void,
   ) {
     this.store = new PetLongTaskStore(
@@ -55,7 +57,24 @@ export class HostedMimiTasks {
     this.coordinator = new PetLongTaskCoordinator({
       store: this.store,
       projection,
-      launcher: { start: (input) => this.native("launch", input, true) },
+      externalWork,
+      launcher: {
+        start: async (input) => {
+          try {
+            return await this.native<
+              import("../../main/pet/pet-work-delegation-host.js").PetWorkDelegationLaunch
+            >("launch", input, true);
+          } catch (error) {
+            if (!(error instanceof PrivateHostReplyLost)) throw error;
+            // Main may have handed the input to the worker before losing the port.
+            return {
+              sessionId: input.targetSessionId ?? petDelegationSessionId(input.clientMessageId),
+              cwd: input.workspacePath ?? "",
+              uncertain: true,
+            };
+          }
+        },
+      },
       worker: {
         hasLiveWorker: (id) => this.native<boolean>("liveWorker", id),
         requestWorker: (...args) =>
@@ -119,6 +138,8 @@ export class HostedMimiTasks {
         case "getSnapshot":
           this.notified = false;
           return this.store.getSnapshot();
+        case "hasClosureReply":
+          return this.store.hasClosureReply(...command.args);
         case "get":
           return this.store.get(...command.args);
         case "query":
@@ -128,7 +149,14 @@ export class HostedMimiTasks {
       }
       if (!this.peer) throw Error("Mimi tasks not connected");
       if (command.method === "start") {
-        this.startup ??= this.coordinator.start({ alreadyLoaded: true }).catch((error) => {
+        if (this.startup) {
+          // A replacement native adapter needs a fresh projection. A new Host
+          // already reconciles as part of its initial restore.
+          await this.startup;
+          await this.coordinator.reconcileNow();
+          return;
+        }
+        this.startup = this.coordinator.start({ alreadyLoaded: true, backgroundReports: true }).catch((error) => {
           this.coordinator.stop();
           this.startup = undefined;
           throw error;
@@ -141,6 +169,10 @@ export class HostedMimiTasks {
       switch (command.method) {
         case "observeSessionEvent":
           return this.coordinator.observeTaskEvent(...command.args);
+        case "changeClosureClaim":
+          return this.coordinator.changeClosureClaim(...command.args);
+        case "recordQueuedInput":
+          return this.coordinator.recordQueuedInput(...command.args);
         case "recordClosureDecision":
           return this.coordinator.recordClosureDecision(...command.args);
         case "recordContinuationStarted":

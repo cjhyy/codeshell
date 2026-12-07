@@ -1,3 +1,4 @@
+import { usePhoneLanguage } from "./phone-language";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
@@ -17,14 +18,15 @@ function ChildControls({
   control: NonNullable<SubagentView["control"]>;
   act: RemoteSubagents["act"];
 }) {
+  const { t } = usePhoneLanguage();
   const [prompt, setPrompt] = useState("");
   return (
     <View style={{ gap: 8 }}>
       {control.canGuide && (
         <>
           <TextInput
-            accessibilityLabel="引导子代理"
-            placeholder="给这个子代理新的指引"
+            accessibilityLabel={t("steerAgent")}
+            placeholder={t("steerPrompt")}
             value={prompt}
             onChangeText={setPrompt}
             maxLength={8000}
@@ -37,7 +39,7 @@ function ChildControls({
             disabled={!prompt.trim()}
             onPress={() => act(control.attempt, "guide", prompt)}
           >
-            <Text style={ui.buttonText}>发送引导</Text>
+            <Text style={ui.buttonText}>{t("sendSteering")}</Text>
           </Pressable>
         </>
       )}
@@ -46,7 +48,7 @@ function ChildControls({
         style={ui.ghostButton}
         onPress={() => act(control.attempt, "stop")}
       >
-        <Text style={ui.ghostText}>停止子代理</Text>
+        <Text style={ui.ghostText}>{t("stopAgent")}</Text>
       </Pressable>
     </View>
   );
@@ -65,6 +67,7 @@ export function SubagentScreen({
   activeSessionId?: string;
   online: boolean;
 }) {
+  const { t } = usePhoneLanguage();
   const items = subagentListItems(
     view.parentSessionId === activeSessionId ? parentItems : [],
     view.catalog,
@@ -75,10 +78,10 @@ export function SubagentScreen({
     <View style={{ flex: 1, padding: 12, gap: 8 }}>
       <View style={[ui.row, { gap: 8 }]}>
         <Pressable accessibilityRole="button" onPress={agents.back} style={ui.ghostButton}>
-          <Text style={ui.ghostText}>{view.selectedId ? "返回子代理列表" : "返回对话"}</Text>
+          <Text style={ui.ghostText}>{view.selectedId ? t("backToAgents") : t("backToChat")}</Text>
         </Pressable>
         <Text numberOfLines={2} style={[ui.title, { flex: 1 }]}>
-          {selected?.title ?? "子代理"}
+          {selected?.title ?? t("subagent")}
         </Text>
         <Pressable
           disabled={!online}
@@ -86,7 +89,7 @@ export function SubagentScreen({
           onPress={agents.refresh}
           style={ui.ghostButton}
         >
-          <Text style={ui.ghostText}>刷新</Text>
+          <Text style={ui.ghostText}>{t("refresh")}</Text>
         </Pressable>
       </View>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 10 }}>
@@ -113,7 +116,7 @@ export function SubagentScreen({
                   onPress={() => agents.select(item.agentId)}
                 >
                   <ChatItemView item={item} />
-                  <Text style={ui.ghostText}>查看子代理 {item.label}</Text>
+                  <Text style={ui.ghostText}>{t("viewSubagent", { name: item.label })}</Text>
                 </Pressable>
               ) : (
                 <ChatItemView key={item.id} item={item} />
@@ -121,7 +124,7 @@ export function SubagentScreen({
             )}
             {!view.transcript?.items.length && !error && (
               <Text style={ui.muted}>
-                {view.transcriptLoading ? "正在读取子代理记录…" : "这个子代理还没有记录。"}
+                {view.transcriptLoading ? t("loadingAgentHistory") : t("noAgentHistory")}
               </Text>
             )}
           </>
@@ -141,9 +144,7 @@ export function SubagentScreen({
               </Pressable>
             ))}
             {!items.length && !error && (
-              <Text style={ui.muted}>
-                {view.listLoading ? "正在读取子代理…" : "这个对话还没有子代理。"}
-              </Text>
+              <Text style={ui.muted}>{view.listLoading ? t("loadingAgents") : t("noAgents")}</Text>
             )}
           </>
         )}

@@ -25,6 +25,7 @@ const server = createServer(async (request, response) => {
       body: input.params.body ?? "",
       id: 1000 + number,
       repository_url: `https://api.github.com/repos/${input.params.owner}/${input.params.repo}`,
+      url: `https://api.github.com/repos/${input.params.owner}/${input.params.repo}/issues/${number}`,
     };
     issues.set(number, result as Record<string, unknown>);
     if (loseResponse) {

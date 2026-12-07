@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile, writeFile, realpath } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, writeFile, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,15 +40,16 @@ export async function createWebHostOperationsFixture({ lateTitle = false } = {})
     [workspace, data, evidence].map((path) => mkdir(path, { recursive: true, mode: 0o700 })),
   );
   const webRoot = join(repository, "packages/web/dist-app");
-  const html = await readFile(join(webRoot, "index.html"), "utf8");
+  const assetNames = await readdir(join(webRoot, "assets"));
   const artifactPaths = [
     "packages/core/dist/cli/agent-server-stdio.js",
     "packages/server/dist/bin/code-shell-serve.js",
     "packages/server/dist/serve/headless-server.js",
     "packages/web/dist-app/index.html",
-    ...[...html.matchAll(/(?:src|href)="([^"]+\.(?:js|css))"/g)].map(
-      (match) => "packages/web/dist-app/" + match[1].replace(/^\.?\//, ""),
-    ),
+    ...assetNames
+      .filter((name) => /\.(js|css)$/.test(name))
+      .sort()
+      .map((name) => "packages/web/dist-app/assets/" + name),
   ];
   const artifactHashes = [];
   for (const path of artifactPaths) {

@@ -1,3 +1,4 @@
+import { FEISHU_SHEET_ACTIONS } from "./feishu-sheets.js";
 import type { LinkAuthGuide, LinkLocalizedText, LinkProviderManifest } from "./types.js";
 import { FIGMA_MCP_ACTION_IDS } from "./figma.js";
 
@@ -693,6 +694,53 @@ export const LINK_PROVIDER_MANIFESTS: LinkProviderManifest[] = [
       "get_image_fills",
       ...FIGMA_MCP_ACTION_IDS,
     ],
+  },
+  {
+    id: "feishu",
+    displayName: "飞书电子表格",
+    category: "work",
+    description: text(
+      "读取和验证指定工作表，审批后更新单元格或追加行。",
+      "Read and verify a chosen sheet, then approve cell updates and row appends.",
+    ),
+    brandText: "FS",
+    icon: "notes",
+    accent: "neutral",
+    connectionMethods: [
+      localToken(
+        "user-access-token",
+        text("飞书用户访问令牌", "Feishu user access token"),
+        "User access token",
+        "u-…",
+        {
+          title: text("连接飞书", "Connect Feishu"),
+          summary: text(
+            "使用已获表格权限的用户访问令牌。",
+            "Use a user access token with the required sheet access.",
+          ),
+          createCredentialUrl: "https://open.feishu.cn/app",
+          docsUrl:
+            "https://open.feishu.cn/document/server-docs/authentication-management/access-token/get-user-access-token",
+          permissions: [
+            { id: "sheets:spreadsheet:readonly", label: "Sheets read", level: "required" },
+            { id: "sheets:spreadsheet", label: "Sheets write", level: "optional" },
+          ],
+          steps: [
+            text("为飞书应用开通表格读取权限。", "Enable sheet read access for the Feishu app."),
+            text(
+              "授权当前用户访问所选工作簿。",
+              "Authorize the current user to access the workbook.",
+            ),
+            text(
+              "获取用户访问令牌并粘贴到连接。",
+              "Obtain a user access token and paste it into the connection.",
+            ),
+          ],
+        },
+      ),
+      managedOAuth("Feishu"),
+    ],
+    actionIds: [...FEISHU_SHEET_ACTIONS],
   },
 ];
 

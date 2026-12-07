@@ -5,7 +5,7 @@
  * system appearance toggle. Never contacts a live service.
  * Set CODESHELL_POLISH_SCREENSHOT_DIR to also capture screenshots.
  */
-/* global document, getComputedStyle, localStorage */
+/* global document, getComputedStyle, localStorage, window */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -26,7 +26,11 @@ const bundle = await build({
 import React from 'react';import{createRoot}from'react-dom/client';
 import{Workbench}from'./Workbench';import{useHubController}from'./useHubController';
 import{initThemePreference}from'./theme';
+import{initWebsiteLanguage}from'./website-language';
+import{setAccountUILanguage}from'../src/lib/uiLanguage';
 initThemePreference();
+initWebsiteLanguage();
+window.setFixtureAccountLanguage=setAccountUILanguage;
 function Fixture(){const controller=useHubController({hub:true});return <Workbench controller={controller}/>}
 createRoot(document.getElementById('root')).render(<Fixture/>);`,
     resolveDir: path.join(repo, "packages/web/app"),
@@ -112,7 +116,9 @@ const server = createServer((request, response) => {
   json({ error: "Unhandled owned request" }, 404);
 });
 const sockets = new WebSocketServer({ server, path: "/ws" });
+let connectionCount = 0;
 sockets.on("connection", (socket) => {
+  connectionCount++;
   socket.on("message", (raw) => {
     const { id, method, params } = JSON.parse(String(raw));
     if (method === "agent/query" && params.type === "sessions")
@@ -227,7 +233,7 @@ try {
   assert.ok(await card.isVisible());
   reports.push("approval-jump-bar");
 
-  // Appearance: explicit dark persists across reloads; system removes the override.
+  // Appearance: explicit dark persists across reloads; system restores the OS theme.
   const appearance = sidebar.getByRole("group", { name: "外观", exact: true });
   const bodyColor = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   const light = await bodyColor();
@@ -250,9 +256,37 @@ try {
   await shot(page, "after-desktop-1280-dark");
   await appearance.getByRole("button", { name: "跟随系统", exact: true }).click();
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), undefined);
-  assert.equal(await page.evaluate(() => localStorage.getItem("codeshell.web.theme")), null);
+  assert.equal(await page.evaluate(() => localStorage.getItem("codeshell.web.theme")), "system");
   assert.equal(await bodyColor(), light);
   reports.push("theme-toggle");
+
+  // An account language change updates the mounted workbench and accessibility
+  // labels in place. The active conversation, draft and connection are retained.
+  const draft = page.getByRole("textbox", { name: "任务内容", exact: true });
+  await draft.fill("Draft / 草稿");
+  const beforeLanguageChange = connectionCount;
+  await page.evaluate(() => window.setFixtureAccountLanguage("en"));
+  const englishDraft = page.getByRole("textbox", { name: "Task input", exact: true });
+  assert.equal(await englishDraft.inputValue(), "Draft / 草稿");
+  await sidebar.getByRole("searchbox", { name: "Search conversations", exact: true }).waitFor();
+  await sidebar
+    .getByRole("list", { name: "Pinned conversations", exact: true })
+    .getByText("部署检查清单", { exact: true })
+    .waitFor();
+  assert.equal(await page.locator("html").getAttribute("lang"), "en-US");
+  await page.getByText("Owned paragraph 24", { exact: true }).waitFor();
+  const palette = page.getByRole("button", { name: "Command palette", exact: true });
+  await palette.click();
+  await page
+    .getByRole("dialog", { name: "Command palette", exact: true })
+    .getByRole("option", { name: "Search conversations", exact: true })
+    .waitFor();
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.evaluate(() => window.setFixtureAccountLanguage("zh"));
+  assert.equal(await draft.inputValue(), "Draft / 草稿");
+  assert.equal(connectionCount, beforeLanguageChange);
+  assert.equal(await page.locator("html").getAttribute("lang"), "zh-CN");
+  reports.push("account-language-without-remount");
 
   // Phone: the search field is 16px (no iOS zoom) and the pin control is reachable.
   await appearance.getByRole("button", { name: "深色", exact: true }).click();

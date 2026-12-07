@@ -17,6 +17,7 @@ const { build } = require("esbuild");
 const { chromium } = require("playwright");
 const out = await mkdtemp(path.join(tmpdir(), "codeshell-web-links-"));
 const source = `import React from 'react';import {createRoot} from 'react-dom/client';import {Workbench} from './Workbench';
+import {setAccountUILanguage} from '../src/lib/uiLanguage';window.setFixtureAccountLanguage=setAccountUILanguage;
 const noop=()=>{};const root=createRoot(document.getElementById('root'));
 function Fixture(){const [version,setVersion]=React.useState(0);window.refreshConfigurationFixture=()=>setVersion(n=>n+1);
 const controller={panelSessionId:undefined,host:'desktop',workspaceApi:true,connection:'open',activeId:'owned',chat:{items:[],run:'idle'},sessions:[],workspaceCwd:'/owned',workspaceName:'Owned workspace',workspaceKey:'owned',title:'New conversation',configuration:null,configurationVersion:version,sessionsVersion:0,draft:'',files:[],uploading:false,uploadBusy:false,hasUnsent:false,uncertain:false,running:false,localDrafts:[],approvals:[],approvalCount:()=>0,approvalContent:null,error:'',clearError:noop,setDraft:noop,removeFile:noop,selectSession:noop,newSession:noop,send:()=>false,stop:noop,addFiles:noop,refreshSessions:noop,refreshConfiguration:noop,onAuthLost:()=>window.authLost++};return <Workbench controller={controller}/>;}
@@ -54,7 +55,7 @@ const provider = {
   id: "owned-service",
   displayName: "Owned service",
   category: "developer",
-  description: { zh: "Owned synthetic host service", en: "Owned synthetic host service" },
+  description: { zh: "Owned synthetic host service", en: "Owned English service description" },
   brandText: "O",
   icon: "github",
   accent: "neutral",
@@ -1045,6 +1046,26 @@ try {
     await record(page, "unmount-aborts-request-without-late-feedback-or-focus", {
       calls: host.calls,
     });
+    await context.close();
+  }
+  if (!onlyCase || onlyCase === "language") {
+    const { page, context, host } = await mount();
+    await open(page);
+    await label(page).fill("Owned connection draft");
+    const original = await label(page).elementHandle();
+    await page.evaluate(() => window.setFixtureAccountLanguage("en"));
+    const english = editor(page).getByRole("textbox", { name: "Connection name", exact: true });
+    await english.waitFor();
+    assert.equal(await english.inputValue(), "Owned connection draft");
+    assert.equal(await english.evaluate((element, before) => element === before, original), true);
+    assert.equal(await english.evaluate((element) => element === document.activeElement), true);
+    await page.getByText("Owned English service description", { exact: true }).waitFor();
+    await editor(page).getByRole("button", { name: "Save name", exact: true }).waitFor();
+    await page.evaluate(() => window.setFixtureAccountLanguage("zh"));
+    assert.equal(await label(page).inputValue(), "Owned connection draft");
+    assert.deepEqual(host.calls, []);
+    await original.dispose();
+    await record(page, "language-switch-keeps-link-editor-and-draft");
     await context.close();
   }
   assert.deepEqual(errors, []);

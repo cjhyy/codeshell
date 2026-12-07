@@ -33,6 +33,7 @@ import {
 } from "./auth.js";
 import { reduceApprovals, type ApprovalState } from "./approvals.js";
 import { readConfiguration, type HubConfiguration } from "./configuration.js";
+import { useSessionCompaction } from "./useSessionCompaction.js";
 import { SessionDrafts, type SubmittedDraft } from "./drafts.js";
 import { readManagedSessions } from "./HubSessions.js";
 import { HubApprovalCard } from "./HubApprovalCard.js";
@@ -75,6 +76,7 @@ export function useHubController({
   const [activeId, setActiveId] = React.useState<string>(
     () => sessionIdFromSearch(window.location.search) ?? newSessionId(),
   );
+  const compaction = useSessionCompaction(activeId);
   const [chat, setChat] = React.useState<ChatState>(initialChatState());
   const [loadingSession, setLoadingSession] = React.useState<string | null>(null);
   const [approvalState, dispatchApprovals] = React.useReducer(reduceApprovals, {} as ApprovalState);
@@ -649,7 +651,8 @@ export function useHubController({
     const sessionId = activeIdRef.current;
     // A newly selected/reconnected session may still be running on the Host.
     // Its pending snapshot would also replace any optimistic user message.
-    if (loadingTranscript.current?.sessionId === sessionId) return false;
+    if (compaction.pending.has(sessionId) || loadingTranscript.current?.sessionId === sessionId)
+      return false;
     if (
       runPending.current.has(sessionId) ||
       liveRuns.current.has(sessionId) ||
@@ -665,6 +668,7 @@ export function useHubController({
       return false;
     activeIdRef.current = sessionId;
     setActiveId(sessionId);
+    compaction.clear(sessionId);
     runPending.current.add(sessionId);
     const submission = {
       clientMessageId: browserId(),
@@ -850,7 +854,41 @@ export function useHubController({
         activeSession?.title ||
         activeSession?.preview?.trim() ||
         sessionTitle(chat, loading ? "正在加载会话…" : (activeId ?? "新对话"));
+  const established = confirmedSessionIds.has(activeId) || !!activeSession;
   return {
+    compaction: hub
+      ? {
+          available: established,
+          pending: compaction.pending.has(activeId),
+          message: compaction.message,
+          submit: () => {
+            const id = activeIdRef.current;
+            if (id !== activeId || compaction.pending.has(id)) return;
+            const current = draftStore.current.get(id);
+            const client = clientRef.current;
+            if (current.text.trim() !== "/compact" || current.files.length || uploading) {
+              compaction.report(id, "compactStandalone");
+            } else if (!established) {
+              compaction.report(id, "compactNeedsConversation");
+            } else if (
+              !client ||
+              connection !== "open" ||
+              loading ||
+              running ||
+              approvals.length > 0 ||
+              runPending.current.has(id) ||
+              liveRuns.current.has(id) ||
+              uncertainSubmissions.current.has(id)
+            ) {
+              compaction.report(id, "compactNeedsReady");
+            } else {
+              draftStore.current.setText(id, "");
+              syncDraft(id);
+              void compaction.run(id, client);
+            }
+          },
+        }
+      : undefined,
     host: hub ? "hub" : "legacy",
     workspaceApi: hub,
     connection,
@@ -859,10 +897,7 @@ export function useHubController({
     activeId,
     // A paged catalog can omit older sessions. Successful history recovery or
     // Host run acceptance also proves the ID; a local unsent draft never does.
-    panelSessionId:
-      confirmedSessionIds.has(activeId) || sessions.some((item) => item.sessionId === activeId)
-        ? activeId
-        : undefined,
+    panelSessionId: established ? activeId : undefined,
     loading,
     chat,
     sessions,

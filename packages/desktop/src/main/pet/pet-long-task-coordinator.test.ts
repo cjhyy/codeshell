@@ -9,7 +9,7 @@ import type {
   DesktopPetProjectionSnapshot,
 } from "./pet-state-aggregator.js";
 import { createPetDeliveryResolver } from "./pet-delivery-plan.js";
-import { PetLongTaskCoordinator } from "./pet-long-task-coordinator.js";
+import { PetLongTaskCoordinator, type PetLongTaskWorker } from "./pet-long-task-coordinator.js";
 import { PetLongTaskStore } from "./pet-long-task-store.js";
 import type { NoticeRule } from "./pet-rule-store.js";
 import { PetSessionRuleWatcher, type NoticeDraft } from "./pet-session-rule-watcher.js";
@@ -73,7 +73,11 @@ function fakeProjection(snapshot = emptySnapshot()) {
 
 async function harness(
   snapshot = emptySnapshot(),
-  hooks: { onDelegationStarted?: (task: PetLongTask) => Promise<void> } = {},
+  hooks: {
+    onDelegationStarted?: (task: PetLongTask) => Promise<void>;
+    uncertain?: boolean;
+    worker?: PetLongTaskWorker;
+  } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "pet-long-task-coordinator-"));
   roots.push(root);
@@ -96,7 +100,7 @@ async function harness(
   const coordinator = new PetLongTaskCoordinator({
     store,
     projection,
-    worker: {
+    worker: hooks.worker ?? {
       hasLiveWorker: () => false,
       requestWorker: async (method, params) => {
         workerRequests.push({ method, params });
@@ -109,6 +113,8 @@ async function harness(
         launches.push(delegation as unknown as Record<string, unknown>);
         const sessionId =
           delegation.targetSessionId ?? petDelegationSessionId(delegation.clientMessageId);
+        if (hooks.uncertain)
+          return { sessionId, cwd: delegation.workspacePath ?? "", uncertain: true as const };
         const identity = {
           runId: `fixture-run:${delegation.clientMessageId}`,
           clientMessageId: petDelegationClientMessageId(delegation.clientMessageId),
@@ -222,6 +228,129 @@ function waitForTaskStatus(
 }
 
 describe("PetLongTaskCoordinator", () => {
+  test.each(["pause", "cancel"] as const)(
+    "task list %s targets only the recorded immediate input",
+    async (action) => {
+      const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+      let accept = false;
+      const h = await harness(emptySnapshot(), {
+        worker: {
+          hasLiveWorker: () => true,
+          requestWorker: async (method, params) => {
+            calls.push({ method, params });
+            if (method !== "agent/cancel") throw Error("unexpected session control");
+            return { ok: true, result: { stopped: accept } };
+          },
+        },
+      });
+      const origin = "mimi-launch-v1:" + "a".repeat(64) + ":" + "b".repeat(64);
+      const launched = await h.coordinator.startDelegation({
+        clientMessageId: origin,
+        task: "Inspect a local note",
+        workspacePath: null,
+      });
+      const identity = h.identity(launched.sessionId);
+      const expected = {
+        sessionId: launched.sessionId,
+        expectedClientMessageId: identity.clientMessageId,
+        expectedRunId: identity.runId,
+      };
+      expect(await h.coordinator.control({ taskId: launched.taskId, action })).toMatchObject({
+        ok: false,
+        code: "invalid-state",
+      });
+      expect(h.store.get(launched.taskId)?.status).toBe("running");
+      accept = true;
+      expect(await h.coordinator.control({ taskId: launched.taskId, action })).toMatchObject({
+        ok: true,
+        task: { status: action === "pause" ? "paused" : "cancelled" },
+      });
+      if (action === "pause")
+        expect(
+          await h.coordinator.control({ taskId: launched.taskId, action: "cancel" }),
+        ).toMatchObject({ ok: true, task: { status: "cancelled" } });
+      expect(calls).toEqual([
+        { method: "agent/cancel", params: expected },
+        { method: "agent/cancel", params: expected },
+      ]);
+    },
+  );
+
+  test("racing launch retries share their outcome and reject changed input before and after reload", async () => {
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const h = await harness(emptySnapshot(), {
+      onDelegationStarted: async () => {
+        entered.resolve();
+        await gate.promise;
+      },
+    });
+    const req = {
+      clientMessageId: "same-launch",
+      task: "Summarize an existing document",
+      workspacePath: "/work/app",
+    };
+    const first = h.coordinator.startDelegation(req);
+    const replay = h.coordinator.startDelegation({ ...req });
+    try {
+      await entered.promise;
+      await expect(
+        h.coordinator.startDelegation({ ...req, task: "Different work" }),
+      ).rejects.toThrow("different request");
+      expect(h.launches).toHaveLength(1);
+    } finally {
+      gate.resolve();
+    }
+    expect(await replay).toEqual(await first);
+    await h.store.load();
+    await expect(
+      h.coordinator.startDelegation({ ...req, workspacePath: "/work/other" }),
+    ).rejects.toThrow("different request");
+    expect(await h.coordinator.startDelegation(req)).toEqual(await first);
+    expect(h.launches).toHaveLength(1);
+    h.coordinator.stop();
+  });
+
+  test("a lost launch receipt stays pending across reload until the original input is observed", async () => {
+    const h = await harness(emptySnapshot(), { uncertain: true });
+    const req = {
+      clientMessageId: "uncertain-delegation",
+      task: "Check the document",
+      workspacePath: "/work/app",
+    };
+    await expect(h.coordinator.startDelegation(req)).rejects.toThrow(
+      "awaiting its original launch receipt",
+    );
+    const task = h.store.getSnapshot().tasks[0]!;
+    expect(task.status).toBe("queued");
+    expect(h.closed).toEqual([]);
+    await h.store.load();
+    await expect(h.coordinator.startDelegation(req)).rejects.toThrow(
+      "awaiting its original launch receipt",
+    );
+    await observeSessionEvent(h.coordinator, task.sessionId, {
+      type: "session_started",
+      sessionId: task.sessionId,
+      runId: "wrong-run",
+      clientMessageId: "different-input",
+      promptTokens: 0,
+    });
+    expect(h.store.get(task.id)?.status).toBe("queued");
+    await observeSessionEvent(h.coordinator, task.sessionId, {
+      type: "session_started",
+      sessionId: task.sessionId,
+      runId: "original-run",
+      clientMessageId: task.clientMessageId,
+      promptTokens: 0,
+    });
+    expect(await h.coordinator.startDelegation(req)).toMatchObject({
+      taskId: task.id,
+      sessionId: task.sessionId,
+    });
+    expect(h.launches).toHaveLength(1);
+    h.coordinator.stop();
+  });
+
   test("an accepted delegation arms its notice rule once; replays and failed launches do not", async () => {
     const started: PetLongTask[] = [];
     const h = await harness(emptySnapshot(), {
@@ -331,6 +460,21 @@ describe("PetLongTaskCoordinator", () => {
       h.coordinator.stop();
     },
   );
+  test("an immediate pre-admission refusal can be answered and cleared without scheduling a closure", async () => {
+    const h = await harness();
+    const input = {
+      clientMessageId: "mimi-launch-v1:fixture",
+      task: "Check the source",
+      workspacePath: null,
+      executionBackend: "codex" as const,
+    };
+    await expect(h.coordinator.startDelegation(input)).rejects.toThrow("not supported");
+    const [task] = h.store.getSnapshot().tasks;
+    expect(task).toMatchObject({ status: "failed", closureRecordedAt: expect.any(Number) });
+    expect(h.closed).toEqual([]);
+    await h.store.removeTerminal(task!.id);
+    h.coordinator.stop();
+  });
   test("replaying an unaccepted missing-Session launch does not claim continuation succeeded", async () => {
     const h = await harness();
     const created = await h.store.create({
@@ -519,6 +663,44 @@ describe("PetLongTaskCoordinator", () => {
     });
     expect(h.store.get(task.id)?.status).toBe("failed");
   });
+  test("two delegated tasks sharing a Session bind only their original inputs", async () => {
+    const h = await harness();
+    const sessionId = "shared-work";
+    for (const [id, at] of [
+      ["one", 100],
+      ["two", 101],
+    ] as const)
+      await h.store.create({
+        id,
+        originClientMessageId: "launch-" + id,
+        clientMessageId: "user-" + id,
+        objective: id,
+        sessionId,
+        workspacePath: null,
+        at,
+      });
+    await h.stream(sessionId, {
+      type: "session_started",
+      clientMessageId: "user-one",
+      runId: "run-one",
+    });
+    expect(h.store.get("one")?.runId).toBe("run-one");
+    expect(h.store.get("two")?.runId).toBeUndefined();
+    await h.stream(sessionId, {
+      type: "session_started",
+      clientMessageId: "user-two",
+      runId: "run-two",
+    });
+    await h.stream(sessionId, {
+      type: "assistant_message",
+      clientMessageId: "user-one",
+      runId: "run-one",
+      message: { content: [{ type: "text", text: "first result" }] },
+    });
+    expect(h.store.get("one")?.resultSummary).toBe("first result");
+    expect(h.store.get("two")?.resultSummary).toBeUndefined();
+  });
+
   test("fences stale stream and projection terminals after a new attempt starts", async () => {
     const h = await harness();
     const launch = await h.coordinator.startDelegation({

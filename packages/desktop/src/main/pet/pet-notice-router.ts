@@ -202,9 +202,11 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
 
   /** {@link submit}, also reporting whether this submission's IM send was accepted. */
   async submitWithOutcome(notice: NoticeSubmission): Promise<NoticeSubmitResult> {
-    if (this.disposed) return { decision: DISPOSED };
-    if (this.recovered) await this.recovered;
-    if (this.disposed) return { decision: DISPOSED };
+    if (!this.disposed && this.recovered) await this.recovered;
+    if (this.disposed) {
+      if (notice.claimedChatReply) throw Error("Mimi task reply router is closed");
+      return { decision: DISPOSED };
+    }
     const body = composeNoticeBody(notice.kind, notice.facts, notice.body);
     // Files are copied before the decision queue, so a slow copy never holds up another notice.
     const frozen = await this.freezeMedia(notice);
@@ -860,7 +862,10 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
     }
     const { decision, alsoDesktop } = this.decide(notice, counts, seen, now, importance);
     const plan: NoticePlan = { decision, alsoDesktop, ledgerFailed: true };
-    if (!ledger || !ledgerReady) return plan;
+    if (!ledger || !ledgerReady) {
+      if (notice.claimedChatReply) throw Error("Mimi task reply ledger is unavailable");
+      return plan;
+    }
 
     // An open item going out over IM takes its number in that conversation.
     const slotted = await this.items.slot(notice, decision, id, actions);
@@ -897,11 +902,21 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
             : {}),
           ...(notice.deferCount !== undefined ? { deferCount: notice.deferCount } : {}),
         },
-        id !== undefined ? { id } : {},
+        {
+          ...(id !== undefined && { id }),
+          ...(notice.claimedChatReply &&
+            (decision.outlet === "im" || decision.outlet === "both" || decision.queued) && {
+              claimChatReply: true,
+            }),
+        },
       );
       plan.recordId = record.id;
+      if (record.delivery?.status === "claimed" && record.delivery.channel) {
+        plan.claim = { channel: record.delivery.channel, key: record.delivery.key };
+      }
     } catch (error) {
       this.log("pet.notice.record_failed", { kind: notice.kind, error: errorText(error) });
+      if (notice.claimedChatReply) throw error;
       return plan;
     }
     await this.items.recorded(notice, plan.recordId, slotted?.slot);
@@ -910,7 +925,7 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
     // Registered before the claim lands, so a concurrent recovery never sees it as orphaned.
     this.sending.add(plan.recordId);
     try {
-      const { key } = await ledger.claim(plan.recordId, decision.im, body);
+      const { key } = plan.claim ?? (await ledger.claim(plan.recordId, decision.im, body));
       // Only a result opens the merge window; a decision prompt, a progress
       // report or a follow-up must not hold back the outcome.
       if (notice.sessionId && opensMergeWindow(notice))

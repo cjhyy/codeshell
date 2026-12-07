@@ -1,11 +1,10 @@
-import { linkConnectionMetadata } from "@cjhyy/code-shell-link";
+import { githubCreatedIssueObservation, linkConnectionMetadata } from "@cjhyy/code-shell-link";
 import { randomUUID } from "node:crypto";
 import type { ToolContext } from "../tool-system/context.js";
 import type { CredentialMetadata } from "../credentials/access.js";
 import type { OperationReceipt } from "../operations/ledger.js";
 import { OperationFailure } from "../operations/controller.js";
 import { asRecord } from "./http.js";
-import { githubIssueIdentity } from "./github-issue-state.js";
 import { boundToolResult } from "../tool-system/bound-tool-result.js";
 import {
   githubOperationPlan,
@@ -150,26 +149,19 @@ export async function verifiedGithubCreateIssue(options: {
     verify: async (reference) => {
       if (!/^[1-9][0-9]*$/.test(reference.id) || !Number.isSafeInteger(Number(reference.id)))
         throw new OperationFailure("validation");
-      const observed = asRecord(
+      const issueNumber = Number(reference.id);
+      const observed = githubCreatedIssueObservation(
         await read("get_issue", {
           owner: params.owner,
           repo: params.repo,
-          issue_number: Number(reference.id),
+          issue_number: issueNumber,
         }),
+        params,
+        issueNumber,
       );
-      const identity = githubIssueIdentity(observed, {
-        owner: params.owner as string,
-        repo: params.repo as string,
-        issue_number: Number(reference.id),
-      });
-      if (identity)
-        originalIssueIdentity = { issueId: identity.id, issueNumber: Number(reference.id) };
-      return (
-        observed?.number === Number(reference.id) &&
-        observed.title === params.title &&
-        (observed.body ?? "") === (params.body ?? "") &&
-        observed.state === "open"
-      );
+      if (!observed) return false;
+      originalIssueIdentity = { issueId: observed.id, issueNumber };
+      return observed.titleMatches && observed.bodyMatches && observed.state === "open";
     },
   });
   if (batch?.kind === "batch" && receipt.state !== "verified") {

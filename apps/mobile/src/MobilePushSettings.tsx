@@ -2,9 +2,18 @@ import { useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Text, View } from "react-native";
 import * as Notifications from "expo-notifications";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
+import { usePhoneLanguage } from "./phone-language";
 import { ui } from "./theme";
 
 const native = Platform.OS === "ios" || Platform.OS === "android";
+type PushError =
+  | "pushUpdateFailed"
+  | "pushPermissionSyncFailed"
+  | "pushAddressUnavailable"
+  | "pushDisableFailed"
+  | "pushPermissionOff"
+  | "pushRegistrationFailed"
+  | "pushSettingsFailed";
 
 export function useNotificationOpen(reconnect: () => void) {
   const resume = useRef(reconnect);
@@ -32,8 +41,9 @@ export function MobilePushSettings({
   visible: boolean;
   origin: string;
 }) {
+  const { t } = usePhoneLanguage();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<PushError>();
   const sequence = useRef(0);
   const wanted = useRef(false);
   const update = push?.update;
@@ -59,7 +69,7 @@ export function MobilePushSettings({
         wanted.current
       ) {
         latest = undefined;
-        setError("通知地址更新失败，请重连后再试。");
+        setError("pushUpdateFailed");
       }
     }
     async function refresh() {
@@ -67,12 +77,12 @@ export function MobilePushSettings({
         const allowed = await Notifications.getPermissionsAsync();
         if (!active || !wanted.current) return;
         if (!allowed.granted) {
-          if (!(await update!(null)) && active) setError("无法同步系统通知权限，请重连。");
+          if (!(await update!(null)) && active) setError("pushPermissionSyncFailed");
           return;
         }
         await register(await Notifications.getDevicePushTokenAsync());
       } catch {
-        if (active) setError("无法读取设备通知地址。");
+        if (active) setError("pushAddressUnavailable");
       }
     }
     void refresh();
@@ -93,36 +103,34 @@ export function MobilePushSettings({
     if (!push || busy) return;
     const current = ++sequence.current;
     setBusy(true);
-    setError("");
+    setError(undefined);
     try {
       if (push.enabled) {
         wanted.current = false;
         if (!(await push.update(null))) {
           wanted.current = true;
-          throw new Error("关闭失败，请重连后再试。");
+          setError("pushDisableFailed");
         }
       } else {
         if (Platform.OS === "android")
           await Notifications.setNotificationChannelAsync("codeshell-notices", {
-            name: "审批与提醒",
+            name: t("pushChannel"),
             importance: Notifications.AndroidImportance.DEFAULT,
           });
-        if (!(await Notifications.requestPermissionsAsync()).granted)
-          throw new Error("系统通知权限未开启，可以在系统设置中更改。");
+        if (!(await Notifications.requestPermissionsAsync()).granted) {
+          setError("pushPermissionOff");
+          return;
+        }
         const token = await Notifications.getDevicePushTokenAsync();
         if (
           (token.type !== "ios" && token.type !== "android") ||
           typeof token.data !== "string" ||
           !(await push.update({ platform: token.type, token: token.data }))
         )
-          throw new Error("这台电脑未能登记设备通知地址。");
+          setError("pushRegistrationFailed");
       }
-    } catch (reason) {
-      setError(
-        reason instanceof Error && reason.message.length < 60
-          ? reason.message
-          : "后台通知设置失败，请检查设备和推送配置。",
-      );
+    } catch {
+      setError("pushSettingsFailed");
     } finally {
       if (current === sequence.current) setBusy(false);
     }
@@ -138,15 +146,15 @@ export function MobilePushSettings({
           onPress={() => void change()}
         >
           <Text style={ui.muted}>
-            {busy ? "正在更新后台通知…" : `审批与提醒通知 · ${push.enabled ? "已开启" : "已关闭"}`}
+            {t(busy ? "pushUpdating" : push.enabled ? "pushEnabled" : "pushDisabled")}
           </Text>
         </Pressable>
       ) : (
-        <Text style={ui.muted}>当前连接不支持后台通知</Text>
+        <Text style={ui.muted}>{t("pushUnavailable")}</Text>
       )}
       {error ? (
         <Text accessibilityRole="alert" style={ui.muted}>
-          {error}
+          {t(error)}
         </Text>
       ) : null}
     </View>

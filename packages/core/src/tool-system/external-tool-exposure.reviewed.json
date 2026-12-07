@@ -4,7 +4,7 @@
     "kind": "self-contained",
     "status": "excluded",
     "reason": "Can spawn another agent, so an external runtime could recurse into itself, nest approvals, and escape concurrency/budget limits (§12.5). Unlike Bash or Browser, this is not a permission question: the recursion has no owner and no budget to charge, so exposing it would need a nesting model first.",
-    "contractFingerprint": "812a4db8815b53e472865c6891fd8bca91196f09fd62f6630449bbc303f2cae5"
+    "contractFingerprint": "dbcec045327575af1830dfa916a0d7f51e62b40dd6c206974d55945ec88a951f"
   },
   {
     "tool": "Bash",
@@ -49,8 +49,8 @@
     "kind": "host-loopback",
     "status": "exposed",
     "requires": "mimi-host",
-    "reason": "Adds, replaces or cancels this turn's pending delegations through the Host-owned per-turn Pet profile services. Workspace ids and reusable Session evidence are validated against that turn's bounded options; reporting a request does not launch work or grant a general execution tool.",
-    "contractFingerprint": "05e8fd8676552adc0e9138ba3f96415c9985f0b2e6879a400b7ec27aa16d8fd1"
+    "reason": "A Host-scoped manager launch validates its authenticated session, current turn, workspace, reusable session and attachments. Each external mutation uses one disclosed operation ticket. A work selector restricts control to the original task, attempt and physical input. Older manager turns retain their bounded pending list.",
+    "contractFingerprint": "b1e98c734b809656a62a3c68d9dd701b90f1d07056abeac7d96d159e1063e5c0"
   },
   {
     "tool": "DelegatedTasks",

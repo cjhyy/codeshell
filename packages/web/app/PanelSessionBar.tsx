@@ -1,46 +1,59 @@
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import React from "react";
 import type { SessionSummary } from "./protocol.js";
 
 export function PanelSessionBar({
   sessionId,
-  title,
+  sessionTitle,
   sessions,
+  workspaceCwd,
   disabled,
   pending,
   error,
   canSelect,
+  dock,
   onSelect,
   onNew,
   onOpen,
 }: {
   sessionId?: string;
-  title: string;
+  sessionTitle: string;
   sessions: SessionSummary[];
+  workspaceCwd: string | null;
   disabled: boolean;
   pending: string;
   error: string;
   canSelect: boolean;
+  dock?: { available: boolean; docked: boolean; toggle: () => void };
   onSelect: (id: string) => void;
   onNew?: () => void;
   onOpen?: () => void;
 }) {
+  const { translate } = useWorkbenchLanguage();
+  const linked = sessions.find((item) => item.sessionId === sessionId);
+  const title =
+    linked?.customTitle ||
+    linked?.title ||
+    linked?.preview ||
+    (sessionId ? sessionTitle : translate("noLinkedConversation"));
+  const choices = sessions.filter((item) => !workspaceCwd || item.cwd === workspaceCwd);
   return (
     <div className="panel-session-context">
       <div className="panel-session-controls">
         <label className="panel-session-choice">
-          <span>关联对话</span>
+          <span>{translate("linkedConversation")}</span>
           <select
-            aria-label="关联对话"
+            aria-label={translate("linkedConversation")}
             title={title}
             value={sessionId ?? ""}
             disabled={disabled || !canSelect}
             onChange={(event) => onSelect(event.target.value)}
           >
-            <option value="">未关联对话</option>
-            {sessionId && !sessions.some((item) => item.sessionId === sessionId) ? (
+            <option value="">{translate("noLinkedConversation")}</option>
+            {sessionId && !choices.some((item) => item.sessionId === sessionId) ? (
               <option value={sessionId}>{title}</option>
             ) : null}
-            {sessions.map((item) => (
+            {choices.map((item) => (
               <option key={item.sessionId} value={item.sessionId}>
                 {item.customTitle || item.title || item.preview || item.sessionId.slice(0, 8)}
               </option>
@@ -48,14 +61,19 @@ export function PanelSessionBar({
           </select>
         </label>
         <div className="panel-session-actions">
+          {dock?.available && (
+            <button type="button" onClick={dock.toggle}>
+              {translate(dock.docked ? "expandPanel" : "dockPanel")}
+            </button>
+          )}
           {onNew ? (
             <button type="button" disabled={disabled} onClick={onNew}>
-              新建对话
+              {translate("createConversation")}
             </button>
           ) : null}
           {onOpen ? (
             <button type="button" disabled={disabled} onClick={onOpen}>
-              {sessionId ? "打开对话" : "前往对话"}
+              {sessionId ? translate("openConversation") : translate("goToConversation")}
             </button>
           ) : null}
         </div>

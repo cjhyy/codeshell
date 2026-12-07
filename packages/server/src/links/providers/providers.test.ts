@@ -39,7 +39,7 @@ test("public Core starts without providers and explicit Host composition install
       assert.deepEqual(core.listLocalLinkProviders(), [], "importing a product factory must not install it");
       product.installDefaultLinkProviders();
       product.installDefaultLinkProviders();
-      assert.equal(core.listLocalLinkProviders().length, 10);
+      assert.equal(core.listLocalLinkProviders().length, 11);
       assert.equal(product.createLinkProviderModule().id, "codeshell-link-providers");
       const summary = core.getLocalLinkProvider("figma").actions.find(action => action.id === "get_file");
       await assert.rejects(summary.execute({ token: "synthetic", params: { file_key: "Fixture", depth: 2 } }),

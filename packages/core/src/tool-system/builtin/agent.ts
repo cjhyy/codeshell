@@ -273,6 +273,7 @@ export const agentToolDef: ToolDefinition = {
         enum: ["worktree"],
         description:
           "Start the native child in a separate Git worktree from the current commit. " +
+          "The child sees only committed files: not your uncommitted changes, and not ignored files such as node_modules or .env. " +
           "The child is told to commit its work on the worktree branch; only committed changes are delivered for review. " +
           "The worktree is retained with the child's changes for review and follow-up.",
       },
@@ -513,7 +514,10 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
       if (runInBackground) pendingBackgroundWorktrees--;
     }
     if (parentSignal?.aborted || ctx.engine?.planMode) {
-      return `Agent stopped before running. Worktree retained at ${worktree.root}.`;
+      const removed = await spawner.discardUnusedWorktree?.(worktree).catch(() => false);
+      return removed
+        ? "Agent stopped before running. Its unused worktree and branch were removed."
+        : `Agent stopped before running. Worktree retained at ${worktree.root}.`;
     }
   }
   const continuation: SubAgentContinuation | undefined = ctx.sessionId

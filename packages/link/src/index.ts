@@ -97,7 +97,10 @@ export {
   githubSetStarredParameters,
 } from "./providers/github-star.js";
 
-export { githubCreateIssueParameters } from "./providers/github-create-issue.js";
+export {
+  githubCreateIssueParameters,
+  githubCreatedIssueObservation,
+} from "./providers/github-create-issue.js";
 
 export {
   githubIssueStateActionIds,
@@ -135,3 +138,17 @@ export {
   type CliLinkRunOptions,
   type CliLinkCommandRunner,
 } from "./providers/cli.js";
+export {
+  isFigmaMcpCredential,
+  McpLinkActionError,
+  type McpLinkActionRequest,
+} from "./providers/figma-mcp-contract.js";
+export {
+  FEISHU_SHEET_ACTIONS,
+  feishuCell,
+  feishuReadCell,
+  feishuSheetRange,
+  feishuSpreadsheetToken,
+  feishuWriteRange,
+  type FeishuCell,
+} from "./feishu-sheets.js";

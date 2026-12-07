@@ -18,6 +18,8 @@ export interface PetPendingNotice {
 
 /** The owner's IM message that starts a Mimi turn. */
 export interface PetInboundOrigin {
+  accountId?: string;
+  threadId?: string;
   channel: string;
   target: string;
   senderId?: string;
@@ -84,6 +86,8 @@ export function createNoticeReplay(deps: PetNoticeReplayDeps): PetNoticeReplayHa
           await ready;
           replayed = await router.replayPending(origin.channel, {
             target: origin.target,
+            ...(origin.accountId && { accountId: origin.accountId }),
+            ...(origin.threadId && { threadId: origin.threadId }),
             ...(origin.senderId !== undefined ? { senderId: origin.senderId } : {}),
             ...(origin.isDirectMessage !== undefined
               ? { isDirectMessage: origin.isDirectMessage }

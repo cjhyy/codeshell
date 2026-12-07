@@ -112,7 +112,7 @@ export function WebsiteLogin({
                 : registration
                   ? "创建账号后，返回 CodeShell 客户端登录。"
                   : register
-                    ? "用用户名和密码创建账号，然后选择云端工作区或自己的电脑。昵称可在个人设置中修改。"
+                    ? "创建账号后即可进入聊天，第一次发送时连接你自己的模型。"
                     : "登录后继续上次的工作。首次使用？创建账号即可开始。"}
           </p>
           {(registration || websiteAuth === "signup") &&
@@ -289,11 +289,15 @@ export function WebsiteLogin({
           ) : null}
         </section>
         <aside className="website-introduction" aria-label="账号使用指南">
-          <h2>连接你的工作区</h2>
+          <h2>开始使用 CodeShell</h2>
           <dl className="website-access-guide">
             <div>
-              <dt>云端工作区</dt>
-              <dd>登录后创建项目，连接自己的模型，再开始第一段对话。</dd>
+              <dt>{officialWebsite ? "网页聊天" : "云端项目"}</dt>
+              <dd>
+                {officialWebsite
+                  ? "登录后直接输入消息，在输入框旁连接个人模型。"
+                  : "在项目中管理文件、模型和对话。"}
+              </dd>
             </div>
             <div>
               <dt>自己的电脑</dt>

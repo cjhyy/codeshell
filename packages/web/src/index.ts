@@ -60,6 +60,7 @@ export {
 export { isEnvironmentDescriptor, projectReferenceKey } from "./lib/environment.js";
 export type { EnvironmentDescriptor, ProjectReference } from "./lib/environment.js";
 
+export { ExecutionLifecycleHistory } from "./components/ExecutionLifecycleHistory.js";
 export { ModelTraceExplorer } from "./components/ModelTraceExplorer.js";
 export { OutputHistoryRecovery } from "./components/OutputHistoryRecovery.js";
 
@@ -68,6 +69,12 @@ export * from "./account/features.js";
 export { normalizeCloudDisplayName, normalizeCloudUsername } from "./account/profile.js";
 
 export { readBrowserTakeover } from "./lib/browser-takeover.js";
+export {
+  detectMention,
+  filterMentionSkills,
+  type MentionRange,
+  type MentionSkillSearchItem,
+} from "./lib/composer-mention.js";
 export {
   browserActivityNeedsAttention,
   browserActivitySummary,

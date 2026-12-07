@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { roomInputReceipt, submitRoomInputOnce } from "./room-input-receipts.js";
 import { markAttachmentsSent } from "@cjhyy/code-shell-server/storage";
 import {
@@ -166,7 +167,7 @@ export async function handleRoomEvent(
     if (event.type === "room.send") {
       const clientMessageId =
         event.clientMessageId?.trim() ||
-        `room:${event.roomId}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 10)}`;
+        `room:${event.roomId}:${Date.now().toString(36)}:${randomUUID().slice(0, 8)}`;
       if (clientMessageId.length > 200) {
         reply({
           type: "room.error",

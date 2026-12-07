@@ -29,6 +29,7 @@ async function fixture(backend: "remote" | "oauth" | "cli" = "remote") {
   cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
   const calls: Array<{ action: string; params: Record<string, unknown> }> = [];
   let match = true,
+    readbackRepository = "acme/test",
     loseResponse = false,
     revokeAfterValidate = false,
     resolutions = 0;
@@ -83,7 +84,13 @@ async function fixture(backend: "remote" | "oauth" | "cli" = "remote") {
       }
       output = { number: 7, title: input.params.title, state: "open" };
     } else if (input.action === "get_issue")
-      output = { ...written, ...(match ? {} : { body: "DIFFERENT" }) };
+      output = {
+        ...written,
+        id: 123,
+        url: `https://api.github.com/repos/${readbackRepository}/issues/7`,
+        repository_url: `https://api.github.com/repos/${readbackRepository}`,
+        ...(match ? {} : { body: "DIFFERENT" }),
+      };
     else {
       response.writeHead(400).end();
       return;
@@ -213,6 +220,9 @@ process.stdin.on("end", () => {
     setMatch: (value: boolean) => {
       match = value;
     },
+    setReadbackRepository: (value: string) => {
+      readbackRepository = value;
+    },
     loseResponse: () => {
       loseResponse = true;
     },
@@ -300,6 +310,16 @@ test("repeated LinkAction calls stop at two independent readbacks for the same w
     "get_issue",
     "get_issue",
   ]);
+});
+
+test("a matching issue from a different repository cannot verify or retry a write", async () => {
+  const f = await fixture();
+  f.setReadbackRepository("other/repository");
+  const result = await f.invoke();
+  expect(result.kind).toBe("unverified_write");
+  expect(result.operation.state).toBe("succeeded");
+  expect((await f.invoke()).operation.id).toBe(result.operation.id);
+  expect(f.calls.filter((call) => call.action === "create_issue")).toHaveLength(1);
 });
 
 test("exact argument read denial prevents the POST instead of borrowing outer write approval", async () => {

@@ -1,3 +1,9 @@
+import {
+  currentWorkbenchText,
+  useWorkbenchLanguage,
+  type WorkbenchMessage,
+} from "./workbench-i18n.js";
+import { websiteLocale } from "./website-language.js";
 import React from "react";
 import { ApiError, browserId } from "./auth.js";
 import { getApiWorkspace, getApiProject } from "./api-context.js";
@@ -14,6 +20,8 @@ import {
   type HubMcpConfiguration,
   type HubMcpServer,
   type McpDraft,
+  mcpKeyLabels,
+  type McpKeyField,
   type McpKeyRow,
   type McpProbeResult,
 } from "./mcp-configuration.js";
@@ -102,13 +110,13 @@ function useMcpOperationFocus() {
   );
   return { capture, discard, finish };
 }
-const sourceLabels: Record<HubMcpServer["scope"], string> = {
-  local: "工作区本地",
-  project: "工作区配置",
-  user: "用户级",
-  managed: "启动配置",
-  plugin: "插件提供",
-};
+const sourceLabels = {
+  local: "manageMcpLocalScope",
+  project: "manageWorkspaceConfiguration",
+  user: "manageMcpUserScope",
+  managed: "manageMcpManagedScope",
+  plugin: "manageMcpPluginScope",
+} as const satisfies Record<HubMcpServer["scope"], WorkbenchMessage>;
 
 /** Full MCP settings view, mounted inside HubSettings so typography/navigation stay shared. */
 export function HubMcp({
@@ -117,6 +125,7 @@ export function HubMcp({
   configurationVersion = 0,
   onDirtyChange,
 }: Props) {
+  const { translate } = useWorkbenchLanguage();
   const [configuration, setConfiguration] = React.useState<HubMcpConfiguration | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [busy, setBusy] = React.useState(false);
@@ -176,7 +185,10 @@ export function HubMcp({
 
   const report = React.useCallback((cause: unknown) => {
     if (cause instanceof ApiError && cause.status === 401) callbacks.current.onAuthLost();
-    else setError(cause instanceof Error ? cause.message : "MCP 操作失败，请重试。");
+    else
+      setError(
+        cause instanceof Error ? cause.message : currentWorkbenchText("manageMcpOperationFailed"),
+      );
   }, []);
   React.useEffect(() => {
     mounted.current = true;
@@ -227,11 +239,7 @@ export function HubMcp({
     return () => controller.abort();
   }, [reload, report]);
 
-  const save: Save = async (
-    operation,
-    message = "MCP 设置已保存，任务进程会加载新的配置。",
-    onError,
-  ) => {
+  const save: Save = async (operation, message = translate("manageMcpSaved"), onError) => {
     if (writeController.current || probeController.current) return false;
     readController.current?.abort();
     const current = ++revision.current;
@@ -322,7 +330,7 @@ export function HubMcp({
             status: "cancelled",
             checkedAt: new Date().toISOString(),
             durationMs: 0,
-            error: { code: "cancelled", message: "测试已取消。" },
+            error: { code: "cancelled", message: translate("manageMcpTestCancelled") },
           },
         }));
       }
@@ -425,8 +433,8 @@ export function HubMcp({
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索 MCP 服务…"
-            aria-label="搜索 MCP 服务"
+            placeholder={translate("manageSearchMcpPlaceholder")}
+            aria-label={translate("manageSearchMcp")}
           />
         </label>
         <div className="hub-mcp-toolbar-actions">
@@ -435,7 +443,7 @@ export function HubMcp({
             disabled={disabled}
             onClick={() => setReload((value) => value + 1)}
           >
-            刷新 MCP
+            {translate("manageRefreshMcp")}
           </button>
           <button
             ref={addButton}
@@ -443,7 +451,7 @@ export function HubMcp({
             disabled={disabled || editing !== null}
             onClick={(event) => openEditor({ kind: "new" }, event.currentTarget)}
           >
-            ＋ 添加服务
+            {translate("manageAddMcp")}
           </button>
         </div>
       </div>
@@ -458,7 +466,7 @@ export function HubMcp({
           className="config-message config-error hub-mcp-operation-error"
           role="alert"
           tabIndex={0}
-          aria-label="移除 MCP 服务失败"
+          aria-label={translate("manageMcpRemoveFailed")}
         >
           {removalError}
         </p>
@@ -470,17 +478,17 @@ export function HubMcp({
       )}
       {busy && (
         <p className="config-help" role="status">
-          正在保存 MCP 配置…
+          {translate("manageMcpSaving")}
         </p>
       )}
       {loading && !configuration && (
         <p className="config-help" role="status">
-          正在读取 MCP 配置…
+          {translate("manageMcpLoading")}
         </p>
       )}
       {editing?.kind === "new" && (
         <div className="config-card hub-mcp-editor-card">
-          <h2>添加 MCP 服务</h2>
+          <h2>{translate("manageAddMcpServer")}</h2>
           <McpEditor
             disabled={disabled}
             save={save}
@@ -495,11 +503,9 @@ export function HubMcp({
       {!servers.length && configuration && editing?.kind !== "new" && (
         <div className="config-empty">
           <span aria-hidden="true">⌘</span>
-          <h3>{needle ? "没有匹配的服务" : "连接你的工具与数据"}</h3>
+          <h3>{needle ? translate("manageNoMatchingMcp") : translate("manageMcpConnectTools")}</h3>
           <p>
-            {needle
-              ? "试试其他服务名称。"
-              : "添加运行 CodeShell 的设备上的命令，或连接提供 MCP 接口的 HTTP 服务。"}
+            {needle ? translate("manageMcpTryAnotherName") : translate("manageMcpEmptyAddHint")}
           </p>
         </div>
       )}
@@ -514,11 +520,11 @@ export function HubMcp({
                 <strong>{server.name}</strong>
                 <span>
                   {server.transport === "stdio"
-                    ? "本地命令"
+                    ? translate("manageMcpLocalCommand")
                     : server.transport === "inprocess"
-                      ? "内置工具"
-                      : "HTTP 服务"}{" "}
-                  · {sourceLabels[server.scope]}
+                      ? translate("manageMcpBuiltInTools")
+                      : translate("manageMcpHttpService")}{" "}
+                  · {translate(sourceLabels[server.scope])}
                 </span>
               </div>
               <button
@@ -526,7 +532,7 @@ export function HubMcp({
                 type="button"
                 role="switch"
                 aria-checked={server.enabled}
-                aria-label={`${server.enabled ? "停用" : "启用"} MCP ${server.name}`}
+                aria-label={`${server.enabled ? translate("manageDisable") : translate("manageEnable")} MCP ${server.name}`}
                 disabled={disabled || server.pluginDisabled}
                 onClick={() =>
                   void save((signal) => enableMcpServer(server.name, !server.enabled, signal))
@@ -551,32 +557,42 @@ export function HubMcp({
               <>
                 <p className="hub-mcp-endpoint">
                   <code>
-                    {server.transport === "stdio" ? server.command : server.url || "由任务进程提供"}
+                    {server.transport === "stdio"
+                      ? server.command
+                      : server.url || translate("manageProvidedByWorker")}
                   </code>
-                  {server.argsCount > 0 && <span>{server.argsCount} 个已保存参数</span>}
+                  {server.argsCount > 0 && (
+                    <span>{translate("manageMcpSavedArgs", { 0: server.argsCount })}</span>
+                  )}
                 </p>
                 <div className="hub-mcp-metadata">
                   <span className={`config-badge${server.enabled ? " config-badge-accent" : ""}`}>
-                    {server.enabled ? "配置启用" : "配置停用"}
+                    {server.enabled
+                      ? translate("manageMcpConfiguredEnabled")
+                      : translate("manageMcpConfiguredDisabled")}
                   </span>
-                  {server.envKeys.length > 0 && <span>{server.envKeys.length} 个环境变量</span>}
+                  {server.envKeys.length > 0 && (
+                    <span>{translate("manageMcpEnvCount", { 0: server.envKeys.length })}</span>
+                  )}
                   {(server.headerKeys.length > 0 ||
                     server.credentialRef ||
                     server.bearerTokenEnvVar ||
-                    Object.keys(server.envHeaders).length > 0) && <span>已配置认证</span>}
-                  {server.hasLocalOverride && <span>本地覆盖</span>}
+                    Object.keys(server.envHeaders).length > 0) && (
+                    <span>{translate("manageMcpAuthenticationConfigured")}</span>
+                  )}
+                  {server.hasLocalOverride && <span>{translate("manageMcpLocalOverride")}</span>}
                 </div>
                 {server.source === "plugin" && (
                   <p className="config-help">
                     {server.pluginDisabled
-                      ? "所属插件已停用。启用插件后，才能启用或测试这个服务。"
-                      : "连接命令与地址由插件提供，可在此启停或测试。"}
+                      ? translate("manageMcpPluginDisabled")
+                      : translate("manageMcpPluginConnection")}
                   </p>
                 )}
                 <div className="hub-mcp-card-actions">
                   {probing === server.name ? (
                     <button className="config-button" onClick={() => void cancelProbe()}>
-                      取消测试
+                      {translate("manageCancelTest")}
                     </button>
                   ) : (
                     <button
@@ -586,7 +602,7 @@ export function HubMcp({
                       }
                       onClick={() => void probe(server.name)}
                     >
-                      测试连接
+                      {translate("manageTestConnection")}
                     </button>
                   )}
                   {server.editable && (
@@ -605,7 +621,7 @@ export function HubMcp({
                         );
                       }}
                     >
-                      编辑
+                      {translate("manageEdit")}
                     </button>
                   )}
                   {server.hasLocalOverride && (
@@ -615,11 +631,11 @@ export function HubMcp({
                       onClick={() =>
                         void save(
                           (signal) => inheritMcpServer(server.name, signal),
-                          "已移除本地覆盖，恢复继承配置。",
+                          translate("manageMcpInheritanceRestored"),
                         )
                       }
                     >
-                      恢复继承
+                      {translate("manageRestoreInheritance")}
                     </button>
                   )}
                   {server.deletable && (
@@ -633,20 +649,20 @@ export function HubMcp({
                         setDeleting(server.name);
                       }}
                     >
-                      移除
+                      {translate("manageRemove")}
                     </button>
                   )}
                 </div>
                 {deleting === server.name && (
                   <div className="hub-mcp-delete" role={removalError ? undefined : "alert"}>
-                    <span>从当前工作区移除 {server.name}？其他工作区的配置不受影响。</span>
+                    <span>{translate("manageMcpRemoveQuestion", { 0: server.name })}</span>
                     {removalError && (
                       <p
                         ref={removalErrorRef}
                         className="config-message config-error hub-mcp-operation-error"
                         role="alert"
                         tabIndex={0}
-                        aria-label="移除 MCP 服务失败"
+                        aria-label={translate("manageMcpRemoveFailed")}
                       >
                         {removalError}
                       </p>
@@ -662,7 +678,7 @@ export function HubMcp({
                           setRemovalError("");
                         }}
                       >
-                        取消
+                        {translate("cancel")}
                       </button>
                       <button
                         className="config-button hub-mcp-remove"
@@ -674,23 +690,25 @@ export function HubMcp({
                           setRemovalError("");
                           const ok = await save(
                             (signal) => deleteMcpServer(server.name, signal),
-                            "已从当前工作区移除服务。",
+                            translate("manageMcpRemovedFromWorkspace"),
                             (cause) =>
                               setRemovalError(
-                                cause instanceof Error ? cause.message : "MCP 操作失败，请重试。",
+                                cause instanceof Error
+                                  ? cause.message
+                                  : translate("manageMcpOperationFailed"),
                               ),
                           );
                           if (mounted.current) setRemovalFinished({ lease, name: server.name, ok });
                         }}
                       >
-                        确认移除
+                        {translate("manageConfirmRemoval")}
                       </button>
                     </div>
                   </div>
                 )}
                 {probing === server.name && (
                   <p className="hub-mcp-probing" role="status">
-                    正在建立测试连接并读取工具列表…
+                    {translate("manageMcpTestingAndListing")}
                   </p>
                 )}
                 {results[server.name] && <ProbeResult result={results[server.name]!} />}
@@ -701,7 +719,9 @@ export function HubMcp({
       </div>
       {!!configuration?.removed.length && (
         <details className="hub-mcp-removed">
-          <summary>已在当前工作区移除（{configuration.removed.length}）</summary>
+          <summary>
+            {translate("manageMcpRemovedList", { 0: configuration.removed.length })}
+          </summary>
           {configuration.removed.map((item) => (
             <div className="hub-mcp-removed-row" key={item.name}>
               <span>{item.name}</span>
@@ -711,19 +731,18 @@ export function HubMcp({
                 onClick={() =>
                   void save(
                     (signal) => inheritMcpServer(item.name, signal),
-                    "已恢复继承的 MCP 配置。",
+                    translate("manageMcpRestored"),
                   )
                 }
               >
-                恢复继承
+                {translate("manageRestoreInheritance")}
               </button>
             </div>
           ))}
         </details>
       )}
       <p className="config-help hub-mcp-explanation">
-        连接使用运行 CodeShell
-        的设备上的网络、环境和凭据。测试只建立一次短连接并读取工具列表，完成后关闭；不会调用工具或改变启用状态。
+        {translate("manageMcpExecutionExplanation")}
       </p>
     </div>
   );
@@ -748,6 +767,7 @@ function McpEditor({
   onProbe: (name: string) => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
+  const { translate } = useWorkbenchLanguage();
   // Preserve the editing baseline across external refreshes so untouched fields never overwrite another device's changes.
   const original = React.useRef(server).current;
   const formRef = React.useRef<HTMLFormElement>(null);
@@ -812,14 +832,14 @@ function McpEditor({
             undefined,
             (cause) => {
               if (live.current)
-                setError(cause instanceof Error ? cause.message : "请检查填写内容。");
+                setError(cause instanceof Error ? cause.message : translate("manageCheckInput"));
             },
           );
           if (live.current) setFinished({ lease, ok, testAfter });
           else focus.discard(lease);
         } catch (cause) {
           if (live.current) {
-            setError(cause instanceof Error ? cause.message : "请检查填写内容。");
+            setError(cause instanceof Error ? cause.message : translate("manageCheckInput"));
             setFinished({ lease, ok: false, testAfter });
           } else focus.discard(lease);
         }
@@ -827,11 +847,13 @@ function McpEditor({
     >
       <fieldset disabled={disabled}>
         <legend className="config-sr-only">
-          {original ? `编辑 MCP ${original.name}` : "新 MCP 服务"}
+          {original
+            ? translate("manageEditMcpServer", { 0: original.name })
+            : translate("manageNewMcpServer")}
         </legend>
         <div className="config-form-grid">
           <label>
-            <span>服务名称</span>
+            <span>{translate("manageMcpServerName")}</span>
             <input
               ref={nameRef}
               required
@@ -840,52 +862,54 @@ function McpEditor({
               pattern="[A-Za-z0-9][A-Za-z0-9._:\-]*"
               value={draft.name}
               onChange={(event) => patch("name", event.target.value)}
-              placeholder="例如 workspace-tools"
+              placeholder={translate("manageMcpServerNameExample")}
             />
           </label>
           <label>
-            <span>连接方式</span>
+            <span>{translate("manageMcpTransport")}</span>
             <select
-              aria-label="连接方式"
+              aria-label={translate("manageMcpTransport")}
               value={draft.transport}
               onChange={(event) => patch("transport", event.target.value)}
             >
-              <option value="stdio">本地命令（stdio）</option>
+              <option value="stdio">{translate("manageMcpStdio")}</option>
               <option value="streamable-http">HTTP（Streamable HTTP）</option>
-              {original?.transport === "sse" && <option value="sse">HTTP（已有 SSE 配置）</option>}
+              {original?.transport === "sse" && (
+                <option value="sse">{translate("manageMcpExistingSse")}</option>
+              )}
             </select>
           </label>
           {stdio ? (
             <>
               <label className="config-full-width">
-                <span>启动命令</span>
+                <span>{translate("manageMcpCommand")}</span>
                 <input
                   ref={commandRef}
                   required
-                  aria-label="启动命令"
+                  aria-label={translate("manageMcpCommand")}
                   value={draft.command}
                   onChange={(event) => patch("command", event.target.value)}
-                  placeholder="例如 node、uvx 或可执行文件路径"
+                  placeholder={translate("manageMcpCommandExample")}
                 />
-                <small>在当前工作区执行。命令与参数分别填写。</small>
+                <small>{translate("manageMcpCommandHint")}</small>
               </label>
               <label className="config-full-width">
-                <span>命令参数</span>
+                <span>{translate("manageMcpArguments")}</span>
                 <textarea
-                  aria-label="命令参数"
+                  aria-label={translate("manageMcpArguments")}
                   rows={3}
                   disabled={draft.clearArgs}
                   value={draft.args}
                   onChange={(event) => patch("args", event.target.value)}
                   placeholder={
                     original?.argsCount
-                      ? `已有 ${original.argsCount} 个参数，留空保留。填写后将完整替换。`
-                      : "每行一个参数，不需要额外添加引号"
+                      ? translate("manageMcpKeepSavedArgs", { 0: original.argsCount })
+                      : translate("manageMcpArgumentsExample")
                   }
                   autoComplete="off"
                   spellCheck={false}
                 />
-                <small>参数可能含密钥，因此不会读回已有值。每一行会作为一个完整参数。</small>
+                <small>{translate("manageMcpArgumentsHint")}</small>
               </label>
               {!!original?.argsCount && (
                 <label className="hub-mcp-check config-full-width">
@@ -894,82 +918,80 @@ function McpEditor({
                     checked={draft.clearArgs}
                     onChange={(event) => patch("clearArgs", event.target.checked)}
                   />
-                  <span>清空已保存的所有参数</span>
+                  <span>{translate("manageMcpClearArguments")}</span>
                 </label>
               )}
             </>
           ) : (
             <label className="config-full-width">
-              <span>MCP 接口地址</span>
+              <span>{translate("manageMcpEndpoint")}</span>
               <input
                 ref={urlRef}
                 type="url"
-                aria-label="MCP 接口地址"
+                aria-label={translate("manageMcpEndpoint")}
                 required
                 value={draft.url}
                 onChange={(event) => patch("url", event.target.value)}
                 placeholder="https://example.com/mcp"
               />
-              {original?.urlHasHiddenParts && (
-                <small>已有地址的查询参数已隐藏；不修改地址时会保留。</small>
-              )}
+              {original?.urlHasHiddenParts && <small>{translate("manageMcpHiddenUrlQuery")}</small>}
             </label>
           )}
         </div>
         {stdio ? (
-          <KeyRows title="环境变量" rows={draft.env} onChange={(rows) => patch("env", rows)} />
+          <KeyRows field="env" rows={draft.env} onChange={(rows) => patch("env", rows)} />
         ) : (
           <KeyRows
-            title="请求头"
+            field="headers"
             rows={draft.headers}
             onChange={(rows) => patch("headers", rows)}
           />
         )}
         <details className="hub-mcp-advanced">
-          <summary>高级配置</summary>
+          <summary>{translate("manageAdvancedSettings")}</summary>
           <div className="config-form-grid">
             {stdio ? (
               <label className="config-full-width">
-                <span>转发运行环境变量</span>
+                <span>{translate("manageMcpForwardEnv")}</span>
                 <textarea
-                  aria-label="转发运行环境变量"
+                  aria-label={translate("manageMcpForwardEnv")}
                   rows={2}
                   value={draft.envVars}
                   onChange={(event) => patch("envVars", event.target.value)}
-                  placeholder="每行一个环境变量名称，例如 GITHUB_TOKEN"
+                  placeholder={translate("manageMcpForwardEnvExample")}
                 />
-                <small>只填写名称，实际值在连接时从CodeShell 的启动环境读取。</small>
+                <small>{translate("manageMcpForwardEnvHint")}</small>
               </label>
             ) : (
               <>
                 <label>
-                  <span>Bearer Token 环境变量</span>
+                  <span>{translate("manageMcpBearerEnvironment")}</span>
                   <input
-                    aria-label="Bearer Token 环境变量"
+                    aria-label={translate("manageMcpBearerEnvironment")}
                     value={draft.bearerTokenEnvVar}
                     onChange={(event) => patch("bearerTokenEnvVar", event.target.value)}
-                    placeholder="例如 MCP_ACCESS_TOKEN"
+                    placeholder={translate("manageMcpBearerExample")}
                     autoComplete="off"
                   />
-                  <small>填写运行环境中的变量名称。</small>
+                  <small>{translate("manageMcpBearerHint")}</small>
                 </label>
                 <label>
-                  <span>已存储的凭据 ID</span>
+                  <span>{translate("manageMcpCredentialId")}</span>
                   <input
-                    aria-label="已存储的凭据 ID"
+                    aria-label={translate("manageMcpCredentialId")}
                     value={draft.credentialRef}
                     onChange={(event) => patch("credentialRef", event.target.value)}
-                    placeholder="可选"
+                    placeholder={translate("manageOptional")}
                     autoComplete="off"
                   />
-                  <small>引用已有凭据；优先于 Bearer 环境变量。</small>
+                  <small>{translate("manageMcpCredentialPriority")}</small>
                 </label>
               </>
             )}
           </div>
           {!stdio && (
             <KeyRows
-              title="环境变量请求头"
+              field="envHeaders"
               rows={draft.envHeaders}
               onChange={(rows) => patch("envHeaders", rows)}
               visibleValues
@@ -981,27 +1003,27 @@ function McpEditor({
               checked={draft.restrictTools}
               onChange={(event) => patch("restrictTools", event.target.checked)}
             />
-            <span>只允许指定工具</span>
+            <span>{translate("manageMcpAllowedOnly")}</span>
           </label>
           <div className="config-form-grid">
             {draft.restrictTools && (
               <label className="config-full-width">
-                <span>允许的工具名称</span>
+                <span>{translate("manageMcpAllowedTools")}</span>
                 <textarea
                   rows={2}
                   value={draft.allowedTools}
                   onChange={(event) => patch("allowedTools", event.target.value)}
-                  placeholder="每行一个精确工具名称；留空则不开放任何工具"
+                  placeholder={translate("manageMcpAllowedToolsPlaceholder")}
                 />
               </label>
             )}
             <label className="config-full-width">
-              <span>停用的工具名称</span>
+              <span>{translate("manageMcpDisabledTools")}</span>
               <textarea
                 rows={2}
                 value={draft.disabledTools}
                 onChange={(event) => patch("disabledTools", event.target.value)}
-                placeholder="每行一个精确工具名称，可留空"
+                placeholder={translate("manageMcpDisabledToolsPlaceholder")}
               />
             </label>
           </div>
@@ -1012,7 +1034,7 @@ function McpEditor({
             checked={draft.enabled}
             onChange={(event) => patch("enabled", event.target.checked)}
           />
-          <span>启用服务，让任务可以使用这些工具</span>
+          <span>{translate("manageMcpEnableForTasks")}</span>
         </label>
         {reuse && (
           <label className="hub-mcp-check hub-mcp-reuse">
@@ -1022,7 +1044,7 @@ function McpEditor({
               checked={draft.reuseStoredSecrets}
               onChange={(event) => patch("reuseStoredSecrets", event.target.checked)}
             />
-            <span>允许新的启动方式或服务地址使用已保存的参数、环境变量和认证配置。</span>
+            <span>{translate("manageMcpAuthorizeChangingEndpoint")}</span>
           </label>
         )}
         {error && (
@@ -1031,7 +1053,7 @@ function McpEditor({
             className="config-error config-message hub-mcp-operation-error"
             role="alert"
             tabIndex={0}
-            aria-label="保存 MCP 配置失败"
+            aria-label={translate("manageMcpSaveFailed")}
           >
             {error}
           </p>
@@ -1042,13 +1064,13 @@ function McpEditor({
             className="config-button config-button-quiet"
             onClick={() => onDone(focus.capture(formRef.current))}
           >
-            取消
+            {translate("cancel")}
           </button>
           <button type="submit" data-probe="true" className="config-button">
-            保存并测试
+            {translate("manageSaveAndTest")}
           </button>
           <button type="submit" className="config-button config-button-primary">
-            保存配置
+            {translate("manageSaveConfiguration")}
           </button>
         </div>
       </fieldset>
@@ -1057,16 +1079,18 @@ function McpEditor({
 }
 
 function KeyRows({
-  title,
+  field,
   rows,
   onChange,
   visibleValues = false,
 }: {
-  title: string;
+  field: McpKeyField;
   rows: McpKeyRow[];
   onChange: (rows: McpKeyRow[]) => void;
   visibleValues?: boolean;
 }) {
+  const { translate } = useWorkbenchLanguage();
+  const title = translate(mcpKeyLabels[field]);
   const patch = (id: string, update: Partial<McpKeyRow>) =>
     onChange(rows.map((row) => (row.id === id ? { ...row, ...update } : row)));
   return (
@@ -1083,44 +1107,51 @@ function KeyRows({
             ])
           }
         >
-          ＋ 添加{title}
+          {translate("manageMcpAddField", { 0: title })}
         </button>
       </div>
       {!rows.length && (
         <p className="config-help">
-          {visibleValues ? "可按请求头名称引用运行环境变量。" : "无需此项时可以留空。"}
+          {visibleValues ? translate("manageMcpEnvHeaderHint") : translate("manageOptionalBlank")}
         </p>
       )}
       {rows.map((row) => (
         <div className={`hub-mcp-key-row${row.removed ? " hub-mcp-key-removed" : ""}`} key={row.id}>
           <label>
-            <span className="config-sr-only">{title}名称</span>
+            <span className="config-sr-only">{translate("manageMcpFieldName", { 0: title })}</span>
             <input
-              aria-label={`${title}名称`}
+              aria-label={translate("manageMcpFieldName", { 0: title })}
               value={row.name}
               readOnly={row.stored}
               disabled={row.removed}
               onChange={(event) => patch(row.id, { name: event.target.value })}
-              placeholder={title === "环境变量" ? "例如 API_KEY" : "例如 Authorization"}
+              placeholder={
+                field === "env"
+                  ? translate("manageMcpEnvKeyExample")
+                  : translate("manageMcpHeaderExample")
+              }
               autoComplete="off"
             />
           </label>
           <label>
-            <span className="config-sr-only">{title}值</span>
+            <span className="config-sr-only">{translate("manageMcpFieldValue", { 0: title })}</span>
             <input
-              aria-label={`${title} ${row.name || "新条目"} 的值`}
+              aria-label={translate("manageMcpNamedFieldValue", {
+                0: title,
+                1: row.name || translate("manageNewEntry"),
+              })}
               type={visibleValues ? "text" : "password"}
               value={row.value}
               disabled={row.removed}
               onChange={(event) => patch(row.id, { value: event.target.value })}
               placeholder={
                 row.removed
-                  ? "保存时移除"
+                  ? translate("manageRemoveOnSave")
                   : visibleValues
-                    ? "运行环境变量名称"
+                    ? translate("manageMcpRuntimeVariableName")
                     : row.stored
-                      ? "已配置 · 留空保留"
-                      : "输入值"
+                      ? translate("manageKeepConfiguredValue")
+                      : translate("manageEnterValue")
               }
               autoComplete={visibleValues ? "off" : "new-password"}
               spellCheck={false}
@@ -1135,53 +1166,58 @@ function KeyRows({
                 : onChange(rows.filter((item) => item.id !== row.id))
             }
           >
-            {row.removed ? "撤销移除" : "移除"}
+            {row.removed ? translate("manageUndoRemoval") : translate("manageRemove")}
           </button>
         </div>
       ))}
       {!!rows.length && !visibleValues && (
-        <p className="config-help">
-          已有值保留在运行 CodeShell 的设备上；留空保留，填写新值替换，点击“移除”后保存才能删除。
-        </p>
+        <p className="config-help">{translate("manageMcpExistingValueHint")}</p>
       )}
     </div>
   );
 }
 
 function ProbeResult({ result }: { result: McpProbeResult }) {
+  const { translate } = useWorkbenchLanguage();
   return (
     <div className={`hub-mcp-probe-result hub-mcp-probe-${result.status}`} role="status">
       <div className="hub-mcp-probe-summary">
         <strong>
           {result.status === "ok"
-            ? "测试连接成功"
+            ? translate("manageMcpProbeSucceeded")
             : result.status === "cancelled"
-              ? "测试已取消"
-              : "连接测试失败"}
+              ? translate("manageMcpProbeCancelled")
+              : translate("manageMcpProbeFailed")}
         </strong>
         <span>
-          {new Date(result.checkedAt).toLocaleTimeString()} ·{" "}
+          {new Date(result.checkedAt).toLocaleTimeString(websiteLocale())} ·{" "}
           {result.durationMs < 1000
             ? `${result.durationMs} ms`
-            : `${(result.durationMs / 1000).toFixed(1)} 秒`}
+            : translate("manageDurationSeconds", { 0: (result.durationMs / 1000).toFixed(1) })}
         </span>
       </div>
       {result.error && <p>{result.error.message}</p>}
       {result.status === "ok" && (
         <>
           <p>
-            发现 {result.toolCount ?? 0} 个工具{result.truncated ? "（列表已截取）" : ""}
-            。测试连接现已关闭。
+            {translate("manageMcpProbeSummary", {
+              0: result.toolCount ?? 0,
+              1: result.truncated ? translate("manageMcpTruncatedTools") : "",
+            })}
           </p>
           {!!result.tools?.length && (
             <details>
-              <summary>查看工具列表</summary>
+              <summary>{translate("manageMcpViewTools")}</summary>
               <ul>
                 {result.tools.map((tool, index) => (
                   <li key={`${tool.name}-${index}`}>
                     <div>
                       <code>{tool.name}</code>
-                      {!tool.allowed && <span className="config-badge">被工具策略停用</span>}
+                      {!tool.allowed && (
+                        <span className="config-badge">
+                          {translate("manageMcpDisabledByPolicy")}
+                        </span>
+                      )}
                     </div>
                     {tool.description && <p>{tool.description}</p>}
                   </li>

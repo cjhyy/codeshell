@@ -169,7 +169,20 @@ test("a task delivery reads the fixed child range through the authorized parent 
   await expect(foreign.getDiff("parent", selection)).rejects.toThrow(
     "outside the Session workspace",
   );
-});
+
+  // Discarding the task branch leaves the commits readable until Git collects
+  // them; afterwards the review says so instead of a bare "bad revision".
+  git(root, ["worktree", "remove", "--force", child]);
+  git(root, ["branch", "-D", "fixture-delivery"]);
+  expect((await service.getDiff("parent", selection)).repositories[0]!.diff).toContain(
+    "deliveredChange",
+  );
+  git(root, ["reflog", "expire", "--expire=now", "--all"]);
+  git(root, ["gc", "-q", "--prune=now"]);
+  const collected = service.getDiff("parent", selection);
+  await expect(collected).rejects.toThrow(`The task's recorded commits are no longer in ${root}`);
+  await expect(collected).rejects.not.toThrow("bad revision");
+}, 30_000);
 
 describe("ReviewService multi-repository aggregation", () => {
   test("availability discovers secondary repositories without reading their changed files", async () => {

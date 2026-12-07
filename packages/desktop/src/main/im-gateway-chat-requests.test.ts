@@ -43,6 +43,12 @@ describe("gateway chat request ownership", () => {
   test("rejects changed content for one identity but isolates different senders", () => {
     const cache = new GatewayChatRequests(() => new Promise(() => {}));
     const original = cache.start(request);
+    const scoped = (accountId: string, threadId: string) => cache.start({
+      ...request, origin: { ...request.origin!, accountId, threadId },
+    }).requestId;
+    const accountA = scoped("account-a", "thread-one");
+    expect(scoped("account-a", "thread-one")).toBe(accountA);
+    expect(new Set([original.requestId, accountA, scoped("account-b", "thread-one"), scoped("account-a", "thread-two")]).size).toBe(4);
     expect(() => cache.start({ ...request, message: "different" })).toThrow("内容发生变化");
     expect(
       cache.start({ ...request, origin: { ...request.origin!, senderId: "someone-else" } })

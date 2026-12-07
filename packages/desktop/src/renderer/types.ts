@@ -35,6 +35,7 @@ import {
 } from "./messages-reducer/goalEvents";
 import { freshId, validTimestamp, withTurnUsage } from "./messages-reducer/helpers";
 import {
+  applyToolExecutionSettled,
   applyToolResult,
   applyToolSummary,
   applyToolUseArgsDelta,
@@ -401,6 +402,8 @@ function applyStreamEventToTurn(
       return applyToolUseStart(state, event, now);
     case "tool_use_args_delta":
       return applyToolUseArgsDelta(state, event);
+    case "tool_execution_settled":
+      return applyToolExecutionSettled(state, event);
     case "tool_result":
       return applyToolResult(state, event, now);
     case "tool_summary":

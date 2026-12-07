@@ -27,6 +27,8 @@ import type { NoticeActionRecord } from "./pet-notice-types.js";
 export interface NoticeHandoff {
   /** Model-facing text for that turn: the owner's request plus the notice's data. */
   handoff: string;
+  /** Task identity from the matched, host-owned notice record. */
+  referencedTaskId?: string;
   /** Mimi's turn was dispatched: the item is used. */
   dispatched(): Promise<void>;
   /** The turn did not happen: the item stays open (a no-op once dispatched). */
@@ -497,6 +499,7 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
         let settled = false;
         return {
           handoff: handoffMessage(record, request.message),
+          ...(record.actions.taskId && { referencedTaskId: record.actions.taskId }),
           dispatched: async () => {
             if (settled) return;
             settled = true;
