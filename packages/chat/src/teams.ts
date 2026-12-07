@@ -1,3 +1,4 @@
+import { CHANNEL_MESSAGE_FORMATS, formatOutgoingMessage, textWithButton } from "./message-format.js";
 import type { ChannelRunLifecycle } from "./channel.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -25,7 +26,7 @@ import {
 import { App } from "@microsoft/teams.apps";
 import type { ChannelMessageHandler, OutgoingMessage, WebhookChannelAdapter } from "./channel.js";
 import { BUILTIN_CHANNEL_CAPABILITIES } from "./channel.js";
-import { formatOutgoingMarkdown, waitForAbort } from "./lifecycle.js";
+import { waitForAbort } from "./lifecycle.js";
 import { mediaKind, outgoingAttachments, remoteAttachment, safeAttachmentName } from "./media.js";
 import { readRequestBody, sendResponse } from "./webhook.js";
 
@@ -204,8 +205,9 @@ export class TeamsAdapter implements WebhookChannelAdapter {
     });
   }
 
-  async send(target: string, message: OutgoingMessage): Promise<void> {
-    const text = formatOutgoingMarkdown(message.text, message.button);
+  async send(target: string, source: OutgoingMessage): Promise<void> {
+    const message = formatOutgoingMessage(source, CHANNEL_MESSAGE_FORMATS[this.channel]);
+    const text = textWithButton(message, CHANNEL_MESSAGE_FORMATS.teams);
     const outgoing = outgoingAttachments(message, this.capabilities.outbound.attachments);
     const maximum = this.capabilities.outbound.maxAttachmentBytes ?? 1024 * 1024;
     if (outgoing.some((attachment) => attachment.data.byteLength > maximum)) {

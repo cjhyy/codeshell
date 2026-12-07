@@ -1,5 +1,5 @@
+import { CHANNEL_MESSAGE_FORMATS, formatOutgoingMessage, textWithButton } from "./message-format.js";
 import { createWechatTyping, type WechatTyping } from "./wechat-typing.js";
-import { markdownToPlainText } from "./plain-text.js";
 import { fetchMediaHop } from "./media-transport.js";
 import { decodeWechatAesKey, readBoundedWechatResponse, safeWechatFileName } from "./wechat-media.js";
 import type { ChannelRunLifecycle } from "./channel.js";
@@ -397,14 +397,12 @@ export class WechatAdapter implements ChannelAdapter {
 
   private async sendInOrder(
     target: string,
-    message: OutgoingMessage,
+    source: OutgoingMessage,
     callerClientId?: string,
   ): Promise<void> {
+    const message = formatOutgoingMessage(source, CHANNEL_MESSAGE_FORMATS[this.channel]);
     await this.ensureState();
-    const body = message.textFormat === "plain" ? message.text : markdownToPlainText(message.text);
-    const text = message.button
-      ? `${body}\n\n${markdownToPlainText(message.button.text)}: ${message.button.url}`
-      : body;
+    const text = textWithButton(message, CHANNEL_MESSAGE_FORMATS.wechat);
     const attachments = outgoingAttachments(message, this.capabilities.outbound.attachments);
     const textChunks = splitWechatText(text, this.capabilities.outbound.maxTextLength ?? 8_000);
     if (textChunks.length === 0 && attachments.length === 0) {
@@ -418,7 +416,7 @@ export class WechatAdapter implements ChannelAdapter {
     // iLink accepts exactly one MessageItem per sendmessage call. In
     // particular, a text caption and a media item must be sent separately;
     // combining them is rejected by the service as "invalid arguments".
-    await this.delivery.run(message, () => [
+    await this.delivery.run(source, () => [
       ...textChunks.map((chunk, index) => {
         // Keep the platform id stable across DeliveryQueue retries. A request
         // can reach WeChat successfully while its HTTP acknowledgement is

@@ -55,7 +55,7 @@ describe("personal WeChat ClawBot", () => {
     ]);
   });
 
-  test("renders a whole WeChat message before chunking and preserves already-rendered code", async () => {
+  test("sends Markdown and button labels verbatim and preserves chunk ids", async () => {
     const chunks: Array<{ text: string; id: string }> = [];
     const adapter = new WechatAdapter(
       { accountId: "format-test", token: "fixture" },
@@ -68,18 +68,22 @@ describe("personal WeChat ClawBot", () => {
         },
       },
     );
-    const body = "**" + "中".repeat(8_001) + "**";
+    const body = "> ~~旧~~ **新**\n\n```md\n**原样**\n```\n" + "中".repeat(8_001);
     await adapter.send(
       "owner",
       { text: body, button: { text: "**查看**", url: "https://example.test/a_b" } },
       { clientId: "test" },
     );
     expect(chunks.map((c) => c.text).join("")).toEqual(
-      "中".repeat(8_001) + "\n\n查看: https://example.test/a_b",
+      body + "\n\n**查看**: https://example.test/a_b",
     );
     expect(chunks.map((c) => c.id)).toEqual(["test-0", "test-1"]);
-    await adapter.send("owner", { text: "**literal**", textFormat: "plain" });
-    expect(chunks.at(-1)?.text).toEqual("**literal**");
+    await adapter.send("owner", {
+      text: "**literal**",
+      textFormat: "plain",
+      button: { text: "**查看**", url: "https://example.test/a_b" },
+    });
+    expect(chunks.at(-1)?.text).toEqual("**literal**\n\n查看: https://example.test/a_b");
   });
 
   test("logs in through Tencent's QR flow and returns reusable credentials", async () => {

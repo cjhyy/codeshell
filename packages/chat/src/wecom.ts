@@ -1,3 +1,4 @@
+import { CHANNEL_MESSAGE_FORMATS, formatOutgoingMessage, textWithButton } from "./message-format.js";
 import type { ChannelRunLifecycle } from "./channel.js";
 import {
   WSClient,
@@ -17,7 +18,7 @@ import type {
   OutgoingMessage,
 } from "./channel.js";
 import { BUILTIN_CHANNEL_CAPABILITIES } from "./channel.js";
-import { dispatchSafely, formatOutgoingMarkdown, waitForAbort } from "./lifecycle.js";
+import { dispatchSafely, waitForAbort } from "./lifecycle.js";
 import { OutgoingDeliveryTracker, outgoingAttachments, safeAttachmentName } from "./media.js";
 
 export interface WeComAdapterConfig {
@@ -90,16 +91,17 @@ export class WeComAdapter implements ChannelAdapter {
     }
   }
 
-  async send(target: string, message: OutgoingMessage): Promise<void> {
+  async send(target: string, source: OutgoingMessage): Promise<void> {
+    const message = formatOutgoingMessage(source, CHANNEL_MESSAGE_FORMATS[this.channel]);
     const attachments = outgoingAttachments(message, this.capabilities.outbound.attachments);
-    await this.delivery.run(message, () => [
+    await this.delivery.run(source, () => [
       ...(message.text || message.button
         ? [
             () =>
               this.client
                 .sendMessage(target, {
                   msgtype: "markdown",
-                  markdown: { content: formatOutgoingMarkdown(message.text, message.button) },
+                  markdown: { content: textWithButton(message, CHANNEL_MESSAGE_FORMATS.wecom) },
                 })
                 .then(() => undefined),
           ]

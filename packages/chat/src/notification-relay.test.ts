@@ -53,13 +53,21 @@ describe("expiring, revocable events with stable client ids", () => {
     return { adapter, sends };
   }
 
-  test("preserves pre-upgrade chunk indices and formats new WeChat notifications before splitting", async () => {
+  test("resumes old source and plain-text chunks and preserves Markdown for new WeChat notifications", async () => {
     const context = { streamId: "f".repeat(32) };
     const key = event.deliveryKey.slice(0, 32) + ":0";
     const targetKey = notificationTargetProgressKey(owner.channel, owner.target);
+    const plainKey = "d".repeat(64);
     let saved: NotificationDeliveryProgressState | undefined = {
       version: 3,
-      events: { [key]: { chunks: { [targetKey]: 1 }, attachments: {} } },
+      events: {
+        [key]: { chunks: { [targetKey]: 1 }, attachments: {} },
+        [plainKey.slice(0, 32) + ":0"]: {
+          plainTextVersion: 1,
+          chunks: { [targetKey]: 1 },
+          attachments: {},
+        },
+      },
     };
     const progressStore: NotificationDeliveryProgressStore = {
       load: async () => saved && structuredClone(saved),
@@ -81,8 +89,29 @@ describe("expiring, revocable events with stable client ids", () => {
     await handle({ ...event, text }, context);
     expect(sent).toEqual([text.slice(8_000)]);
     sent.length = 0;
+    await handle({ ...event, text, deliveryKey: plainKey }, context);
+    expect(sent).toEqual(["中"]);
+    sent.length = 0;
     await handle({ ...event, text, deliveryKey: "f".repeat(64) }, context);
-    expect(sent).toEqual(["中".repeat(8_000), "中"]);
+    expect(sent).toEqual([text.slice(0, 8_000), text.slice(8_000)]);
+  });
+
+  test("formats a broadcast only for the target that requests plain text", async () => {
+    const markdown = wechat();
+    const plain = wechat();
+    const capabilities = BUILTIN_CHANNEL_CAPABILITIES.wechat;
+    const plainAdapter: ChannelAdapter = {
+      ...plain.adapter,
+      channel: "plain",
+      capabilities: { ...capabilities, outbound: { ...capabilities.outbound, textFormat: "plain" } },
+    };
+    const handle = createDesktopNotificationHandler(
+      [{ ...markdown.adapter, capabilities }, plainAdapter],
+      [owner, { channel: "plain", target: "owner-dm" }],
+    );
+    await handle({ ...event, target: undefined, text: "**完成**" }, { streamId: "a".repeat(32) });
+    expect(markdown.sends.map((send) => send.text)).toEqual(["**完成**"]);
+    expect(plain.sends.map((send) => send.text)).toEqual(["完成"]);
   });
 
   test("a retried copy reuses the client id of the failed send", async () => {
