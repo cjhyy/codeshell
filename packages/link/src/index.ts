@@ -143,3 +143,11 @@ export {
   McpLinkActionError,
   type McpLinkActionRequest,
 } from "./providers/figma-mcp-contract.js";
+export {
+  FEISHU_SHEET_ACTIONS,
+  feishuCell,
+  feishuSheetRange,
+  feishuSpreadsheetToken,
+  feishuWriteRange,
+  type FeishuCell,
+} from "./feishu-sheets.js";

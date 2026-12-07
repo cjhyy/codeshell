@@ -14,6 +14,7 @@ const LOCAL_LINK_ALLOWED_HOSTS = new Set([
   "api.airtable.com",
   "api.todoist.com",
   "api.vercel.com",
+  "open.feishu.cn",
 ]);
 
 export class LinkProviderHttpError extends Error {
