@@ -2,6 +2,10 @@ import type { UILanguage } from "@codeshell/web/lib/uiLanguage";
 import { formatRemaining } from "@codeshell/web/approvalDeadline";
 
 const messages = {
+  phoneSettings: ["手机设置", "Phone settings"],
+  desktopConnections: ["桌面模型连接", "Desktop model connections"],
+  addImage: ["添加图片", "Add image"],
+  olderCliSessions: ["浏览更多 CLI 历史会话", "Browse older CLI sessions"],
   conversationDetails: ["会话设置", "Session settings"],
   changeHost: ["切换电脑", "Switch computer"],
   closePicker: ["关闭电脑选择", "Close computer picker"],

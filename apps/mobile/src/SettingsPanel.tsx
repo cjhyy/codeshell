@@ -23,6 +23,7 @@ import {
 } from "./host-configuration";
 import type { WorkbenchApi } from "./workbench-api";
 import { WorkbenchSheet } from "./WorkbenchSheet";
+import { PhoneLanguageSetting, usePhoneLanguage } from "./phone-language";
 import { HostUsage } from "./HostUsage";
 import { SkillInstructions } from "./SkillInstructions";
 import { colors, ui } from "./theme";
@@ -160,6 +161,7 @@ export function SettingsPanel({
   onMimiSettings: () => void;
   onLogout: () => void;
 }) {
+  const { t } = usePhoneLanguage();
   const online = app.status === "online";
   const global = target.kind === "global";
   const cwd = target.kind === "project" ? target.cwd : undefined;
@@ -232,6 +234,11 @@ export function SettingsPanel({
           <Text style={ui.text}>全部设置</Text>
         </Pressable>
       ) : null}
+      {!section && (
+        <Section title={t("phoneSettings")}>
+          <PhoneLanguageSetting />
+        </Section>
+      )}
       {section !== "permissions" && (
         <Pressable
           accessibilityRole="button"

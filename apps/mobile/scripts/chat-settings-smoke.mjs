@@ -117,22 +117,29 @@ try {
     .fill(url.origin + "/mobile?pairing=" + "A".repeat(43));
   await page.getByRole("button", { name: "连接电脑", exact: true }).click();
   await page.getByRole("button", { name: "继续会话" }).click();
-  await page.getByRole("button", { name: "模型和权限" }).click();
+  await page.getByRole("button", { name: "下条消息的模型" }).click();
   await page.getByRole("radio", { name: "本地模型 · fixture-text" }).click();
+  await page.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "权限模式" }).click();
   await page.getByRole("radio", { name: "允许编辑" }).click();
   await page.getByRole("radio", { name: "跳过确认" }).click();
   await page.getByRole("button", { name: "取消" }).click();
   await page.getByRole("button", { name: "关闭" }).click();
   await page.getByLabel("消息输入框").fill("把笔记按章节整理");
+  assert.equal(await page.getByRole("button", { name: "界面语言" }).count(), 0);
+  await page.getByRole("tab", { name: "设置" }).click();
   await page.getByRole("button", { name: "界面语言" }).click();
   await page.getByRole("radio", { name: "English" }).click();
+  await page.getByRole("tab", { name: "会话", exact: true }).click();
   assert.equal(await page.getByLabel("Message input").inputValue(), "把笔记按章节整理");
-  await page.getByRole("button", { name: "Model and permissions" }).click();
+  await page.getByRole("button", { name: "Permission mode" }).click();
   await page.getByRole("radio", { name: "Allow edits" }).waitFor();
   await page.getByRole("button", { name: "Close" }).click();
   assert.equal(sockets, 1);
+  await page.getByRole("tab", { name: "设置" }).click();
   await page.getByRole("button", { name: "App language" }).click();
   await page.getByRole("radio", { name: "Follow system" }).click();
+  await page.getByRole("tab", { name: "会话", exact: true }).click();
   await page.getByLabel("发送", { exact: true }).click();
   await page.waitForFunction(
     () => document.querySelector('[aria-label="消息输入框"]')?.value === "",
@@ -148,6 +155,8 @@ try {
   assert.equal(sent[0].sessionId, "book");
   assert.equal(sent[0].nativeConnectionId, "fixture-text");
   assert.equal(sent[0].permissionMode, "acceptEdits");
+  assert.equal(await page.getByRole("button", { name: "选择图片文件" }).count(), 0);
+  await page.getByRole("button", { name: "添加图片" }).click();
   const choosingFile = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "选择图片文件" }).click();
   const chooser = await choosingFile;

@@ -45,11 +45,10 @@ import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
 import { formatSessionActivity } from "./session-activity";
 import { MobileMessageDraft, type PhoneModelChoice } from "./message-draft";
-import { ImageAttachments } from "./ImageAttachments";
+import { PhoneComposer } from "./PhoneComposer";
 import { SessionChatControls } from "./SessionChatControls";
-import { PhoneLanguageControl, usePhoneLanguage } from "./phone-language";
+import { usePhoneLanguage } from "./phone-language";
 import { PhonePanelBrowser } from "./PhonePanelBrowser";
-import { CliSessionBrowser } from "./CliSessionBrowser";
 import { PhoneConversation } from "./PhoneConversation";
 import { colors, ui } from "./theme";
 
@@ -102,7 +101,8 @@ export function RemoteScreen({
   const [browseCli, setBrowseCli] = useState(false);
   const app = useRemoteApp({
     sessionCatalog: "all",
-    externalCliSessions: tab === "mimi" && browseCli,
+    externalCliSessions: tab === "mimi",
+    discoverExternalCliSessions: browseCli,
     externalRoomApprovals: tab === "mimi",
   });
   useNotificationOpen(app.reauthenticate ?? app.reconnectNow);
@@ -503,10 +503,8 @@ export function RemoteScreen({
         <View style={{ flex: 1, display: place === "computer" ? "flex" : "none" }}>
           {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
           <View style={{ flex: 1, display: tab === "mimi" ? "flex" : "none" }}>
-            {tab === "mimi" && mimiTab === "activity" && (
-              <CliSessionBrowser app={app} onBrowse={() => setBrowseCli(true)} />
-            )}
             <MimiWorkspace
+              onBrowseHistory={setBrowseCli}
               tab={mimiTab}
               onTab={setMimiTab}
               onSettings={relay ? undefined : () => setMimiSettings(true)}
@@ -952,7 +950,6 @@ function Header({
             );
           })}
         </View>
-        <PhoneLanguageControl />
         {onDot ? (
           <Pressable
             accessibilityRole="button"
@@ -1137,9 +1134,8 @@ function ChatView({
   const rows = useMemo(() => transcriptRows(app.chat.items).reverse(), [app.chat.items]);
   const [showJump, setShowJump] = useState(false);
   const { t } = usePhoneLanguage();
-  const { text: draft, sending } = composer;
+  const { sending } = composer;
   const online = app.status === "online" && !app.loading.sessionHistory && !app.outputHistoryFailed;
-  const canSend = !composer.empty && online;
   const running = app.chat.run === "running" || app.chat.run === "waiting";
   const approvals = app.approvals.filter(
     (a) => !a.roomId && (!a.sessionId || a.sessionId === sessionId),
@@ -1271,66 +1267,24 @@ function ChatView({
               )}
             </View>
           ))}
-      <View style={[styles.composer, { paddingBottom: Math.max(bottomInset, 8) }]}>
-        <View style={styles.chips}>
-          <SessionChatControls
-            app={app}
-            sessionId={sessionId}
-            composer={composer}
-            onChange={refreshDraft}
-            onNewNativeSession={onNewNativeSession}
-          />
-          <Pressable accessibilityRole="button" style={styles.chip} onPress={onSettings}>
-            <Text style={styles.chipText}>{t("conversationDetails")}</Text>
-          </Pressable>
-        </View>
-        <ImageAttachments draft={composer} online={online} onChange={refreshDraft} />
-        <View style={styles.composerBox}>
-          <TextInput
-            style={styles.composerInput}
-            value={draft}
-            onChangeText={(text) => {
-              composer.edit(text);
-              refreshDraft();
-            }}
-            placeholder={t(app.status === "online" ? "messageCodeshell" : "sendAfterReconnect")}
-            placeholderTextColor={colors.muted}
-            multiline
-            accessibilityLabel={t("messageInput")}
-          />
-          {running && !canSend ? (
-            <Pressable
-              style={[styles.sendButton, { backgroundColor: colors.text }]}
-              onPress={app.stopRun}
-              accessibilityRole="button"
-              accessibilityLabel={t("stop")}
-            >
-              <View style={styles.stopGlyph} />
-            </Pressable>
-          ) : (
-            <Pressable
-              style={[
-                styles.sendButton,
-                (!canSend || app.status !== "online") && { backgroundColor: colors.panelAlt },
-              ]}
-              onPress={send}
-              disabled={!canSend || app.status !== "online" || sending}
-              accessibilityRole="button"
-              accessibilityLabel={t("send")}
-            >
-              {sending ? (
-                <ActivityIndicator size="small" color={colors.accentText} />
-              ) : (
-                <Feather
-                  name="arrow-up"
-                  size={18}
-                  color={canSend && app.status === "online" ? colors.accentText : colors.muted}
-                />
-              )}
-            </Pressable>
-          )}
-        </View>
-      </View>
+      <SessionChatControls
+        app={app}
+        sessionId={sessionId}
+        composer={composer}
+        onChange={refreshDraft}
+        onNewNativeSession={onNewNativeSession}
+        onDetails={onSettings}
+      />
+      <PhoneComposer
+        draft={composer}
+        online={online}
+        onChange={refreshDraft}
+        bottomInset={bottomInset}
+        onSend={send}
+        onStop={app.stopRun}
+        canStop={running && app.status === "online"}
+        placeholder={t(app.status === "online" ? "messageCodeshell" : "sendAfterReconnect")}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -1470,73 +1424,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     backgroundColor: colors.accent,
   },
-  chips: { flexDirection: "row", gap: 6, paddingBottom: 6, paddingHorizontal: 2 },
-  chip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    maxWidth: "60%",
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    backgroundColor: colors.panel,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  chipDanger: { borderColor: colors.err },
-  chipText: { color: colors.muted, fontSize: 12, fontWeight: "500", flexShrink: 1 },
-  composer: {
-    paddingHorizontal: 12,
-    paddingTop: 6,
-    backgroundColor: colors.bg,
-  },
-  composerBox: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    gap: 8,
-    paddingLeft: 4,
-    paddingRight: 6,
-    paddingVertical: 6,
-    borderRadius: 24,
-    backgroundColor: colors.panel,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  composerInput: {
-    flex: 1,
-    maxHeight: 140,
-    minHeight: 36,
-    paddingTop: 8,
-    paddingBottom: 8,
-    color: colors.text,
-    fontSize: 16,
-    lineHeight: 21,
-  },
-  sendButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.accent,
-  },
-  attachButton: { width: 36, height: 36, alignItems: "center", justifyContent: "center" },
-  thumbs: { gap: 8, paddingTop: 6, paddingBottom: 8, paddingHorizontal: 6 },
-  thumb: { width: 56, height: 56, borderRadius: 12, backgroundColor: colors.panel },
-  thumbRemove: {
-    position: "absolute",
-    top: -4,
-    right: -4,
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.panelAlt,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  stopGlyph: { width: 12, height: 12, borderRadius: 2, backgroundColor: colors.bg },
   jump: {
     position: "absolute",
     alignSelf: "center",

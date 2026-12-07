@@ -327,6 +327,7 @@ export type { RemoteAppOptions } from "./remoteAppSync.js";
 
 export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const externalCliSessions = options.externalCliSessions !== false;
+  const discoverCliSessions = externalCliSessions && options.discoverExternalCliSessions !== false;
   const requestRoomList = externalCliSessions || options.externalRoomApprovals === true;
   const optionsRef = useRef(options);
   optionsRef.current = options;
@@ -3325,14 +3326,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
 
   const ccDiscoverCwd = activeProjectCwd ?? activeContextCwd ?? null;
   const loadAllCcSessions = useCallback(() => {
-    if (!externalCliSessions || socket.status !== "online" || !ccDiscoverCwd) return;
+    if (!discoverCliSessions || socket.status !== "online" || !ccDiscoverCwd) return;
     ccShowAllRef.current = true;
     setLoadingKey("ccSessions", true);
     if (
       !socket.send({ type: "ccRoom.listSessions", cwd: ccDiscoverCwd, kind: ccCliKind, all: true })
     )
       setLoadingKey("ccSessions", false);
-  }, [socket, ccDiscoverCwd, ccCliKind, externalCliSessions, setLoadingKey]);
+  }, [socket, ccDiscoverCwd, ccCliKind, discoverCliSessions, setLoadingKey]);
   useEffect(() => {
     if (socket.status !== "online" || !ccDiscoverCwd) return;
     // Adopt this cwd as the project context so the listSessions echo guard
@@ -3340,14 +3341,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     setActiveProjectCwd(ccDiscoverCwd);
     const project = projectForCwd(ccDiscoverCwd, projectsRef.current);
     if (project?.id) setActiveProjectId(project.id);
-    if (!externalCliSessions) return;
+    if (!discoverCliSessions) return;
     setCcProbe(null);
     ccShowAllRef.current = false;
     setCcCatalog(undefined);
     setLoadingKey("ccSessions", true);
     socket.send({ type: "ccRoom.probe", kind: ccCliKind });
     socket.send({ type: "ccRoom.listSessions", cwd: ccDiscoverCwd, kind: ccCliKind });
-  }, [socket.status, socket.send, ccDiscoverCwd, ccCliKind, externalCliSessions, setLoadingKey]);
+  }, [socket.status, socket.send, ccDiscoverCwd, ccCliKind, discoverCliSessions, setLoadingKey]);
 
   const turnQueueTarget = activeTurnQueueTarget(activeRoomId, activeSessionId);
   const turnQueueTargetId = turnQueueTarget ? turnQueueKey(turnQueueTarget) : "";

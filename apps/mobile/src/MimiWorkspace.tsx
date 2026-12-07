@@ -20,6 +20,7 @@ import type {
   MimiRecentExternalSession,
   MobileRecentActivitySnapshot,
 } from "../../../packages/desktop/src/shared/mimi-recent-sessions";
+import { CliSessionBrowser } from "./CliSessionBrowser";
 import { EdgeBack } from "./EdgeBack";
 import { ACTIVITY_LIMIT, recentActivity, type ActivityRow } from "./mimi-activity";
 import { MarkdownBody } from "./MarkdownBody";
@@ -30,6 +31,7 @@ type WorkspaceProps = {
   api: WorkbenchApi;
   app: RemoteApp;
   onOpen: (id: string) => void;
+  onBrowseHistory: (visible: boolean) => void;
   visible: boolean;
 };
 
@@ -71,7 +73,14 @@ function openExternal(app: RemoteApp, session: MimiRecentExternalSession) {
   );
 }
 
-function ActivityList({ api, app, visible, onOpen, inbox }: WorkspaceProps & { inbox: boolean }) {
+function ActivityList({
+  api,
+  app,
+  visible,
+  onOpen,
+  onBrowseHistory,
+  inbox,
+}: WorkspaceProps & { inbox: boolean }) {
   const [mode, setMode] = useState<"time" | "project">("time");
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [snapshot, setSnapshot] = useState<MobileRecentActivitySnapshot>();
@@ -310,6 +319,7 @@ function ActivityList({ api, app, visible, onOpen, inbox }: WorkspaceProps & { i
             可在电脑的 Mimi 设置中开启 {disabledSources.join("、")} 外部会话。
           </Text>
         )}
+        <CliSessionBrowser app={app} onBrowse={onBrowseHistory} />
       </ScrollView>
     </View>
   );

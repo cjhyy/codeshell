@@ -1,5 +1,7 @@
 import type { PhoneMessageKey } from "./phone-messages";
 import { usePhoneLanguage } from "./phone-language";
+import Feather from "@expo/vector-icons/Feather";
+import { groupModelOptions } from "@codeshell/web/lib/modelGroups";
 import { useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
@@ -48,15 +50,17 @@ export function SessionChatControls({
   composer,
   onChange,
   onNewNativeSession,
+  onDetails,
 }: {
   app: PhoneApp;
   sessionId: string;
   composer: MobileMessageDraft;
   onChange: () => void;
+  onDetails?: () => void;
   onNewNativeSession?: (model?: PhoneModelChoice) => void;
 }) {
   const { t, language } = usePhoneLanguage();
-  const [visible, setVisible] = useState(false);
+  const [panel, setPanel] = useState<"model" | "permission" | null>(null);
   const [confirmBypass, setConfirmBypass] = useState(false);
   const inRoom = app.activeRoomId === sessionId;
   const room = inRoom ? app.activeRoom : undefined;
@@ -102,7 +106,7 @@ export function SessionChatControls({
       t("cliDefaultModel"))
     : (composer.model?.label ?? session?.model ?? t("sessionModel"));
   const close = () => {
-    setVisible(false);
+    setPanel(null);
     setConfirmBypass(false);
   };
   const choose = (model?: PhoneModelChoice) => {
@@ -127,124 +131,171 @@ export function SessionChatControls({
     <View style={styles.row}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={t("modelAndPermission")}
-        style={ui.ghostButton}
+        accessibilityLabel={t("nextModel")}
+        accessibilityValue={{ text: modelLabel }}
+        style={[styles.chip, styles.modelChip]}
         onPress={() => {
-          setVisible(true);
+          setPanel("model");
           refresh();
         }}
       >
-        <Text style={ui.ghostText} numberOfLines={1}>
-          {modelLabel} · {modeLabel}
+        <Feather name="cpu" size={13} color={colors.muted} />
+        <Text style={styles.chipText} numberOfLines={1}>
+          {modelLabel.split("/").pop() || modelLabel}
+        </Text>
+        <Feather name="chevron-down" size={12} color={colors.muted} />
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("permissionMode")}
+        accessibilityValue={{ text: modeLabel }}
+        style={styles.chip}
+        onPress={() => setPanel("permission")}
+      >
+        <Feather
+          name="shield"
+          size={13}
+          color={mode === "bypassPermissions" ? colors.warn : colors.muted}
+        />
+        <Text style={styles.chipText} numberOfLines={1}>
+          {modeLabel}
         </Text>
       </Pressable>
-      <Modal transparent visible={visible} animationType="slide" onRequestClose={close}>
+      {onDetails && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("conversationDetails")}
+          onPress={onDetails}
+          style={styles.details}
+        >
+          <Feather name="more-horizontal" size={18} color={colors.muted} />
+        </Pressable>
+      )}
+      <Modal transparent visible={panel !== null} animationType="slide" onRequestClose={close}>
         <View style={styles.backdrop}>
           <View style={styles.sheet} accessibilityViewIsModal>
             <View style={styles.header}>
-              <Text style={ui.title}>{t("modelAndPermission")}</Text>
+              <Text style={ui.title}>{t(panel === "model" ? "nextModel" : "permissionMode")}</Text>
               <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={close}>
                 <Text style={ui.ghostText}>{t("close")}</Text>
               </Pressable>
             </View>
             <ScrollView style={styles.list}>
-              <Text style={styles.section}>{t("nextModel")}</Text>
               {blocked && <Text style={ui.muted}>{roomBlock ?? t("settingsWhenIdle")}</Text>}
-              {!roomModelSupported && <Text style={ui.muted}>{t("roomModelUnsupported")}</Text>}
-              <Option
-                label={inRoom ? t("cliDefaultModel") : t("useSessionModel")}
-                selected={inRoom ? !room?.modelKey : !composer.model}
-                disabled={blocked || !roomModelSupported}
-                onPress={() => choose()}
-              />
-              {nativeConnections?.map((model) => (
-                <Option
-                  key={model.id}
-                  label={`${model.label} · ${model.id}`}
-                  selected={composer.model?.kind === "native" && composer.model.id === model.id}
-                  disabled={blocked}
-                  onPress={() => choose({ kind: "native", ...model })}
-                />
-              ))}
-              {externalModels.map((model) => (
-                <Option
-                  key={model.key}
-                  label={model.label}
-                  selected={
-                    inRoom
-                      ? room?.modelKey === model.key
-                      : composer.model?.kind === "external" && composer.model.id === model.key
-                  }
-                  disabled={blocked || !roomModelSupported}
-                  onPress={() => choose({ kind: "external", id: model.key, label: model.label })}
-                />
-              ))}
-              {externalProvider && !inRoom && !nativeConnections && onNewNativeSession && (
-                <Pressable
-                  accessibilityRole="button"
-                  style={ui.ghostButton}
-                  disabled={blocked}
-                  onPress={() => {
-                    close();
-                    onNewNativeSession();
-                  }}
-                >
-                  <Text style={ui.ghostText}>{t("newDefaultModelSession")}</Text>
-                </Pressable>
-              )}
-              {app.runtimeModelsLoading && <Text style={ui.muted}>{t("loadingModels")}</Text>}
-              {app.runtimeModelsError && (
-                <Text accessibilityRole="alert" style={ui.muted}>
-                  {app.runtimeModelsError}
-                </Text>
-              )}
-              <Pressable
-                accessibilityRole="button"
-                style={styles.option}
-                disabled={app.status !== "online" || app.runtimeModelsLoading}
-                onPress={refresh}
-              >
-                <Text style={ui.ghostText}>{t("refreshModels")}</Text>
-              </Pressable>
-              <Text style={styles.section}>{t("permissionMode")}</Text>
-              {modeOptions.map(({ value, label }) => (
-                <Option
-                  key={value}
-                  label={t(label)}
-                  selected={value === mode}
-                  disabled={blocked || (inRoom && !app.setCcRoomPermissionMode)}
-                  onPress={() => {
-                    if (blocked || value === mode) return;
-                    setConfirmBypass(value === "bypassPermissions");
-                    if (value !== "bypassPermissions") applyMode(value);
-                  }}
-                />
-              ))}
-              {confirmBypass && (
-                <View style={styles.confirm}>
-                  <Text style={ui.text}>{t("bypassCaution")}</Text>
-                  <View style={styles.header}>
+              {panel === "model" ? (
+                <>
+                  {!roomModelSupported && <Text style={ui.muted}>{t("roomModelUnsupported")}</Text>}
+                  <Option
+                    label={inRoom ? t("cliDefaultModel") : t("useSessionModel")}
+                    selected={inRoom ? !room?.modelKey : !composer.model}
+                    disabled={blocked || !roomModelSupported}
+                    onPress={() => choose()}
+                  />
+                  {!!nativeConnections?.length && (
+                    <Text style={styles.section}>{t("desktopConnections")}</Text>
+                  )}
+                  {nativeConnections?.map((model) => (
+                    <Option
+                      key={model.id}
+                      label={`${model.label} · ${model.id}`}
+                      selected={composer.model?.kind === "native" && composer.model.id === model.id}
+                      disabled={blocked}
+                      onPress={() => choose({ kind: "native", ...model })}
+                    />
+                  ))}
+                  {groupModelOptions(externalModels, (item) =>
+                    item.kind === "codex" ? "Codex" : "Claude Code",
+                  ).map((group) => (
+                    <View key={group.provider}>
+                      <Text style={styles.section}>{group.provider}</Text>
+                      {group.options.map((model) => (
+                        <Option
+                          key={model.key}
+                          label={model.label}
+                          selected={
+                            inRoom
+                              ? room?.modelKey === model.key
+                              : composer.model?.kind === "external" &&
+                                composer.model.id === model.key
+                          }
+                          disabled={blocked || !roomModelSupported}
+                          onPress={() =>
+                            choose({ kind: "external", id: model.key, label: model.label })
+                          }
+                        />
+                      ))}
+                    </View>
+                  ))}
+                  {externalProvider && !inRoom && !nativeConnections && onNewNativeSession && (
                     <Pressable
                       accessibilityRole="button"
                       style={ui.ghostButton}
-                      onPress={() => setConfirmBypass(false)}
-                    >
-                      <Text style={ui.ghostText}>{t("cancel")}</Text>
-                    </Pressable>
-                    <Pressable
-                      accessibilityRole="button"
-                      style={ui.button}
                       disabled={blocked}
                       onPress={() => {
-                        if (blocked) return;
-                        applyMode("bypassPermissions");
-                        setConfirmBypass(false);
+                        close();
+                        onNewNativeSession();
                       }}
                     >
-                      <Text style={ui.buttonText}>{t("confirmSwitch")}</Text>
+                      <Text style={ui.ghostText}>{t("newDefaultModelSession")}</Text>
                     </Pressable>
-                  </View>
-                </View>
+                  )}
+                  {app.runtimeModelsLoading && <Text style={ui.muted}>{t("loadingModels")}</Text>}
+                  {app.runtimeModelsError && (
+                    <Text accessibilityRole="alert" style={ui.muted}>
+                      {app.runtimeModelsError}
+                    </Text>
+                  )}
+                  <Pressable
+                    accessibilityRole="button"
+                    style={styles.option}
+                    disabled={app.status !== "online" || app.runtimeModelsLoading}
+                    onPress={refresh}
+                  >
+                    <Text style={ui.ghostText}>{t("refreshModels")}</Text>
+                  </Pressable>
+                </>
+              ) : (
+                <>
+                  {modeOptions.map(({ value, label }) => (
+                    <Option
+                      key={value}
+                      label={t(label)}
+                      selected={value === mode}
+                      disabled={blocked || (inRoom && !app.setCcRoomPermissionMode)}
+                      onPress={() => {
+                        if (blocked || value === mode) return;
+                        setConfirmBypass(value === "bypassPermissions");
+                        if (value !== "bypassPermissions") applyMode(value);
+                      }}
+                    />
+                  ))}
+                  {confirmBypass && (
+                    <View style={styles.confirm}>
+                      <Text style={ui.text}>{t("bypassCaution")}</Text>
+                      <View style={styles.header}>
+                        <Pressable
+                          accessibilityRole="button"
+                          style={ui.ghostButton}
+                          onPress={() => setConfirmBypass(false)}
+                        >
+                          <Text style={ui.ghostText}>{t("cancel")}</Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          style={ui.button}
+                          disabled={blocked}
+                          onPress={() => {
+                            if (blocked) return;
+                            applyMode("bypassPermissions");
+                            setConfirmBypass(false);
+                          }}
+                        >
+                          <Text style={ui.buttonText}>{t("confirmSwitch")}</Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  )}
+                </>
               )}
             </ScrollView>
           </View>
@@ -255,7 +306,28 @@ export function SessionChatControls({
 }
 
 const styles = StyleSheet.create({
-  row: { paddingHorizontal: 12, paddingTop: 6, alignItems: "flex-start" },
+  row: { ...ui.row, paddingHorizontal: 14, gap: 6, paddingTop: 4 },
+  chip: {
+    ...ui.row,
+    flexShrink: 1,
+    gap: 5,
+    minHeight: 32,
+    maxWidth: "52%",
+    paddingHorizontal: 9,
+    backgroundColor: colors.panel,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 16,
+  },
+  modelChip: { maxWidth: "55%" },
+  chipText: { color: colors.muted, fontSize: 12, fontWeight: "500", flexShrink: 1 },
+  details: {
+    marginLeft: "auto",
+    width: 38,
+    height: 34,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   backdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "#0008" },
   sheet: {
     padding: 16,

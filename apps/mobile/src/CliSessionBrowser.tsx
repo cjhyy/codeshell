@@ -10,9 +10,19 @@ const cliKinds: { id: CcCliKind; name: string }[] = [
   { id: "codex", name: "Codex" },
 ];
 
-export function CliSessionBrowser({ app, onBrowse }: { app: PhoneApp; onBrowse?: () => void }) {
+export function CliSessionBrowser({
+  app,
+  onBrowse,
+}: {
+  app: PhoneApp;
+  onBrowse: (visible: boolean) => void;
+}) {
   const { t } = usePhoneLanguage();
   const [visible, setVisible] = useState(false);
+  const close = () => {
+    setVisible(false);
+    onBrowse(false);
+  };
   const project = app.projects?.find((item) => item.path === app.activeProjectCwd);
   const opening = !!app.ccModeRequest && !app.ccModeRequest.switching;
   const online = app.status === "online";
@@ -25,37 +35,18 @@ export function CliSessionBrowser({ app, onBrowse }: { app: PhoneApp; onBrowse?:
         style={ui.ghostButton}
         disabled={!online || opening}
         onPress={() => {
-          onBrowse?.();
+          onBrowse(true);
           setVisible(true);
         }}
       >
-        <Text style={ui.ghostText}>{t("cliSessions")}</Text>
+        <Text style={ui.ghostText}>{t("olderCliSessions")}</Text>
       </Pressable>
-      {opening ? (
-        <View style={styles.row}>
-          <Text accessibilityLiveRegion="polite" style={ui.muted}>
-            {t("openingExternalSession")}
-          </Text>
-          <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={app.leaveRoom}>
-            <Text style={ui.ghostText}>{t("cancelOpening")}</Text>
-          </Pressable>
-        </View>
-      ) : null}
-      <Modal
-        transparent
-        visible={visible}
-        animationType="slide"
-        onRequestClose={() => setVisible(false)}
-      >
+      <Modal transparent visible={visible} animationType="slide" onRequestClose={close}>
         <View style={styles.backdrop}>
           <View style={styles.sheet} accessibilityViewIsModal>
             <View style={styles.header}>
               <Text style={ui.title}>{t("externalSession")}</Text>
-              <Pressable
-                accessibilityRole="button"
-                style={ui.ghostButton}
-                onPress={() => setVisible(false)}
-              >
+              <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={close}>
                 <Text style={ui.ghostText}>{t("close")}</Text>
               </Pressable>
             </View>
@@ -135,7 +126,7 @@ export function CliSessionBrowser({ app, onBrowse }: { app: PhoneApp; onBrowse?:
                       "default",
                       app.ccCliKind,
                     );
-                    setVisible(false);
+                    close();
                   }}
                 >
                   <Text style={ui.text} numberOfLines={2}>
