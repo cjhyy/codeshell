@@ -5,7 +5,12 @@
  */
 import { join } from "node:path";
 import { stripDelegationBrief } from "../delegation-brief.js";
-import { readTranscriptTail, textOfContent } from "./jsonl.js";
+import {
+  type DiskTranscriptEvent,
+  readTranscriptTail,
+  textOfContent,
+  WIDE_TAIL_BYTES,
+} from "./jsonl.js";
 
 export interface LatestAssistantText {
   text: string;
@@ -23,8 +28,23 @@ export async function readLatestWorkContext(
   sessionDir: string,
   options: { maxChars: number },
 ): Promise<LatestWorkContext> {
-  const events = await readTranscriptTail(join(sessionDir, "transcript.jsonl"));
+  const transcriptPath = join(sessionDir, "transcript.jsonl");
   const context: LatestWorkContext = { latestRequest: null, latestResult: null };
+  collectLatestWorkContext(await readTranscriptTail(transcriptPath), context, options);
+  // A long run can push its request out of the default tail window behind
+  // tool output and injected reminders; look further back for the request only.
+  if (!context.latestRequest) {
+    const wide = await readTranscriptTail(transcriptPath, { maxBytes: WIDE_TAIL_BYTES });
+    collectLatestWorkContext(wide, context, options);
+  }
+  return context;
+}
+
+function collectLatestWorkContext(
+  events: DiskTranscriptEvent[],
+  context: LatestWorkContext,
+  options: { maxChars: number },
+): void {
   for (let index = events.length - 1; index >= 0; index--) {
     const event = events[index]!;
     if (event.type !== "message") continue;
@@ -46,7 +66,6 @@ export async function readLatestWorkContext(
     };
     if (context.latestRequest && context.latestResult) break;
   }
-  return context;
 }
 
 /**

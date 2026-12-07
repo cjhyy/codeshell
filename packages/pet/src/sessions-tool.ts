@@ -128,7 +128,7 @@ export async function sessionsTool(
         status: session.status,
         updatedAt: new Date(session.updatedAt).toISOString(),
       })),
-      next: `Call ${SESSIONS_TOOL_NAME} with action=describe and a session_id for its latest result.`,
+      next: `Call ${SESSIONS_TOOL_NAME} with action=describe and a row's sessionId or selector as session_id for its latest result.`,
     });
   }
 
@@ -140,11 +140,24 @@ export async function sessionsTool(
     ) {
       return "Error: Sessions describe requires session_id and accepts nothing else.";
     }
-    const sessionId = args.session_id.trim();
-    if (!/^[A-Za-z0-9_-]{1,128}$/u.test(sessionId)) {
+    const requestedId = args.session_id.trim();
+    if (!/^[A-Za-z0-9_-]{1,128}$/u.test(requestedId)) {
       return "Error: Sessions session_id must match [A-Za-z0-9_-]{1,128}.";
     }
-    const workSession = await disclosure.readWorkSessionOnDisk(root, sessionId);
+    // list/search return both sessionId and selector; accept either. The
+    // selector is resolved only against sessions list would show, so it
+    // cannot reach Pet/sub-agent/child/ephemeral sessions.
+    let workSession = await disclosure.readWorkSessionOnDisk(root, requestedId);
+    if (!workSession) {
+      const visible = await disclosure.listWorkSessionsOnDisk(root, {
+        limit: Number.MAX_SAFE_INTEGER,
+      });
+      workSession =
+        visible.find(
+          (session) => disclosure.sessionSelectorId(session.sessionId) === requestedId,
+        ) ?? null;
+    }
+    const sessionId = workSession?.sessionId ?? requestedId;
     if (!workSession) {
       return `Error: session ${sessionId} is not an available ordinary Work Session. Call list or search first.`;
     }
