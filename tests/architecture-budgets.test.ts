@@ -527,7 +527,9 @@ describe("architecture growth budgets", () => {
       // One read-only installed hook diagnostic surface for CLI and Desktop install results.
       // Native and external Mimi turns share the Host-only system-prompt composer.
       // One host-only verified runtime package descriptor and review digest for Server.
-      "packages/core/src/index.internal.ts": 140,
+      // +1 the worker's preset tool resolver, so Desktop settings list exactly the
+      // built-in tools the worker composes (FE-5/D20). Read-only; no execution authority.
+      "packages/core/src/index.internal.ts": 141,
       "packages/coding/src/index.ts": 12,
       // +1 for conversation-session.ts, which re-exports the four modules
       // behind entering a Work Session from a chat (route record, IM list,
