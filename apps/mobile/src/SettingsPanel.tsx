@@ -2,6 +2,7 @@ import Feather from "@expo/vector-icons/Feather";
 import { useState } from "react";
 import {
   ActivityIndicator,
+  Linking,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -80,6 +81,39 @@ const sections = [
   { id: "mcp", title: "MCP 服务", icon: "server" },
   { id: "models", title: "模型", icon: "cpu" },
 ] as const;
+
+function SubscriptionUsage() {
+  const [error, setError] = useState("");
+  async function open(url: string) {
+    setError("");
+    try {
+      await Linking.openURL(url);
+    } catch {
+      setError("无法打开用量页面，请稍后重试。");
+    }
+  }
+  return (
+    <Section title="订阅额度">
+      <Line
+        title="Claude Code"
+        value="官方用量页"
+        icon="external-link"
+        onPress={() => void open("https://claude.ai/settings/usage")}
+      />
+      <Line
+        title="Codex"
+        value="官方用量页"
+        icon="external-link"
+        onPress={() => void open("https://chatgpt.com/codex/settings/usage")}
+      />
+      {error && (
+        <Text accessibilityRole="alert" style={ui.muted}>
+          {error}
+        </Text>
+      )}
+    </Section>
+  );
+}
 
 function ToggleRow({
   name,
@@ -317,6 +351,7 @@ export function SettingsPanel({
           })}
         </Section>
       )}
+      {!section && <SubscriptionUsage />}
       {section === "permissions" && (
         <Section title="权限模式">
           {(["default", "acceptEdits", "bypassPermissions"] as const).map((mode) => (
