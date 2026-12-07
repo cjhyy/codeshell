@@ -142,7 +142,7 @@ export class BrowserTakeovers {
   async present(
     sessionId: string,
     id: string,
-    action: "status" | "open" | "return",
+    action: "status" | "open" | "return" | "cancel",
     assertCurrent?: () => void,
   ) {
     const entry = this.entries.get(id);
@@ -151,6 +151,8 @@ export class BrowserTakeovers {
     assertCurrent?.();
     if (this.entries.get(id) !== entry) return null;
     const target = entry.target;
+    // The user may always give up a handoff, including one whose tab is gone.
+    if (action === "cancel") this.finish(entry, "cancelled");
     if (entry.receipt.state === "waiting" && target) {
       if (action === "open") await target.show();
       if (action === "return") {

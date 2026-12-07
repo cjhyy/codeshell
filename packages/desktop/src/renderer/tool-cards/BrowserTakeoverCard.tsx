@@ -40,7 +40,7 @@ export function BrowserTakeoverCard({
       clearTimeout(timer);
     };
   }, [receipt.id, sessionId, view.state]);
-  async function act(action: "open" | "return") {
+  async function act(action: "open" | "return" | "cancel") {
     if (!sessionId || pending) return;
     setPending(true);
     setError("");
@@ -92,6 +92,14 @@ export function BrowserTakeoverCard({
             onClick={() => void act("return")}
           >
             {t("chat.browserHandoff.finish")}
+          </button>
+          <button
+            type="button"
+            disabled={pending}
+            className="rounded px-2 py-1 text-muted-foreground"
+            onClick={() => void act("cancel")}
+          >
+            {t("chat.browserHandoff.cancel")}
           </button>
         </div>
       )}

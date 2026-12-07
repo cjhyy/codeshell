@@ -1785,8 +1785,11 @@ contextBridge.exposeInMainWorld("codeshell", {
     ipcRenderer.invoke("browser-runtime:revoke-built-in", sessionId),
   browserActivity: (sessionId: string, ids: string[]) =>
     ipcRenderer.invoke("browser-runtime:activity", sessionId, ids),
-  browserTakeover: (sessionId: string, id: string, action: "status" | "open" | "return") =>
-    ipcRenderer.invoke("browser-runtime:takeover", sessionId, id, action),
+  browserTakeover: (
+    sessionId: string,
+    id: string,
+    action: "status" | "open" | "return" | "cancel",
+  ) => ipcRenderer.invoke("browser-runtime:takeover", sessionId, id, action),
   getBuiltInBrowserRuntimeHandoff: (sessionId: string) =>
     ipcRenderer.invoke("browser-runtime:handoff-status", sessionId),
   /** From a popout: ask the owner (main window) to remove an anchor by id. */
