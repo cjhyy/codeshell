@@ -143,6 +143,8 @@ export interface SessionWorkspaceCapability {
       worktree: import("../types.js").SubAgentWorktree,
       signal?: AbortSignal,
     ): Promise<string[]>;
+    /** Remove the worktree and branch of a child that never changed them; true when removed. */
+    discardUnused?(cwd: string, worktree: import("../types.js").SubAgentWorktree): Promise<boolean>;
   };
 }
 

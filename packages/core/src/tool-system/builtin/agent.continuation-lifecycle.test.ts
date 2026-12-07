@@ -274,3 +274,42 @@ describe("sub-agent continuation lifecycle", () => {
     expect(asyncAgentRegistry.get(agentId)?.liveControl).toBeUndefined();
   });
 });
+
+describe("sub-agent worktree that never runs", () => {
+  it("removes the unused worktree when the parent stops while it is prepared", async () => {
+    const f = fixture();
+    let controller = new AbortController();
+    const worktree = {
+      root: "/repo/.worktrees/agent-child",
+      repositoryRoot: "/repo",
+      branch: "agent-child",
+      baseRef: "a".repeat(40),
+    };
+    const discarded: unknown[] = [];
+    f.ctx.subAgentSpawner!.prepareWorktree = async () => {
+      controller.abort();
+      return worktree;
+    };
+    f.ctx.subAgentSpawner!.discardUnusedWorktree = async (candidate) => {
+      discarded.push(candidate);
+      return true;
+    };
+    const output = await agentTool(
+      { description: "edit", prompt: "task", isolation: "worktree", __signal: controller.signal },
+      f.ctx,
+    );
+    expect(output).toBe(
+      "Agent stopped before running. Its unused worktree and branch were removed.",
+    );
+    expect(discarded).toEqual([worktree]);
+    expect(f.attempts).toHaveLength(0);
+
+    f.ctx.subAgentSpawner!.discardUnusedWorktree = async () => false;
+    controller = new AbortController();
+    const kept = await agentTool(
+      { description: "edit", prompt: "task", isolation: "worktree", __signal: controller.signal },
+      f.ctx,
+    );
+    expect(kept).toBe(`Agent stopped before running. Worktree retained at ${worktree.root}.`);
+  });
+});
