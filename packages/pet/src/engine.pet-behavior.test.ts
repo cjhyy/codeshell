@@ -273,16 +273,20 @@ describe("Engine pet behavior", () => {
       "session_continuation is required",
     );
     expect(engine.getSessionManager().readSessionKind("local-pet")).toBe("pet");
-    const transcript = Transcript.loadFromFile(join(cwd, "sessions", "local-pet", "transcript.jsonl"));
+    const transcript = Transcript.loadFromFile(
+      join(cwd, "sessions", "local-pet", "transcript.jsonl"),
+    );
     const reminders = transcript
       .getEvents("message")
       .filter((event) => String(event.data.content).includes("runtime-only-hunter2"));
     expect(reminders).toHaveLength(1);
     expect(reminders[0]?.data).toMatchObject({
       injected: true,
-      hookReminder: { runContext: true, expiresWithRun: true },
+      hookReminder: { runContext: true, runContextStatus: expect.any(String) },
     });
-    expect(JSON.stringify(transcript.toConversationMessages())).not.toContain("runtime-only-hunter2");
+    expect(JSON.stringify(transcript.toConversationMessages())).not.toContain(
+      "runtime-only-hunter2",
+    );
   });
 
   test("restored pet identity keeps the safe profile and rejects kind rewrites", async () => {

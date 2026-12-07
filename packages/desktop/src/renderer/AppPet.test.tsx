@@ -122,6 +122,15 @@ describe("App Pet lifecycle boundaries", () => {
     expect(hostSubscriptionsSource).toContain("registerBrowserSessionBucket");
   });
 
+  test("clears a Session's completion dot only once the sidebar selection settles", () => {
+    // Arrowing through the sidebar must not mark the Sessions it passes over.
+    expect(appSource).toContain(
+      "const viewedEngineSessionId = settledSession === activeEngineSessionId ? settledSession : null;",
+    );
+    expect(appSource).toContain("markViewedPetCompletions(viewedEngineSessionId);");
+    expect(appSource).not.toContain("markViewedPetCompletions(activeEngineSessionId)");
+  });
+
   test("selecting a normal session exits the Pet surface", () => {
     const start = sessionNavigationSource.indexOf("const selectSession");
     const end = sessionNavigationSource.indexOf("const findSessionByEngineId", start);

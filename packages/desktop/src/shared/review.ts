@@ -46,18 +46,8 @@ export type ReviewGitDiffRequest =
   | { kind: "working"; mode: "unstaged" | "staged" | "all" }
   | { kind: "branch" }
   | { kind: "committed"; rootId?: string; commitHash?: string }
-  | {
-      kind: "delivery";
-      childSessionId: string;
-      deliveryId: string;
-      includeArchivedEvidence?: boolean;
-    }
-  | {
-      kind: "drive-delivery";
-      jobId: string;
-      startedAt: number;
-      includeArchivedEvidence?: boolean;
-    };
+  | { kind: "delivery"; childSessionId: string; deliveryId: string }
+  | { kind: "drive-delivery"; jobId: string; startedAt: number };
 
 export interface ReviewDeliveryDetails {
   worktree: string;
@@ -66,7 +56,6 @@ export interface ReviewDeliveryDetails {
   headRef: string;
   hasUncommittedChanges: boolean;
   totalFiles: number;
-  omittedArchivedEvidence: number;
 }
 
 export interface ReviewGitDiffRepository extends ReviewRepositoryIdentity {

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Engine } from "../engine/engine.js";
 import { logger } from "../logging/logger.js";
 import type { StreamEvent } from "../types.js";
@@ -204,11 +205,18 @@ export async function wakeSessionForBackgroundResults({
     return false;
   }
   const task = `<system-reminder>\n${delivery.message}\n</system-reminder>`;
+  // A woken turn may itself wait again. Re-parking while delivering a parked
+  // result is chained and bounded by the ledger, so it cannot loop forever.
+  const parkOrigin = `background-wake:${randomUUID()}`;
   let dispatchStarted = false;
   try {
     const result = await session.enqueueTurn(task, {
       injected: true,
       trigger: "background_wake",
+      ...(backgroundPark && {
+        backgroundParkOrigin: parkOrigin,
+        prepareBackgroundPark: backgroundPark.prepare(sessionId, parkOrigin, !!parkClaim),
+      }),
       ...(parkClaim && {
         permissionMode: parkClaim.permissionMode,
         assertCanStart: () => {

@@ -230,6 +230,8 @@ export interface SubAgentSpawnResult {
   /** Complete billed usage returned by the child Engine run. */
   usage?: TokenUsage;
   deliveryId?: string;
+  /** The child left uncommitted work in its worktree; the delivery covers commits only. */
+  uncommittedChanges?: boolean;
 }
 
 /**
@@ -380,6 +382,8 @@ export interface ToolContext {
       requireConcurrencySafe?: boolean;
       /** Trusted per-call services keyed by private symbols; never model or hook input. */
       privateServices?: ReadonlyMap<symbol, unknown>;
+      /** Trusted requester label shown on this call's approval prompt. */
+      origin?: string;
     },
   ): Promise<ToolResult>;
   /**
@@ -400,6 +404,8 @@ export interface ToolContext {
     args: Record<string, unknown>;
     /** Shown to the user: who is asking, on behalf of which task. */
     reason: string;
+    /** Ask even in full-access mode: the request creates standing authority. */
+    requireExplicitApproval?: boolean;
     /**
      * Abort when the worker no longer awaits the answer (it ended, was stopped
      * or timed out): the prompt is withdrawn from every client.
@@ -560,6 +566,8 @@ export interface ToolContext {
    * model-authored status polling while no new evidence can exist yet.
    */
   runYield?: ToolRunYieldController;
+  /** Park origin of a host-synthesized run; a later steer's message id wins. */
+  backgroundParkOrigin?: string;
   armBackgroundPark?: (
     request: import("../runtime/background-wait.js").BackgroundParkRequest,
   ) => string | undefined;

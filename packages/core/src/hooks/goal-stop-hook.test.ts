@@ -261,8 +261,11 @@ describe("createGoalStopHook — three-state judge", () => {
     }
   });
 
+  // A continued shell is not waited on by its run, but its exit still queues an
+  // idle-drain notice that wakes the Session. Overriding the judge here would
+  // turn a finite wait into model-authored polling until the turn cap.
   it.each([false, true])(
-    "a continued service cannot park the goal (judge waiting=%s)",
+    "a continued shell parks the goal only when the judge says waiting (waiting=%s)",
     async (waiting) => {
       let waitingCalls = 0;
       const hook = createGoalStopHook({
@@ -281,8 +284,13 @@ describe("createGoalStopHook — three-state judge", () => {
       try {
         expect(spawned.ok).toBe(true);
         const res = await hook({ eventName: "on_stop", data: { sessionId: SID, finalText: "hm" } });
-        expect(res.continueSession).toBe(true);
-        expect(waitingCalls).toBe(0);
+        expect(res.continueSession).toBe(waiting ? undefined : true);
+        expect(waitingCalls).toBe(waiting ? 1 : 0);
+        if (waiting) {
+          expect(res.data?.goalVerdict).toMatchObject({
+            waitingOnBackground: [{ kind: "shell", label: "sleep 100" }],
+          });
+        }
       } finally {
         await backgroundShellManager.killAll();
         backgroundShellManager._clear();

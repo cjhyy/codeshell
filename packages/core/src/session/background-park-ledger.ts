@@ -12,6 +12,8 @@ import {
 } from "../runtime/background-wait.js";
 
 const LEASE_MS = 30_000;
+/** Consecutive waits a wake turn may chain before a user instruction is required. */
+export const MAX_CHAINED_BACKGROUND_PARKS = 10;
 const CONTROL_BYTES = 32 * 1024;
 
 const recordSchema = z
@@ -32,6 +34,8 @@ const recordSchema = z
     stage: z.enum(["prepared", "armed", "ready", "claimed", "dispatching", "consumed", "revoked"]),
     result: z.string().max(16_384).optional(),
     leaseUntil: z.number().int().nonnegative().optional(),
+    /** Number of wake turns that re-parked since the last user-originated wait. */
+    chain: z.number().int().nonnegative().optional(),
   })
   .refine(({ refs, readiness }) => {
     const targets = Object.keys(readiness ?? {});
@@ -104,7 +108,16 @@ export class BackgroundParkLedger {
     if (current && current.incarnation === this.incarnation(sessionId)) return current;
   }
 
-  prepare(sessionId: string, input: BackgroundParkRequest): ParkRecord | undefined {
+  /**
+   * A turn delivering a parked result may park again (`chained`), but only up
+   * to a bounded chain so a model that re-parks on every wake cannot loop
+   * without a user instruction or another real completion.
+   */
+  prepare(
+    sessionId: string,
+    input: BackgroundParkRequest,
+    chained = false,
+  ): ParkRecord | undefined {
     if (
       !Number.isSafeInteger(input.timeoutMs) ||
       input.timeoutMs < 1 ||
@@ -113,6 +126,8 @@ export class BackgroundParkLedger {
       return;
     return this.mutate(sessionId, (old, incarnation) => {
       if (old && old.stage !== "revoked" && old.stage !== "consumed") return;
+      const chain = chained ? (old?.stage === "consumed" ? (old.chain ?? 0) : 0) + 1 : 0;
+      if (chain > MAX_CHAINED_BACKGROUND_PARKS) return;
       const { timeoutMs, ...request } = input;
       const createdAt = this.now();
       return recordSchema.parse({
@@ -124,6 +139,7 @@ export class BackgroundParkLedger {
         deadline: createdAt + timeoutMs,
         revision: 1,
         stage: "prepared",
+        ...(chain > 0 && { chain }),
       });
     });
   }
@@ -180,6 +196,17 @@ export class BackgroundParkLedger {
   finish(sessionId: string, expected: ParkRecord): ParkRecord | undefined {
     return this.transition(sessionId, expected, (row) =>
       row.stage === "dispatching" ? { ...row, stage: "consumed" } : undefined,
+    );
+  }
+
+  /**
+   * Return an unaccepted dispatch to `ready`. The provider never proved it saw
+   * the result (or the dispatching process died), so it stays deliverable and
+   * no longer reports the Session as waiting on it.
+   */
+  release(sessionId: string, expected: ParkRecord): ParkRecord | undefined {
+    return this.transition(sessionId, expected, (row) =>
+      row.stage === "dispatching" ? { ...row, stage: "ready", leaseUntil: undefined } : undefined,
     );
   }
 

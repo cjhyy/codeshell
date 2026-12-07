@@ -205,7 +205,7 @@ export function registerBrowserSessionIpc(deps: BrowserSessionIpcDeps) {
       if (
         typeof id !== "string" ||
         id.length !== 36 ||
-        (action !== "status" && action !== "open" && action !== "return")
+        (action !== "status" && action !== "open" && action !== "return" && action !== "cancel")
       )
         throw new Error("Invalid browser handoff action.");
       return browserTakeovers.present(access.sessionId, id, action, () => access.assertCurrent());

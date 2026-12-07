@@ -1598,7 +1598,7 @@ export interface CodeshellApi
   browserTakeover(
     sessionId: string,
     id: string,
-    action: "status" | "open" | "return",
+    action: "status" | "open" | "return" | "cancel",
   ): Promise<
     (import("@cjhyy/code-shell-core").BrowserTakeoverReceipt & { preview?: string }) | null
   >;

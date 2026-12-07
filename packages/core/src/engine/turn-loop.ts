@@ -65,14 +65,12 @@ import { isAbortError, isClientError } from "../llm/client-base.js";
 import { crossedReactiveThreshold } from "./reactive-threshold.js";
 import { COMPLETE_GOAL_TOOL_NAME } from "../tool-system/builtin/complete-goal.js";
 import {
+  contextMessageMark,
   goalJudgeConversation,
   isRunContextReminder,
   type HookReminderEventData,
 } from "../session/context-messages.js";
-import {
-  notePromptPrefixRewrite,
-  notePromptRequest,
-} from "../utils/prompt-prefix-events.js";
+import { notePromptPrefixRewrite, notePromptRequest } from "../utils/prompt-prefix-events.js";
 import { usesExplicitCacheMarkers } from "../llm/providers/openai-cache-content.js";
 import { persistContextReminder, RUN_LIMIT_REMINDERS } from "./context-reminders.js";
 import {
@@ -757,10 +755,7 @@ export class TurnLoop {
     if (notes && coldThreshold !== undefined && !this.coldRolloverChecked) {
       // Only before the first request of a cold run: later steps are warm.
       this.coldRolloverChecked = true;
-      if (
-        this.deps.contextManager.checkLimits(messages).tokens >=
-        coldThreshold
-      ) {
+      if (this.deps.contextManager.checkLimits(messages).tokens >= coldThreshold) {
         try {
           notes.requestRollover();
           messages = this.applyNotesRollover(messages);
@@ -819,9 +814,11 @@ export class TurnLoop {
   private restoreRunContextReminder(messages: Message[]): Message[] {
     const reminder = this.config.retainedContextMessages?.find(isRunContextReminder);
     if (!reminder || messages.includes(reminder)) return messages;
+    const mark = contextMessageMark(reminder);
+    const status = mark?.kind === "hook-reminder" ? mark.reminder.runContextStatus : undefined;
     persistContextReminder(this.deps.transcript, reminder, {
       runContext: true,
-      expiresWithRun: true,
+      ...(status === undefined ? {} : { runContextStatus: status }),
     });
     return [...messages, reminder];
   }

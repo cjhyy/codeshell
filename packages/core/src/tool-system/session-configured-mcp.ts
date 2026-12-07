@@ -1,14 +1,63 @@
 import { isDeepStrictEqual } from "node:util";
-import type { MCPServerConfig } from "../types.js";
+import type { ApprovalResult, MCPServerConfig, PermissionDecision } from "../types.js";
 import type { ToolSuccess } from "./builtin/index.js";
 import type { ToolContext } from "./context.js";
-import { MCPManager } from "./mcp-manager.js";
+import { MCPManager, mcpRegisteredToolName } from "./mcp-manager.js";
 import { isMcpToolNameAllowed } from "./mcp-tool-policy.js";
+import { PermissionClassifier } from "./permission.js";
 import { ToolRegistry } from "./registry.js";
 
 export interface ConfiguredMcpTools {
   list(server?: string): Promise<string>;
   call(server: string, tool: string, args: Record<string, unknown>): Promise<ToolSuccess>;
+}
+
+function configuredInvocation(
+  toolName: string,
+  args: Record<string, unknown>,
+): { name: string; args: Record<string, unknown> } | undefined {
+  const { server, tool, arguments: inner } = args;
+  if (toolName !== "MCPTool" || typeof server !== "string" || typeof tool !== "string")
+    return undefined;
+  if (!server || !tool) return undefined;
+  return {
+    name: mcpRegisteredToolName(server, tool),
+    args:
+      inner && typeof inner === "object" && !Array.isArray(inner)
+        ? (inner as Record<string, unknown>)
+        : {},
+  };
+}
+
+/**
+ * An MCPTool invocation is decided the way the same tool would be if it were
+ * exposed directly: a rule the user wrote for that MCP tool (allow, ask or
+ * deny) outranks the generic MCPTool decision, and an ask is put to the user
+ * under the tool's own name, so a remembered MCPTool grant cannot answer it.
+ * Without such a rule the MCPTool decision stands, and an MCPTool deny binds
+ * every inner tool.
+ */
+export class ConfiguredMcpPermissionClassifier extends PermissionClassifier {
+  override classify(
+    toolName: string,
+    args: Record<string, unknown>,
+    hostApproval = false,
+    onceOnly = false,
+  ): PermissionDecision {
+    const decision = super.classify(toolName, args, hostApproval, onceOnly);
+    const inner = configuredInvocation(toolName, args);
+    if (!inner || decision === "deny") return decision;
+    return this.ruleDecision(inner.name, inner.args) ?? decision;
+  }
+
+  override handleAskResult(
+    ...[toolName, args, reason, opts]: Parameters<PermissionClassifier["handleAskResult"]>
+  ): Promise<ApprovalResult> {
+    const inner = configuredInvocation(toolName, args);
+    return inner && this.ruleDecision(inner.name, inner.args) === "ask"
+      ? super.handleAskResult(inner.name, inner.args, reason, opts)
+      : super.handleAskResult(toolName, args, reason, opts);
+  }
 }
 
 /** The private connection pool lives for the physical session, with one lease per invocation. */

@@ -14,7 +14,7 @@ test("counts each dispatched character once and never interprets a user's imitat
   markContextMessage(world, {
     kind: "hook-reminder",
     eventId: "status",
-    reminder: { runContext: true, expiresWithRun: true },
+    reminder: { runContext: true, runContextStatus: "status" },
   });
   const messages: Message[] = [ledger, { role: "user", content: text }, world];
   const sample = () => measureRequestContext(system, tools, messages);

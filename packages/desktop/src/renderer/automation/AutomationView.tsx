@@ -612,6 +612,7 @@ export function AutomationDetail(props: {
     projectId?: string | null;
     rootId?: string | null;
     permissionLevel?: AutomationPermissionLevel;
+    browser?: boolean;
     resumeSessionId?: string | null;
   }) => void | Promise<unknown>;
   sessions: AutomationSessionLink[];
@@ -1122,6 +1123,20 @@ export function AutomationDetail(props: {
             </Select>
           )}
         </FieldRow>
+
+        {!job.resumeSessionId && (
+          <FieldRow label={t("auto.detail.browser")}>
+            <label className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Switch
+                checked={job.browser === true}
+                onCheckedChange={(v) => props.onSave({ browser: v })}
+                disabled={props.saveBusy}
+                aria-label={t("auto.detail.browser")}
+              />
+              {t("auto.detail.browserHint")}
+            </label>
+          </FieldRow>
+        )}
 
         <FieldRow label={t("auto.detail.project")}>
           {job.resumeSessionId ? (

@@ -112,6 +112,7 @@ try {
           once: true,
           prompt,
           permissionLevel: "full",
+          browser: true,
         }),
       jobMarker,
     );

@@ -233,7 +233,7 @@ describe("TurnLoop notes context policy", () => {
     };
     const runStatus: Message = { role: "user", content: "HOST_LIVE_STATE: task paused" };
     const original = [retained, ...transcript.toMessages(), runStatus];
-    persistContextReminder(transcript, runStatus, { runContext: true, expiresWithRun: true });
+    persistContextReminder(transcript, runStatus, { runContext: true, runContextStatus: "status" });
     const manager = new ContextManager({ maxTokens: estimateTokens(original) / 0.88 });
     let summaries = 0;
     manager.setSummarizeFn(async () => {

@@ -133,6 +133,25 @@ describe("TurnLoop abort propagation", () => {
     expect(calls()).toBe(0);
   });
 
+  it("an abort while parked on a host handoff ends the run as aborted, not as an error", async () => {
+    const controller = new AbortController();
+    const { deps, calls } = makeDeps([toolResp()]);
+    const loop = new TurnLoop(deps, {
+      maxTurns: 2,
+      maxToolCallsPerTurn: 1,
+      signal: controller.signal,
+      pendingHostInput: (signal) =>
+        new Promise((_resolve, reject) =>
+          signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }),
+        ),
+    });
+    const run = loop.run([{ role: "user", content: "go" }]);
+    await Promise.resolve();
+    controller.abort();
+    expect((await run).reason).toBe("aborted_streaming");
+    expect(calls()).toBe(0);
+  });
+
   it("stops at the loop top when the signal is already aborted (no model call)", async () => {
     const controller = new AbortController();
     controller.abort();

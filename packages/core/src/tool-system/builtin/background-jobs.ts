@@ -76,6 +76,8 @@ export interface BackgroundJobEntry {
   /** Machine-readable kind for tools that need to target a subset of jobs. */
   kind?: BackgroundJobKind;
   observeOnly?: boolean;
+  /** The Host owns the work; a later worker re-follows it instead of marking it interrupted. */
+  hostHeld?: boolean;
   /** Human description (e.g. "Generating video: <prompt>"). Shown to the goal
    *  judge (running) and in the background panel (all). */
   description: string;
@@ -148,6 +150,8 @@ export interface BackgroundJobOutcome {
 export interface BackgroundJobStartOptions {
   /** Retain a bounded, read-only snapshot for navigation after worker restart. */
   persist?: boolean;
+  /** Persist, and let a later worker re-follow the Host-owned work (implies persist). */
+  hostHeld?: boolean;
   kind?: BackgroundJobKind;
   observeOnly?: boolean;
   /** Preferred name for the external process's launch directory. */
@@ -258,7 +262,7 @@ class BackgroundJobRegistry {
     options?: BackgroundJobStartOptions,
   ): void {
     if (!isValidSessionId(sessionId)) return;
-    if (options?.persist) this.persisted.add(jobId);
+    if (options?.persist || options?.hostHeld) this.persisted.add(jobId);
     const rawLaunchCwd = options?.launchCwd ?? options?.cwd;
     const launchCwd = rawLaunchCwd ? normalizeCwdPath(rawLaunchCwd) : undefined;
     const effectiveWorkspaceCwd = options?.effectiveWorkspaceCwd
@@ -274,6 +278,7 @@ class BackgroundJobRegistry {
       ...(options?.observeOnly && (options.kind === "drive-agent" || options.kind === "video")
         ? { observeOnly: true }
         : {}),
+      ...(options?.hostHeld ? { hostHeld: true } : {}),
       description,
       status: "running",
       startedAt: Date.now(),

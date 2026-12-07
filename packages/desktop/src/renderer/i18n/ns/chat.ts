@@ -15,6 +15,7 @@ export const chat = {
         preview: "接管时的页面预览",
         open: "打开页面",
         finish: "完成，交还",
+        cancel: "取消接管",
       },
       linkResource: {
         title: "Figma 文件",
@@ -403,6 +404,7 @@ export const chat = {
         preview: "Page at handoff",
         open: "Open page",
         finish: "Done, return control",
+        cancel: "Cancel handoff",
       },
       recoveryHeld:
         "Inputs from before recovery are held. They may already have been received; check the restored history before sending them again.",

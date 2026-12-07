@@ -302,11 +302,11 @@ describe("Mimi transcript replay after a worker restart", () => {
     ]);
     expect(receiptRows.every((row) => row.data.displayOnly === true)).toBe(true);
 
-    // The live Engine's third request keeps the second request's history,
-    // minus only the trailing volatile world message.
+    // The live Engine's third request extends the second request: the run
+    // world stays in history, so nothing the second request sent is rewritten.
     const liveShared = sharedPrefix(liveSecond!, liveThird!);
     expect(liveShared).toBeGreaterThan(1);
-    expect(liveShared).toBe(liveSecond!.messages.length - 1);
+    expect(liveShared).toBe(liveSecond!.messages.length);
 
     // A reloaded Engine shares exactly the same prefix with what the live
     // Engine sent before the restart: the receipts never enter the history.

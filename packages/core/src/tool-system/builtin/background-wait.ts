@@ -279,8 +279,9 @@ export async function waitBackgroundTool(
 
   if (mode === "park") {
     const permissionMode = ctx.permissionMode ?? "default";
+    const origin = ctx.originClientMessageId ?? ctx.backgroundParkOrigin;
     if (
-      !ctx.originClientMessageId ||
+      !origin ||
       !ctx.cwd ||
       (permissionMode !== "default" && permissionMode !== "dontAsk" && permissionMode !== "plan") ||
       ctx.signal?.aborted ||
@@ -294,7 +295,7 @@ export async function waitBackgroundTool(
     const outcome = resolveBackgroundWait(snapshot(), match);
     if (outcome) return JSON.stringify(outcome);
     const waitId = ctx.armBackgroundPark?.({
-      origin: ctx.originClientMessageId,
+      origin,
       cwd: ctx.cwd,
       workspaceKey: backgroundParkWorkspaceKey(ctx.workspace),
       permissionMode,

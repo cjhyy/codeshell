@@ -115,6 +115,7 @@ function normalizeJob(value: unknown, strict: boolean): CronJob | undefined {
   ) {
     return invalid("permissionLevel");
   }
+  if (raw.browser !== undefined && typeof raw.browser !== "boolean") return invalid("browser");
   for (const field of ["lastRun", "nextRun"] as const) {
     if (
       raw[field] !== undefined &&
@@ -262,6 +263,7 @@ function normalizeJob(value: unknown, strict: boolean): CronJob | undefined {
     raw.permissionLevel === "full"
       ? { permissionLevel: raw.permissionLevel }
       : {}),
+    ...(raw.browser === true ? { browser: true } : {}),
     ...(typeof raw.lastRunId === "string" ? { lastRunId: raw.lastRunId } : {}),
     ...(raw.once === true ? { once: true } : {}),
     ...(typeof raw.resumeSessionId === "string" ? { resumeSessionId: raw.resumeSessionId } : {}),
@@ -308,6 +310,8 @@ export function cronDefinitionKey(job: CronJob): string {
     job.templateSource?.templateId,
     job.templateSource?.revision,
     job.templateSource?.pluginVersion,
+    // Appended only when set so existing definitions keep their keys.
+    ...(job.browser ? [job.browser] : []),
   ]);
 }
 

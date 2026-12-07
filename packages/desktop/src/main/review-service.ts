@@ -150,10 +150,9 @@ export class ReviewService {
       );
       const repository = matches.find((match) => match !== undefined);
       if (!repository) throw new Error("Task delivery repository is outside the Session workspace");
-      const { diff, totalFiles, omittedArchivedEvidence } = await getTaskGitRangeDiff(
+      const { diff, totalFiles } = await getTaskGitRangeDiff(
         repository.repoRoot,
         `${delivery.baseRef}..${delivery.headRef}`,
-        request.includeArchivedEvidence === true,
       );
       return {
         repositories: [
@@ -167,7 +166,6 @@ export class ReviewService {
               headRef: delivery.headRef,
               hasUncommittedChanges: delivery.hasUncommittedChanges,
               totalFiles,
-              omittedArchivedEvidence,
             },
           },
         ],
@@ -242,7 +240,7 @@ export class ReviewService {
         .map((repository) => {
           const info = repository.delivery;
           const delivery = info
-            ? `\nTask checkout: ${JSON.stringify(info.worktree)}\nCommitted range: ${info.baseRef}..${info.headRef}\nArchived evidence deletions excluded: ${info.omittedArchivedEvidence}\nUncommitted changes at delivery: ${info.hasUncommittedChanges}\n`
+            ? `\nTask checkout: ${JSON.stringify(info.worktree)}\nCommitted range: ${info.baseRef}..${info.headRef}\nUncommitted changes at delivery: ${info.hasUncommittedChanges}\n`
             : "";
           return `Repository: ${JSON.stringify(repository.repoRoot)}${delivery}\n${repository.diff}`;
         })
@@ -393,9 +391,7 @@ function validateDiffRequest(request: ReviewGitDiffRequest): void {
       typeof request.jobId !== "string" ||
       !/^cc-[a-z0-9]{1,64}$/.test(request.jobId) ||
       !Number.isSafeInteger(request.startedAt) ||
-      request.startedAt <= 0 ||
-      (request.includeArchivedEvidence !== undefined &&
-        typeof request.includeArchivedEvidence !== "boolean")
+      request.startedAt <= 0
     )
       throw new Error("Invalid external task delivery reference");
     return;
@@ -404,9 +400,7 @@ function validateDiffRequest(request: ReviewGitDiffRequest): void {
     if (
       !isDesktopSessionId(request.childSessionId) ||
       typeof request.deliveryId !== "string" ||
-      !/^[a-zA-Z0-9_-]{21}$/.test(request.deliveryId) ||
-      (request.includeArchivedEvidence !== undefined &&
-        typeof request.includeArchivedEvidence !== "boolean")
+      !/^[a-zA-Z0-9_-]{21}$/.test(request.deliveryId)
     ) {
       throw new Error("Invalid task delivery reference");
     }

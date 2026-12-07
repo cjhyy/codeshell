@@ -39,6 +39,45 @@ async function git(root: string, args: string[], signal?: AbortSignal) {
   return stdout.trim();
 }
 
+/**
+ * The fork pushes the Session's branch to the shared remote, so it must never
+ * be the branch everyone else builds on.
+ */
+export async function refuseDefaultBranchFork(
+  root: string,
+  ref: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const remoteHead = await git(
+    root,
+    ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    signal,
+  ).catch(() => "");
+  const defaults = new Set(["refs/heads/main", "refs/heads/master"]);
+  if (remoteHead.startsWith("refs/remotes/origin/"))
+    defaults.add("refs/heads/" + remoteHead.slice("refs/remotes/origin/".length));
+  if (defaults.has(ref))
+    throw new Error(
+      "The cloud fork pushes the current branch; switch the Session off the default branch first",
+    );
+}
+
+/** Push the approved object ID to the approved ref; the repository's push hooks still run. */
+export async function pushSandboxFork(
+  root: string,
+  remote: string,
+  commit: string,
+  ref: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  await refuseDefaultBranchFork(root, ref, signal);
+  await git(
+    root,
+    ["push", "--porcelain", "--no-follow-tags", "--", remote, commit + ":" + ref],
+    signal,
+  );
+}
+
 async function snapshot(sessionId: string, signal?: AbortSignal) {
   await hostRuntimePath.ready;
   signal?.throwIfAborted();
@@ -52,6 +91,7 @@ async function snapshot(sessionId: string, signal?: AbortSignal) {
     git(root, ["rev-parse", "--verify", "HEAD^{commit}"], signal),
     git(root, ["remote", "get-url", "--push", "--all", "origin"], signal),
   ]);
+  await refuseDefaultBranchFork(root, ref, signal);
   if (!validCloudForkRef(ref) || !/^[a-f0-9]{40}$/.test(commit))
     throw new Error("The Session must have a current Git branch and commit");
   const repository = sandboxOriginRepository(remote);
@@ -70,7 +110,7 @@ async function snapshot(sessionId: string, signal?: AbortSignal) {
 export async function prepareSandboxSessionFork(
   draft: CloudSandboxForkDraft,
   current: () => void,
-  confirm: (details: string) => Promise<boolean>,
+  confirm: (details: string, push: { branch: string; repository: string }) => Promise<boolean>,
   signal?: AbortSignal,
 ): Promise<CloudSandboxForkRequest> {
   const before = await snapshot(draft.sessionId, signal);
@@ -99,6 +139,7 @@ export async function prepareSandboxSessionFork(
       "",
       draft.context,
     ].join("\n"),
+    { branch: fork.ref.slice("refs/heads/".length), repository },
   );
   if (!approved) throw new Error("Sandbox fork cancelled");
   current();
@@ -106,20 +147,7 @@ export async function prepareSandboxSessionFork(
   current();
   if (JSON.stringify(after) !== JSON.stringify(before))
     throw new Error("The Session or branch changed during confirmation. Review the fork again.");
-  // Push the approved object ID to the approved ref without updating local tracking or invoking hooks.
-  await git(
-    root,
-    [
-      "push",
-      "--porcelain",
-      "--no-verify",
-      "--no-follow-tags",
-      "--",
-      remote,
-      fork.commit + ":" + fork.ref,
-    ],
-    signal,
-  );
+  await pushSandboxFork(root, remote, fork.commit, fork.ref, signal);
   current();
   return request;
 }

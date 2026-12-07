@@ -3,6 +3,7 @@ import type { ModelEntry } from "../llm/model-pool.js";
 import type { SessionRunTrigger, StreamEvent } from "../types.js";
 import type { PermissionMode, SessionKind } from "../types.js";
 import { isAbortError } from "../llm/client-base.js";
+import { logger } from "../logging/logger.js";
 import { withOutcomeTrigger } from "../engine/turn-outcome.js";
 import type { InputAttachmentMeta, PendingApprovalMetadata } from "./types.js";
 import type { ApprovalRouter } from "../tool-system/permission.js";
@@ -53,6 +54,7 @@ export interface TurnOpts {
   /** Stable id for this user-intent; forwarded to Engine.run for idempotency. */
   clientMessageId?: string;
   prepareBackgroundPark?: EngineRunOptions["prepareBackgroundPark"];
+  backgroundParkOrigin?: EngineRunOptions["backgroundParkOrigin"];
   /** Host-issued authority for an operation batch, scoped to this queued turn. */
   operationBatchToken?: string;
   /** Host-authored team brief persisted by the native session. */
@@ -154,6 +156,7 @@ export class ChatSession {
   lastActivityAt = Date.now();
 
   private queue: QueuedTurn[] = [];
+  private boundaryTasks: Array<() => void> = [];
   private active: QueuedTurn | null = null;
   private exclusiveOperation = false;
   private controller: AbortController | null = null;
@@ -301,6 +304,7 @@ export class ChatSession {
       this.controller = null;
       this.exclusiveOperation = false;
       this.applyPendingModelSwitchAtRunBoundary();
+      this.runBoundaryTasks();
       if (this.queue.length > 0) void this.pump();
     }
   }
@@ -366,6 +370,33 @@ export class ChatSession {
 
   isBusy(): boolean {
     return this.active !== null || this.exclusiveOperation;
+  }
+
+  /**
+   * Run a transcript write while no turn or maintenance owns the Session: now
+   * when idle, else at the next run boundary before a queued turn starts, so
+   * it never lands between a tool call and its result. True when it ran now.
+   */
+  atRunBoundary(task: () => void): boolean {
+    if (!this.isBusy()) {
+      task();
+      return true;
+    }
+    this.boundaryTasks.push(task);
+    return false;
+  }
+
+  private runBoundaryTasks(): void {
+    for (const task of this.boundaryTasks.splice(0)) {
+      try {
+        task();
+      } catch (error) {
+        logger.warn("chat_session.boundary_task_failed", {
+          sessionId: this.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
   }
 
   /** Resolves after the active engine.run() has completed its pump finally. */
@@ -607,6 +638,7 @@ export class ChatSession {
         injected: next.opts.injected,
         clientMessageId: next.opts.clientMessageId,
         prepareBackgroundPark: next.opts.prepareBackgroundPark,
+        backgroundParkOrigin: next.opts.backgroundParkOrigin,
         operationBatchToken: next.opts.operationBatchToken,
         sessionBrief: next.opts.sessionBrief,
         archiveBeforeCurrentTurn: next.opts.archiveBeforeCurrentTurn,
@@ -698,6 +730,7 @@ export class ChatSession {
       // requested mid-run. Done here (not in pump) so it still applies when
       // no further turn is queued.
       this.applyPendingModelSwitchAtRunBoundary();
+      this.runBoundaryTasks();
       // Drain the next turn even if deferred model switching failed.
       if (this.queue.length > 0) {
         // Let the just-settled turn's resolve/reject handlers publish their

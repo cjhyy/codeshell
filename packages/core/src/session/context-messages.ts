@@ -38,9 +38,18 @@ export interface HookReminderEventData {
    * own earlier verdicts as part of the conversation it judges.
    */
   goalStopBlock?: true;
-  /** Profile-provided status for the current run, measured separately from history. */
+  /** Profile-provided run status, measured separately from history. */
   runContext?: true;
-  /** A reminder scoped to the run that emitted it. */
+  /**
+   * Digest of a run-context reminder's status: a later run with the same
+   * status does not send it again (run-context-ledger.ts).
+   */
+  runContextStatus?: string;
+  /**
+   * A reminder scoped to the run that emitted it (turn-limit and budget
+   * notices). Run-context reminders written before they became append-only
+   * carry it too and expire once, like those.
+   */
   expiresWithRun?: true;
 }
 
@@ -148,6 +157,7 @@ export function readHookReminderData(event: TranscriptEvent): HookReminderEventD
     ...(promptSubmit ? { promptSubmit } : {}),
     ...(raw.goalStopBlock === true ? { goalStopBlock: true as const } : {}),
     ...(raw.runContext === true ? { runContext: true as const } : {}),
+    ...(typeof raw.runContextStatus === "string" ? { runContextStatus: raw.runContextStatus } : {}),
     ...(raw.expiresWithRun === true ? { expiresWithRun: true as const } : {}),
   };
 }
@@ -188,8 +198,11 @@ export function withoutContextEvents<T>(events: readonly T[]): T[] {
  * and the run's tool policy snapshot, for remote clients and exports.
  */
 export function withoutLocalContextState<T>(state: T): T {
-  if (!isRecord(state) ||
-      (!Object.hasOwn(state, "promptSubmitHookMessages") && !Object.hasOwn(state, "runPermissionProfile")))
+  if (
+    !isRecord(state) ||
+    (!Object.hasOwn(state, "promptSubmitHookMessages") &&
+      !Object.hasOwn(state, "runPermissionProfile"))
+  )
     return state;
   const { promptSubmitHookMessages: _local, runPermissionProfile: _profile, ...shared } = state;
   return shared as T;

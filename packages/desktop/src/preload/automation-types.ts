@@ -14,6 +14,8 @@ export interface AutomationSummary {
   rootId: string | null;
   timezone: string | null;
   permissionLevel: AutomationPermissionLevel | null;
+  /** True when standalone runs get their own isolated browser tools. */
+  browser?: boolean;
   lastRun: number | null;
   nextRun: number | null;
   runCount: number;
@@ -39,6 +41,7 @@ export interface CreateAutomationInput {
   rootId?: string | null;
   timezone?: string;
   permissionLevel?: AutomationPermissionLevel;
+  browser?: boolean;
   resumeSessionId?: string;
 }
 
@@ -51,5 +54,6 @@ export interface UpdateAutomationInput {
   projectId?: string | null;
   rootId?: string | null;
   permissionLevel?: AutomationPermissionLevel;
+  browser?: boolean;
   resumeSessionId?: string | null;
 }

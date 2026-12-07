@@ -40,6 +40,8 @@ export const DEFAULT_MODEL_TRACE_CONFIG: Readonly<ModelTraceConfig> = Object.fre
 const MAX_RECORD_BYTES = 4 * 1024 * 1024;
 const MAX_SUMMARY_BYTES = 32 * 1024;
 const key = (id: string) => createHash("sha256").update(id).digest("hex");
+/** Covers coarse file-system timestamps when comparing a directory's mtime with a start time. */
+const DIRECTORY_MTIME_SLACK_MS = 2_000;
 const retentionDays = (saved: any): number =>
   Number.isSafeInteger(saved?.retentionDays) &&
   saved.retentionDays >= 1 &&
@@ -493,13 +495,22 @@ export class ModelTraceStore {
     if (!isExecutionEventQuery(query)) throw new Error("Invalid execution event query");
     const limit = query.limit ?? 50;
     const root = join(this.storageDir, "events");
-    const directories = query.traceId ? [key(query.traceId)] : await this.directoryEntries(root);
+    const directories = query.traceId
+      ? [{ name: key(query.traceId), modifiedAt: Infinity }]
+      : await this.eventDirectoriesNewestFirst(root);
     const cutoff = Date.now() - this.getConfig().retentionDays * 86_400_000;
-    const matches: Array<{ cursor: string; item: ExecutionEventSummary }> = [];
+    const matches: Array<{ cursor: string; startedAt: number; item: ExecutionEventSummary }> = [];
     const newestFirst = () =>
       matches.sort((a, b) => (a.cursor < b.cursor ? 1 : a.cursor > b.cursor ? -1 : 0));
-    for (const directory of directories) {
+    for (const { name: directory, modifiedAt } of directories) {
       if (!/^[a-f0-9]{64}$/.test(directory)) continue;
+      // Every event file is written after its start, so a directory last
+      // modified before the page's oldest candidate started cannot reach the
+      // page, nor can any older directory: the page is complete.
+      if (matches.length > limit) {
+        newestFirst().length = limit + 1;
+        if (modifiedAt + DIRECTORY_MTIME_SLACK_MS < matches[limit]!.startedAt) break;
+      }
       const path = join(root, directory);
       for (const name of await this.directoryEntries(path)) {
         if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
@@ -540,6 +551,7 @@ export class ModelTraceStore {
         } = event;
         matches.push({
           cursor,
+          startedAt,
           item: {
             id,
             traceId,
@@ -739,6 +751,24 @@ export class ModelTraceStore {
     } catch {
       return false;
     }
+  }
+
+  /** Event directories by last modification, newest first. */
+  private async eventDirectoriesNewestFirst(
+    root: string,
+  ): Promise<Array<{ name: string; modifiedAt: number }>> {
+    const rows: Array<{ name: string; modifiedAt: number }> = [];
+    for (const name of await this.directoryEntries(root)) {
+      if (!/^[a-f0-9]{64}$/.test(name)) continue;
+      try {
+        const info = await fs.lstat(join(root, name));
+        if (info.isDirectory() && !info.isSymbolicLink())
+          rows.push({ name, modifiedAt: info.mtimeMs });
+      } catch {
+        /* Pruned meanwhile. */
+      }
+    }
+    return rows.sort((a, b) => b.modifiedAt - a.modifiedAt || (a.name < b.name ? -1 : 1));
   }
 
   private async directoryEntries(directory: string): Promise<string[]> {

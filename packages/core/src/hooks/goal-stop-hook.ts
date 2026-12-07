@@ -158,7 +158,7 @@ const JUDGE_SYSTEM =
   "三态语义:" +
   "(1) met:true —— 目标已完全达成。" +
   "(2) waiting:true —— 目标尚未达成,但剩下唯一要做的事就是等一个【会结束的】后台任务完成" +
-  "(如下载、视频渲染、会退出的脚本),并且已标记为【完成后自动续跑】。" +
+  "(如下载、视频渲染、会退出的脚本),并且已标记为【完成后自动续跑】或【退出时自动续跑】。" +
   "标记为【需要显式等待】的任务须由主 agent 登记 WaitBackground，不能直接停下来等。" +
   "(3) 两者皆 false —— 目标未达成,且还有你能【主动去做】的事。" +
   "blockedOnUser(met 为 true 时必须为 false):目标未达成,且剩下每一步都必须先等【用户】回应" +
@@ -422,7 +422,7 @@ function renderBackgroundTasks(items: BackgroundWorkItem[]): string {
   const wakeLabel = {
     automatic: "完成后自动续跑",
     explicit: "需要显式等待",
-    none: "没有声明等待退出",
+    none: "退出时自动续跑",
   };
   return items
     .map((i) => {
@@ -899,9 +899,12 @@ export function createGoalStopHook(opts: GoalStopHookOptions): HookHandler {
       return { data: { goalVerdict: { met: true, gaps: "" } } };
     }
 
-    // Preserve automatic delivery for legacy finite launches. Observe-only work
-    // needs an explicit WaitBackground claim, which already yields the Run.
-    const wakeableWork = runningWork.filter((work) => work.wakePolicy === "automatic");
+    // Preserve automatic delivery for legacy finite launches, including a
+    // continued shell: its exit still queues an idle-drain notice, so refusing
+    // the judge's `waiting` would only turn the wait into status polling.
+    // Observe-only work needs an explicit WaitBackground claim, which already
+    // yields the Run.
+    const wakeableWork = runningWork.filter((work) => work.wakePolicy !== "explicit");
     const parksOnFiniteWork = wakeableWork.some((work) => work.kind !== "shell");
     const gaps = verdict.gaps.trim();
     if ((verdict.waiting || parksOnFiniteWork) && wakeableWork.length > 0) {
