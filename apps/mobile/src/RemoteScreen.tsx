@@ -145,9 +145,7 @@ function PhoneWorkspace({
     return (
       <View style={[ui.screen, styles.center, { paddingTop: insets.top }]}>
         <Text style={ui.title}>{t("relayExpired")}</Text>
-        <Text style={[ui.muted, styles.centerText]}>
-          {t("relayReconnect")}
-        </Text>
+        <Text style={[ui.muted, styles.centerText]}>{t("relayReconnect")}</Text>
         <Pressable style={ui.button} onPress={() => onDisconnect()}>
           <Text style={ui.buttonText}>{t("returnToConnection")}</Text>
         </Pressable>
