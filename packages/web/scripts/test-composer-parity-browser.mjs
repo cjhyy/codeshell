@@ -4,7 +4,7 @@
  * question, and phone-width inputs stay at 16px so iOS does not zoom.
  * Set CODESHELL_PARITY_SCREENSHOT_DIR to also capture desktop/phone screenshots.
  */
-/* global window, document, DataTransfer, File, ClipboardEvent, DragEvent, KeyboardEvent, getComputedStyle */
+/* global window, document, DataTransfer, File, ClipboardEvent, DragEvent, KeyboardEvent, Event, getComputedStyle */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
