@@ -3,6 +3,7 @@ import type { BrowserBridge, BrowserDownloadReceipt, BrowserResult } from "../br
 import { browserActTool } from "./browser-tools.js";
 import { backgroundJobRegistry } from "./background-jobs.js";
 import { notificationQueue } from "./agent-notifications.js";
+import { browserFollowLimits } from "./browser-follow.js";
 
 const sessionId = "ct6-tool-test";
 afterEach(() => {
@@ -113,4 +114,32 @@ test("polling and cancellation use the receipt even after the selected tab is cl
     ["d", 15_000, false],
     ["d", 3_000, true],
   ]);
+});
+
+test("a transient status failure does not end download tracking", async () => {
+  const realSleep = browserFollowLimits.sleep;
+  browserFollowLimits.sleep = async () => {};
+  try {
+    let reads = 0;
+    let receipt!: BrowserDownloadReceipt;
+    const browser = {
+      async click(_ref, id) {
+        receipt = { id: id!, filename: "big.iso", state: "running", receivedBytes: 1 };
+        return { ok: true, download: receipt };
+      },
+      async downloadStatus() {
+        reads++;
+        if (reads === 1) return { ok: false, failure: "timed_out", detail: "host timeout" };
+        if (reads === 2) throw new Error("pipe closed");
+        return { ok: true, download: { ...receipt, state: "completed", path: "/tmp/big.iso" } };
+      },
+    } as Partial<BrowserBridge> as BrowserBridge;
+    await browserActTool({ action: "click", ref: "e1" }, { browser, sessionId });
+    for (let i = 0; i < 20; i++) await Bun.sleep(0);
+    expect(reads).toBe(3);
+    expect(backgroundJobRegistry.get("browser-download-" + receipt.id)?.status).toBe("completed");
+    expect(JSON.stringify(notificationQueue.getSnapshot(sessionId))).toContain("/tmp/big.iso");
+  } finally {
+    browserFollowLimits.sleep = realSleep;
+  }
 });
