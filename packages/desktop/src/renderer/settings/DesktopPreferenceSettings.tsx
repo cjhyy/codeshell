@@ -1,7 +1,7 @@
 import React from "react";
 import type { PreferencePatch } from "@cjhyy/code-shell-web/account";
 import { Button } from "@/components/ui/button";
-import { useT } from "../i18n";
+import { useT } from "../i18n/I18nProvider";
 import {
   desktopPreferenceRequest,
   useDesktopPreferenceView,
