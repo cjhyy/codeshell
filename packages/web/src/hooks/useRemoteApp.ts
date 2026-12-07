@@ -1,5 +1,5 @@
 import { useRemotePush, type RemotePushSettings } from "./useRemotePush.js";
-import { useRuntimeModelCatalog } from "./useRuntimeModelCatalog.js";
+import { useRuntimeModelCatalog, useRuntimeModelRefresh } from "./useRuntimeModelCatalog.js";
 import { PATH_SCOPED, roomApprovalCard, useRoomApprovalReview } from "./roomApprovalReview.js";
 import { useRemoteGoalControls } from "./useRemoteGoalControls.js";
 import { RemoteTerminalChannel } from "./remoteTerminalChannel.js";
@@ -350,15 +350,10 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     sessionListCursorRef.current = null;
     sessionListRequestRef.current = undefined;
   }, []);
-  const {
-    runtimeModels,
-    nativeModelCatalog,
-    runtimeModelsLoading,
-    runtimeModelsError,
-    request: requestModelCatalog,
-    accept: acceptModelCatalog,
-    reset: resetModelCatalog,
-  } = useRuntimeModelCatalog();
+  const modelCatalog = useRuntimeModelCatalog();
+  const { runtimeModels, nativeModelCatalog, runtimeModelsLoading, runtimeModelsError } =
+    modelCatalog;
+  const acceptModelCatalog = modelCatalog.accept;
   const [nativeModelSelection, setNativeModelSelection] = useState(false);
   const nativeModelSelectionRef = useRef(false);
   const [ccRoomModelSelection, setCcRoomModelSelection] = useState(false);
@@ -3289,19 +3284,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   useEffect(() => viewing(activeRoomId), [viewing, activeRoomId]);
   useSubagentNavigation(subagents, socket, activeSessionId, activeRoomId);
   const activeCwd = activeRoom?.cwd || activeSessionCwd;
-  const refreshRuntimeModels = useCallback(
-    (sessionId?: string) => {
-      if (socket.status !== "online") return;
-      requestModelCatalog(
-        socket.send,
-        sessionId === boundSessionRef.current && !activeRoomIdRef.current ? sessionId : undefined,
-      );
-    },
-    [socket.status, socket.send, requestModelCatalog],
+  const refreshRuntimeModels = useRuntimeModelRefresh(modelCatalog, socket, () =>
+    activeRoomIdRef.current ? undefined : boundSessionRef.current,
   );
-  useEffect(() => {
-    if (socket.status !== "online") resetModelCatalog();
-  }, [socket.status, resetModelCatalog]);
   const activeContextCwd = projectForCwd(activeCwd, projects)?.path ?? activeCwd;
   activeCwdRef.current = activeContextCwd;
 

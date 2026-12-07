@@ -67,3 +67,28 @@ export function useRuntimeModelCatalog() {
     reset,
   };
 }
+
+/**
+ * The phone's refresh entry point. A native catalog is requested only for the
+ * Session that is selected now; an offline socket ends any pending request.
+ */
+export function useRuntimeModelRefresh(
+  catalog: Pick<ReturnType<typeof useRuntimeModelCatalog>, "request" | "reset">,
+  socket: { status: string; send: (frame: CatalogRequest) => boolean },
+  selectedSession: () => string | undefined,
+) {
+  const { request, reset } = catalog;
+  const { status, send } = socket;
+  const selected = useRef(selectedSession);
+  selected.current = selectedSession;
+  useEffect(() => {
+    if (status !== "online") reset();
+  }, [status, reset]);
+  return useCallback(
+    (sessionId?: string) => {
+      if (status !== "online") return;
+      request(send, sessionId === selected.current() ? sessionId : undefined);
+    },
+    [status, send, request],
+  );
+}
