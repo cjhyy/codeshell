@@ -60,6 +60,7 @@ export {
 export { isEnvironmentDescriptor, projectReferenceKey } from "./lib/environment.js";
 export type { EnvironmentDescriptor, ProjectReference } from "./lib/environment.js";
 
+export { ExecutionLifecycleHistory } from "./components/ExecutionLifecycleHistory.js";
 export { ModelTraceExplorer } from "./components/ModelTraceExplorer.js";
 export { OutputHistoryRecovery } from "./components/OutputHistoryRecovery.js";
 

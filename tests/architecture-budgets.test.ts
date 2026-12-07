@@ -564,7 +564,9 @@ describe("architecture growth budgets", () => {
       // Both are pure projections; credentials and transport remain in the Host.
       // +1 bounded receipt parser shared by Desktop and Web. It carries display data only.
       // +2 browser activity projections and preview loader shared with Desktop.
-      "packages/web/src/index.ts": 29,
+      // +1 read-only execution lifecycle list shared by Desktop and Web (FE-15);
+      // it receives the trace API callbacks only, scope checks stay on the Host.
+      "packages/web/src/index.ts": 30,
       // Optional pure-Node account entry shared by Desktop, TUI and serve.
       // Existing Desktop implementations moved here; no Core SDK authority added.
       "packages/server/src/index.account.ts": 11,

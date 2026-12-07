@@ -23,7 +23,10 @@ interface Connection {
 
 const MAX_CONNECTIONS = 128;
 const MAX_PER_CONNECTION = 8;
-const REQUEST_DEADLINE_MS = 6_000;
+/** Optional work that cannot start soon is stale; skipping it costs nothing. */
+const QUEUE_DEADLINE_MS = 6_000;
+/** Once sent, the provider bills the request: give a slow model time to answer. */
+const RUN_DEADLINE_MS = 90_000;
 const COOLDOWN_MS = 60_000;
 const MAX_COOLDOWN_MS = 300_000;
 
@@ -40,11 +43,33 @@ function refusalOf(error: unknown): Refusal | undefined {
   if (status === 401 || status === 403) return "authentication";
 }
 
-class OptionalAuxiliaryRequests {
+type AuxiliaryRoute = Partial<Pick<LLMClientBase, "getAuxiliaryConnectionKey">>;
+
+// Clients outside LLMClientBase (custom hosts, fixtures) may not expose a
+// connection key; each such client object then gets its own queue.
+const unkeyedRoutes = new WeakMap<object, string>();
+let unkeyedSequence = 0;
+
+function connectionKeyOf(client: AuxiliaryRoute): string {
+  const key = client.getAuxiliaryConnectionKey?.();
+  if (typeof key === "string") return key;
+  let fallback = unkeyedRoutes.get(client);
+  if (!fallback) {
+    fallback = `unkeyed:${++unkeyedSequence}`;
+    unkeyedRoutes.set(client, fallback);
+  }
+  return fallback;
+}
+
+export class OptionalAuxiliaryRequests {
   private readonly connections = new Map<string, Connection>();
 
+  constructor(
+    private readonly deadlines = { queueMs: QUEUE_DEADLINE_MS, runMs: RUN_DEADLINE_MS },
+  ) {}
+
   submit<T>(
-    client: Pick<LLMClientBase, "getAuxiliaryConnectionKey">,
+    client: AuxiliaryRoute,
     purpose: Purpose,
     callerSignal: AbortSignal | undefined,
     operation: (signal: AbortSignal) => Promise<T>,
@@ -54,10 +79,18 @@ class OptionalAuxiliaryRequests {
       return Promise.resolve(undefined);
     }
     const owner = currentUsageOwner();
-    const id = JSON.stringify([
-      owner?.ledger.namespace ?? "default",
-      client.getAuxiliaryConnectionKey(),
-    ]);
+    let route: string;
+    try {
+      route = connectionKeyOf(client);
+    } catch (error) {
+      logger.debug("llm.optional_auxiliary_skipped", {
+        purpose,
+        reason: "unroutable",
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return Promise.resolve(undefined);
+    }
+    const id = JSON.stringify([owner?.ledger.namespace ?? "default", route]);
     const connection = this.connection(id);
     if (!connection) {
       logger.debug("llm.optional_auxiliary_skipped", { purpose, reason: "capacity" });
@@ -106,6 +139,9 @@ class OptionalAuxiliaryRequests {
         },
         dispatch: () => {
           dispatched = true;
+          clearTimeout(timer);
+          timer = setTimeout(() => request.discard("deadline"), this.deadlines.runMs);
+          timer.unref?.();
           void resumeContext(async () => {
             try {
               const result = await operation(controller.signal);
@@ -128,7 +164,7 @@ class OptionalAuxiliaryRequests {
         },
       };
       const onAbort = () => request.discard("cancelled");
-      const timer = setTimeout(() => request.discard("deadline"), REQUEST_DEADLINE_MS);
+      let timer = setTimeout(() => request.discard("deadline"), this.deadlines.queueMs);
       timer.unref?.();
       connection.queue.push(request);
       callerSignal?.addEventListener("abort", onAbort, { once: true });

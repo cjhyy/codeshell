@@ -23,6 +23,45 @@ const tool = (s: ReturnType<typeof feed>) =>
 const asst = (s: ReturnType<typeof feed>) =>
   s.items.find((i) => i.kind === "assistant") as Extract<ChatItem, { kind: "assistant" }>;
 
+test("settlement and canonical result are scoped to a run and agent even with a repeated tool ID", () => {
+  const start = { type: "tool_use_start", toolCall: { id: "reused", toolName: "Read", args: {} } };
+  const state = feed([
+    ev({ ...start, runId: "old" }),
+    ev({ ...start, runId: "new" }),
+    ev({ ...start, runId: "new", agentId: "child" }),
+    ev({
+      type: "tool_execution_settled",
+      toolCallId: "reused",
+      runId: "new",
+      batchId: "batch",
+      outcome: "denied",
+      settledAt: 100,
+      elapsedMs: 10,
+    }),
+  ]);
+  const items = state.items.filter((item) => item.kind === "tool");
+  expect(items.map((item) => [item.sourceRunId, item.agentId, item.done])).toEqual([
+    ["old", undefined, false],
+    ["new", undefined, true],
+    ["new", "child", false],
+  ]);
+  expect(items[1]?.executionOutcome).toBe("denied");
+  expect(items[1]?.result).toBeUndefined();
+  const final = reduceStream(
+    state,
+    ev({
+      type: "tool_result",
+      runId: "new",
+      result: { id: "reused", error: "denied by user", isError: true },
+    }),
+  );
+  expect(final.items.filter((item) => item.kind === "tool").map((item) => item.result)).toEqual([
+    undefined,
+    "denied by user",
+    undefined,
+  ]);
+});
+
 test("text_delta 合并到同一条 assistant", () => {
   const s = feed([
     ev({ type: "stream_request_start", turnNumber: 1 }),
@@ -870,7 +909,6 @@ test("runtime statuses display pauses and attached terminals never hold the run 
     "Codex 后台终端：run-1（PID 12） 等",
   ]);
 });
-
 
 test("Claude background work keeps the run live and an action hint names the provider", () => {
   const background = feed([
