@@ -2,6 +2,7 @@ export interface HostTarget {
   origin: string;
   pairingToken?: string;
   accountRelay?: { ticket?: string };
+  relay?: { name: string; environmentId: string };
 }
 
 function allowsLocalHttp(host: string): boolean {

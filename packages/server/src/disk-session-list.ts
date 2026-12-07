@@ -37,6 +37,7 @@ export interface ListDiskSessionsResult {
 }
 
 export interface DiskSessionListOptions {
+  orderBy?: "activity";
   limit: number;
   cursor?: string;
   cwds?: readonly string[];
@@ -75,13 +76,16 @@ export function checkListIds(options: DiskSessionListOptions): void {
     throw new Error("invalid parent session id");
 }
 
-export function decodeCursor(value?: string): DiskSessionPosition | number | null {
+export function decodeCursor(
+  value?: string,
+  orderBy?: "activity",
+): DiskSessionPosition | number | null {
   if (!value) return 0;
   if (/^\d+$/.test(value)) return Number(value);
-  const match = /^v1:([^:]+):([A-Za-z0-9._-]+)$/.exec(value);
-  if (!match) return null;
-  const mtime = Number(match[1]);
-  return Number.isFinite(mtime) ? { mtime, id: match[2]! } : null;
+  const match = /^(v1|activity):([^:]+):([A-Za-z0-9._-]+)$/.exec(value);
+  if (!match || match[1] !== (orderBy ?? "v1")) return null;
+  const mtime = Number(match[2]);
+  return Number.isFinite(mtime) ? { mtime, id: match[3]! } : null;
 }
 
 /** The only fields retained from state.json are those the session list actually returns. */
@@ -89,6 +93,7 @@ export function projectDiskSessionState(
   id: string,
   mtime: number,
   input: unknown,
+  orderBy?: "activity",
 ): DiskSessionMeta | null {
   if (
     !isListDirectory(id) ||
@@ -110,6 +115,9 @@ export function projectDiskSessionState(
   const childParentId = state.parentSessionId;
   if (childParentId && !safeId(childParentId)) return null;
   const archivedAt = typeof state.archivedAt === "number" ? state.archivedAt : undefined;
+  const timestamp = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+  const createdAt = timestamp(state.startedAt);
   return {
     id,
     ...(typeof state.runId === "string" && state.runId.length > 0 && state.runId.length <= 256
@@ -135,12 +143,8 @@ export function projectDiskSessionState(
     title:
       (typeof state.title === "string" && state.title ? state.title : undefined) ??
       (typeof state.summary === "string" && state.summary ? state.summary : id),
-    updatedAt: mtime,
-    ...(typeof state.startedAt === "number" &&
-    Number.isFinite(state.startedAt) &&
-    state.startedAt >= 0
-      ? { createdAt: state.startedAt }
-      : {}),
+    updatedAt: orderBy === "activity" ? (timestamp(state.runActivityAt) ?? createdAt ?? 0) : mtime,
+    ...(createdAt !== undefined ? { createdAt } : {}),
     origin,
     ...(typeof childParentId === "string" && childParentId
       ? { parentSessionId: childParentId }
@@ -189,7 +193,10 @@ export async function collectDiskSessionPage<T extends DiskSessionPosition>(
   const cwdExists = new Map<string, boolean>();
   for await (const position of positions) {
     if (!(sessions.length < opts.limit)) {
-      return { sessions, nextCursor: previous ? `v1:${previous.mtime}:${previous.id}` : null };
+      return {
+        sessions,
+        nextCursor: previous ? `${opts.orderBy ?? "v1"}:${previous.mtime}:${previous.id}` : null,
+      };
     }
     previous = position;
     const row = await read(position);

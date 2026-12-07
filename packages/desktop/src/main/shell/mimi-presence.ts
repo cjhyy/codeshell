@@ -284,6 +284,7 @@ export function createMimiPresenceShell(deps: {
     });
   }
   return {
+    owner: mimiPresenceOwner,
     windows: petSurfaceWindows,
     appearance: () => mimiPresenceOwner.snapshot().appearance,
     registerIpc,

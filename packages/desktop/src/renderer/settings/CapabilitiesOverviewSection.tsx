@@ -228,7 +228,10 @@ export function CapabilitiesOverviewSection({
     setLoading(cached === undefined);
     setSavingId(null);
     setSavingPanelApp(null);
-    void load();
+    const refresh = () => { void load(); };
+    refresh();
+    window.addEventListener("codeshell:settings-changed", refresh);
+    return () => window.removeEventListener("codeshell:settings-changed", refresh);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cacheKey]);
 

@@ -88,6 +88,7 @@ export interface RemoteHostStarted {
 }
 
 export interface RemoteHostManagerOptions {
+  describeHost?: () => Promise<{ environmentId: string; name: string }>;
   devices: TrustedDeviceStore;
   pushGateway?: MobilePushGateway;
   outputJournal?: boolean;
@@ -127,6 +128,7 @@ export interface RemoteHostManagerOptions {
 
 export class RemoteHostManager extends EventEmitter {
   private server?: Server;
+  private hostIdentity?: { environmentId: string; name: string };
   private wss?: WebSocketServer;
   private started?: RemoteHostStarted;
   private starting?: Promise<RemoteHostStarted>;
@@ -322,6 +324,7 @@ export class RemoteHostManager extends EventEmitter {
   }
 
   private async startOnce(options: RemoteHostStartOptions): Promise<RemoteHostStarted> {
+    this.hostIdentity = await this.opts.describeHost?.().catch(() => undefined);
     const relay = options.mode === "relay";
     const publicAccess = relay || options.mode === "tunnel";
     if (publicAccess && !options.passcode?.isSet() && !(relay && this.accountAccess.available)) {
@@ -887,6 +890,7 @@ export class RemoteHostManager extends EventEmitter {
       return {
         type: "auth.ok",
         device,
+        ...(this.hostIdentity ? { host: this.hostIdentity } : {}),
         ...(this.opts.outputJournal ||
         this.opts.nativeModelSelection ||
         this.opts.ccRoomModelSelection ||

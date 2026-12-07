@@ -13,8 +13,9 @@
  * disabledSkills, AND the plugin name is added/removed in disabledPlugins.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { McpSection } from "../settings/McpSection";
+import { useRefreshOnSettingsChange } from "../settings/useSettingsResource";
 import { writeSettings } from "../settingsBus";
 import { MarketList } from "./MarketList";
 import { PluginsTab } from "./PluginsTab";
@@ -99,10 +100,7 @@ export function ManagePage({
     ]);
   };
 
-  useEffect(() => {
-    void refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [configurationTarget]);
+  useRefreshOnSettingsChange(() => { void refresh(); }, [configurationTarget]);
 
   const toggleSkill = async (name: string, shouldDisable: boolean) => {
     if (!settingsLoaded) return;

@@ -15,6 +15,15 @@ import { updateScopedSettings } from "./settingsAuthority";
  * `writeSettings(...)` and don't have to remember.
  */
 
+/** The paired client already reloaded the worker. Refresh open forms from disk. */
+export function onRemoteSettingsChange(refresh: () => void): () => void {
+  const listener = (event: Event) => {
+    if (event instanceof CustomEvent && event.detail?.workerReloaded) refresh();
+  };
+  window.addEventListener("codeshell:settings-changed", listener);
+  return () => window.removeEventListener("codeshell:settings-changed", listener);
+}
+
 export function notifySettingsChanged(): void {
   window.dispatchEvent(new Event("codeshell:settings-changed"));
 }

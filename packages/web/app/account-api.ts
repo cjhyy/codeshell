@@ -100,6 +100,10 @@ const messages: Record<string, string> = {
   chat_changed: "对话已在其他页面更新，请重新打开后再发送。",
   chat_limit: "已达到对话容量，请新建对话或清理旧对话。",
   invalid_chat_message: "消息为空或超出长度限制，请缩短后再发送。",
+  computer_passcode_incorrect: "电脑口令不正确，请重新输入。",
+  computer_passcode_wait: "口令验证次数过多或正在验证，请稍后重试。",
+  computer_passcode_off: "这台电脑还没有开启口令。请在电脑「设置 → 账号」开启电脑口令后重试。",
+  invalid_computer_passcode: "请输入 6 至 128 个字符的电脑口令。",
   relay_unavailable: "电脑连接服务暂时不可用，请稍后重试。",
 };
 
@@ -278,7 +282,10 @@ export class AccountWebClient {
   private requests = new Set<AbortController>();
   private rootId?: string;
   onSessionLost?: () => void;
-  constructor(private readonly fetcher: typeof fetch = globalThis.fetch.bind(globalThis)) {}
+  constructor(
+    private readonly fetcher: typeof fetch = globalThis.fetch.bind(globalThis),
+    private readonly lockCookies: typeof withAccountCookieLock = withAccountCookieLock,
+  ) {}
   setCsrf(value: string): void {
     this.csrfToken = value;
   }
@@ -348,7 +355,7 @@ export class AccountWebClient {
       value.accessTokenExpiresAt <= Date.now()
     )
       throw new AccountWebError("登录授权结果无效，请重新发起。");
-    return withAccountCookieLock(async () => {
+    return this.lockCookies(async () => {
       if (!live()) {
         await this.revokeTransient(value);
         throw new AccountWebError("账号状态已改变。");
@@ -411,7 +418,7 @@ export class AccountWebClient {
     });
   }
   async restoreSession(renewWindowMs = 5000): Promise<AccountWebSession> {
-    return withAccountCookieLock(async () => {
+    return this.lockCookies(async () => {
       let next = parseAccountSession(await this.request("/session"));
       if (
         next.refreshRequired ||
@@ -426,7 +433,7 @@ export class AccountWebClient {
   }
   async logoutSession(): Promise<AccountWebSession> {
     const expectedRoot = this.rootId;
-    return withAccountCookieLock(async () => {
+    return this.lockCookies(async () => {
       let next = parseAccountSession(await this.request("/session"));
       if (next.refreshRequired) {
         if (next.csrfToken !== this.csrfToken)
@@ -493,7 +500,7 @@ export class AccountWebClient {
       throw new AccountWebError("页面验证尚未完成，请刷新后重试。");
     if (method === "DELETE" && /^\/sessions\/[0-9a-f-]{36}$/.test(path)) {
       const expectedRoot = this.rootId;
-      return withAccountCookieLock(async () => {
+      return this.lockCookies(async () => {
         const next = parseAccountSession(await this.request("/session"));
         if (!next.authenticated || next.session?.id !== expectedRoot)
           throw new AccountWebError("账号状态已改变，请刷新后重试。");
@@ -505,7 +512,9 @@ export class AccountWebClient {
     const requestRoot = this.rootId;
     const controller = new AbortController();
     this.requests.add(controller);
-    const timeout = AbortSignal.timeout(path === "/github/poll" ? 20000 : 10000);
+    // A cloud model turn can take up to 45 seconds on the account server.
+    const chatTurn = method === "POST" && /^\/chat\/(?:dialogs|tasks)\/[0-9a-f-]{36}$/.test(path);
+    const timeout = AbortSignal.timeout(chatTurn ? 60000 : path === "/github/poll" ? 20000 : 10000);
     try {
       const response = await this.fetcher(ACCOUNT_WEB_PREFIX + path, {
         method,
@@ -538,7 +547,11 @@ export class AccountWebClient {
         const remoteAccessBusinessFailure =
           /^\/remote-access\/(?:request(?:\?|$)|approve$|deny$)/.test(path) &&
           value?.error === "remote_access_expired";
-        const businessFailure = passkeyBusinessFailure || remoteAccessBusinessFailure;
+        const wrongComputerPasscode =
+          /^\/remote-hosts\/[a-f0-9-]{36}\/passcode-access$/.test(path) &&
+          value?.error === "computer_passcode_incorrect";
+        const businessFailure =
+          passkeyBusinessFailure || remoteAccessBusinessFailure || wrongComputerPasscode;
         let sessionLost = response.status === 401 && !businessFailure;
         let retry = false;
         if (

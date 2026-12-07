@@ -172,6 +172,138 @@ async function fixture(overrides: Partial<DesktopWebApiOptions> = {}) {
   };
 }
 
+test("directly paired global settings share the desktop user layer and keep project overrides", async () => {
+  const f = await fixture();
+  const previous = process.env.HOME;
+  process.env.HOME = f.root;
+  try {
+    const dir = join(f.root, ".code-shell");
+    mkdirSync(join(dir, "skills", "phone-sync"), { recursive: true });
+    writeFileSync(
+      join(dir, "skills", "phone-sync", "SKILL.md"),
+      "---\ndescription: Example\n---\nBody",
+    );
+    const cookie = await f.authenticate();
+    const global = "/api/v1/configuration/global";
+    expect((await f.request(global)).status).toBe(401);
+    const view = await (await f.request(global, cookie)).json();
+    expect(view.workspace).toMatchObject({ path: "", settingsScope: "user" });
+    expect(
+      view.connections.some((c: { id: string }) => c.id === f.seed.modelConnections[0]!.id),
+    ).toBe(false);
+    expect(
+      (await f.put(global + "/skills", cookie, { name: "phone-sync", enabled: false })).status,
+    ).toBe(200);
+    expect(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).disabledSkills).toContain(
+      "phone-sync",
+    );
+    expect(
+      (await f.put("/api/v1/configuration/skills", cookie, { name: "phone-sync", enabled: true }))
+        .status,
+    ).toBe(200);
+    const enabled = async (path: string) =>
+      (await (await f.request(path, cookie)).json()).skills.find(
+        (s: { name: string }) => s.name === "phone-sync",
+      ).enabled;
+    expect(await enabled("/api/v1/configuration")).toBe(true);
+    expect(await enabled(global)).toBe(false);
+    expect((await f.put(global + "/connections", cookie, {})).status).toBe(400);
+    const create = {
+      id: "phone-model",
+      catalogId: "openai",
+      model: "test-model",
+      expectedRevision: null,
+      apiKey: "test-key-private",
+    };
+    const written = await f.put(global + "/connections", cookie, create);
+    expect(written.status).toBe(200);
+    const redacted = await written.text();
+    expect(redacted).not.toContain("test-key-private");
+    const conn = JSON.parse(redacted).connections.find((c: { id: string }) => c.id === create.id);
+    expect(conn.hasApiKey).toBe(true);
+    expect((await f.put(global + "/connections", cookie, create)).status).toBe(409);
+    expect(
+      (
+        await f.put(global + "/connections", cookie, {
+          ...create,
+          model: "replacement",
+          expectedRevision: conn.revision,
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).modelConnections[0].model,
+    ).toBe("replacement");
+    expect((await f.request(global + "/connections", cookie)).status).toBe(404);
+  } finally {
+    if (previous === undefined) delete process.env.HOME;
+    else process.env.HOME = previous;
+  }
+});
+
+test("paired phones read recorded usage without a project and query quotas only on explicit POST", async () => {
+  const queries: string[] = [];
+  const f = await fixture({
+    resolveWorkspace: () => undefined,
+    usage: {
+      listProviders: () => [{ id: "cli:codex" }],
+      query: async (id) => {
+        queries.push(id);
+        return { provider: "codex" };
+      },
+      history: async (range) => ({ range, totalTokens: 0 }),
+    },
+  });
+  const list = "/api/v1/usage/providers";
+  const path = list + "/cli:codex";
+  expect((await f.request(list)).status).toBe(401);
+  const cookie = await f.authenticate();
+  expect(await (await f.request(list, cookie)).json()).toEqual([{ id: "cli:codex" }]);
+  expect(await (await f.request("/api/v1/usage/history?range=24h", cookie)).json()).toEqual({
+    range: "24h",
+    totalTokens: 0,
+  });
+  expect((await f.request("/api/v1/usage/history?range=x", cookie)).status).toBe(400);
+  expect((await f.request(path, cookie)).status).toBe(404);
+  expect(
+    (
+      await f.request(path, cookie, {
+        method: "POST",
+        headers: { origin: "https://other.example" },
+      })
+    ).status,
+  ).toBe(403);
+  expect(queries).toEqual([]);
+  expect((await f.request(path, cookie, { method: "POST" })).status).toBe(200);
+  expect(queries).toEqual(["cli:codex"]);
+});
+
+test("Mimi is a direct-pair global resource and rechecks authorization before writing", async () => {
+  let visible = false;
+  let reads = 0;
+  const f = await fixture({
+    mimi: {
+      async read() {
+        reads++;
+        return { visible };
+      },
+      async update(input, authorize) {
+        await authorize();
+        if (typeof input.visible !== "boolean") return { error: "invalid visibility", status: 400 };
+        visible = input.visible;
+      },
+    },
+  });
+  const path = "/api/v1/configuration/global/mimi";
+  expect((await f.request(path)).status).toBe(401);
+  const cookie = await f.authenticate();
+  expect((await f.request("/api/v1/configuration/mimi", cookie)).status).toBe(404);
+  expect(reads).toBe(0);
+  expect(await (await f.request(path, cookie)).json()).toEqual({ visible: false });
+  expect((await f.put(path, cookie, {})).status).toBe(400);
+  expect(await (await f.put(path, cookie, { visible: true })).json()).toEqual({ visible: true });
+});
+
 test("paired credentials exchange a private cookie without creating a Hub account; logout preserves pairing", async () => {
   const f = await fixture();
   expect(await (await f.request("/api/v1/auth/status")).json()).toEqual({

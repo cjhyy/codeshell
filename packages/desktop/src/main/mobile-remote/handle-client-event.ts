@@ -105,7 +105,7 @@ export interface OrchestratorCtx {
   roomManager?: RoomManager;
   roomHistory?: import("../../shared/room-history.js").RoomHistoryAccess;
   approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;
-  pendingApprovals: Pick<MobileApprovalAccess, "find">;
+  pendingApprovals: Pick<MobileApprovalAccess, "find" | "pendingSessions">;
   transcriptSubscriptions?: TranscriptSubscriptionManager;
   getBridge: () => AgentBridge | null;
   mobileSessionCwds: Map<string, string | null>;
@@ -1013,9 +1013,13 @@ export async function handleClientEvent(
     // Filter before paging so busy projects cannot hide another project's history.
     const { sessions, nextCursor } = await (ctx.listDiskSessions ?? listDiskSessions)({
       limit: 100,
+      orderBy: "activity",
       cursor: event.cursor,
       cwds: event.cwds,
     });
+    const awaitingApproval = new Set(
+      await ctx.pendingApprovals?.pendingSessions?.(sessions.map((s) => s.id)),
+    );
     for (const s of sessions) ctx.mobileSessionCwds.set(s.id, s.cwd || null);
     const activeSessionId = st.selectedSessionId ?? implicitSessionId;
     const replyPage = (page: MobileServerEvent) =>
@@ -1033,7 +1037,10 @@ export async function handleClientEvent(
                 title: s.title,
                 cwd: s.cwd,
                 updatedAt: s.updatedAt,
+                lastActivityAt: s.updatedAt,
+                createdAt: s.createdAt,
                 origin: s.origin,
+                ...(awaitingApproval.has(s.id) ? { awaitingApproval: true } : {}),
                 ...(s.model ? { model: s.model } : {}),
                 ...(s.provider ? { provider: s.provider } : {}),
               },

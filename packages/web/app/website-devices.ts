@@ -9,6 +9,7 @@ export interface WebsiteComputer {
   name: string;
   online: boolean;
   revoked: boolean;
+  passcodeAvailable?: boolean;
   publicOrigin: string;
 }
 
@@ -45,6 +46,7 @@ export function parseWebsiteComputers(value: unknown, accountOrigin: string): We
       name: host.name,
       online: host.online,
       revoked: host.revoked,
+      ...(host.passcodeAvailable === true ? { passcodeAvailable: true } : {}),
       publicOrigin: host.publicOrigin,
     };
   });

@@ -12,6 +12,7 @@
  */
 import { NativeAccountRelay } from "./account-relay";
 import { hostStorageKey, parseHostInput, type HostTarget } from "./host-target";
+import { fetch as nativeFetch } from "expo/fetch";
 import { AppState, Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo from "@react-native-community/netinfo";
@@ -28,9 +29,15 @@ import {
 /** Keys holding secrets: Keychain / Keystore on device. */
 const SECRET_KEYS = new Set(["cs.deviceSecret"]);
 /** Keys the shared client stores per Host. */
-const HOST_KEYS = ["cs.deviceId", "cs.deviceSecret", "cs.deviceName"] as const;
+const HOST_KEYS = ["cs.deviceId", "cs.deviceSecret", "cs.deviceName", "cs.lastSession"] as const;
 const LAST_HOST_KEY = "app.lastHost";
 
+// React Native supports a third WebSocket argument, absent from the DOM declarations.
+const NativeSocket = WebSocket as unknown as new (
+  url: string,
+  protocols: undefined,
+  options: { headers: Record<string, string> },
+) => WebSocket;
 const secureStoreUsable = Platform.OS !== "web";
 
 async function readPersisted(key: string): Promise<string | null> {
@@ -79,6 +86,26 @@ class HydratedStore implements RemoteKeyValueStore {
   }
 }
 
+/** Keep account/Host cookies on the chosen HTTPS origin, including redirects. */
+export function relayFetch(origin: string): typeof fetch {
+  return async (input, init) => {
+    if (typeof input !== "string" || !input.startsWith("/") || input.startsWith("//"))
+      throw new Error("电脑请求地址无效。");
+    const url = new URL(input, origin);
+    if (url.origin !== origin || url.protocol !== "https:") throw new Error("电脑请求地址无效。");
+    const headers = new Headers(init?.headers);
+    headers.set("Origin", origin);
+    return nativeFetch(url.href, {
+      method: init?.method,
+      body: init?.body,
+      headers,
+      signal: init?.signal,
+      credentials: "include",
+      redirect: "error",
+    }) as unknown as Promise<Response>;
+  };
+}
+
 export async function loadLastHost(): Promise<HostTarget | null> {
   const saved = await AsyncStorage.getItem(LAST_HOST_KEY);
   if (!saved) return null;
@@ -106,18 +133,25 @@ export async function installHostPlatform(target: HostTarget): Promise<void> {
     });
     await account.initialize(target.accountRelay.ticket);
   }
-  await AsyncStorage.setItem(LAST_HOST_KEY, account ? `relay:${target.origin}` : target.origin);
+  if (!target.relay)
+    await AsyncStorage.setItem(LAST_HOST_KEY, account ? `relay:${target.origin}` : target.origin);
   let pairingToken = target.pairingToken ?? null;
 
   const platform: RemotePlatform = {
     hostOrigin: () => target.origin,
-    accountRelay: () => !!account,
+    accountRelay: () => !!account || !!target.relay,
+    requireAccountRelay: !!target.relay,
     ...(account
       ? {
           nativeAccountRelay: account,
           openWebSocket: account.openWebSocket.bind(account),
         }
-      : {}),
+      : target.relay
+        ? {
+            openWebSocket: (url: string) =>
+              new NativeSocket(url, undefined, { headers: { Origin: target.origin } }),
+          }
+        : {}),
     storage: () => store,
     isHidden: () => AppState.currentState === "background",
     subscribeLifecycle(handlers) {
@@ -146,7 +180,10 @@ export async function installHostPlatform(target: HostTarget): Promise<void> {
     },
     fetch:
       account?.fetch ??
-      ((input, init) => globalThis.fetch(typeof input === "string" ? hostUrl(input) : input, init)),
+      (target.relay
+        ? relayFetch(target.origin)
+        : (input, init) =>
+            globalThis.fetch(typeof input === "string" ? hostUrl(input) : input, init)),
     describeDevice: () =>
       [Device.modelName ?? Device.osName ?? "Phone", "CodeShell App"].filter(Boolean).join(" · "),
     legacyPlatform: () => "",
