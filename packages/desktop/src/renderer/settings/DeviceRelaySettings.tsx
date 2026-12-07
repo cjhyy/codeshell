@@ -27,8 +27,7 @@ export function DeviceRelaySettings({
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
   const [account, setAccount] = useState<CloudAccountStatus>({ state: "signed-out" });
-  // Account registrations are opened from the account's computer list; the
-  // phone signs in there, so the QR carries only the public directory URL.
+  // The phone signs into the public directory to select an account computer.
   const phoneEntryUrl = accountComputerListUrl(status, phoneFeature);
   useEffect(() => {
     let active = true;

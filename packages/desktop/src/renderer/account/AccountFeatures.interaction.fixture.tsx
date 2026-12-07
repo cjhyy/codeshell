@@ -485,7 +485,11 @@ try {
     } else if (scenario === "remote")
       assert.ok(nodes(container).some((n) => props(n)["data-link-runtime"] === "server"));
     else if (scenario === "phone") {
-      assert.ok(text(container).includes("https://account.example/devices"));
+      assert.ok(
+        nodes(container).some(
+          (node) => node.tagName === "P" && text(node) === "https://account.example/devices",
+        ),
+      );
       assert.equal(
         nodes(container).some((n) => n.tagName === "IMG"),
         false,
