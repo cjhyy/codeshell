@@ -1,3 +1,11 @@
+import { HubSettingsOverview } from "./HubSettingsOverview.js";
+import {
+  currentWorkbenchText,
+  useWorkbenchLanguage,
+  type WorkbenchMessage,
+  type WorkbenchText,
+} from "./workbench-i18n.js";
+import { websiteLocale } from "./website-language.js";
 import React from "react";
 import { ApiError } from "./auth.js";
 import { HubSkills } from "./HubSkills.js";
@@ -39,7 +47,7 @@ interface Props {
 }
 
 type Save = (
-  label: string,
+  label: WorkbenchMessage,
   operation: (signal: AbortSignal) => Promise<HubConfiguration>,
   feedback?: { error: (message: string) => void; saved: (message: string) => void },
 ) => Promise<boolean>;
@@ -108,31 +116,41 @@ function useModelActionFocus() {
   };
 }
 
-const sectionCopy: Record<HubSettingsSection, { title: string; description: string }> = {
-  appearance: { title: "外观", description: "选择这台设备的工作台配色。" },
-  shortcuts: { title: "键盘快捷键", description: "macOS 使用 ⌘，Windows 和 Linux 使用 Ctrl。" },
-  overview: {
-    title: "设置",
-    description: "管理当前工作区的模型、Skills 和工具连接。",
-  },
-  models: {
-    title: "模型与连接",
-    description: "选择默认模型，管理工作区使用的服务商连接与凭据。",
-  },
-  skills: {
-    title: "Skills",
-    description: "让 CodeShell 按照你熟悉的工作方式完成任务。",
-  },
-  mcp: {
-    title: "MCP 工具",
-    description: "管理工具连接，测试连接并查看可用工具。",
-  },
-};
+function settingsSectionCopy(section: HubSettingsSection, translate: WorkbenchText) {
+  const copy = {
+    appearance: {
+      title: translate("appearance"),
+      description: translate("manageAppearanceDescription"),
+    },
+    shortcuts: {
+      title: translate("shortcuts"),
+      description: translate("manageShortcutsDescription"),
+    },
+    overview: {
+      title: translate("settings"),
+      description: translate("manageWorkspaceSettingsDescription"),
+    },
+    models: {
+      title: translate("manageModelsAndConnections"),
+      description: translate("manageModelSettingsDescription"),
+    },
+    skills: {
+      title: "Skills",
+      description: translate("manageSkillsSettingsDescription"),
+    },
+    mcp: {
+      title: translate("manageMcpTools"),
+      description: translate("manageMcpSettingsDescription"),
+    },
+  };
+  return copy[section];
+}
 
 /** Browser shell over the same server-side settings and Skill discovery used by the worker. */
 export function HubSettings(props: Props) {
+  const { translate } = useWorkbenchLanguage();
   if (props.section === "appearance" || props.section === "shortcuts") {
-    const copy = sectionCopy[props.section];
+    const copy = settingsSectionCopy(props.section, translate);
     return (
       <section className="hub-settings" aria-labelledby="local-settings-title">
         <div className="hub-settings-heading">
@@ -146,14 +164,14 @@ export function HubSettings(props: Props) {
         ) : (
           <dl className="workbench-shortcut-list">
             {[
-              ["命令面板", "⌘ / Ctrl + K"],
-              ["搜索对话", "⌘ / Ctrl + P"],
-              ["展开或收起侧栏", "⌘ / Ctrl + B"],
-              ["打开第 1 至 9 个对话", "⌘ / Ctrl + 1–9"],
-              ["浏览本会话的输入历史", "↑ / ↓"],
-              ["关闭面板", "Esc"],
+              [translate("commandPalette"), "⌘ / Ctrl + K"],
+              [translate("searchConversations"), "⌘ / Ctrl + P"],
+              [translate("manageShortcutToggleSidebar"), "⌘ / Ctrl + B"],
+              [translate("manageShortcutSelectConversation"), "⌘ / Ctrl + 1–9"],
+              [translate("manageShortcutInputHistory"), "↑ / ↓"],
+              [translate("manageClosePanel"), "Esc"],
             ].map(([name, key]) => (
-              <div key={name}>
+              <div key={key}>
                 <dt>{name}</dt>
                 <dd>
                   <kbd>{key}</kbd>
@@ -188,11 +206,12 @@ function ConfigurationSettings({
   onConfigurationChange,
   configurationVersion = 0,
 }: Props) {
+  const { translate } = useWorkbenchLanguage();
   const [configuration, setConfiguration] = React.useState<HubConfiguration | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
   const [notice, setNotice] = React.useState("");
-  const [busy, setBusy] = React.useState<string | null>(null);
+  const [busy, setBusy] = React.useState<WorkbenchMessage | null>(null);
   const [reload, setReload] = React.useState(0);
   const callbacks = React.useRef({ onAuthLost, onConfigurationChange });
   callbacks.current = { onAuthLost, onConfigurationChange };
@@ -262,8 +281,8 @@ function ConfigurationSettings({
       }
       setConfiguration(value);
       const message = value.restartRequired
-        ? "设置已保存，重启服务后生效。"
-        : "设置已保存，下次运行任务时生效。";
+        ? currentWorkbenchText("manageSettingsSavedRestart")
+        : currentWorkbenchText("manageSettingsSavedNextRun");
       if (feedback) feedback.saved(message);
       else setNotice(message);
       callbacks.current.onConfigurationChange?.();
@@ -291,13 +310,15 @@ function ConfigurationSettings({
     }
   };
 
-  const copy = sectionCopy[section];
+  const copy = settingsSectionCopy(section, translate);
   return (
     <section className="hub-settings" aria-labelledby="hub-settings-title">
       <div className="hub-settings-heading">
         <div>
           <span className="hub-settings-eyebrow">
-            {host === "desktop" ? "桌面工作区" : "服务端工作区"}
+            {host === "desktop"
+              ? translate("manageDesktopWorkspace")
+              : translate("manageServerWorkspace")}
           </span>
           <h1 id="hub-settings-title">{copy.title}</h1>
           <p>{copy.description}</p>
@@ -310,7 +331,7 @@ function ConfigurationSettings({
             setReload((value) => value + 1);
           }}
         >
-          {loading ? "读取中…" : "刷新"}
+          {loading ? translate("manageReading") : translate("manageRefresh")}
         </button>
       </div>
       {error && (
@@ -325,18 +346,18 @@ function ConfigurationSettings({
       )}
       {busy && (
         <p className="config-loading" role="status">
-          正在保存{busy}…
+          {translate("manageSaving", { name: translate(busy) })}
         </p>
       )}
       {!configuration && loading ? (
         <p className="config-loading" role="status">
-          正在读取工作区设置…
+          {translate("manageLoadingWorkspaceSettings")}
         </p>
       ) : null}
       {configuration && (
         <>
           {section === "overview" && (
-            <Overview
+            <HubSettingsOverview
               host={host}
               configuration={configuration}
               onSectionChange={onSectionChange}
@@ -362,152 +383,10 @@ function ConfigurationSettings({
               configurationVersion={configurationVersion}
             />
           )}
-          <p className="config-scope-note">配置作用于当前工作区，所有连接到这里的设备共用。</p>
+          <p className="config-scope-note">{translate("manageSharedWorkspaceConfiguration")}</p>
         </>
       )}
     </section>
-  );
-}
-
-function Overview({
-  host,
-  configuration,
-  onSectionChange,
-  onOpenActivity,
-  onOpenLinks,
-}: {
-  host: "hub" | "desktop";
-  configuration: HubConfiguration;
-  onSectionChange?: Props["onSectionChange"];
-  onOpenActivity?: Props["onOpenActivity"];
-  onOpenLinks?: Props["onOpenLinks"];
-}) {
-  const current = configuration.connections.find((item) => item.id === configuration.defaults.text);
-  const enabledSkills = configuration.skills.filter((skill) => skill.enabled).length;
-  const select = (section: HubSettingsSection) =>
-    onSectionChange ? () => onSectionChange(section) : undefined;
-  const rows: { key: string; title: string; summary: string; icon: string; open?: () => void }[] = [
-    {
-      key: "appearance",
-      open: select("appearance"),
-      title: "外观",
-      summary: "跟随系统、浅色或深色",
-      icon: "◐",
-    },
-    {
-      key: "shortcuts",
-      open: select("shortcuts"),
-      title: "键盘快捷键",
-      summary: "导航、搜索与输入历史",
-      icon: "⌨",
-    },
-    {
-      key: "models",
-      open: select("models"),
-      title: "模型与连接",
-      summary: current
-        ? [
-            connectionModelLabel(configuration, current),
-            configuration.catalog.find((item) => item.id === current.catalogId)?.displayName ??
-              current.id,
-          ].join(" · ")
-        : "尚未设置默认模型",
-      icon: "◈",
-    },
-    {
-      key: "skills",
-      open: select("skills"),
-      title: "Skills",
-      summary: `${configuration.skills.length} 个可用 · ${enabledSkills} 个已启用`,
-      icon: "✧",
-    },
-    {
-      key: "mcp",
-      open: select("mcp"),
-      title: "MCP 工具",
-      summary: `${configuration.mcpServers.length} 个已配置的工具服务`,
-      icon: "⌘",
-    },
-    ...(onOpenLinks
-      ? [
-          {
-            key: "links",
-            open: onOpenLinks,
-            title: "Link 连接",
-            summary: "连接 GitHub、Slack、Notion 等服务，让任务可以直接调用",
-            icon: "∞",
-          },
-        ]
-      : []),
-    {
-      key: "activity",
-      open: onOpenActivity,
-      title: "执行观测",
-      summary: "查看模型调用的 Prompt、响应、重试和工具事件",
-      icon: "◷",
-    },
-  ];
-  return (
-    <>
-      <div className="config-workspace-card">
-        <span className="config-workspace-icon" aria-hidden="true">
-          ▱
-        </span>
-        <div>
-          <strong>当前工作区</strong>
-          <code>{configuration.workspace.path}</code>
-          <p>
-            {host === "desktop"
-              ? "对话、文件操作和工具都由已连接的桌面端执行。"
-              : "对话、文件操作和工具都在服务端运行。"}
-          </p>
-        </div>
-        <span className="config-badge">{host === "desktop" ? "桌面工作区" : "服务端工作区"}</span>
-      </div>
-      <h2 className="config-section-title">工作区配置</h2>
-      <div className="config-card config-overview-list">
-        {rows.map((row) => {
-          const content = (
-            <>
-              <span className="config-row-icon" aria-hidden="true">
-                {row.icon}
-              </span>
-              <span className="config-row-copy">
-                <strong>{row.title}</strong>
-                <span>{row.summary}</span>
-              </span>
-              {row.open && (
-                <span className="config-chevron" aria-hidden="true">
-                  ›
-                </span>
-              )}
-            </>
-          );
-          return row.open ? (
-            <button className="config-overview-row" key={row.key} onClick={row.open}>
-              {content}
-            </button>
-          ) : (
-            <div className="config-overview-row" key={row.key}>
-              {content}
-            </div>
-          );
-        })}
-      </div>
-      <div className="config-explanation">
-        <h2>工作区与执行位置</h2>
-        <p>
-          {host === "desktop"
-            ? "这里直接使用桌面端的任务、模型、Skills 和工具连接。修改配置后，桌面窗口和已配对的网页共同使用。"
-            : "这里使用服务端的任务、模型、Skills 和工具连接。修改配置后，连接到这个服务端的网页共同使用。"}
-        </p>
-        <p>
-          {host === "desktop"
-            ? "切换项目会切换对应的文件、历史和工作区设置；无需复制桌面配置。"
-            : "独立部署使用自己的运行环境。部署到另一台机器时，需要迁移配置和数据，或在这里重新设置。"}
-        </p>
-      </div>
-    </>
   );
 }
 
@@ -526,6 +405,7 @@ function Models({
   onDirtyChange?: (dirty: boolean) => void;
   onAuthLost: () => void;
 }) {
+  const { translate } = useWorkbenchLanguage();
   const [editing, setEditing] = React.useState<HubConnection | "__new__" | null>(null);
   const [removing, setRemoving] = React.useState<HubConnection | null>(null);
   const [replacement, setReplacement] = React.useState("");
@@ -631,7 +511,10 @@ function Models({
     const controller = new AbortController();
     probe.current = controller;
     setProbing(connection.id);
-    setResults((current) => ({ ...current, [connection.id]: "正在发送一条简短测试请求…" }));
+    setResults((current) => ({
+      ...current,
+      [connection.id]: translate("manageSendingTestRequest"),
+    }));
     try {
       const result = await probeConnection(connection.id, controller.signal);
       if (!controller.signal.aborted)
@@ -662,7 +545,8 @@ function Models({
       />
       <div className="config-section-heading">
         <h2 ref={connectionsHeading} tabIndex={-1}>
-          文字模型连接 <span className="config-count">{connections.length}</span>
+          {translate("manageTextModelConnections")}
+          <span className="config-count">{connections.length}</span>
         </h2>
         <button
           ref={addButton}
@@ -672,7 +556,8 @@ function Models({
           }
           onClick={(event) => openEditor("__new__", event.currentTarget)}
         >
-          <span aria-hidden="true">＋</span> 添加连接
+          <span aria-hidden="true">＋</span>
+          {translate("manageAddConnection")}
         </button>
       </div>
       {!removing && removalFeedback && (
@@ -680,7 +565,9 @@ function Models({
           ref={removalMessage}
           className={`config-message config-action-feedback config-${removalFeedback.kind}`}
           role={removalFeedback.kind === "error" ? "alert" : "status"}
-          aria-label={removalFeedback.kind === "success" ? "删除模型连接结果" : undefined}
+          aria-label={
+            removalFeedback.kind === "success" ? translate("manageRemoveModelFeedback") : undefined
+          }
           tabIndex={0}
         >
           {removalFeedback.message}
@@ -688,7 +575,11 @@ function Models({
       )}
       {editing !== null && (
         <div className="config-card config-editor-card">
-          <h3>{editing === "__new__" ? "添加模型连接" : `编辑 ${editing.id}`}</h3>
+          <h3>
+            {editing === "__new__"
+              ? translate("manageAddModelConnection")
+              : translate("manageEditNamed", { 0: editing.id })}
+          </h3>
           <ConnectionEditor
             key={editing === "__new__" ? "new" : editing.id}
             connection={editing === "__new__" ? undefined : editing}
@@ -702,8 +593,8 @@ function Models({
       )}
       {!connections.length && editing !== "__new__" && (
         <Empty
-          title="还没有文字模型连接"
-          description="添加服务商地址、模型名称和 API Key，再选择一个默认模型。"
+          title={translate("manageNoTextModelConnections")}
+          description={translate("manageConfigureFirstModel")}
         />
       )}
       <div className="config-connection-list">
@@ -725,33 +616,39 @@ function Models({
                   <span>{provider?.displayName ?? connection.catalogId}</span>
                 </div>
                 {configuration.defaults.text === connection.id && (
-                  <span className="config-badge config-badge-accent">默认</span>
+                  <span className="config-badge config-badge-accent">
+                    {translate("manageDefaultBadge")}
+                  </span>
                 )}
                 <button
                   className="config-button config-button-quiet"
                   disabled={blocked || editing !== null || removing !== null}
                   onClick={(event) => openEditor(connection, event.currentTarget)}
                 >
-                  编辑
+                  {translate("manageEdit")}
                 </button>
               </div>
               <dl className="config-connection-facts">
                 <div>
-                  <dt>模型</dt>
-                  <dd>{connection.model || "未填写"}</dd>
+                  <dt>{translate("manageModel")}</dt>
+                  <dd>{connection.model || translate("manageNotEntered")}</dd>
                 </div>
                 <div>
-                  <dt>服务地址</dt>
-                  <dd>{connection.baseUrl || provider?.defaultBaseUrl || "服务商默认地址"}</dd>
+                  <dt>{translate("manageProviderUrl")}</dt>
+                  <dd>
+                    {connection.baseUrl ||
+                      provider?.defaultBaseUrl ||
+                      translate("manageDefaultProviderUrl")}
+                  </dd>
                 </div>
                 <div>
                   <dt>API Key</dt>
                   <dd>
                     {connection.hasApiKey
-                      ? "•••••••• · 已配置"
+                      ? translate("manageSecretConfigured")
                       : connection.needsKey
-                        ? "未配置"
-                        : "无需 API Key"}
+                        ? translate("manageNotConfigured")
+                        : translate("manageNoApiKeyRequired")}
                   </dd>
                 </div>
               </dl>
@@ -763,11 +660,11 @@ function Models({
                       probe.current?.abort();
                       setResults((current) => ({
                         ...current,
-                        [connection.id]: "已取消连接测试。",
+                        [connection.id]: translate("manageModelProbeCancelled"),
                       }));
                     }}
                   >
-                    取消测试
+                    {translate("manageCancelTest")}
                   </button>
                 ) : (
                   <button
@@ -775,10 +672,10 @@ function Models({
                     disabled={blocked || editing !== null || removing !== null}
                     onClick={() => void test(connection)}
                   >
-                    测试连接
+                    {translate("manageTestConnection")}
                   </button>
                 )}
-                <span className="config-help">发送一条简短请求，服务商可能计费。</span>
+                <span className="config-help">{translate("manageModelTestMayCharge")}</span>
                 <button
                   className="config-button config-button-quiet config-remove-connection"
                   disabled={blocked || editing !== null || removing !== null}
@@ -791,7 +688,7 @@ function Models({
                     setRemovalFinished({ request, kind: "open" });
                   }}
                 >
-                  删除
+                  {translate("manageDelete")}
                 </button>
               </div>
               {probeResult && (
@@ -802,8 +699,10 @@ function Models({
                   <span>{typeof probeResult === "string" ? probeResult : probeResult.message}</span>
                   {typeof probeResult !== "string" && (
                     <small>
-                      {Math.max(0.01, probeResult.latencyMs / 1000).toFixed(2)} 秒 ·{" "}
-                      {new Date(probeResult.checkedAt).toLocaleTimeString()}
+                      {translate("manageModelProbeTime", {
+                        0: Math.max(0.01, probeResult.latencyMs / 1000).toFixed(2),
+                        1: new Date(probeResult.checkedAt).toLocaleTimeString(websiteLocale()),
+                      })}
                     </small>
                   )}
                 </div>
@@ -814,22 +713,23 @@ function Models({
                   role="group"
                   aria-labelledby={removalTitleId}
                 >
-                  <h3 id={removalTitleId}>删除连接 {connection.id}？</h3>
-                  <p>连接会从当前工作区移除，已有对话记录会保留。</p>
-                  {connections.length === 1 && (
-                    <p>这是最后一个文字模型连接。删除后需重新添加连接才能继续对话。</p>
-                  )}
+                  <h3 id={removalTitleId}>
+                    {translate("manageDeleteConnection")}
+                    {connection.id}？
+                  </h3>
+                  <p>{translate("manageDeleteModelExplanation")}</p>
+                  {connections.length === 1 && <p>{translate("manageDeleteLastTextModel")}</p>}
                   {replacementNeeded && (
                     <label>
-                      <span>替代默认模型</span>
+                      <span>{translate("manageReplacementDefaultModel")}</span>
                       <select
                         ref={replacementSelect}
-                        aria-label="替代默认模型"
+                        aria-label={translate("manageReplacementDefaultModel")}
                         value={replacement}
                         onChange={(event) => setReplacement(event.target.value)}
                         disabled={blocked}
                       >
-                        <option value="">请选择其他连接</option>
+                        <option value="">{translate("manageChooseDifferentConnection")}</option>
                         {connections
                           .filter((item) => item.id !== connection.id)
                           .map((item) => (
@@ -853,7 +753,7 @@ function Models({
                         setRemovalFinished({ request, kind: "close" });
                       }}
                     >
-                      取消删除
+                      {translate("manageCancelDelete")}
                     </button>
                     <button
                       ref={removalConfirm}
@@ -872,7 +772,7 @@ function Models({
                         setRemovalFeedback(null);
                         let reported = false;
                         const ok = await save(
-                          "删除连接",
+                          "manageDeleteConnection",
                           (signal) =>
                             deleteConnection(
                               connection.id,
@@ -899,7 +799,7 @@ function Models({
                           setRemovalFinished({ request, kind: ok ? "close" : "failed" });
                       }}
                     >
-                      确认删除连接
+                      {translate("manageConfirmDeleteConnection")}
                     </button>
                   </div>
                   {(removalChanged || removalFeedback?.kind === "error") && (
@@ -909,7 +809,7 @@ function Models({
                       role="alert"
                       tabIndex={0}
                     >
-                      {removalChanged && "连接已被其他设备更新，请取消后重新检查再删除。"}
+                      {removalChanged && translate("manageDeleteConnectionChanged")}
                       {removalChanged && removalFeedback?.kind === "error" ? "\n" : null}
                       {removalFeedback?.kind === "error" && removalFeedback.message}
                     </div>
@@ -921,9 +821,7 @@ function Models({
         })}
       </div>
       {otherCount > 0 && (
-        <p className="config-help">
-          另有 {otherCount} 个其他类型的模型连接，保留在工作区配置中。目前此处提供文字模型编辑。
-        </p>
+        <p className="config-help">{translate("manageOtherModelConnections", { 0: otherCount })}</p>
       )}
     </>
   );
@@ -940,6 +838,7 @@ function DefaultModels({
   save: Save;
   onDirtyChange: (dirty: boolean) => void;
 }) {
+  const { translate } = useWorkbenchLanguage();
   const [text, setText] = React.useState(configuration.defaults.text ?? "");
   const [auxText, setAuxText] = React.useState(configuration.defaults.auxText ?? "");
   const [feedback, setFeedback] = React.useState<ModelFeedback | null>(null);
@@ -977,9 +876,21 @@ function DefaultModels({
   }, [configuration.defaults]);
   const connections = configuration.connections.filter((item) => item.tag === "text");
   const modelChoices = (current: string, auxiliary = false): ModelChoice[] => [
-    { value: "", label: auxiliary ? "跟随对话模型" : "选择模型连接", disabled: !auxiliary },
+    {
+      value: "",
+      label: auxiliary
+        ? translate("manageUseConversationModel")
+        : translate("manageChooseModelConnection"),
+      disabled: !auxiliary,
+    },
     ...(current && !connections.some((item) => item.id === current)
-      ? [{ value: current, label: `${current}（连接不可用）`, disabled: true }]
+      ? [
+          {
+            value: current,
+            label: translate("manageConnectionUnavailable", { 0: current }),
+            disabled: true,
+          },
+        ]
       : []),
     ...connections.map((item) => ({
       value: item.id,
@@ -1005,7 +916,7 @@ function DefaultModels({
         setFeedback(null);
         let reported = false;
         const ok = await save(
-          "默认模型",
+          "manageDefaultModels",
           (signal) => saveDefaults(changedDefaults(configuration.defaults, text, auxText), signal),
           {
             error: (message) => {
@@ -1022,13 +933,13 @@ function DefaultModels({
       }}
     >
       <fieldset disabled={disabled || !connections.length}>
-        <legend>默认模型</legend>
+        <legend>{translate("manageDefaultModels")}</legend>
         <div className="config-form-grid">
           <div className="config-model-field">
-            <span>对话模型</span>
+            <span>{translate("manageConversationModel")}</span>
             <ModelChoicePicker
               triggerRef={conversationSelect}
-              label="默认对话模型"
+              label={translate("manageDefaultConversationModel")}
               value={text}
               choices={modelChoices(text)}
               disabled={disabled || !connections.length}
@@ -1039,9 +950,9 @@ function DefaultModels({
             />
           </div>
           <div className="config-model-field">
-            <span>辅助模型</span>
+            <span>{translate("manageAuxiliaryModel")}</span>
             <ModelChoicePicker
-              label="默认辅助模型"
+              label={translate("manageDefaultAuxiliaryModel")}
               value={auxText}
               choices={modelChoices(auxText, true)}
               disabled={disabled || !connections.length}
@@ -1053,14 +964,14 @@ function DefaultModels({
           </div>
         </div>
         <div className="config-form-footer">
-          <p className="config-help">辅助模型用于标题生成等轻量任务。</p>
+          <p className="config-help">{translate("manageAuxiliaryModelPurpose")}</p>
           <button
             ref={saveButton}
             className="config-button"
             disabled={!changed || !text}
             type="submit"
           >
-            保存默认模型
+            {translate("manageSaveDefaultModels")}
           </button>
         </div>
         {feedback && (
@@ -1068,7 +979,9 @@ function DefaultModels({
             ref={feedbackMessage}
             className={`config-message config-action-feedback config-${feedback.kind}`}
             role={feedback.kind === "error" ? "alert" : "status"}
-            aria-label={feedback.kind === "success" ? "默认模型保存结果" : undefined}
+            aria-label={
+              feedback.kind === "success" ? translate("manageDefaultModelsSaveFeedback") : undefined
+            }
             tabIndex={0}
           >
             {feedback.message}
@@ -1094,6 +1007,7 @@ function ConnectionEditor({
   onDone: (restoreFocus: boolean) => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
+  const { translate } = useWorkbenchLanguage();
   const formRef = React.useRef<HTMLFormElement>(null);
   const nameRef = React.useRef<HTMLInputElement>(null);
   const modelRef = React.useRef<HTMLInputElement>(null);
@@ -1213,31 +1127,33 @@ function ConnectionEditor({
         if (disabled || outdated || pendingFocus.current) return;
         const owner = { cancelled: false, source: document.activeElement };
         pendingFocus.current = owner;
-        const ok = await save("模型连接", (signal) => saveConnection(draft, signal));
+        const ok = await save("manageModelConnection", (signal) => saveConnection(draft, signal));
         if (live.current) setFinished({ owner, ok });
       }}
     >
       <fieldset disabled={disabled}>
         <legend className="config-sr-only">
-          {connection ? `编辑 ${connection.id}` : "新模型连接"}
+          {connection
+            ? translate("manageEditNamed", { 0: connection.id })
+            : translate("manageNewModelConnection")}
         </legend>
         {outdated && (
           <div className="config-remove-confirm" role="alert">
             <p>
               {latest
-                ? "其他设备已更新这个连接。你的草稿已保留，请检查最新设置后再保存。"
-                : "这个连接已被其他设备删除。草稿仍保留，你可以复制内容后关闭编辑。"}
+                ? translate("manageConnectionEditedElsewhere")
+                : translate("manageConnectionDeletedElsewhere")}
             </p>
             {latest && (
               <button className="config-button" type="button" onClick={loadLatest}>
-                放弃草稿并载入最新设置
+                {translate("manageLoadLatestDiscardDraft")}
               </button>
             )}
           </div>
         )}
         <div className="config-form-grid">
           <label>
-            <span>连接名称</span>
+            <span>{translate("manageConnectionName")}</span>
             <input
               ref={nameRef}
               required
@@ -1245,16 +1161,16 @@ function ConnectionEditor({
               value={draft.id}
               readOnly={!!connection}
               onChange={(event) => patch("id", event.target.value)}
-              placeholder="例如 work-model"
+              placeholder={translate("manageConnectionNameExample")}
               autoComplete="off"
             />
           </label>
           <label>
-            <span>服务商</span>
+            <span>{translate("manageProvider")}</span>
             <select
               required
               disabled={!!connection}
-              aria-label="服务商"
+              aria-label={translate("manageProvider")}
               value={draft.catalogId}
               onChange={(event) => patch("catalogId", event.target.value)}
             >
@@ -1269,23 +1185,23 @@ function ConnectionEditor({
             </select>
           </label>
           <label className="config-full-width">
-            <span>模型名称</span>
+            <span>{translate("manageModelName")}</span>
             <input
               ref={modelRef}
               required
               maxLength={240}
               value={draft.model}
               onChange={(event) => patch("model", event.target.value)}
-              placeholder="服务商提供的模型 ID"
+              placeholder={translate("manageProviderModelId")}
               autoComplete="off"
             />
           </label>
           {!!provider?.modelPresets?.length && (
             <div className="config-full-width">
               <ModelChoicePicker
-                label="选择服务商模型"
+                label={translate("manageChooseProviderModel")}
                 value={draft.model}
-                placeholder="从服务商模型目录选择"
+                placeholder={translate("manageChooseFromProviderCatalog")}
                 choices={provider.modelPresets.map((item) => ({
                   value: item.value,
                   label: item.label,
@@ -1313,10 +1229,10 @@ function ConnectionEditor({
                     value={typeof current === "number" ? current : ""}
                     placeholder={
                       unavailable
-                        ? "当前值需在桌面检查"
+                        ? translate("manageCheckValueOnDesktop")
                         : parameter.default === undefined
-                          ? "未设置"
-                          : `目录建议：${parameter.default}`
+                          ? translate("manageUnset")
+                          : translate("manageCatalogSuggestion", { 0: String(parameter.default) })
                     }
                     onChange={(event) =>
                       patchParameter(
@@ -1347,12 +1263,16 @@ function ConnectionEditor({
                   >
                     {unavailable ? (
                       <option value="__unavailable" disabled>
-                        当前值需在桌面检查
+                        {translate("manageCheckValueOnDesktop")}
                       </option>
                     ) : null}
                     <option value="">
-                      未设置
-                      {parameter.default !== undefined ? `（目录建议：${parameter.default}）` : ""}
+                      {translate("manageUnset")}
+                      {parameter.default !== undefined
+                        ? translate("manageCatalogSuggestionParenthetic", {
+                            0: String(parameter.default),
+                          })
+                        : ""}
                     </option>
                     {(parameter.control === "toggle"
                       ? ["true", "false"]
@@ -1361,42 +1281,45 @@ function ConnectionEditor({
                       <option key={option} value={option}>
                         {parameter.control === "toggle"
                           ? option === "true"
-                            ? "开启"
-                            : "关闭"
+                            ? translate("manageOn")
+                            : translate("manageOff")
                           : option}
                       </option>
                     ))}
                   </select>
                 )}
-                {unavailable ? <small>原值会保留；只有选择新值并保存才会替换。</small> : null}
+                {unavailable ? <small>{translate("managePreserveParameter")}</small> : null}
               </label>
             );
           })}
           {!!preset?.parameters.length && (
             <p className="config-full-width config-help">
-              参数仅在保存后更新此共享连接。未在此列出的高级参数保留在桌面配置中。
+              {translate("managePreserveAdvancedParameters")}
             </p>
           )}
           {!preset?.parameters.length && draft.model && (
             <p className="config-full-width config-help">
-              此模型没有可在手机编辑的参数；已有高级参数保留，可在桌面端管理。
+              {translate("manageNoMobileModelParameters")}
             </p>
           )}
           <label className="config-full-width">
-            <span>服务地址</span>
+            <span>{translate("manageProviderUrl")}</span>
             <input
               type="url"
-              aria-label="服务地址"
+              aria-label={translate("manageProviderUrl")}
               value={draft.baseUrl}
               onChange={(event) => patch("baseUrl", event.target.value)}
-              placeholder={provider?.defaultBaseUrl || "使用服务商默认地址"}
+              placeholder={provider?.defaultBaseUrl || translate("manageUseDefaultProviderUrl")}
               autoComplete="off"
             />
-            <small>留空使用服务商默认地址，支持兼容接口。</small>
+            <small>{translate("manageCompatibleProviderUrl")}</small>
           </label>
           <label className="config-full-width">
             <span>
-              API Key {connection?.hasApiKey && <span className="config-field-meta">已配置</span>}
+              API Key{" "}
+              {connection?.hasApiKey && (
+                <span className="config-field-meta">{translate("manageConfigured")}</span>
+              )}
             </span>
             <input
               type="password"
@@ -1406,30 +1329,30 @@ function ConnectionEditor({
               onChange={(event) => patch("apiKey", event.target.value)}
               placeholder={
                 connection?.hasApiKey
-                  ? "留空保留现有 API Key"
+                  ? translate("manageKeepApiKey")
                   : provider?.needsKey
-                    ? "输入 API Key"
-                    : "可选"
+                    ? translate("manageEnterApiKey")
+                    : translate("manageOptional")
               }
               autoComplete="new-password"
               spellCheck={false}
             />
             <small>
               {connection?.hasApiKey
-                ? "现有密钥保留在运行 CodeShell 的设备上，输入新值可替换。"
-                : "密钥保存在当前工作区配置中。"}
+                ? translate("manageSecretHeldByHost")
+                : translate("manageSecretHeldByWorkspace")}
             </small>
           </label>
         </div>
         {duplicateId && (
           <p className="config-error config-message" role="alert">
-            连接名称已存在，请使用其他名称或编辑现有连接。
+            {translate("manageDuplicateConnectionName")}
           </p>
         )}
-        <p className="config-help">保存后可在连接卡片中测试实际连接。</p>
+        <p className="config-help">{translate("manageTestModelAfterSave")}</p>
         {discardAsked && (
           <div className="config-remove-confirm" role="alert">
-            <p>还有未保存的修改，确定放弃？</p>
+            <p>{translate("manageDiscardConnectionChanges")}</p>
             <div className="config-form-actions">
               <button
                 ref={continueButton}
@@ -1441,14 +1364,14 @@ function ConnectionEditor({
                   setDiscardAsked(false);
                 }}
               >
-                继续编辑
+                {translate("manageKeepEditing")}
               </button>
               <button
                 type="button"
                 className="config-button config-button-danger"
                 onClick={() => onDone(!!formRef.current?.contains(document.activeElement))}
               >
-                放弃修改
+                {translate("manageDiscardChanges")}
               </button>
             </div>
           </div>
@@ -1463,14 +1386,14 @@ function ConnectionEditor({
                 : onDone(!!formRef.current?.contains(document.activeElement))
             }
           >
-            取消
+            {translate("cancel")}
           </button>
           <button
             type="submit"
             className="config-button config-button-primary"
             disabled={duplicateId || outdated}
           >
-            保存连接
+            {translate("manageSaveConnection")}
           </button>
         </div>
       </fieldset>

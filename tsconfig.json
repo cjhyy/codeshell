@@ -18,7 +18,9 @@
     "paths": {
       "react/compiler-runtime": ["packages/tui/src/react-compiler-runtime-shim.ts"],
       "@cjhyy/code-shell-core": ["packages/core/src/index.ts"],
-      "@cjhyy/code-shell-core/internal/plugin-authoring": ["packages/core/src/index.plugin-authoring.ts"],
+      "@cjhyy/code-shell-core/internal/plugin-authoring": [
+        "packages/core/src/index.plugin-authoring.ts"
+      ],
       "@cjhyy/code-shell-core/internal/operations": ["packages/core/src/index.operations.ts"],
       "@cjhyy/code-shell-core/internal": ["packages/core/src/index.internal.ts"],
       "@cjhyy/code-shell-core/extension": ["packages/core/src/index.extension.ts"],
@@ -64,6 +66,7 @@
       "@cjhyy/code-shell-web/transcript-replay": ["packages/web/src/lib/transcriptReplay.ts"],
       "@cjhyy/code-shell-web/output-coverage": ["packages/web/src/lib/outputCoverage.ts"],
       "@cjhyy/code-shell-web/account": ["packages/web/src/account/index.ts"],
+      "@cjhyy/code-shell-web/composer-mention": ["packages/web/src/lib/composer-mention.ts"],
       "@cjhyy/code-shell-web/panels": ["packages/web/src/panels.ts"]
     },
     "jsx": "react-jsx",

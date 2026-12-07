@@ -1,3 +1,4 @@
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import React from "react";
 import { HistoryDetailBody } from "./HistoryDetailBody.js";
 import type { HistoryDetailLoader } from "./workbench-types.js";
@@ -18,6 +19,7 @@ export function ExpandedHistoryText({
   reload?: () => void;
   children: (text: string, complete: boolean) => React.ReactNode;
 }) {
+  const { translate } = useWorkbenchLanguage();
   const [open, setOpen] = React.useState(false);
   if (!reference) return <>{children(text, true)}</>;
   const preview = children(text, false);
@@ -28,7 +30,7 @@ export function ExpandedHistoryText({
         className="message-full-text"
         onToggle={(event) => setOpen(event.currentTarget.open)}
       >
-        <summary>{open ? "收起完整内容" : "展开完整内容"}</summary>
+        <summary>{open ? translate("closeFullContent") : translate("showFullContent")}</summary>
         {open && (
           <HistoryDetailBody
             key={`${scope}:${reference}`}

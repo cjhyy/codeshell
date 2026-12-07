@@ -57,6 +57,7 @@ type MobileShellOptions = Required<
   >;
   mainDirectory: string;
   mainWindows: Set<BrowserWindow>;
+  displayWindows: () => BrowserWindow[];
   panel: Pick<PanelAppBridge, "sharedToolJobs" | "authorizePanelDirectory">;
   automations: WebService["automations"];
   resolveProjectScope: WebService["resolveProjectScope"];
@@ -150,6 +151,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
         }),
       safeStorage,
       windows: () => mainWindows,
+      displayWindows: options.displayWindows,
       openExternal: (url) => shell.openExternal(url),
       prepareGitHubLink: options.prepareGitHubLink,
       host: mobileRemote,
@@ -219,7 +221,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
   });
   desktopHost.setRemoteTerminals(remoteTerminals);
   const mobileOrchestrator: MobileRemoteOrchestrator = new MobileRemoteOrchestrator({
-    readColdGoal: (sessionId) => desktopHost.callBusiness("goals/read", {sessionId}),
+    readColdGoal: (sessionId) => desktopHost.callBusiness("goals/read", { sessionId }),
     readCcRoom: desktopHost.callBusiness,
     readMobileInput: (input) => desktopHost.callBusiness("transcripts/mobileInput", input),
     roomHistory,
