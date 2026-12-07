@@ -18,16 +18,16 @@ breaking.
 - Trusted Codex and Claude Code sessions can call CodeShell-configured MCP tools through the Host under the session's tool and approval policies.
 - OpenAI model connections can opt in to the native Responses API, with local replay of tool results and encrypted reasoning supplied by the provider.
 - Native sessions can wait for background work or a service they started, then resume when the selected condition is met. Long waits can resume from a persisted receipt.
-- Native plugins can receive separate grants to send desktop notifications, open HTTPS links, reveal workspace files, and manage workspace automations. External actions and automation creation use the owning session's approval policy.
+- Native plugins can receive separate grants to send desktop notifications, open HTTPS links, reveal workspace files, and manage workspace automations. External actions use the owning session's approval policy. Creating an automation always asks the user, including in full-access mode, and the prompt names the plugin and the permission level.
 - Native plugin tools with an explicit installation grant can call tools through the owning session's permissions, hooks, and cancellation.
 - A separate grant lets native plugin tools use the session's configured main or auxiliary model. The worker handles credentials and records usage for the session and plugin.
 - With a session-read grant, native plugin tools can list visible sessions in the current workspace and read their recent conversation text.
 - With a lifecycle-events grant, native plugins can subscribe to turn starts, turn ends, and explicit session closes.
-- With a session-injection grant, native plugins can record attributed conversation text or queue one follow-up turn in an authorized session.
+- With a session-injection grant, native plugins can record attributed conversation text or queue one follow-up turn in an authorized session. The model sees that text as the plugin's, never as the user's. Text for a busy session is written when its turn ends.
 - Native plugin tools can discover panels and call explicitly granted Panel App tools through their owning session. Writable calls require session confirmation.
 - On iOS and Android, demo mode is available before pairing. Pairing help is available before granting camera access.
 - The built-in browser keeps long downloads running after the turn ends. When a download finishes, the Host resumes the session with the saved path.
-- When a page needs the user's sign-in, two-factor code or verification, the agent hands that tab over with a card in the conversation. "Done, return control" gives the page back to the original session with a fresh observation. Scheduled browser tasks can continue after the login.
+- When a page needs the user's sign-in, two-factor code or verification, the agent hands that tab over with a card in the conversation. "Done, return control" gives the page back to the original session with a fresh observation, and the card can cancel the handoff. Scheduled tasks with the browser turned on can continue after the login.
 - Consecutive browser steps appear as one activity card. The Host-captured preview is shown only to the user, and the agent's next sentence states the result.
 - The browser panel and pop-out windows show the agent's pointer where it clicks and types.
 
@@ -39,6 +39,7 @@ breaking.
 - Web registration needs a username and password. Profile settings show active sessions and login methods. Administrators can see registrations in the past seven days on compatible Account services.
 - Mobile 1.0.1 adds a browser entry for account relay, limits HTTP pairing to local addresses, and saves pairing credentials for the exact Host origin. Scan a new pairing code once when upgrading.
 - The self-hosted Docker image includes the Host workspace and locked dependency patches.
+- Scheduled tasks get built-in browser tools only when the browser is turned on for the task.
 - Browser and desktop actions follow one confirmation policy. The agent asks before it sends, pays, deletes or discloses something, names the recipient, account or amount, and leaves credentials and human checks to the user.
 
 ### Fixed
@@ -49,6 +50,11 @@ breaking.
 - Goal completion and confirmed cancellation are saved when the same tool batch commits a host reply.
 - A buffered native Goal control expires if the Host has not accepted it by its deadline. The Host also rechecks the caller's authority before accepting the control.
 - Tools loaded through ToolSearch also accept their arguments in an `arguments` field, and the error names the expected `args` field.
+- Rules you write for an individual MCP tool also apply when the agent calls it through MCPTool.
+- Sub-agents in an isolated worktree can commit their work under the sandbox. The result says when uncommitted changes remain, and the delivery review shows every deletion.
+- Pushing a cloud fork runs the repository's push hooks and refuses the default branch. The confirmation names the branch and the remote.
+- Mimi keeps its runtime context in the conversation and sends it again only when it changes, so each turn reuses the previous turn's prompt cache.
+- A background result is delivered even when the wake-up turn fails or the workspace changed during the wait, and a woken session can wait again. Browser handoffs and downloads keep their completion notice across worker restarts and temporary Host errors.
 - In the terminal UI, `/review`, `/commit`, `/autofix-pr`, `/security-review` and `/init` stream their reply, and keep the partial reply when the connection drops.
 
 ### Panel source revisions
