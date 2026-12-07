@@ -366,10 +366,19 @@ if (process.argv[2] === "--worker") {
       request.socket.destroy();
       return;
     }
+    const repository = `https://api.github.com/repos/${input.params.owner}/${input.params.repo}`;
     const data =
       input.action === "list_issues"
         ? { issues: [] }
-        : { number: 7, title: "Synthetic issue", body: "Synthetic body", state: "open" };
+        : {
+            id: 1007,
+            number: 7,
+            title: "Synthetic issue",
+            body: "Synthetic body",
+            state: "open",
+            repository_url: repository,
+            url: `${repository}/issues/7`,
+          };
     if (input.action === "get_issue" && input.params.repo === "mismatch")
       data.title = "Different observed title";
     response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(data));
