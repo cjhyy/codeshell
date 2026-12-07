@@ -63,7 +63,7 @@ export function transcriptUserDisplay(
   const imagePaths: string[] = [];
   let raw = textContent(data.content);
   raw = raw.replace(
-    /<attached-file\s+path="([^"]*)">\s*([\s\S]*?)<\/attached-file>/g,
+    /<attached-file\s+path="([^"]*)">([\s\S]*?)<\/attached-file>/g,
     (match, path: string, metadata: string) => {
       if (!/^absolutePath:\s*.+$/m.test(metadata) || !/^origin:\s*.+$/m.test(metadata)) {
         return match;
@@ -116,10 +116,7 @@ export function transcriptUserDisplay(
         ? { absPath: absolutePath(imagePaths[index]) }
         : {}),
       size: encoded
-        ? Math.max(
-            0,
-            Math.floor((encoded.length * 3) / 4) - (encoded.match(/=+$/)?.[0].length ?? 0),
-          )
+        ? Math.max(0, Math.floor((encoded.length * 3) / 4) - trailingPadding(encoded))
         : byteSize(source?.byteLength),
       ...(typeof source?.media_type === "string" ? { mime: source.media_type } : {}),
     });
@@ -161,4 +158,11 @@ export function projectOutputUserEvent<T extends { type?: unknown; transcriptMes
         }),
       }
     : event;
+}
+
+/** Count the base64 padding characters at the end of `encoded`. */
+function trailingPadding(encoded: string): number {
+  let count = 0;
+  while (count < encoded.length && encoded[encoded.length - 1 - count] === "=") count += 1;
+  return count;
 }

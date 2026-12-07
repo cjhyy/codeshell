@@ -62,7 +62,20 @@ import { projectOutputUserEvent } from "./userMessageDisplay.js";
 /** Strip <system-reminder>…</system-reminder> blocks from tool output before
  *  rendering — they're context for the model, not status for the user. */
 function stripSystemReminders(s: string): string {
-  return s.replace(/<system-reminder>[\s\S]*?<\/system-reminder>\s*/g, "");
+  const open = "<system-reminder>";
+  const close = "</system-reminder>";
+  let out = "";
+  let from = 0;
+  for (;;) {
+    const start = s.indexOf(open, from);
+    if (start < 0) break;
+    const end = s.indexOf(close, start + open.length);
+    if (end < 0) break;
+    out += s.slice(from, start);
+    from = end + close.length;
+    while (from < s.length && /\s/.test(s[from]!)) from += 1;
+  }
+  return out + s.slice(from);
 }
 
 export type RunState = "idle" | "running" | "waiting" | "completed" | "error";

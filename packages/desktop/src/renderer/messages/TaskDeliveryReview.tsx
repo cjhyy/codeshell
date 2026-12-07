@@ -1,12 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { ReviewGitDiffRepository, ReviewGitDiffRequest } from "../../shared/review";
 import { UnifiedDiffViewer } from "../diff/UnifiedDiffViewer";
 import { useT } from "../i18n/I18nProvider";
@@ -22,22 +16,22 @@ export function TaskDeliveryReview(props: Props) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <button type="button" className="cs-agent-transcript">
-          {t("msg.agent.reviewDelivery")}
-        </button>
-      </DialogTrigger>
-      <DialogContent
-        className="flex h-[82vh] w-[min(92vw,75rem)] max-w-none min-w-0 flex-col"
-        aria-describedby={undefined}
-      >
-        <DialogHeader>
-          <DialogTitle>{t("msg.agent.reviewDeliveryRange")}</DialogTitle>
-        </DialogHeader>
-        {open && <TaskDeliveryDiff {...props} />}
-      </DialogContent>
-    </Dialog>
+    <>
+      <button type="button" className="cs-agent-transcript" onClick={() => setOpen(true)}>
+        {t("msg.agent.reviewDelivery")}
+      </button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent
+          className="flex h-[82vh] w-[min(92vw,75rem)] max-w-none min-w-0 flex-col"
+          aria-describedby={undefined}
+        >
+          <DialogHeader>
+            <DialogTitle>{t("msg.agent.reviewDeliveryRange")}</DialogTitle>
+          </DialogHeader>
+          {open && <TaskDeliveryDiff {...props} />}
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 

@@ -1053,7 +1053,7 @@ export function PanelHost({
       callbacks.current.onDirtyChange?.(false);
       if (frameLifecycle.current === lifecycle) frameLifecycle.current = undefined;
     };
-  }, [panel.id, panel.revision, sessionId, reload, panelLocale]);
+  }, [panel.id, panel.revision, sessionId, reload, locale, embeddedOnPhone]);
 
   React.useEffect(() => {
     if (!prepared || !frame.current?.contentWindow) return;
