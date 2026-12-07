@@ -22,6 +22,7 @@ test.each([
   "linked-cloud-entry",
   "linked-cloud-retry",
   "linked-cloud-pending",
+  "sandbox-fork",
 ])("Cloud project management interaction: %s", async (scenario) => {
   const directory = await mkdtemp(join(tmpdir(), "codeshell-cloud-project-ui-"));
   try {

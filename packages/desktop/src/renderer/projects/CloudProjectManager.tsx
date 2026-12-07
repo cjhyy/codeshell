@@ -1,16 +1,45 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import type { CloudAccountStatus } from "../../shared/cloud-account.js";
 import type {
   CloudManagementRequest,
   CloudManagementResult,
+  CloudSandboxForkDraft,
   CloudProject,
 } from "../../shared/cloud-management.js";
 import { useAccountFeature, openAccountSettings } from "../account/useAccountFeature";
 import { AccountFeatureEntry } from "../account/AccountFeatureEntry";
 import { useCloudDialogFocus } from "./useCloudDialogFocus";
 import { useT } from "../i18n";
+import type { Message } from "../messageTypes";
+
+const FORK_CONTEXT_LIMIT = 2_000;
+
+function recentSandboxContext(messages: readonly Message[]): string {
+  const lines: string[] = [];
+  let remaining = FORK_CONTEXT_LIMIT;
+  for (let index = messages.length - 1; index >= 0 && remaining > 0; index--) {
+    const message = messages[index]!;
+    const line =
+      message.kind === "user" || message.kind === "assistant"
+        ? `${message.kind}: ${message.text.trim()}`
+        : message.kind === "context_boundary"
+          ? message.contextTransfer?.summary.trim()
+          : undefined;
+    if (!line) continue;
+    const excerpt = line.slice(0, remaining);
+    lines.unshift(excerpt);
+    remaining -= excerpt.length + 2;
+  }
+  return lines.join("\n\n");
+}
+
+export interface CloudSandboxSource {
+  sessionId: string;
+  messages: readonly Message[];
+}
 
 export function CloudProjectManager({
   initialAddress,
@@ -18,12 +47,14 @@ export function CloudProjectManager({
   onOpened,
   onBusyChange,
   onSignIn = openAccountSettings,
+  sandboxSource,
 }: {
   initialAddress: string;
   onBack: () => void;
   onOpened: (address: string) => void;
   onBusyChange: (busy: boolean) => void;
   onSignIn?: () => void;
+  sandboxSource?: CloudSandboxSource;
 }) {
   const { t } = useT();
   const feature = useAccountFeature("cloud.projects");
@@ -38,6 +69,17 @@ export function CloudProjectManager({
   > | null>(null);
   const [view, setView] = useState<Extract<CloudManagementResult, { action: "list" }> | null>(null);
   const [name, setName] = useState("");
+  const [forkPrompt, setForkPrompt] = useState("");
+  const [forkContext, setForkContext] = useState("");
+  const [forkResult, setForkResult] =
+    useState<Extract<CloudManagementResult, { action: "forkTask" }>>();
+  const forkDraft = useRef<{ identity: string; id: string } | undefined>(undefined);
+  useEffect(() => {
+    forkDraft.current = undefined;
+    setForkPrompt("");
+    setForkContext("");
+    setForkResult(undefined);
+  }, [sandboxSource?.sessionId, status.origin, status.account?.id, feature.params?.cloudOrigin]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [uncertain, setUncertain] = useState(false);
@@ -130,6 +172,11 @@ export function CloudProjectManager({
       (!["logout", "stop"].includes(action) && featureRef.current.state !== "ready")
     )
       return;
+    if (
+      action === "forkTask" &&
+      (!sandboxSource || !view?.oneShotTasks || !forkPrompt.trim() || !forkContext.trim())
+    )
+      return;
     const captured = authority.current;
     const currentStatus = captured.status;
     if (currentStatus.state !== "signed-in" || !currentStatus.origin || !currentStatus.account)
@@ -183,12 +230,32 @@ export function CloudProjectManager({
         cloudOrigin,
       };
       if (action === "list") setAttempted(identity);
-      const request: CloudManagementRequest =
-        action === "create"
-          ? { ...identity, action, name: name.trim() }
-          : action === "list" || action === "logout"
-            ? { ...identity, action }
-            : { ...identity, action, projectId: projectId! };
+      const forkIdentity =
+        action === "forkTask"
+          ? JSON.stringify([
+              identity,
+              sandboxSource!.sessionId,
+              forkPrompt.trim(),
+              forkContext.trim(),
+            ])
+          : undefined;
+      if (forkIdentity && forkDraft.current?.identity !== forkIdentity)
+        forkDraft.current = { identity: forkIdentity, id: crypto.randomUUID() };
+      const request: CloudManagementRequest | CloudSandboxForkDraft =
+        action === "forkTask"
+          ? {
+              ...identity,
+              action,
+              sessionId: sandboxSource!.sessionId,
+              taskId: forkDraft.current!.id,
+              prompt: forkPrompt.trim(),
+              context: forkContext.trim(),
+            }
+          : action === "create"
+            ? { ...identity, action, name: name.trim() }
+            : action === "list" || action === "logout"
+              ? { ...identity, action }
+              : { ...identity, action, projectId: projectId! };
       const result = await window.codeshell.openCloudWorkbench(request);
       if (!current()) return;
       if (result.action !== action) throw new Error(t("cloudManager.invalidResponse"));
@@ -203,6 +270,8 @@ export function CloudProjectManager({
         setAttempted(null);
         setUncertain(false);
         setConfirmLogout(false);
+      } else if (result.action === "forkTask") {
+        setForkResult(result);
       } else {
         setView(
           (old) =>
@@ -319,7 +388,7 @@ export function CloudProjectManager({
               {view.error || t("cloudManager.runtimeUnavailable")}
             </p>
           )}
-          {feature.state === "ready" && (
+          {feature.state === "ready" && !view.sandboxOnly && (
             <form
               className="flex min-w-0 gap-2"
               onSubmit={(event) => {
@@ -349,7 +418,58 @@ export function CloudProjectManager({
               </Button>
             </form>
           )}
-          {view.projects.length === 0 && (
+          {view.oneShotTasks && sandboxSource && feature.state === "ready" && (
+            <details className="grid gap-2 rounded-lg border p-3">
+              <summary>{t("cloudManager.forkSandbox")}</summary>
+              <form
+                className="mt-2 grid gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void act("forkTask");
+                }}
+              >
+                <label className="grid gap-1 text-sm">
+                  {t("cloudManager.forkObjective")}
+                  <Input
+                    value={forkPrompt}
+                    maxLength={1000}
+                    disabled={busy}
+                    onChange={(event) => setForkPrompt(event.target.value)}
+                  />
+                </label>
+                <label className="grid gap-1 text-sm">
+                  {t("cloudManager.forkContext")}
+                  <Textarea
+                    value={forkContext}
+                    maxLength={FORK_CONTEXT_LIMIT}
+                    disabled={busy}
+                    rows={4}
+                    onChange={(event) => setForkContext(event.target.value)}
+                  />
+                </label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy || !sandboxSource.messages.length}
+                  onClick={() => setForkContext(recentSandboxContext(sandboxSource.messages))}
+                >
+                  {t("cloudManager.useSessionContext")}
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={!canAct || !forkPrompt.trim() || !forkContext.trim()}
+                >
+                  {t("cloudManager.forkSandbox")}
+                </Button>
+                {forkResult && (
+                  <p role="status" className="break-all text-sm">
+                    {t("cloudManager.forkReceipt", { id: forkResult.taskId })}
+                  </p>
+                )}
+              </form>
+            </details>
+          )}
+          {!view.sandboxOnly && view.projects.length === 0 && (
             <p className="text-sm text-muted-foreground">{t("cloudManager.empty")}</p>
           )}
           <ul className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
