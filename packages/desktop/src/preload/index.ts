@@ -1087,6 +1087,7 @@ contextBridge.exposeInMainWorld("codeshell", {
     rootId?: string | null;
     timezone?: string;
     permissionLevel?: string;
+    browser?: boolean;
     resumeSessionId?: string;
   }) => ipcRenderer.invoke("automation:create", input),
   updateAutomation: (
@@ -1100,6 +1101,7 @@ contextBridge.exposeInMainWorld("codeshell", {
       projectId?: string | null;
       rootId?: string | null;
       permissionLevel?: string;
+      browser?: boolean;
       resumeSessionId?: string | null;
     },
   ) => ipcRenderer.invoke("automation:update", id, patch),

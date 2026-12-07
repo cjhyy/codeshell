@@ -48,6 +48,16 @@ describe("CronScheduler — cron expression schedules", () => {
     sched.stopAll();
   });
 
+  test("a job has a browser only when created or edited to ask for one", () => {
+    const sched = new CronScheduler();
+    expect(sched.create("plain", "5m", "p").browser).toBeUndefined();
+    const job = sched.create("web", "5m", "p", { browser: true });
+    expect(job.browser).toBe(true);
+    expect(sched.update(job.id, { browser: false })?.browser).toBeUndefined();
+    expect(() => sched.update(job.id, { browser: "yes" as never })).toThrow("browser");
+    sched.stopAll();
+  });
+
   test("interval schedules still work unchanged", () => {
     const sched = new CronScheduler();
     const job = sched.create("interval", "5m", "p");

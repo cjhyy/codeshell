@@ -177,3 +177,49 @@ test("actual headless automation runner persists cleanup failures with its captu
     }
   }
 });
+
+test("an isolated automation gets browser tools only when its job asked for a browser", async () => {
+  const granted: unknown[] = [];
+  class CapturingEngine {
+    constructor(options: { enabledBuiltinTools?: string[] }) {
+      granted.push(options.enabledBuiltinTools);
+      throw new Error("captured");
+    }
+  }
+  const build = runInNewContext(`${compiled}\nbuildDesktopAutomationRunner`, {
+    Error,
+    Engine: CapturingEngine,
+    defaultSandboxConfig,
+    resolveDesktopAutomationWorkspace: () => ({ cwd: tmpdir(), projectTrusted: false }),
+    SettingsManager: class {
+      get() {
+        return {};
+      }
+    },
+    resolveLLMConfigForTag: () => ({ provider: "automation-output-fixture", model: "f" }),
+    readAutomationMemory: () => "",
+    AUTOMATION_PROMPT_NOTE: "fixture",
+    AUTOMATION_DISABLED_TOOLS: [],
+    AUTOMATION_BROWSER_TOOLS: ["browser_navigate", "browser_observe"],
+  });
+  const runtime = { acquire: async () => ({ bridge: undefined, release() {} }) };
+  const run = build(
+    () => {},
+    () => {},
+    runtime,
+  );
+  for (const job of [
+    { id: "plain", prompt: "fixture" },
+    { id: "web", prompt: "fixture", browser: true },
+  ])
+    await expect(
+      run({
+        job,
+        prompt: "fixture",
+        permissionMode: "default",
+        sandboxMode: "auto",
+        approvalBackend: new HeadlessApprovalBackend("approve-read-only"),
+      }),
+    ).rejects.toThrow("captured");
+  expect(granted).toEqual([undefined, ["browser_navigate", "browser_observe"]]);
+});

@@ -39,7 +39,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { resolveProjectRoot } from "@cjhyy/code-shell-capability-coding/git";
 import { readAutomationMemory, appendAutomationMemory } from "./automationMemory.js";
-import { AUTOMATION_DISABLED_TOOLS } from "./automationToolset.js";
+import { AUTOMATION_BROWSER_TOOLS, AUTOMATION_DISABLED_TOOLS } from "./automationToolset.js";
 import { stablePromptHash } from "@cjhyy/code-shell-server/storage";
 import type { HostRunOperations, OperationCap } from "../host/composition/run-operations.js";
 import type { BrowserRuntimeLike } from "./browser-runtime/configured-runtime.js";
@@ -333,14 +333,10 @@ export function buildDesktopAutomationRunner(
         // Confine writes/shell to the workspace per the job's tier — defense in
         // depth on top of the approval backend (§5.6 #9).
         sandbox: defaultSandboxConfig(req.sandboxMode),
-        // Isolated jobs use the minimal Engine preset. Expose only the browser
-        // bound to this run, with the same permission and discovery gates.
-        enabledBuiltinTools: [
-          "browser_navigate",
-          "browser_observe",
-          "browser_act",
-          "browser_inspect",
-        ],
+        // Isolated jobs use the minimal Engine preset. Only a job that asked for
+        // a browser gets the one bound to this run, with the same permission and
+        // discovery gates; others never see browser tools.
+        ...(req.job.browser === true && { enabledBuiltinTools: [...AUTOMATION_BROWSER_TOOLS] }),
         browserBridge: browserLease.bridge,
         injectCredentialToBrowser: credentialForWorkspace?.(jobCwd),
         ...(operations && {

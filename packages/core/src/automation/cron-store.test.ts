@@ -53,7 +53,7 @@ describe("CronStore", () => {
           pluginVersion: "1.2.3",
         },
       }),
-      job({ id: "2", name: "other", enabled: false }),
+      job({ id: "2", name: "other", enabled: false, browser: true }),
     ];
     store.save(jobs);
 
@@ -63,6 +63,8 @@ describe("CronStore", () => {
     expect(loaded[0].templateSource).toEqual(jobs[0].templateSource);
     expect(loaded[0]).toMatchObject({ projectId: "project-1", rootId: "root-2" });
     expect(loaded[1].enabled).toBe(false);
+    expect(loaded[1].browser).toBe(true);
+    expect(loaded[0].browser).toBeUndefined();
   });
 
   test("load returns empty array when file is absent", () => {

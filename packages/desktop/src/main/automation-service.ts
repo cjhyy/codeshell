@@ -37,6 +37,8 @@ export interface AutomationSummary {
   rootId: string | null;
   timezone: string | null;
   permissionLevel: CronPermissionLevel | null;
+  /** True when standalone runs get their own isolated browser tools. */
+  browser: boolean;
   lastRun: number | null;
   nextRun: number | null;
   runCount: number;
@@ -68,6 +70,7 @@ export interface CreateAutomationInput {
   rootId?: string | null;
   timezone?: string;
   permissionLevel?: CronPermissionLevel;
+  browser?: boolean;
   /** Optional existing task to continue when the schedule fires. */
   resumeSessionId?: string;
   /** Main-only creator authority; never persisted. */
@@ -98,6 +101,7 @@ export function automationSummary(job: CronJob): AutomationSummary {
     rootId: job.rootId ?? null,
     timezone: job.timezone ?? null,
     permissionLevel: job.permissionLevel ?? null,
+    browser: job.browser === true,
     lastRun: job.lastRun ?? null,
     nextRun: job.nextRun ?? null,
     runCount: job.runCount,
@@ -170,6 +174,7 @@ export async function createAutomation(
     ...(typeof authority.rootId === "string" ? { rootId: authority.rootId } : {}),
     ...(input.timezone !== undefined ? { timezone: input.timezone } : {}),
     ...(input.permissionLevel !== undefined ? { permissionLevel: input.permissionLevel } : {}),
+    ...(input.browser === true ? { browser: true } : {}),
     ...(input.resumeSessionId !== undefined ? { resumeSessionId: input.resumeSessionId } : {}),
     ...(input.once === true ? { once: true } : {}),
     ...(input.creationKey !== undefined ? { creationKey: input.creationKey } : {}),
@@ -186,6 +191,7 @@ export interface UpdateAutomationInput {
   projectId?: string | null;
   rootId?: string | null;
   permissionLevel?: CronPermissionLevel;
+  browser?: boolean;
   resumeSessionId?: string | null;
 }
 

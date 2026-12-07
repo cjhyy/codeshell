@@ -66,6 +66,7 @@ export function registerAutomationIpc(
         input.permissionLevel !== "read-only" &&
         input.permissionLevel !== "workspace-write" &&
         input.permissionLevel !== "full") ||
+      (input.browser !== undefined && typeof input.browser !== "boolean") ||
       !validAutomationBindingId(input.projectId) ||
       !validAutomationBindingId(input.rootId)
     ) {
@@ -96,6 +97,7 @@ export function registerAutomationIpc(
         patch.permissionLevel !== "read-only" &&
         patch.permissionLevel !== "workspace-write" &&
         patch.permissionLevel !== "full") ||
+      (patch.browser !== undefined && typeof patch.browser !== "boolean") ||
       !validAutomationBindingId(patch.projectId) ||
       !validAutomationBindingId(patch.rootId)
     ) {

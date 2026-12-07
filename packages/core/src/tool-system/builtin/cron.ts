@@ -96,6 +96,12 @@ export const cronCreateToolDef: ToolDefinition = {
           "What the job may do: 'read-only' (monitoring; default), 'workspace-write' (edit files), " +
           "'full' (edit + run git/gh to open PRs). Use the least privilege the task needs.",
       },
+      browser: {
+        type: "boolean",
+        description:
+          "true = each standalone run gets its own isolated browser (navigate/observe/act/inspect " +
+          "tools). Set it only when the task must read or operate web pages. Default false = no browser.",
+      },
       once: {
         type: "boolean",
         description:
@@ -153,6 +159,7 @@ export async function cronCreateTool(
   // that later falls back to an unrelated process cwd.
   const cwd = context?.cwd ?? requestedCwd;
   const once = args.once === true;
+  const browser = args.browser === true;
   const permissionLevel =
     args.permissionLevel === "read-only" ||
     args.permissionLevel === "workspace-write" ||
@@ -181,6 +188,7 @@ export async function cronCreateTool(
       ...(cwd !== undefined ? { cwd } : {}),
       ...(stableWorkspace ?? {}),
       ...(permissionLevel !== undefined ? { permissionLevel } : {}),
+      ...(browser ? { browser: true } : {}),
       ...(once ? { once: true } : {}),
       ...(resumeSessionId !== undefined ? { resumeSessionId } : {}),
       ...(getCurrentSid() ? { authoritySessionId: getCurrentSid() } : {}),
