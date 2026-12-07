@@ -114,11 +114,14 @@ export class MobileMessageDraft {
     const text = this.text.trim();
     if ((!text && !this.attachments.length) || this.sending) return;
     const revision = this.revision;
-    const options = this.uncertain?.options ?? {
+    // A retry keeps the original model so the Host can match its receipt, but
+    // uses the permission mode shown now: the Host saves the mode it receives,
+    // and the Desktop may have tightened it while the receipt was lost.
+    const { permissionMode: _original, ...model } = this.uncertain?.options ?? {
       ...(this.model?.kind === "native" ? { nativeConnectionId: this.model.id } : {}),
       ...(this.model?.kind === "external" ? { modelKey: this.model.id } : {}),
-      ...(permissionMode ? { permissionMode } : {}),
     };
+    const options: SendOptions = { ...model, ...(permissionMode ? { permissionMode } : {}) };
     this.sending = true;
     refresh();
     try {
@@ -136,6 +139,13 @@ export class MobileMessageDraft {
         },
       });
       if (ok && revision === this.revision) this.clearDelivered();
+      else if (ok) {
+        // Images cannot change while sending, so they were part of this message;
+        // only text edited in flight is a new draft.
+        this.dispose();
+        this.uncertain = undefined;
+        this.revision++;
+      }
     } finally {
       this.sending = false;
       refresh();
