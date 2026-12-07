@@ -2,7 +2,7 @@ import { OneShotTaskPanel } from "./OneShotTaskPanel.js";
 import { EnvironmentMenu } from "./EnvironmentMenu.js";
 import React from "react";
 import { api, ApiError } from "./auth.js";
-import { setApiProject, setApiWorkspace, validProjectId } from "./api-context.js";
+import { setApiProject, setApiWorkspace } from "./api-context.js";
 import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import { WebsiteSetupSteps } from "./WebsiteSetupSteps.js";
 import "./projects.css";
