@@ -1,9 +1,10 @@
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import React from "react";
 import "./SessionLoadingState.css";
 
 /** Presentation only: the controller owns recovery, retry and send admission. */
 export function SessionLoadingState({
-  label = "正在恢复会话记录…",
+  label,
   progress,
   retained = false,
   failed = false,
@@ -13,6 +14,7 @@ export function SessionLoadingState({
   retained?: boolean;
   failed?: boolean;
 }) {
+  const { translate } = useWorkbenchLanguage();
   // Receiving the final page is not the same as verifying the complete history.
   const percent =
     progress !== undefined && Number.isFinite(progress)
@@ -27,15 +29,19 @@ export function SessionLoadingState({
           {failed ? "!" : null}
         </span>
         <div>
-          {!retained && <strong>{failed ? "会话暂未就绪" : "正在加载会话"}</strong>}
-          <p>{label}</p>
+          {!retained && (
+            <strong>
+              {failed ? translate("sessionUnavailable") : translate("sessionLoading")}
+            </strong>
+          )}
+          <p>{label ?? translate("restoringHistory")}</p>
         </div>
       </div>
       {!failed && percent !== undefined && (
         <div
           className="session-loading-progress"
           role="progressbar"
-          aria-label="会话记录恢复进度"
+          aria-label={translate("historyProgress")}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={percent}

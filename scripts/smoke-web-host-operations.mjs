@@ -57,13 +57,25 @@ try {
     negativeProbes++;
   }
   driverGuard = { pid: process.pid, ppid: process.ppid, origin: fixture.url, negativeProbes };
+  const workbenchChunk = /\/assets\/App-[^/]+\.js$/;
+  const terminalChunk = /\/assets\/RemoteTerminal-[^/]+\.js$/;
+  const requestedModules = [];
+  let interruptWorkbench = !lateTitle;
+  let missingChunkRequests = 0;
   const context = await browser.newContext({
     viewport: { width: 1280, height: 820 },
     serviceWorkers: "block",
   });
   await context.route("**/*", (route) => {
     const url = new URL(route.request().url());
-    if (url.origin === fixture.url) return route.continue();
+    if (url.origin === fixture.url) {
+      if (url.pathname.endsWith(".js")) requestedModules.push(url.pathname);
+      if (interruptWorkbench && workbenchChunk.test(url.pathname)) {
+        missingChunkRequests++;
+        return route.fulfill({ status: 404, body: "Previous build asset expired" });
+      }
+      return route.continue();
+    }
     blocked.push(url.origin + url.pathname);
     return route.abort();
   });
@@ -100,12 +112,35 @@ try {
   stage = "actual administrator setup through production Web entry";
   await page.goto(fixture.url + "/#setup=" + fixture.token);
   await page.getByRole("heading", { name: "创建管理员账号", exact: true }).waitFor();
+  const entryModules = await page
+    .locator('script[type="module"][src]')
+    .evaluateAll((scripts) => scripts.map((script) => new URL(script.src).pathname));
+  assert(entryModules.length > 0);
+  assert.deepEqual(requestedModules, entryModules, "Setup downloads only the entry module");
   await page.getByLabel("用户名", { exact: true }).fill("owned-admin");
   await page.getByLabel("密码", { exact: true }).fill("owned-web-host-password-12345");
   await page.getByRole("button", { name: "创建并进入", exact: true }).click();
+  if (!lateTitle) {
+    stage = "recover an expired workbench chunk after successful sign-in";
+    await page.getByRole("alert").getByText("页面暂时无法载入。").waitFor();
+    assert(missingChunkRequests > 0);
+    interruptWorkbench = false;
+    await page.getByRole("button", { name: "重新加载" }).click();
+  }
   const composer = page.getByRole("textbox", { name: "任务内容", exact: true });
   await composer.waitFor();
   await page.locator(".connection-pill .dot.open").waitFor();
+  assert.equal(
+    requestedModules.filter((path) => workbenchChunk.test(path)).length,
+    missingChunkRequests + 1,
+  );
+  assert(!requestedModules.some((path) => terminalChunk.test(path)), "Chat defers the terminal");
+  operations.push({
+    kind: "deferred-workbench",
+    entryModules,
+    requestedModules: [...requestedModules],
+    recoveredAfterMissingChunk: !lateTitle,
+  });
   const send = async (task, reply) => {
     await composer.fill(task);
     await page.getByRole("button", { name: "发送", exact: true }).click();
@@ -424,7 +459,7 @@ try {
             cleanup,
             cleanupFailures: cleanupFailures.map(String),
             coverage:
-              "Production compiled Web entry, native Chromium HTTP/WebSocket, unmodified Host request handlers, real stdio Engine Worker and staged attachment bytes. Provider is owned loopback SSE; only HTTP response end/owned WebSocket termination are fault controls. Service workers are blocked and remain a separate untested boundary. No external account, paid model, or real user data.",
+              "Production compiled Web entry, native Chromium HTTP/WebSocket, unmodified Host request handlers, real stdio Engine Worker and staged attachment bytes. Provider is owned loopback SSE; fault controls cover a missing workbench asset, delayed upload response and owned WebSocket termination. Service workers are blocked and remain a separate untested boundary. No external account, paid model, or real user data.",
           },
           null,
           2,

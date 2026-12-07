@@ -48,7 +48,9 @@ test("claim authority is bound to the selected host and fixed one-use fragment r
 });
 test("destination navigation preserves public project selections without accepting unknown destinations", () => {
   expect(websiteCloudSelected(new URL(origin + "/app"))).toBe(false);
-  expect(websiteCloudSelected(new URL(origin + "/app?target=cloud"))).toBe(true);
+  expect(websiteCloudSelected(new URL(origin + "/app?target=cloud"))).toBe(false);
+  expect(safeWebsiteReturn("/app?target=cloud", origin)).toBe("/app");
+  expect(websiteCloudSelected(new URL(origin + "/app?target=projects"))).toBe(true);
   expect(websiteCloudSelected(new URL(origin + `/app?project=${host.hostId}`))).toBe(true);
   expect(websiteCloudSelected(new URL(origin + `/app?target=choose&project=${host.hostId}`))).toBe(
     false,

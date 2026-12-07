@@ -566,10 +566,12 @@ describe("architecture growth budgets", () => {
       // +2 browser activity projections and preview loader shared with Desktop.
       // +1 read-only execution lifecycle list shared by Desktop and Web (FE-15);
       // it receives the trace API callbacks only, scope checks stay on the Host.
-      "packages/web/src/index.ts": 30,
+      // +1 pure composer mention detection shared by the Desktop and Web composers.
+      "packages/web/src/index.ts": 31,
       // Optional pure-Node account entry shared by Desktop, TUI and serve.
       // Existing Desktop implementations moved here; no Core SDK authority added.
-      "packages/server/src/index.account.ts": 11,
+      // Native preferences expose a fixed read/patch projection bound to the current account.
+      "packages/server/src/index.account.ts": 12,
     };
     for (const [path, budget] of Object.entries(exportBudgets)) {
       expect(matches(path, /^export /gm), path).toBeLessThanOrEqual(budget);

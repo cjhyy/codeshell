@@ -1,3 +1,4 @@
+import { useAccountPreferences } from "./useAccountPreferences.js";
 import React from "react";
 import { readAccountFeatures, resolveAccountFeatures } from "../src/account/features.js";
 import { AccountFeaturesContext } from "./useAccountFeature.js";
@@ -21,6 +22,7 @@ interface OAuthFlow {
   controller: AbortController;
 }
 interface AccountSessionContext {
+  preferences: ReturnType<typeof useAccountPreferences>;
   session: AccountWebSession | null;
   ready: boolean;
   busy: boolean;
@@ -531,6 +533,16 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
   const offered = deployment ? readAccountFeatures(deployment) : undefined;
   const entitled =
     session?.authenticated && session.overview ? readAccountFeatures(session.overview) : undefined;
+  // Stay bound while a focus/timer restore is in flight: only a real account or root change
+  // (or sign-out, which clears the session first) may unbind and drop the account theme/language.
+  const preferencesEnabled =
+    session?.authenticated && entitled?.["sync.preferences"]?.enabled === true;
+  const preferences = useAccountPreferences(
+    api,
+    session?.cloudTarget?.accountOrigin ?? origin,
+    preferencesEnabled ? session.account?.id : undefined,
+    preferencesEnabled ? session.session?.id : undefined,
+  );
   const features = resolveAccountFeatures({
     deployment: window.location.origin === origin ? offered : undefined,
     account: entitled,
@@ -542,6 +554,7 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
     <AccountFeaturesContext.Provider value={features}>
       <AccountContext.Provider
         value={{
+          preferences,
           session,
           ready,
           busy,

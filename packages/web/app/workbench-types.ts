@@ -87,6 +87,7 @@ export interface WorkbenchController {
   /** Hosts without an empty-session creation protocol leave this unavailable. */
   newPanelSession?: () => Promise<string>;
   /** True only after the current draft has been accepted by the local sender. */
+  compaction?: { available: boolean; pending: boolean; message?: string; submit: () => void };
   send: (options?: { modelTraceSource?: string }) => boolean;
   stop: () => void;
   addFiles: (files: FileList | null) => void | Promise<void>;

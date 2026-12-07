@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { ensureMiniDom, flushMicrotasks } from "../src/test-utils/renderHook.js";
+import { ensureMiniDom, flushMicrotasks, waitForRender } from "../src/test-utils/renderHook.js";
 import { AuthGate } from "./AuthGate.js";
 import { setApiProject, setApiWorkspace } from "./api-context.js";
 
@@ -150,6 +150,7 @@ async function fixture({ active = false, strict = false } = {}) {
       ),
     ),
   );
+  if (active) await waitForRender("Cloud project workbench", () => text(container).includes("Isolated project"));
   return {
     container,
     session,

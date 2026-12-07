@@ -1,3 +1,4 @@
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import React from "react";
 import type { SessionSummary } from "./protocol.js";
 import { filterSessions } from "./SessionSidebarTools.js";
@@ -63,10 +64,12 @@ export function WorkbenchCommands({
   onSession: (id: string) => void;
   onClose: () => void;
 }) {
+  const { translate } = useWorkbenchLanguage();
   const dialog = React.useRef<HTMLDialogElement>(null);
   const input = React.useRef<HTMLInputElement>(null);
   const listId = React.useId();
-  const title = view === "commands" ? "命令面板" : "搜索对话";
+  const title =
+    view === "commands" ? translate("commandPalette") : translate("searchConversations");
   const [query, setQuery] = React.useState("");
   const [selected, setSelected] = React.useState(0);
   const options = React.useMemo(() => {
@@ -109,8 +112,8 @@ export function WorkbenchCommands({
     >
       <header>
         <h2>{title}</h2>
-        <button className="ghost" onClick={onClose} aria-label="关闭">
-          关闭
+        <button className="ghost" onClick={onClose} aria-label={translate("close")}>
+          {translate("close")}
         </button>
       </header>
       <input
@@ -121,7 +124,9 @@ export function WorkbenchCommands({
         aria-expanded="true"
         aria-autocomplete="list"
         aria-activedescendant={index >= 0 ? listId + "-" + index : undefined}
-        placeholder={view === "commands" ? "查找命令…" : "输入对话标题…"}
+        placeholder={
+          view === "commands" ? translate("findCommand") : translate("enterConversationTitle")
+        }
         value={query}
         onChange={(e) => {
           setQuery(e.target.value);
@@ -156,7 +161,11 @@ export function WorkbenchCommands({
         ))}
       </div>
       {!options.length && (
-        <p role="status">{view === "commands" ? "没有匹配的命令" : "没有匹配的对话"}</p>
+        <p role="status">
+          {view === "commands"
+            ? translate("noMatchingCommands")
+            : translate("noMatchingConversations")}
+        </p>
       )}
     </dialog>
   );

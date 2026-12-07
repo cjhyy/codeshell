@@ -21,6 +21,7 @@ import { DesktopModelPicker, CURRENT_NATIVE_MODEL } from "./DesktopModelPicker.j
 import { DesktopCliModelPicker } from "./DesktopCliModelPicker.js";
 import { cliSessionControlBlock } from "./cliSessionControls.js";
 import { HubPanels } from "./HubPanels.js";
+import { WorkbenchNav } from "./WorkbenchNav.js";
 import { PanelHost } from "./PanelHost.js";
 import { SessionLoadingState } from "./SessionLoadingState.js";
 import { ProjectSessionNavigation } from "./ProjectSessionNavigation.js";
@@ -601,14 +602,10 @@ describe("Desktop workbench controller", () => {
         const activeId = hook.result.current.controller.activeId;
         await act(async () => {
           const nav = workbenchElements(hook.result.current.tree).find(
-            (element) =>
-              element.type === "button" &&
-              workbenchElements(element.props.children).some(
-                (child) => child.type === "span" && child.props.children === "面板",
-              ),
+            (element) => element.type === WorkbenchNav,
           );
           expect(nav).toBeDefined();
-          nav!.props.onClick();
+          nav!.props.onPanels();
           await flushMicrotasks();
         });
         await act(async () => {
@@ -1139,14 +1136,8 @@ describe("Desktop workbench controller", () => {
             ?.cwd,
         ).toBe(draftCwd);
         await act(async () => {
-          const nav = elements().find(
-            (element) =>
-              element.type === "button" &&
-              workbenchElements(element.props.children).some(
-                (child) => child.type === "span" && child.props.children === "面板",
-              ),
-          );
-          nav!.props.onClick();
+          const nav = elements().find((element) => element.type === WorkbenchNav);
+          nav!.props.onPanels();
         });
         await act(async () => {
           elements()

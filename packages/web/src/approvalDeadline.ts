@@ -26,10 +26,24 @@ export function formatRemaining(ms: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
+type CountdownText = (
+  key: "approvalTimeoutRecommended" | "approvalTimeoutSkip",
+  values: { time: string; answer?: string },
+) => string;
+
+const chineseCountdown: CountdownText = (key, { time, answer }) =>
+  key === "approvalTimeoutRecommended"
+    ? `${time} 后未回答将自动选择「${answer}」`
+    : `${time} 后未回答将自动跳过`;
+
 /** Countdown wording for a model question that auto-resolves at its deadline. */
-export function autoResolveText(remainingMs: number, recommended: string | undefined): string {
+export function autoResolveText(
+  remainingMs: number,
+  recommended: string | undefined,
+  text: CountdownText = chineseCountdown,
+): string {
   const time = formatRemaining(remainingMs);
   return recommended !== undefined
-    ? `${time} 后未回答将自动选择「${recommended}」`
-    : `${time} 后未回答将自动跳过`;
+    ? text("approvalTimeoutRecommended", { time, answer: recommended })
+    : text("approvalTimeoutSkip", { time });
 }

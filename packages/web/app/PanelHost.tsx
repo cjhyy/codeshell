@@ -1,3 +1,5 @@
+import { localizedPanelTitle } from "./panel-title.js";
+import { workbenchText } from "./workbench-i18n.js";
 import { localDeadline } from "../src/remote-deadline.js";
 import React from "react";
 import type { ManagedPanel } from "../src/panels.js";
@@ -16,7 +18,8 @@ import {
 import { CopyDownloadLink } from "./CopyDownloadLink.js";
 import { panelVideoCapabilities } from "./panel-video-capture.js";
 import { panelVideoOptions } from "../src/panels.js";
-import { currentResolvedTheme } from "./theme.js";
+import { currentResolvedTheme, THEME_CHANGE_EVENT } from "./theme.js";
+import { useWebsiteLanguage, websiteLocale } from "./website-language.js";
 import "./panel-host.css";
 
 const ROOT = "/api/v1/panels/runtime";
@@ -174,6 +177,20 @@ function validPrepared(value: unknown): value is PreparedPanel {
 }
 
 /** The iframe is untrusted. Only the authenticated parent can reach host APIs. */
+function subscribePanelTheme(change: () => void) {
+  const scheme = window.matchMedia?.("(prefers-color-scheme: dark)");
+  scheme?.addEventListener?.("change", change);
+  window.addEventListener(THEME_CHANGE_EVENT, change);
+  return () => {
+    scheme?.removeEventListener?.("change", change);
+    window.removeEventListener(THEME_CHANGE_EVENT, change);
+  };
+}
+
+function panelAppearance() {
+  return { theme: currentResolvedTheme(), locale: websiteLocale() };
+}
+
 export function PanelHost({
   panel,
   sessionId,
@@ -190,6 +207,14 @@ export function PanelHost({
   onPreviewClose,
   onPreviewUnavailable,
 }: PanelHostProps) {
+  const language = useWebsiteLanguage();
+  // The phone app passes its own language; elsewhere the website language applies.
+  const panelLocale = embeddedOnPhone ? locale : language === "en" ? "en-US" : "zh-CN";
+  const theme = React.useSyncExternalStore(
+    subscribePanelTheme,
+    currentResolvedTheme,
+    currentResolvedTheme,
+  );
   const frame = React.useRef<HTMLIFrameElement>(null);
   const [prepared, setPrepared] = React.useState<PreparedPanel>();
   const [loading, setLoading] = React.useState(true);
@@ -283,7 +308,10 @@ export function PanelHost({
             type: "codeshell-panel:event",
             instanceId: scope.grant.instanceId,
             event: event.event,
-            payload: event.payload,
+            payload:
+              event.event === "context.changed" && isRecord(event.payload)
+                ? contextual(event.payload)
+                : event.payload,
           },
           "*",
         );
@@ -360,6 +388,7 @@ export function PanelHost({
       const capture = panelVideoCapabilities();
       return {
         ...context,
+        ...panelAppearance(),
         ...(Array.isArray(context.availableMethods)
           ? {
               availableMethods: context.availableMethods.filter(
@@ -692,7 +721,7 @@ export function PanelHost({
           child,
           requestId,
           undefined,
-          locale === "en-US"
+          panelLocale === "en-US"
             ? "This operation is unavailable in the phone Panel view."
             : "手机面板不支持此操作。",
         );
@@ -962,8 +991,8 @@ export function PanelHost({
         appId: panel.id,
         revision: panel.revision,
         ...(sessionId ? { sessionId } : {}),
-        theme: currentResolvedTheme(),
-        locale,
+        ...panelAppearance(),
+        locale: panelLocale,
       }),
       signal: prepareController.signal,
     })
@@ -1024,7 +1053,7 @@ export function PanelHost({
       callbacks.current.onDirtyChange?.(false);
       if (frameLifecycle.current === lifecycle) frameLifecycle.current = undefined;
     };
-  }, [panel.id, panel.revision, sessionId, reload, locale, embeddedOnPhone]);
+  }, [panel.id, panel.revision, sessionId, reload, panelLocale]);
 
   React.useEffect(() => {
     if (!prepared || !frame.current?.contentWindow) return;
@@ -1035,12 +1064,14 @@ export function PanelHost({
         event: "context.changed",
         payload: {
           ...prepared.context,
+          theme,
+          locale: panelLocale,
           ...(typeof prepared.context.sessionId === "string" ? { busy } : {}),
         },
       },
       "*",
     );
-  }, [busy, prepared]);
+  }, [busy, prepared, panelLocale, theme]);
 
   return (
     <section
@@ -1050,9 +1081,10 @@ export function PanelHost({
     >
       <header className="panel-host-heading">
         <div>
-          <h1>{(locale === "zh-CN" && panel.title["zh-CN"]) || panel.title.default}</h1>
+          <h1>{localizedPanelTitle(panel.title, panelLocale === "en-US" ? "en" : "zh")}</h1>
           <p>
-            v{panel.version} · {locale === "en-US" ? "Runs in this workspace" : "运行于当前工作区"}
+            v{panel.version} ·{" "}
+            {panelLocale === "en-US" ? "Runs in this workspace" : "运行于当前工作区"}
           </p>
         </div>
         <div className="panel-host-heading-actions">
@@ -1061,7 +1093,7 @@ export function PanelHost({
             onClick={() => {
               if (
                 window.confirm(
-                  locale === "en-US"
+                  panelLocale === "en-US"
                     ? "Reloading discards unsaved Panel changes and stops its AI tasks. Reload?"
                     : "重新加载会丢失未保存的面板内容，并中止与当前面板关联的 AI 任务。确定继续？",
                 )
@@ -1069,9 +1101,11 @@ export function PanelHost({
                 setReload((value) => value + 1);
             }}
           >
-            {locale === "en-US" ? "Reload" : "重新加载"}
+            {panelLocale === "en-US" ? "Reload" : "重新加载"}
           </button>
-          <button onClick={onClose}>{locale === "en-US" ? "Back to Panels" : "返回面板"}</button>
+          <button onClick={onClose}>
+            {panelLocale === "en-US" ? "Back to Panels" : "返回面板"}
+          </button>
         </div>
       </header>
       <div className="panel-host-status">
@@ -1270,7 +1304,9 @@ export function PanelHost({
         <iframe
           ref={frame}
           src={prepared.src}
-          title={`${panel.title["zh-CN"] || panel.title.default}面板`}
+          title={workbenchText(language, "panelFrameTitle", {
+            title: localizedPanelTitle(panel.title, language),
+          })}
           sandbox="allow-scripts allow-downloads allow-forms"
           referrerPolicy="no-referrer"
           inert={!!confirmation || confirming || !!audioRequest || !!videoRequest}
