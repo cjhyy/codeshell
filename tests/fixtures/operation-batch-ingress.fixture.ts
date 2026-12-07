@@ -23,6 +23,7 @@ mock.module(join(main, "browser-runtime/index.ts"), () => ({
   annotateBrowserRuntimeStreamEvent: (event: unknown) => event,
   beginBrowserRunForStartedRun: () => false,
   cancelBrowserActionsForStoppedRun: () => false,
+  cancelBrowserRunForSession: () => false,
   dispatchInteractiveBrowserRuntimeAction: () => {},
   releaseChildBrowserRuntime: () => {},
   activateChildBrowserRuntime: () => {},

@@ -1,3 +1,7 @@
+import {
+  PET_IMMEDIATE_DELEGATION,
+  type ImmediateDelegationRequest,
+} from "./immediate-delegation.js";
 /**
  * The Pet domain packaged as a self-contained core extension module.
  *
@@ -30,6 +34,11 @@ import {
 } from "./mobile-remote.js";
 import { gatewayAvailability, gatewayTool, gatewayToolDef } from "./gateway.js";
 import { sessionsAvailability, sessionsTool, sessionsToolDef } from "./sessions-tool.js";
+import {
+  taskReceiptChoiceDef,
+  taskReceiptChoiceTool,
+  taskReceiptChoiceAvailable,
+} from "./task-receipt-choice.js";
 import { currentTimeAvailability, currentTimeTool, currentTimeToolDef } from "./current-time.js";
 import {
   bindConversationSessionAvailability,
@@ -104,7 +113,7 @@ import { mimiSourceLedgerProvider } from "./world-source.js";
 
 const PET_MANAGER_EXTERNAL_REASONS: Readonly<Record<string, string>> = {
   DelegateWork:
-    "Adds, replaces or cancels this turn's pending delegations through the Host-owned per-turn Pet profile services. Workspace ids and reusable Session evidence are validated against that turn's bounded options; reporting a request does not launch work or grant a general execution tool.",
+    "A Host-scoped manager launch validates its authenticated session, current turn, workspace, reusable session and attachments. Each external mutation uses one disclosed operation ticket. A work selector restricts control to the original task, attempt and physical input. Older manager turns retain their bounded pending list.",
   MobileRemote:
     "Records a mobile-remote request only through the Host-owned per-turn Pet profile services and authorized host action kinds. The Host validates and executes it after the manager turn; the tool does not open a tunnel directly.",
   ControlLongTask:
@@ -317,7 +326,23 @@ function buildPetParts(
   };
   return {
     id: "pet",
-    behaviorProfiles: [PET_BEHAVIOR_PROFILE],
+    behaviorProfiles: [
+      {
+        ...PET_BEHAVIOR_PROFILE,
+        createRunServices(input) {
+          const services = PET_BEHAVIOR_PROFILE.createRunServices!(input);
+          if (typeof services.immediateDelegationToken === "string") {
+            const request: ImmediateDelegationRequest = async (sessionId, args) => {
+              const host = hostFor(sessionId);
+              if (!host?.requestHostAction) throw Error("Manager launch Host unavailable");
+              return host.requestHostAction(sessionId, PET_IMMEDIATE_DELEGATION, { ...args });
+            };
+            services.immediateDelegationRequest = request;
+          }
+          return services;
+        },
+      },
+    ],
     createProtocolObserver,
     validateRunParams: validatePetRunParams,
     hiddenSessionKinds: PET_HIDDEN_SESSION_KINDS,
@@ -595,8 +620,9 @@ function buildPetParts(
           availability: sendMessageAvailability,
         },
       },
-      // Mimi's own notice tools (design §4.7). Reads ask the host synchronously;
-      // changes are deferred host actions on both native and external runtimes.
+      // Only the owning native turn can settle its attached task receipt.
+      noticeTool(taskReceiptChoiceDef, false, taskReceiptChoiceTool, taskReceiptChoiceAvailable),
+      // Mimi notice reads and deferred changes also run through the external Host catalog.
       noticeTool(delegatedTasksToolDef, true, (args, ctx) =>
         delegatedTasksTool(args, ctx, noticeReader(ctx)),
       ),

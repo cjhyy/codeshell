@@ -886,7 +886,7 @@ describe("PetDispatchService", () => {
         context: () => ({ version: 1, active: [], recent: [] }),
         recordClosureDecision: async (_taskId, decision) => {
           durableDecision = { ...decision, decidedAt: 301 };
-          return { closureDecision: durableDecision } as never;
+          return { ...task, closureDecision: durableDecision } as never;
         },
       },
     });
@@ -1008,12 +1008,22 @@ describe("PetDispatchService", () => {
         recordClosureDecision: async (_taskId, decision) => {
           effects.push("decision-persisted");
           durableDecision = { ...decision, decidedAt: 301 };
-          return { closureDecision: durableDecision } as never;
+          return {
+            id: _taskId,
+            attempt: 1,
+            status: "completed",
+            closureDecision: durableDecision,
+          } as never;
         },
         recordContinuationStarted: async (_taskId, _key, launch) => {
           effects.push("launch-persisted");
           durableDecision = { ...durableDecision, launch: { ...launch, at: 302 } };
-          return { closureDecision: durableDecision } as never;
+          return {
+            id: _taskId,
+            attempt: 1,
+            status: "completed",
+            closureDecision: durableDecision,
+          } as never;
         },
       },
       listWorkspaces: async () => [{ path: "/work/codeshell", name: "CodeShell" }],
@@ -4427,7 +4437,7 @@ describe("stringifyBoundedPetWorld", () => {
   });
 });
 
-test("background completion and user chat share admission without cross-run steering", async () => {
+test("queued reports yield to both waiting user inputs, including a rejected steer", async () => {
   const closureStarted = deferred<void>();
   const closureDone = deferred<void>();
   const calls: string[] = [];
@@ -4447,7 +4457,7 @@ test("background completion and user chat share admission without cross-run stee
           return { ok: true, result: { accepted: false } };
         }
         const closure = String(params.task).includes("trusted delegated Work Session");
-        calls.push(closure ? "closure" : String(params.task));
+        calls.push(closure ? String(params.clientMessageId).split(":")[1]! : String(params.task));
         if (closure) {
           closureStarted.resolve(undefined);
           await closureDone.promise;
@@ -4457,9 +4467,9 @@ test("background completion and user chat share admission without cross-run stee
     },
     hostCwd: "/safe/pet",
   });
-  const closure = service.reportLongTaskClosure({
+  const report = (id: string) => service.reportLongTaskClosure({
     schemaVersion: 1,
-    id: "closed-task",
+    id,
     originClientMessageId: "old-input",
     objective: "old work",
     status: "completed",
@@ -4472,7 +4482,11 @@ test("background completion and user chat share admission without cross-run stee
     artifacts: [],
     events: [],
   });
+  const closure = report("already-running");
   await closureStarted.promise;
+  const reportB = report("queued-b");
+  const reportC = report("queued-c");
+  await new Promise((resolve) => setImmediate(resolve));
   const first = service.dispatch({
     type: "chat",
     message: "first user input",
@@ -4484,18 +4498,20 @@ test("background completion and user chat share admission without cross-run stee
     clientMessageId: "second",
   });
   await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(calls).toEqual(["closure"]);
+  expect(calls).toEqual(["already-running"]);
   expect(await service.dispatch({ type: "stop_chat" })).toEqual({
     ok: true,
     type: "chat_stopped",
     stopped: false,
   });
   closureDone.resolve(undefined);
-  const [, firstResult, secondResult] = await Promise.all([closure, first, second]);
+  const [, firstResult, secondResult] = await Promise.all([closure, first, second, reportB, reportC]);
   // The closure never receives a steer. The second input joins the first
   // user turn's preparation window and tries to steer it; the fake rejects, so
   // it falls back to its own turn.
-  expect(calls).toEqual(["closure", "first user input", "steer", "second user input"]);
+  expect(calls).toEqual([
+    "already-running", "first user input", "steer", "second user input", "queued-b", "queued-c",
+  ]);
   expect(steerTargets).toEqual(["first"]);
   expect(firstResult).toMatchObject({ inputDisposition: "turn" });
   expect(secondResult).toMatchObject({ inputDisposition: "turn" });

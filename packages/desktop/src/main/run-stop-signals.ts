@@ -50,9 +50,21 @@ export function notifyRunInterrupted(sessionId: string): void {
   }
 }
 
-/** Inspect a JSON-RPC frame headed to the worker; `agent/cancel` is a stop. */
+/** Scoped stops are resolved against the active input inside Core. Their request alone has no effect. */
+export function isSessionWideStop(message: { method?: unknown; params?: unknown }): boolean {
+  const params = message.params as
+    | { expectedClientMessageId?: unknown; expectedRunId?: unknown }
+    | undefined;
+  return (
+    message.method === "agent/cancel" &&
+    params?.expectedClientMessageId === undefined &&
+    params?.expectedRunId === undefined
+  );
+}
+
+/** A session-wide Stop pauses Host-held follow-ups before the native worker goes idle. */
 export function observeRunStopFrame(message: { method?: unknown; params?: unknown }): void {
-  if (message.method !== "agent/cancel") return;
+  if (!isSessionWideStop(message)) return;
   const sessionId = (message.params as { sessionId?: unknown } | undefined)?.sessionId;
   if (typeof sessionId === "string" && sessionId) notifyRunStopRequested(sessionId);
 }

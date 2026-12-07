@@ -30,7 +30,9 @@ export function createExternalRuntimeHostSubmission(deps: {
     deps.resolveStartWorkspace ??
     ((sessionId, requestedCwd) =>
       resolveExternalRuntimeStartWorkspace(sessionId, requestedCwd, { sessions }));
-  async function run(params: Record<string, unknown>): Promise<{ ok: boolean; message?: string }> {
+  async function run(
+    params: Record<string, unknown>,
+  ): Promise<{ ok: boolean; message?: string; uncertain?: true }> {
     try {
       const sessionId = params.sessionId;
       assertDesktopSessionId(sessionId);
@@ -102,7 +104,8 @@ export function createExternalRuntimeHostSubmission(deps: {
         : [];
       return await new Promise((resolve) => {
         let settled = false;
-        const finish = (result: { ok: boolean; message?: string }) => {
+        let submitting = false;
+        const finish = (result: { ok: boolean; message?: string; uncertain?: true }) => {
           if (!settled) {
             settled = true;
             resolve(result);
@@ -129,6 +132,7 @@ export function createExternalRuntimeHostSubmission(deps: {
             {
               beforeInput: async () => {
                 assertCurrent();
+                submitting = true;
               },
               accepted: () => finish({ ok: true }),
             },
@@ -138,6 +142,7 @@ export function createExternalRuntimeHostSubmission(deps: {
             (error) =>
               finish({
                 ok: false,
+                ...(submitting ? { uncertain: true } : {}),
                 message: error instanceof Error ? error.message : String(error),
               }),
           );

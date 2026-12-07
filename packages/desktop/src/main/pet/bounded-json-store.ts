@@ -86,3 +86,16 @@ export async function writeOwnerJsonAtomic(
     await rm(temporary, { force: true }).catch(() => undefined);
   }
 }
+
+/** JSON with object keys sorted, so equality ignores key order from hand-edited files. */
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) =>
+    item !== null && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(
+          Object.keys(item)
+            .sort()
+            .map((key) => [key, (item as Record<string, unknown>)[key]]),
+        )
+      : item,
+  );
+}

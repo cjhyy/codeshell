@@ -154,6 +154,8 @@ test("WeChat long run survives a dropped poll, steers the next input, launches o
       throw new Error("unexpected pairing");
     },
     petChat: async (input) => {
+      expect(input.origin).toMatchObject({ accountId: "fixture-account", threadId: "fixture-thread" });
+      expect(input.typingRequestId).toEqual(expect.any(String));
       const reply = await service.dispatch({
         type: "chat",
         message: input.message,
@@ -195,6 +197,7 @@ test("WeChat long run survives a dropped poll, steers the next input, launches o
   const mimi = createMimiPetChat({ desktop, typing });
   const adapter: ChannelAdapter = {
     channel: "wechat",
+    accountId: "fixture-account",
     capabilities: BUILTIN_CHANNEL_CAPABILITIES.wechat,
     setTyping: async (_target, on) => {
       signals.push(on);
@@ -234,6 +237,7 @@ test("WeChat long run survives a dropped poll, steers the next input, launches o
       channel: "wechat",
       target: "owner",
       senderId: "owner",
+      threadId: "fixture-thread",
       isDirectMessage: true,
       messageId,
       text,
