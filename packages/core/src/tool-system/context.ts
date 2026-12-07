@@ -564,6 +564,8 @@ export interface ToolContext {
    * model-authored status polling while no new evidence can exist yet.
    */
   runYield?: ToolRunYieldController;
+  /** Park origin of a host-synthesized run; a later steer's message id wins. */
+  backgroundParkOrigin?: string;
   armBackgroundPark?: (
     request: import("../runtime/background-wait.js").BackgroundParkRequest,
   ) => string | undefined;

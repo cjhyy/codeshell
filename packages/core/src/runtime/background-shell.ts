@@ -52,6 +52,10 @@ import type { SandboxBackend } from "../tool-system/sandbox/index.js";
 import { codeShellHome } from "../utils/paths.js";
 
 export type BgShellStatus = "starting" | "running" | "exited" | "killed" | "orphaned";
+/**
+ * How a shell's completion reaches the Session. `none` = continued: the run did
+ * not declare wait_for_exit, but a natural exit still queues an idle-drain notice.
+ */
 export type BackgroundWakePolicy = "automatic" | "explicit" | "none";
 
 /** Per-session soft cap on background shells (design §7 — fork-bomb guard). */

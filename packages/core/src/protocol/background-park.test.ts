@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
@@ -7,7 +8,10 @@ import { join } from "node:path";
 import { backgroundShellManager } from "../runtime/background-shell.js";
 import { backgroundWaitRef } from "../runtime/background-wait.js";
 import { supportsOwnedServiceReadiness } from "../runtime/owned-service-readiness.js";
-import { BackgroundParkLedger } from "../session/background-park-ledger.js";
+import {
+  BackgroundParkLedger,
+  MAX_CHAINED_BACKGROUND_PARKS,
+} from "../session/background-park-ledger.js";
 import { createFakeEngine } from "../testing/create-fake-engine.js";
 import {
   NotificationQueue,
@@ -488,3 +492,328 @@ test.skipIf(!supportsOwnedServiceReadiness())(
   },
   20_000,
 );
+
+function fakeWakeEngine(
+  run: (
+    task: string,
+    options: Parameters<ReturnType<typeof createFakeEngine>["run"]>[1],
+  ) => "completed" | "model_error",
+) {
+  return createFakeEngine({
+    getSessionManager: undefined,
+    prepareSessionCloseFinalization: undefined,
+    dispose: undefined,
+    isHeadless: () => false,
+    isGoalContinuationBlocked: () => false,
+    run: async (task, options) => {
+      const reason = run(task, options);
+      return {
+        text: reason,
+        reason,
+        sessionId,
+        turnCount: 1,
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      };
+    },
+  });
+}
+
+function armTimedOutPark(root: string, request: { cwd?: string; workspaceKey?: string } = {}) {
+  const ledger = new BackgroundParkLedger(root);
+  const row = ledger.prepare(sessionId, {
+    cwd: request.cwd ?? root,
+    ...(request.workspaceKey !== undefined && { workspaceKey: request.workspaceKey }),
+    origin,
+    permissionMode: "default",
+    refs: [backgroundWaitRef("shell", "slow-shell", {})],
+    match: "all",
+    timeoutMs: 1,
+  })!;
+  return ledger.ready(sessionId, ledger.activate(sessionId, row)!, '{"status":"timed_out"}')!;
+}
+
+test("a failed wake turn releases its dispatch so later results still wake the Session", async () => {
+  const { root } = createFixture();
+  const mailbox = new NotificationQueue();
+  const ran: string[] = [];
+  let fail = true;
+  const engine = fakeWakeEngine((task) => {
+    ran.push(task);
+    return fail ? "model_error" : "completed";
+  });
+  const manager = new ChatSessionManager({ runtime: {} as never, engineFactory: () => engine });
+  const session = await manager.getOrCreate(sessionId, { cwd: root });
+  const host = new BackgroundParkHost(root, mailbox, () => {});
+  const runWake = () =>
+    wakeSessionForBackgroundResults({
+      sessionId,
+      manager,
+      rehydrate: async () => session,
+      approvalRouter: {} as never,
+      notificationMailbox: mailbox,
+      backgroundPark: host,
+      resolveWorkspace: async () => ({ cwd: root }),
+      onStream() {},
+    });
+  try {
+    armTimedOutPark(root);
+    expect(await runWake()).toBe(false);
+    expect(ran).toHaveLength(1);
+    // Not "waiting": a stuck dispatch would swallow every later idle-drain result.
+    expect(host.status(sessionId)).toBe("ready");
+    expect(new BackgroundParkLedger(root).read(sessionId)?.stage).toBe("ready");
+
+    fail = false;
+    expect(await runWake()).toBe(true);
+    expect(ran).toHaveLength(2);
+    expect(ran[1]).toContain('"status":"timed_out"');
+    expect(host.status(sessionId)).toBe("inactive");
+  } finally {
+    host.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a dispatch left by a dead owner is recovered on restart", () => {
+  const { root } = createFixture();
+  const ledger = new BackgroundParkLedger(root);
+  const deliveries: string[] = [];
+  const host = new BackgroundParkHost(root, new NotificationQueue(), (id) => {
+    const delivery = host.claim(id, root);
+    if (!delivery?.begin()) return;
+    deliveries.push(delivery.message);
+    delivery.accept();
+  });
+  try {
+    const claimed = ledger.claim(sessionId, armTimedOutPark(root))!;
+    expect(ledger.beginDispatch(sessionId, claimed)?.stage).toBe("dispatching");
+    host.restore();
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0]).toContain('"status":"timed_out"');
+    expect(ledger.read(sessionId)?.stage).toBe("consumed");
+  } finally {
+    host.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a workspace change during a long wait still delivers the result and says so", () => {
+  const { root } = createFixture();
+  const host = new BackgroundParkHost(root, new NotificationQueue(), () => {});
+  try {
+    armTimedOutPark(root, { workspaceKey: '["p",1]' });
+    const moved = join(root, "moved");
+    const claim = host.claim(sessionId, moved, '["p",2]');
+    expect(claim).toBeDefined();
+    expect(claim!.message).toContain('"status":"timed_out"');
+    expect(claim!.message).toContain(`it began in ${JSON.stringify(root)}`);
+    expect(claim!.begin()).toBe(true);
+    claim!.accept();
+    expect(host.status(sessionId)).toBe("inactive");
+
+    armTimedOutPark(root, { workspaceKey: '["p",2]' });
+    const same = host.claim(sessionId, root, '["p",2]')!;
+    expect(same.message).not.toContain("workspace changed");
+  } finally {
+    host.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a wake turn can park again, but only within a bounded chain", async () => {
+  const { root } = createFixture();
+  const mailbox = new NotificationQueue();
+  const parks: (string | undefined)[] = [];
+  const reference = backgroundWaitRef("shell", "next-shell", {});
+  const engine = fakeWakeEngine((_task, options) => {
+    // The provider accepts the woken turn before any tool can park.
+    options?.onStream?.({ type: "text_delta", text: "waiting again" });
+    const parkOrigin = options?.backgroundParkOrigin;
+    expect(parkOrigin).toBeString();
+    const prepared = options?.prepareBackgroundPark?.({
+      origin: parkOrigin!,
+      cwd: root,
+      permissionMode: "default",
+      refs: [reference],
+      match: "all",
+      timeoutMs: 1,
+    });
+    parks.push(prepared?.id);
+    prepared?.activate();
+    return "completed";
+  });
+  const manager = new ChatSessionManager({ runtime: {} as never, engineFactory: () => engine });
+  const session = await manager.getOrCreate(sessionId, { cwd: root });
+  const host = new BackgroundParkHost(root, mailbox, () => {});
+  const runWake = () =>
+    wakeSessionForBackgroundResults({
+      sessionId,
+      manager,
+      rehydrate: async () => session,
+      approvalRouter: {} as never,
+      notificationMailbox: mailbox,
+      backgroundPark: host,
+      resolveWorkspace: async () => ({ cwd: root }),
+      onStream() {},
+    });
+  const ledger = new BackgroundParkLedger(root);
+  try {
+    armTimedOutPark(root);
+    for (let wake = 0; wake < MAX_CHAINED_BACKGROUND_PARKS + 1; wake++) {
+      expect(await runWake()).toBe(true);
+      await Promise.resolve();
+      const row = ledger.read(sessionId)!;
+      if (row.stage === "armed") ledger.ready(sessionId, row, '{"status":"timed_out"}');
+    }
+    expect(parks.slice(0, MAX_CHAINED_BACKGROUND_PARKS).every(Boolean)).toBe(true);
+    expect(parks[MAX_CHAINED_BACKGROUND_PARKS]).toBeUndefined();
+    expect(ledger.read(sessionId)?.stage).toBe("consumed");
+    // A user-originated wait starts a fresh chain.
+    expect(
+      host.prepare(
+        sessionId,
+        origin,
+      )({
+        origin,
+        cwd: root,
+        permissionMode: "default",
+        refs: [reference],
+        match: "all",
+        timeoutMs: 1,
+      }),
+    ).toBeDefined();
+  } finally {
+    host.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+describe("readiness checks never strand an armed row", () => {
+  const shellRef = backgroundWaitRef("shell", "service", {});
+  const readinessRef = `tcp1.${randomUUID()}`;
+  let boundary: ReturnType<typeof spyOn>;
+  let check: ReturnType<typeof spyOn>;
+
+  function armReadinessRow(root: string) {
+    const ledger = new BackgroundParkLedger(root);
+    const row = ledger.prepare(sessionId, {
+      origin,
+      cwd: root,
+      permissionMode: "default",
+      refs: [shellRef],
+      readiness: { [shellRef]: readinessRef },
+      match: "all",
+      timeoutMs: 30_000,
+    })!;
+    return { ledger, row: ledger.activate(sessionId, row)! };
+  }
+
+  beforeEach(() => {
+    boundary = spyOn(backgroundShellManager, "readinessBoundary").mockImplementation(
+      (_id, _sid, ref) => ({ work_ref: ref, status: "running" }),
+    );
+  });
+  afterEach(() => {
+    boundary.mockRestore();
+    check?.mockRestore();
+  });
+
+  test("a thrown poll is retried", async () => {
+    const { root } = createFixture();
+    let calls = 0;
+    check = spyOn(backgroundShellManager, "checkReadiness").mockImplementation(
+      async (_id, _sid, ref) => {
+        if (calls++ === 0) throw new Error("probe failed");
+        return { work_ref: ref, status: "ready" };
+      },
+    );
+    const woken = Promise.withResolvers<void>();
+    const host = new BackgroundParkHost(
+      root,
+      new NotificationQueue(),
+      () => woken.resolve(),
+      () => true,
+    );
+    try {
+      armReadinessRow(root);
+      host.update(sessionId);
+      await woken.promise;
+      expect(calls).toBe(2);
+      expect(host.status(sessionId)).toBe("ready");
+    } finally {
+      host.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a claim that loses currency, overlaps or throws rearms and wakes again", async () => {
+    for (const interrupt of ["stale", "overlap", "throw"] as const) {
+      const { root } = createFixture();
+      let wakes = 0;
+      let rewoken = Promise.withResolvers<void>();
+      const host = new BackgroundParkHost(
+        root,
+        new NotificationQueue(),
+        () => {
+          wakes += 1;
+          rewoken.resolve();
+        },
+        () => true,
+      );
+      const gate = Promise.withResolvers<void>();
+      let thrown = false;
+      check = spyOn(backgroundShellManager, "checkReadiness").mockImplementation(
+        async (_id, _sid, ref) => {
+          if (interrupt === "overlap") await gate.promise;
+          if (interrupt === "throw" && !thrown) {
+            thrown = true;
+            throw new Error("probe failed");
+          }
+          return { work_ref: ref, status: "ready" };
+        },
+      );
+      try {
+        armReadinessRow(root);
+        host.update(sessionId);
+        if (interrupt === "overlap") gate.resolve();
+        await rewoken.promise;
+        rewoken = Promise.withResolvers<void>();
+        expect(host.status(sessionId)).toBe("ready");
+
+        if (interrupt === "overlap") {
+          const blocked = Promise.withResolvers<void>();
+          check.mockImplementation(async (_id, _sid, ref) => {
+            await blocked.promise;
+            return { work_ref: ref, status: "ready" };
+          });
+          const first = host.claimForWake(sessionId, root, undefined, () => true);
+          const second = await host.claimForWake(sessionId, root, undefined, () => true);
+          expect(second).toBeUndefined();
+          blocked.resolve();
+          expect(await first).toBeUndefined();
+          check.mockImplementation(async (_id, _sid, ref) => ({ work_ref: ref, status: "ready" }));
+        } else {
+          thrown = false;
+          let current = true;
+          const claim = await host.claimForWake(sessionId, root, undefined, () => {
+            if (interrupt === "throw") return true;
+            const was = current;
+            current = false;
+            return was;
+          });
+          expect(claim).toBeUndefined();
+        }
+        await rewoken.promise;
+        expect(wakes).toBe(2);
+        const claim = await host.claimForWake(sessionId, root, undefined, () => true);
+        expect(claim?.begin()).toBe(true);
+        claim?.accept();
+        expect(host.status(sessionId)).toBe("inactive");
+      } finally {
+        host.close();
+        check.mockRestore();
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+});

@@ -107,15 +107,19 @@ function modelRounds(events: StreamEvent[]): number {
 }
 
 describe("Engine tool run yield gating", () => {
-  it.each([true, false])(
-    "publishes the receipt only for a committed park (activate=%s)",
-    async (activated) => {
+  it.each([
+    [true, "user"],
+    [false, "user"],
+    [true, "wake"],
+  ] as const)(
+    "publishes the receipt only for a committed park (activate=%s, %s run)",
+    async (activated, source) => {
       const dir = mkdtempSync(join(tmpdir(), "engine-prepared-wait-"));
       let committed = 0;
       const events: StreamEvent[] = [];
       const engine = makeEngine(
         dir,
-        registerYieldProvider(`fake-prepared-wait-${activated}`).provider,
+        registerYieldProvider(`fake-prepared-wait-${activated}-${source}`).provider,
         { headless: false },
         [],
         (_engine, ctx) => {
@@ -135,7 +139,14 @@ describe("Engine tool run yield gating", () => {
       try {
         const result = await engine.run("wait for the work", {
           sessionId: "prepared-wait",
-          clientMessageId: "origin",
+          // A host-synthesized wake has no user message id but its own park origin.
+          ...(source === "user"
+            ? { clientMessageId: "origin" }
+            : {
+                injected: true,
+                trigger: "background_wake" as const,
+                backgroundParkOrigin: "origin",
+              }),
           onStream: (event) => events.push(event),
           prepareBackgroundPark: () => ({
             id: "wait-fixture",
@@ -153,10 +164,12 @@ describe("Engine tool run yield gating", () => {
         expect(terminal?.completionKind).toBe(expectedKind);
         expect(terminal?.backgroundWaitId).toBe(expectedId);
         expect(modelRounds(events)).toBe(activated ? 1 : 2);
-        const receipt = Transcript.loadFromFile(
-          join(dir, "sessions", "prepared-wait", "transcript.jsonl"),
-        ).findRunResultByClientMessageId("origin");
-        expect(receipt?.backgroundWaitId).toBe(expectedId);
+        if (source === "user") {
+          const receipt = Transcript.loadFromFile(
+            join(dir, "sessions", "prepared-wait", "transcript.jsonl"),
+          ).findRunResultByClientMessageId("origin");
+          expect(receipt?.backgroundWaitId).toBe(expectedId);
+        }
         expect(committed).toBe(1);
       } finally {
         await engine.dispose();

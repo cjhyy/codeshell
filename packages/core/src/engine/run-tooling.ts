@@ -281,7 +281,8 @@ export function buildRunToolContext(args: {
     if (reason !== "background_notification" || !preparedPark) return true;
     const park = preparedPark;
     preparedPark = undefined;
-    return park.origin === toolCtx.originClientMessageId && park.activate()
+    return park.origin === (toolCtx.originClientMessageId ?? toolCtx.backgroundParkOrigin) &&
+      park.activate()
       ? { waitId: park.id }
       : false;
   };
@@ -317,6 +318,7 @@ export function buildRunToolContext(args: {
       toolCtx.cwd = nextCwd;
     },
     ...(options?.prepareBackgroundPark && {
+      backgroundParkOrigin: options.backgroundParkOrigin,
       armBackgroundPark(request: import("../runtime/background-wait.js").BackgroundParkRequest) {
         if (preparedPark) return;
         const prepared = options.prepareBackgroundPark?.(request);
