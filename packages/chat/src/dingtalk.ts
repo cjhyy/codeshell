@@ -1,3 +1,4 @@
+import { CHANNEL_MESSAGE_FORMATS, formatOutgoingMessage } from "./message-format.js";
 import type { ChannelRunLifecycle } from "./channel.js";
 import { DWClient, TOPIC_ROBOT, type RobotTextMessage } from "dingtalk-stream";
 import type {
@@ -95,7 +96,8 @@ export class DingTalkAdapter implements ChannelAdapter {
     }
   }
 
-  async send(target: string, message: OutgoingMessage): Promise<void> {
+  async send(target: string, source: OutgoingMessage): Promise<void> {
+    const message = formatOutgoingMessage(source, CHANNEL_MESSAGE_FORMATS[this.channel]);
     const responseUrl = this.responseUrls.get(target);
     if (!responseUrl) throw new Error(`钉钉会话 ${target} 没有可用的临时回复地址`);
     const body = message.button

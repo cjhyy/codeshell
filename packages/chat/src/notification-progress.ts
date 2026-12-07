@@ -13,8 +13,8 @@ const MAX_PROGRESS_FILE_BYTES = 2 * 1024 * 1024;
 
 export interface NotificationEventDeliveryProgressState {
   chunks: Record<string, number>;
-  /** Omitted on older events whose checkpoints refer to unformatted source chunks. */
-  plainTextVersion?: 1;
+  /** Absent for source chunks. Version 1 included WeChat; version 2 uses channel capabilities. */
+  plainTextVersion?: 1 | 2;
   /** Number of attachment descriptors accepted for each opaque target. */
   attachments: Record<string, number>;
 }
@@ -125,7 +125,7 @@ export class NotificationDeliveryProgress {
         state.events[eventKey] = {
           chunks: {},
           attachments: {},
-          ...(formatPlainText && { plainTextVersion: 1 }),
+          ...(formatPlainText && { plainTextVersion: 2 }),
         };
         while (Object.keys(state.events).length > MAX_PROGRESS_EVENTS) {
           const oldest = Object.keys(state.events)[0];
@@ -138,8 +138,9 @@ export class NotificationDeliveryProgress {
     await operation;
   }
 
-  formatsPlainText(eventKey: string): boolean {
-    return this.requireEventState(eventKey).plainTextVersion === 1;
+  formatsPlainText(eventKey: string, version?: 1 | 2): boolean {
+    const saved = this.requireEventState(eventKey).plainTextVersion;
+    return saved !== undefined && (version === undefined || saved === version);
   }
 
   chunkIndex(eventKey: string, targetKey: string): number {
@@ -280,7 +281,9 @@ function isValidEventProgress(value: unknown): value is NotificationEventDeliver
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const candidate = value as Partial<NotificationEventDeliveryProgressState>;
   if (
-    (candidate.plainTextVersion !== undefined && candidate.plainTextVersion !== 1) ||
+    (candidate.plainTextVersion !== undefined &&
+      candidate.plainTextVersion !== 1 &&
+      candidate.plainTextVersion !== 2) ||
     !candidate.chunks ||
     typeof candidate.chunks !== "object" ||
     Array.isArray(candidate.chunks) ||

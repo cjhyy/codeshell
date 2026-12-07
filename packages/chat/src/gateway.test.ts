@@ -199,7 +199,7 @@ describe("CodeShell remote command integration", () => {
       textFormat: _format,
       ...wireOutbound
     } = BUILTIN_CHANNEL_CAPABILITIES.wechat.outbound;
-    expect(observed.origin.capabilities.outbound).toEqual({ ...wireOutbound, plainText: true });
+    expect(observed.origin.capabilities.outbound).toEqual(wireOutbound);
     expect(observed.origin.channels).toEqual([
       { channel: "wechat", capabilities: observed.origin.capabilities },
     ]);
@@ -571,7 +571,7 @@ describe("CodeShell remote command integration", () => {
       ...fakeAdapter({ capabilities: BUILTIN_CHANNEL_CAPABILITIES.wechat }),
       channel: "wechat",
     };
-    const text = "文章分析：" + "中".repeat(3_500);
+    const text = "**文章分析**：\n> 结论\n" + "中".repeat(3_500);
     const gateway = new ChatGateway({ adapters: [adapter] });
     gateway.use(
       createMimiPetChat({
@@ -587,7 +587,7 @@ describe("CodeShell remote command integration", () => {
       messageId: "wechat-long-reply",
     });
 
-    expect(adapter.replies).toEqual([{ target: "chat-1", message: { text, textFormat: "plain" } }]);
+    expect(adapter.replies).toEqual([{ target: "chat-1", message: { text } }]);
   });
 
   test("keeps the text reply and rejects a relative host attachment path", async () => {

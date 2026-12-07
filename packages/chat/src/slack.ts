@@ -1,3 +1,4 @@
+import { CHANNEL_MESSAGE_FORMATS, formatOutgoingMessage, textWithButton } from "./message-format.js";
 import type { ChannelRunLifecycle } from "./channel.js";
 import { SocketModeClient } from "@slack/socket-mode";
 import { WebClient } from "@slack/web-api";
@@ -8,7 +9,7 @@ import type {
   OutgoingMessage,
 } from "./channel.js";
 import { BUILTIN_CHANNEL_CAPABILITIES, NotDeliveredError } from "./channel.js";
-import { dispatchSafely, formatOutgoingMarkdown, waitForAbort } from "./lifecycle.js";
+import { dispatchSafely, waitForAbort } from "./lifecycle.js";
 import { mediaKind, outgoingAttachments, remoteAttachment } from "./media.js";
 
 export interface SlackAdapterConfig {
@@ -164,9 +165,10 @@ export class SlackAdapter implements ChannelAdapter {
 
   private async sendOnce(
     target: string,
-    message: OutgoingMessage,
+    source: OutgoingMessage,
     options: ChannelSendOptions,
   ): Promise<void> {
+    const message = formatOutgoingMessage(source, CHANNEL_MESSAGE_FORMATS[this.channel]);
     const attachments = outgoingAttachments(message, this.capabilities.outbound.attachments);
     const thread = options.threadId ? { thread_ts: options.threadId } : {};
     if (attachments.length > 0) {
@@ -175,7 +177,7 @@ export class SlackAdapter implements ChannelAdapter {
       await this.web.filesUploadV2({
         channel_id: target,
         ...thread,
-        initial_comment: formatOutgoingMarkdown(message.text, message.button),
+        initial_comment: textWithButton(message, CHANNEL_MESSAGE_FORMATS.slack),
         file_uploads: attachments.map((attachment) => ({
           file: Buffer.from(attachment.data),
           filename: attachment.name,

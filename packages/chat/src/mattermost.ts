@@ -1,8 +1,9 @@
+import { CHANNEL_MESSAGE_FORMATS, formatOutgoingMessage, textWithButton } from "./message-format.js";
 import type { ChannelRunLifecycle } from "./channel.js";
 import WebSocket, { type RawData } from "ws";
 import type { ChannelAdapter, ChannelMessageHandler, OutgoingMessage } from "./channel.js";
 import { BUILTIN_CHANNEL_CAPABILITIES } from "./channel.js";
-import { dispatchSafely, formatOutgoingMarkdown } from "./lifecycle.js";
+import { dispatchSafely } from "./lifecycle.js";
 import { mediaKind, outgoingAttachments, remoteAttachment, safeAttachmentName } from "./media.js";
 
 export interface MattermostAdapterConfig {
@@ -66,7 +67,8 @@ export class MattermostAdapter implements ChannelAdapter {
     }
   }
 
-  async send(target: string, message: OutgoingMessage): Promise<void> {
+  async send(target: string, source: OutgoingMessage): Promise<void> {
+    const message = formatOutgoingMessage(source, CHANNEL_MESSAGE_FORMATS[this.channel]);
     const attachments = outgoingAttachments(message, this.capabilities.outbound.attachments);
     const fileIds: string[] = [];
     for (const attachment of attachments) {
@@ -101,7 +103,7 @@ export class MattermostAdapter implements ChannelAdapter {
       },
       body: JSON.stringify({
         channel_id: target,
-        message: formatOutgoingMarkdown(message.text, message.button),
+        message: textWithButton(message, CHANNEL_MESSAGE_FORMATS.mattermost),
         ...(fileIds.length > 0 ? { file_ids: fileIds } : {}),
       }),
       signal: AbortSignal.timeout(15_000),
