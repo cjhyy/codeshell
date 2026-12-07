@@ -8,6 +8,7 @@ import { AccountScreen } from "./src/AccountScreen";
 import { RemoteScreen } from "./src/RemoteScreen";
 import { forgetLastHost, installHostPlatform, loadLastHost } from "./src/platform";
 import type { HostTarget } from "./src/host-target";
+import type { CurrentComputer } from "./src/direct-computer-list";
 import { updateRecentComputer } from "./src/recent-computers";
 import { colors, ui } from "./src/theme";
 
@@ -19,8 +20,8 @@ type Phase =
 export default function App() {
   const [phase, setPhase] = useState<Phase>({ kind: "booting" });
   const [lastOrigin, setLastOrigin] = useState<string>();
+  const [currentComputer, setCurrentComputer] = useState<CurrentComputer>();
   const [picker, setPicker] = useState<{
-    name: string;
     release: () => Promise<boolean>;
     account?: boolean;
     released?: boolean;
@@ -83,6 +84,7 @@ export default function App() {
         <RemoteScreen
           key={phase.target.origin}
           target={phase.target}
+          onConnectionChange={setCurrentComputer}
           onSwitchHost={(current) => {
             if (!current) {
               setPhase({ kind: "account" });
@@ -140,13 +142,9 @@ export default function App() {
               <ConnectScreen
                 lastOrigin={lastOrigin}
                 current={
-                  picker.released
-                    ? undefined
-                    : {
-                        origin: phase.target.origin,
-                        name: picker.name,
-                        relay: !!phase.target.relay,
-                      }
+                  !picker.released && currentComputer?.origin === phase.target.origin
+                    ? currentComputer
+                    : undefined
                 }
                 onBack={closePicker}
                 onAccount={chooseAccount}

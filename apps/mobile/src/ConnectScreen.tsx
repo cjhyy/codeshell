@@ -1,7 +1,15 @@
 import { EdgeBack } from "./EdgeBack";
 import Feather from "@expo/vector-icons/Feather";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
-import { recentComputers, type RecentComputer } from "./recent-computers";
+import { recentComputers } from "./recent-computers";
+import {
+  addressStatus,
+  computerName,
+  directComputerList,
+  type CurrentComputer,
+  type RecentComputer,
+} from "./direct-computer-list";
+import { useDirectReachability } from "./use-direct-reachability";
 import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { parseHostInput, type HostTarget } from "./host-target";
@@ -17,7 +25,7 @@ export function ConnectScreen({
   lastOrigin,
   onConnect,
 }: {
-  current?: { origin: string; name: string; relay: boolean };
+  current?: CurrentComputer;
   onBack?: () => void;
   initialError?: string;
   onAccount: () => void;
@@ -27,6 +35,10 @@ export function ConnectScreen({
 }) {
   const [recent, setRecent] = useState<RecentComputer[]>([]);
   const [manual, setManual] = useState(false);
+  const [showOtherAddresses, setShowOtherAddresses] = useState(false);
+  const currentOrigin = current?.relay ? undefined : current?.origin;
+  const { checks, checking, refresh } = useDirectReachability(recent, currentOrigin);
+  const computers = directComputerList(recent, checks, current);
   useEffect(() => {
     let active = true;
     void recentComputers(lastOrigin)
@@ -123,7 +135,41 @@ export function ConnectScreen({
     );
   }
 
-  const others = recent.filter((item) => current?.relay || item.origin !== current?.origin);
+  const currentStatus =
+    current &&
+    {
+      online: "已连接",
+      offline: "已断开",
+      connecting: "连接中",
+      authenticating: "验证中",
+      unpaired: "需要配对",
+    }[current.status];
+  const allUnreachable = computers.others.every((item) => checks[item.origin] === "unreachable");
+  const otherAddressesTitle =
+    (allUnreachable ? "暂不可达的地址" : "其他地址") + "（" + computers.others.length + "）";
+  const recentRow = (item: RecentComputer, index: number, showAddress: boolean) => {
+    const status = checks[item.origin] ?? "checking";
+    const name = computerName(item);
+    const ambiguous =
+      computers.visible.some(
+        (other) => other.origin !== item.origin && computerName(other) === name,
+      ) ||
+      (computers.current && computerName(computers.current) === name);
+    return (
+      <Choice
+        key={item.origin}
+        icon="monitor"
+        title={name}
+        detail={
+          (showAddress || ambiguous ? new URL(item.origin).host + " · " : "") +
+          addressStatus[status]
+        }
+        divider={index > 0 || showAddress}
+        disabled={status === "unreachable"}
+        onPress={() => onConnect({ origin: item.origin })}
+      />
+    );
+  };
   return (
     <SafeAreaView style={ui.screen}>
       <ScrollView
@@ -146,38 +192,58 @@ export function ConnectScreen({
             </Pressable>
           )}
         </View>
-        {current && onBack && (
+        {computers.current && current && onBack && (
           <View style={styles.section}>
             <Text style={styles.label}>当前电脑</Text>
             <View style={styles.group}>
               <Choice
                 icon="monitor"
-                title={current.name}
-                detail={(current.relay ? "账号中继" : "直连") + " · 返回工作台"}
+                title={computerName(computers.current)}
+                detail={
+                  (current.relay ? "账号中继" : "直连") + " · " + currentStatus + " · 返回工作台"
+                }
                 onPress={onBack}
                 featured
               />
             </View>
           </View>
         )}
-        {others.length > 0 && (
+        {(computers.visible.length > 0 || computers.others.length > 0) && (
           <View style={styles.section}>
-            <Text style={styles.label}>最近直连</Text>
+            <View style={styles.sectionHeading}>
+              <Text style={styles.label}>最近直连</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="重新检测直连地址"
+                disabled={checking}
+                onPress={refresh}
+                hitSlop={8}
+              >
+                <Text style={styles.detail}>{checking ? "检测中…" : "重新检测"}</Text>
+              </Pressable>
+            </View>
             <View style={styles.group}>
-              {others.map((item, index) => (
-                <Choice
-                  key={item.origin}
-                  icon="monitor"
-                  title={item.name}
-                  detail={
-                    item.name === new URL(item.origin).host
-                      ? "打开工作台"
-                      : new URL(item.origin).host
-                  }
-                  divider={index > 0}
-                  onPress={() => onConnect({ origin: item.origin })}
-                />
-              ))}
+              {computers.visible.map((item, i) => recentRow(item, i, false))}
+              {computers.others.length > 0 && (
+                <>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={otherAddressesTitle}
+                    accessibilityState={{ expanded: showOtherAddresses }}
+                    style={[styles.addressToggle, computers.visible.length > 0 && styles.divider]}
+                    onPress={() => setShowOtherAddresses((open) => !open)}
+                  >
+                    <Text style={styles.detail}>{otherAddressesTitle}</Text>
+                    <Feather
+                      name={showOtherAddresses ? "chevron-up" : "chevron-down"}
+                      size={16}
+                      color={colors.muted}
+                    />
+                  </Pressable>
+                  {showOtherAddresses &&
+                    computers.others.map((item, i) => recentRow(item, i, true))}
+                </>
+              )}
             </View>
           </View>
         )}
@@ -272,20 +338,23 @@ function Choice({
   divider,
   featured,
   expanded,
+  disabled,
 }: {
   icon: ComponentProps<typeof Feather>["name"];
   title: string;
-  detail: string;
+  detail?: string;
   onPress: () => void;
   divider?: boolean;
   featured?: boolean;
   expanded?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={title + "，" + detail}
-      accessibilityState={expanded === undefined ? undefined : { expanded }}
+      accessibilityLabel={detail ? title + "，" + detail : title}
+      disabled={disabled}
+      accessibilityState={{ disabled, expanded }}
       onPress={onPress}
       style={({ pressed }) => [
         styles.choice,
@@ -302,15 +371,17 @@ function Choice({
       </View>
       <View style={{ flex: 1, gap: 4 }}>
         <Text style={styles.rowTitle}>{title}</Text>
-        <Text style={styles.detail}>{detail}</Text>
+        {detail && <Text style={styles.detail}>{detail}</Text>}
       </View>
-      <Feather
-        name={
-          expanded === true ? "chevron-up" : expanded === false ? "chevron-down" : "chevron-right"
-        }
-        size={17}
-        color={colors.muted}
-      />
+      {!disabled && (
+        <Feather
+          name={
+            expanded === true ? "chevron-up" : expanded === false ? "chevron-down" : "chevron-right"
+          }
+          size={17}
+          color={colors.muted}
+        />
+      )}
     </Pressable>
   );
 }
@@ -341,7 +412,15 @@ const styles = StyleSheet.create({
     backgroundColor: colors.panel,
   },
   section: { marginTop: 26, gap: 9 },
+  sectionHeading: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   label: { color: colors.muted, fontSize: 14, fontWeight: "600", marginLeft: 3 },
+  addressToggle: {
+    minHeight: 44,
+    paddingHorizontal: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
   group: {
     backgroundColor: colors.panel,
     borderColor: colors.border,

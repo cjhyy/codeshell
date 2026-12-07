@@ -1,5 +1,6 @@
 import Feather from "@expo/vector-icons/Feather";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import type { CurrentComputer } from "./direct-computer-list";
 import { updateRecentComputer } from "./recent-computers";
 import { type HostTarget } from "./host-target";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
@@ -87,10 +88,12 @@ type Page = { kind: "home" | "sessions" | "projects" } | { kind: "project"; key:
 export function RemoteScreen({
   target,
   onSwitchHost,
+  onConnectionChange,
   onDisconnect,
 }: {
   target: HostTarget;
-  onSwitchHost: (current?: { name: string; release: () => Promise<boolean> }) => void;
+  onSwitchHost: (current?: { release: () => Promise<boolean> }) => void;
+  onConnectionChange: (computer: CurrentComputer) => void;
   onDisconnect: (reason?: string) => void;
 }) {
   const app = useRemoteApp({ externalCliSessions: false });
@@ -132,9 +135,16 @@ export function RemoteScreen({
   const environmentId = target.relay?.environmentId ?? app.hostIdentity?.environmentId;
   const deviceName = target.relay?.name ?? app.hostIdentity?.name ?? new URL(origin).host;
   useEffect(() => {
+    onConnectionChange({
+      origin,
+      name: deviceName,
+      environmentId,
+      relay: !!target.relay,
+      status: app.status,
+    });
     if (!target.relay && app.status === "online")
-      void updateRecentComputer(origin, deviceName).catch(() => {});
-  }, [origin, deviceName, target.relay, app.status]);
+      void updateRecentComputer(origin, deviceName, environmentId).catch(() => {});
+  }, [origin, deviceName, environmentId, target.relay, app.status, onConnectionChange]);
   const [lastSession, setLastSession] = useState<{ id: string; title?: string } | null>(() => {
     const id = remotePlatform().storage()?.getItem("cs.lastSession");
     return id ? { id } : null;
@@ -336,7 +346,6 @@ export function RemoteScreen({
   const chooseComputer = () => {
     setCloudOpened(false);
     onSwitchHost({
-      name: deviceName,
       release: async () => !target.relay || (await app.logout()) !== false,
     });
   };
