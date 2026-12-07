@@ -1216,9 +1216,13 @@ export class AgentServer {
         this.notify(Methods.StreamEvent, { sessionId: targetId, event });
       });
     if (plugin && !plugin.wake) {
-      recordNativePluginSessionMessage(targetSession.engine.getSessionManager(), input, messageId);
-      publishMessage();
-      return { messageId, status: "completed" };
+      const recorded = targetSession.atRunBoundary(() => {
+        if (manager.isUnavailable(targetId)) throw new Error("SESSION_UNAVAILABLE");
+        plugin.assertTarget();
+        recordNativePluginSessionMessage(targetSession.engine, input, messageId);
+        publishMessage();
+      });
+      return { messageId, status: recorded ? "completed" : "queued" };
     }
     const wake =
       plugin &&

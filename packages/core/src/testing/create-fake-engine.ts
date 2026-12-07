@@ -79,6 +79,7 @@ const defaults = {
   migrateSessionMainRoot: unexpected("migrateSessionMainRoot"),
   releaseSessionWorkspace: unexpected("releaseSessionWorkspace"),
   injectContext: unexpected("injectContext"),
+  appendCachedSessionMessage: unexpected("appendCachedSessionMessage"),
   forceCompact: unexpected("forceCompact"),
   archiveTurnRange: unexpected("archiveTurnRange"),
   appendArchiveMarker: unexpected("appendArchiveMarker"),

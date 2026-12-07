@@ -270,6 +270,8 @@ describe("AgentServer cross-Session messaging with a real Engine", () => {
         data: {
           role: "user",
           content: note,
+          // Plugin text is never the user's own input.
+          authority: "agent",
           source: "native-plugin",
           nativePluginId: nativePlugin.id,
           clientMessageId: saved.messageId,
@@ -295,14 +297,26 @@ describe("AgentServer cross-Session messaging with a real Engine", () => {
           (event) => event.type === "message" && event.data.clientMessageId === followUp.messageId,
         ),
       ).toMatchObject([
-        { data: { content: wake, source: "native-plugin", nativePluginId: nativePlugin.id } },
+        {
+          data: {
+            content: wake,
+            authority: "agent",
+            source: "native-plugin",
+            nativePluginId: nativePlugin.id,
+          },
+        },
       ]);
       expect(f.mailbox.getSnapshot("source")).toEqual([]);
       expect(f.sent).toContainEqual(
         expect.objectContaining({
           params: expect.objectContaining({
             sessionId: "target",
-            event: { type: "session_user_message", text: note, clientMessageId: saved.messageId },
+            event: {
+              type: "session_user_message",
+              text: note,
+              clientMessageId: saved.messageId,
+              authority: "agent",
+            },
           }),
         }),
       );
@@ -389,6 +403,94 @@ describe("AgentServer cross-Session messaging with a real Engine", () => {
         "Finish this synthetic turn first.",
         text,
       ]);
+    } finally {
+      await f.close();
+    }
+  });
+  test("a recorded plugin message reaches the next turn of an already loaded Session", async () => {
+    const f = await fixture();
+    try {
+      await f.routing.routeSessionMessage(f.input);
+      const target = f.manager.get("target")!;
+      await target.settled;
+      const note = "[Plugin fixture]\nRetain the loaded-session checklist.";
+      const saved = await f.routing.routeSessionMessage({
+        ...f.input,
+        message: note,
+        nativePlugin: {
+          id: "plugin-fixture-12345678",
+          wake: false,
+          assertAuthorized() {},
+          assertTarget() {},
+        },
+      });
+      expect(saved.status).toBe("completed");
+      await target.enqueueTurn("Continue with the next synthetic step.", {
+        cwd: f.input.target.workspaceRoot,
+        workspaceContext: f.context,
+      });
+      const next = f.calls.find((call) =>
+        call.messages.some(
+          (message) => message.content === "Continue with the next synthetic step.",
+        ),
+      );
+      expect(next?.messages).toContainEqual({ role: "user", content: note });
+    } finally {
+      await f.close();
+    }
+  });
+
+  test("a plugin message for its own busy Session is recorded after the active turn", async () => {
+    const f = await fixture(true, true);
+    try {
+      const source = f.manager.get("source")!;
+      const current = source.enqueueTurn("Finish this synthetic turn first.", {
+        cwd: f.input.target.workspaceRoot,
+        workspaceContext: f.context,
+      });
+      const deadline = Date.now() + 3_000;
+      while (!f.calls.length && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(f.calls).toHaveLength(1);
+      const text = "[Plugin fixture]\nNote recorded mid-turn.";
+      const receipt = await f.routing.routeSessionMessage({
+        ...f.input,
+        target: f.input.catalog[0]!,
+        message: text,
+        nativePlugin: {
+          id: "plugin-fixture-12345678",
+          wake: false,
+          assertAuthorized() {},
+          assertTarget() {},
+        },
+      });
+      // Never between the running turn's tool calls and their results.
+      expect(receipt.status).toBe("queued");
+      expect(f.readTranscript("source")).not.toContain("Note recorded mid-turn.");
+      f.releaseResponse();
+      await current;
+      await source.settled;
+      const events = f
+        .readTranscript("source")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .filter((event) => event.type === "message");
+      expect(events.at(-1)?.data).toMatchObject({
+        role: "user",
+        content: text,
+        authority: "agent",
+        clientMessageId: receipt.messageId,
+      });
+      expect(events.at(-2)?.data.role).toBe("assistant");
+      await source.enqueueTurn("Continue after the note.", {
+        cwd: f.input.target.workspaceRoot,
+        workspaceContext: f.context,
+      });
+      const next = f.calls.find((call) =>
+        call.messages.some((message) => message.content === "Continue after the note."),
+      );
+      expect(next?.messages).toContainEqual({ role: "user", content: text });
     } finally {
       await f.close();
     }
