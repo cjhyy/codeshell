@@ -545,7 +545,7 @@ function Models({
       />
       <div className="config-section-heading">
         <h2 ref={connectionsHeading} tabIndex={-1}>
-          {translate("manageTextModelConnections")}
+          {translate("manageTextModelConnections")}{" "}
           <span className="config-count">{connections.length}</span>
         </h2>
         <button
