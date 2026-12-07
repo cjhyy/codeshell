@@ -103,9 +103,18 @@ export const askUserAsyncToolDef: ToolDefinition = {
 };
 
 /**
- * Tool execution. Forwards to ToolContext.askUser.
+ * Tool execution. Forwards to ToolContext.askUser and resolves to the
+ * model-facing text.
  */
 export async function askUserTool(
+  args: Record<string, unknown>,
+  ctx?: ToolContext,
+): Promise<string> {
+  return modelText(await askUserToolRecorded(args, ctx));
+}
+
+/** Registry executor: the model text plus how the question ended, for clients. */
+export async function askUserToolRecorded(
   args: Record<string, unknown>,
   ctx?: ToolContext,
 ): Promise<string | ToolSuccess> {
@@ -140,6 +149,14 @@ export async function askUserTool(
 export async function askUserAsyncTool(
   args: Record<string, unknown>,
   ctx?: ToolContext,
+): Promise<string> {
+  return modelText(await askUserAsyncToolRecorded(args, ctx));
+}
+
+/** Registry executor: the receipt plus the request id clients pair the answer with. */
+export async function askUserAsyncToolRecorded(
+  args: Record<string, unknown>,
+  ctx?: ToolContext,
 ): Promise<string | ToolSuccess> {
   const question = args.question;
   if (typeof question !== "string" || !question.trim()) return "Error: question is required";
@@ -165,6 +182,10 @@ export async function askUserAsyncTool(
   } catch (err) {
     return `Error displaying question: ${(err as Error).message}`;
   }
+}
+
+function modelText(out: string | ToolSuccess): string {
+  return typeof out === "string" ? out : (out.result ?? "");
 }
 
 function parseOptions(args: Record<string, unknown>): AskUserOptions | undefined {

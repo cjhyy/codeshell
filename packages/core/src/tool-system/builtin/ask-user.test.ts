@@ -1,8 +1,10 @@
 import { describe, it, expect } from "bun:test";
 import {
   askUserTool,
+  askUserToolRecorded,
   askUserToolDef,
   askUserAsyncTool,
+  askUserAsyncToolRecorded,
   askUserAsyncToolDef,
   ASK_USER_AUTO_RESOLVE_MS,
 } from "./ask-user.js";
@@ -65,7 +67,7 @@ describe("askUserTool", () => {
         return "看到了";
       },
     } as unknown as ToolContext;
-    expect(await askUserTool({ question: "q" }, ctx)).toEqual({
+    expect(await askUserToolRecorded({ question: "q" }, ctx)).toEqual({
       ok: true,
       result: "看到了",
       question: { status: "answered", answer: "看到了" },
@@ -81,7 +83,7 @@ describe("askUserTool", () => {
         return reason;
       },
     } as unknown as ToolContext;
-    expect(await askUserTool({ question: "q" }, ctx)).toEqual({
+    expect(await askUserToolRecorded({ question: "q" }, ctx)).toEqual({
       ok: true,
       result: reason,
       question: { status: "timed_out" },
@@ -211,7 +213,7 @@ describe("askUserAsyncTool", () => {
         return "Question displayed (requestId: req-1).";
       },
     } as unknown as ToolContext;
-    expect(await askUserAsyncTool({ question: "theme?" }, ctx)).toEqual({
+    expect(await askUserAsyncToolRecorded({ question: "theme?" }, ctx)).toEqual({
       ok: true,
       result: "Question displayed (requestId: req-1).",
       question: { status: "asked", requestId: "req-1" },
