@@ -22,7 +22,7 @@ import { HubLinks } from "./HubLinks.js";
 import { HubPanels } from "./HubPanels.js";
 import { PanelHost } from "./PanelHost.js";
 import { usePanelDock } from "./usePanelDock.js";
-import { RemoteTerminal } from "./RemoteTerminal.js";
+import { loadPage } from "./deferred-page.js";
 import { PanelSessionBar } from "./PanelSessionBar.js";
 import type { ManagedPanel } from "../src/panels.js";
 import { OutputHistoryRecoveryExit } from "../src/components/OutputHistoryRecovery.js";
@@ -67,6 +67,8 @@ import "./app.css";
 import "./workbench-desktop.css";
 
 export { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
+
+const RemoteTerminal = loadPage(() => import("./RemoteTerminal.js").then(module => module.RemoteTerminal));
 
 export function Workbench({
   controller,

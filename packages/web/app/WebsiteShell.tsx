@@ -1,14 +1,11 @@
 import { useWebsiteLanguage } from "./website-language.js";
 import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import React from "react";
+import { AccountSettings, AdminConsole, App, CloudChat } from "./deferred-pages.js";
 import { AuthGate } from "./AuthGate.js";
-import { App } from "./App.js";
-import { CloudChat } from "./CloudChat.js";
 import { ProjectsGate } from "./ProjectsGate.js";
 import { EnvironmentApiContext } from "./EnvironmentMenu.js";
 import { AccountSessionProvider, useAccountSession } from "./AccountSessionProvider.js";
-import { AccountSettings } from "./AccountSettings.js";
-import { AdminConsole } from "./AdminConsole.js";
 import { WebsiteLogin, WebsiteRegistration } from "./WebsiteLogin.js";
 import { accountFeatureMessage, useAccountFeature } from "./useAccountFeature.js";
 import {
