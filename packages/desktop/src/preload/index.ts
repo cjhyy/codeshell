@@ -317,7 +317,7 @@ ipcRenderer.on("agent:msg", (_e: IpcRendererEvent, line: string) => {
   const params = msg.params as Record<string, unknown> | undefined;
   if (
     forwardAgentSideEffectEvent(method, (eventName) => {
-      window.dispatchEvent(new Event(eventName));
+      window.dispatchEvent(method === "serve/configurationChanged" ? new CustomEvent(eventName, { detail: { workerReloaded: true } }) : new Event(eventName));
     })
   ) {
     return;

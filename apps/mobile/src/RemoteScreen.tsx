@@ -36,7 +36,7 @@ import { NativeTerminal } from "./NativeTerminal";
 import { ChatItemView } from "./ChatItemView";
 import { AccountScreen } from "./AccountScreen";
 import { ChatSettings, modelRoute, NATIVE_PREFIX } from "./ChatSettings";
-import { SettingsPanel, type SettingsSection } from "./SettingsPanel";
+import { SettingsPanel, type SettingsSection, type SettingsTarget } from "./SettingsPanel";
 import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
 import { MobileMessageDraft } from "./message-draft";
@@ -95,6 +95,7 @@ export function RemoteScreen({
   const [, refreshDraft] = useReducer((revision: number) => revision + 1, 0);
   const [page, setPage] = useState<Page>({ kind: "home" });
   const [tab, setTab] = useState<"chat" | "mimi" | "settings">("chat");
+  const [settingsTarget, setSettingsTarget] = useState<SettingsTarget | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
   // Where tasks run. Switching only changes the visible surface: the computer
   // workbench stays mounted, so its session, scroll position and draft survive.
@@ -242,6 +243,7 @@ export function RemoteScreen({
           target?.id ? { projectId: target.id } : (target?.path ?? { projectId: null }),
         );
     if (opened) {
+      setSettingsTarget(null);
       setPlace("computer");
       setTab("chat");
       setSelection({ id, creationFailures: app.sessionCreationFailures ?? 0 });
@@ -250,6 +252,7 @@ export function RemoteScreen({
 
   const openProject = (item: MobileProjectMeta) => {
     if (app.status !== "online") return;
+    setSettingsTarget({ kind: "project", cwd: item.path });
     app.refreshSessions([item.path, ...(item.roots ?? []).map((root) => root.path)]);
     setPlace("computer");
     setTab("chat");
@@ -300,6 +303,10 @@ export function RemoteScreen({
         app.projects,
       )
     : project;
+  const currentCwd = currentProject?.path ?? app.activeCwd ?? undefined;
+  const targetScope: SettingsTarget =
+    settingsTarget ??
+    (currentCwd || target.relay ? { kind: "project", cwd: currentCwd } : { kind: "global" });
   const panelSessionId =
     selection?.id === app.activeSessionId && !app.activeRoomId ? selection?.id : undefined;
   const panelCwd = selection
@@ -435,12 +442,13 @@ export function RemoteScreen({
             />
           ) : tab === "settings" ? (
             <SettingsPanel
-              key={currentProject?.path ?? app.activeCwd ?? origin}
+              key={targetScope.kind === "global" ? "global" : "project-" + (targetScope.cwd ?? "")}
+              target={targetScope}
+              onTarget={setSettingsTarget}
               section={settingsSection}
               onSection={setSettingsSection}
               app={app}
               api={api}
-              cwd={currentProject?.path ?? app.activeCwd ?? undefined}
               deviceName={deviceName}
               origin={origin}
               relay={!!target.relay}
@@ -598,6 +606,7 @@ export function RemoteScreen({
                   kind={sheet}
                   cwd={currentProject?.path ?? app.activeCwd ?? undefined}
                   onManage={() => {
+                    setSettingsTarget({ kind: "project", cwd: currentCwd });
                     setSettingsSection(sheet);
                     closeSheet();
                     setPlace("computer");

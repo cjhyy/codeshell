@@ -14,6 +14,7 @@ import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { Choice, contextSize, Section } from "./ChatSettings";
 import { connectionLabel, useHostConfiguration } from "./host-configuration";
 import type { WorkbenchApi } from "./workbench-api";
+import { WorkbenchSheet } from "./WorkbenchSheet";
 import { SkillInstructions } from "./SkillInstructions";
 import { colors, ui } from "./theme";
 
@@ -63,6 +64,7 @@ function Line({
   );
 }
 
+export type SettingsTarget = { kind: "global" } | { kind: "project"; cwd?: string };
 export type SettingsSection = "plugins" | "skills" | "mcp" | "models" | "permissions";
 const sections = [
   { id: "plugins", title: "插件", icon: "package" },
@@ -125,7 +127,8 @@ function ToggleRow({
 export function SettingsPanel({
   app,
   api,
-  cwd,
+  target,
+  onTarget,
   deviceName,
   origin,
   relay,
@@ -136,7 +139,8 @@ export function SettingsPanel({
 }: {
   app: RemoteApp;
   api: WorkbenchApi;
-  cwd?: string;
+  target: SettingsTarget;
+  onTarget: (target: SettingsTarget) => void;
   deviceName: string;
   origin: string;
   relay: boolean;
@@ -146,7 +150,14 @@ export function SettingsPanel({
   onLogout: () => void;
 }) {
   const online = app.status === "online";
-  const config = useHostConfiguration(api, cwd, online);
+  const global = target.kind === "global";
+  const cwd = target.kind === "project" ? target.cwd : undefined;
+  const config = useHostConfiguration(api, cwd, online, global);
+  const [choosing, setChoosing] = useState(false);
+  const select = (next: SettingsTarget) => {
+    setChoosing(false);
+    onTarget(next);
+  };
   const [picking, setPicking] = useState<"text" | "auxText" | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [skillName, setSkillName] = useState<string | null>(null);
@@ -184,19 +195,66 @@ export function SettingsPanel({
         </Pressable>
       ) : null}
       {section !== "permissions" && (
-        <View style={{ gap: 4 }}>
-          <Text style={ui.title}>
-            {workspace?.split(/[\\/]/).filter(Boolean).pop() || "当前工作区"}
-          </Text>
-          {workspace ? (
-            <Text selectable style={ui.muted}>
-              {workspace}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="切换配置范围"
+          disabled={config.saving}
+          onPress={() => setChoosing(true)}
+          style={styles.scope}
+        >
+          <View style={{ flex: 1, gap: 4 }}>
+            <Text style={ui.muted}>配置范围</Text>
+            <Text style={ui.title}>
+              {global
+                ? "全局配置"
+                : app.projects.find((p) => p.path === workspace)?.name ||
+                  workspace?.split(/[\\/]/).filter(Boolean).pop() ||
+                  "当前工作区"}
             </Text>
-          ) : null}
-        </View>
+            <Text style={ui.muted} numberOfLines={2}>
+              {global ? "这台电脑上各项目的默认设置" : workspace}
+            </Text>
+          </View>
+          <Feather name="chevron-down" color={colors.text} size={18} />
+        </Pressable>
+      )}
+      {choosing && (
+        <WorkbenchSheet
+          title="选择配置范围"
+          subtitle={deviceName}
+          side="full"
+          onClose={() => setChoosing(false)}
+        >
+          <ScrollView contentContainerStyle={styles.content}>
+            {!relay && (
+              <Section title="电脑">
+                <Choice
+                  title="全局配置"
+                  detail="各项目继承的默认设置"
+                  selected={global}
+                  onPress={() => select({ kind: "global" })}
+                />
+              </Section>
+            )}
+            <Section title="项目">
+              {app.projects.map((project) => (
+                <Choice
+                  key={project.path}
+                  title={project.name || project.path}
+                  detail={project.path}
+                  selected={!global && workspace === project.path}
+                  onPress={() => select({ kind: "project", cwd: project.path })}
+                />
+              ))}
+              {!app.projects.length && (
+                <Text style={[ui.muted, styles.item]}>电脑尚未返回项目。</Text>
+              )}
+            </Section>
+          </ScrollView>
+        </WorkbenchSheet>
       )}
       {!section && (
-        <Section title="工作区配置">
+        <Section title={global ? "全局设置" : "项目设置"}>
           {sections.map(({ id, title, icon }) => {
             const entries =
               id === "plugins"
@@ -471,6 +529,7 @@ export function SettingsPanel({
                 key={skillName}
                 api={api}
                 workspace={value.workspace.path}
+                global={global}
                 name={skillName}
                 onClose={() => setSkillName(null)}
                 onSaved={() => {
@@ -568,6 +627,14 @@ const styles = StyleSheet.create({
   },
   detail: { flexDirection: "row", gap: 10, alignItems: "flex-start" },
   badge: { fontSize: 12, fontWeight: "600" },
+  scope: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    borderRadius: 14,
+    backgroundColor: colors.panel,
+    padding: 14,
+  },
   back: {
     flexDirection: "row",
     gap: 4,

@@ -5,7 +5,11 @@ import { isAbsolute } from "node:path";
 import { join } from "node:path";
 import { createModelTraceHttp } from "../model-trace-http.js";
 import type { ModelTraceListQuery } from "@cjhyy/code-shell-core/internal";
-import { createHubConfiguration, HubConfigurationError } from "../hub/configuration.js";
+import {
+  createHubConfiguration,
+  GLOBAL_CONFIGURATION,
+  HubConfigurationError,
+} from "../hub/configuration.js";
 import { createHubFiles, HTML_PREVIEW_ASSETS } from "../hub/files.js";
 import { createHubMcpConfiguration } from "../hub/mcp-configuration.js";
 import { createHubSessions } from "../hub/session-management.js";
@@ -106,6 +110,7 @@ interface RequestIdentity {
   session: BrowserSession;
   input: string | undefined;
   cwd: string;
+  global: boolean;
   generation: number;
   isAccessAuthorized?: () => boolean;
   isCapabilityAuthorized?: () => boolean;
@@ -272,6 +277,7 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
     try {
       if (access?.() === false) return false;
       if (principal(identity.token)?.session !== identity.session) return false;
+      if (identity.global) return !options.devices.isEphemeralDevice(identity.session.deviceId);
       const resolved = await options.resolveWorkspace(identity.input, identity.session.deviceId);
       // The resolver can yield while a device is revoked or the host is stopped.
       return (
@@ -290,8 +296,8 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
     return (await authorized(request)) ? identities.get(request)?.session.id : undefined;
   }
 
-  function createServices(cwd: string) {
-    const shared = {
+  function configurationOptions(cwd: string) {
+    return {
       cwd,
       traceStorageDir: join(options.sessionRootDir, ".model-traces"),
       traceSource: "desktop-web",
@@ -314,6 +320,12 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
         }
       },
     };
+  }
+
+  let globalConfiguration: ReturnType<typeof createHubConfiguration> | undefined;
+
+  function createServices(cwd: string) {
+    const shared = configurationOptions(cwd);
     const configuration = createHubConfiguration(shared);
     const skills = createHubSkills({
       ...shared,
@@ -417,6 +429,8 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
     async close() {
       if (closed) return;
       closed = true;
+      globalConfiguration?.close();
+      globalConfiguration = undefined;
       generation++;
       for (const session of sessions.values()) cancelSession(session);
       sessions.clear();
@@ -515,7 +529,15 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
           return true;
         }
         const input = workspaceInput(request, url);
-        const cwd = await options.resolveWorkspace(input, current.device.id);
+        const global =
+          url.pathname === GLOBAL_CONFIGURATION ||
+          url.pathname.startsWith(GLOBAL_CONFIGURATION + "/");
+        if (
+          global &&
+          (context.accessDeviceId || options.devices.isEphemeralDevice(current.device.id))
+        )
+          throw new HubConfigurationError(403, "请直接配对本机以管理电脑的全局配置。");
+        const cwd = global ? "" : await options.resolveWorkspace(input, current.device.id);
         if (
           closed ||
           generation !== requestGeneration ||
@@ -523,17 +545,25 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
           principal(token)?.session !== current.session
         )
           throw new HubConfigurationError(401, "设备连接已失效，请重新连接桌面。");
-        if (!cwd || !isAbsolute(cwd))
+        if (cwd === undefined || (!global && (!cwd || !isAbsolute(cwd))))
           throw new HubConfigurationError(403, "只能访问桌面已知的项目或会话工作区。");
         identities.set(request, {
           token,
           session: current.session,
           input,
           cwd,
+          global,
           generation,
           isAccessAuthorized: context.isAccessAuthorized,
           isCapabilityAuthorized: context.isCapabilityAuthorized,
         });
+        if (global) {
+          globalConfiguration ??= createHubConfiguration({
+            ...configurationOptions(""),
+            userScope: true,
+          });
+          return await globalConfiguration.handle(request, response);
+        }
         const services = servicesFor(cwd);
         services.active++;
         try {

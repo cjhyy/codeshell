@@ -24,12 +24,14 @@ interface Detail {
 export function SkillInstructions({
   api,
   workspace,
+  global = false,
   name,
   onClose,
   onSaved,
 }: {
   api: WorkbenchApi;
   workspace: string;
+  global?: boolean;
   name: string;
   onClose: () => void;
   onSaved: () => void;
@@ -48,7 +50,8 @@ export function SkillInstructions({
     setError("");
     api
       .read<Detail>(
-        "/api/v1/skills/detail?name=" + encodeURIComponent(name),
+        (global ? "/api/v1/configuration/global/skill?name=" : "/api/v1/skills/detail?name=") +
+          encodeURIComponent(name),
         workspace,
         abort.signal,
       )
@@ -57,10 +60,10 @@ export function SkillInstructions({
         if (
           next.name !== name ||
           typeof next.content !== "string" ||
-          typeof next.revision !== "string"
+          (!global && typeof next.revision !== "string")
         )
           throw new Error("电脑返回的 Skill 说明无效。");
-        setDetail(next);
+        setDetail(global ? { ...next, editable: false } : next);
         setDraft(next.content);
       })
       .catch((cause) => {
@@ -70,7 +73,7 @@ export function SkillInstructions({
       active.current = false;
       abort.abort();
     };
-  }, [api, workspace, name, attempt]);
+  }, [api, workspace, name, attempt, global]);
 
   async function save() {
     if (!detail?.editable || writing.current) return;

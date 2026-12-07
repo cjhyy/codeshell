@@ -164,6 +164,48 @@ async function fixture(overrides: Partial<DesktopWebApiOptions> = {}) {
   };
 }
 
+test("directly paired global settings share the desktop user layer and keep project overrides", async () => {
+  const f = await fixture();
+  const previous = process.env.HOME;
+  process.env.HOME = f.root;
+  try {
+    const dir = join(f.root, ".code-shell");
+    mkdirSync(join(dir, "skills", "phone-sync"), { recursive: true });
+    writeFileSync(
+      join(dir, "skills", "phone-sync", "SKILL.md"),
+      "---\ndescription: Example\n---\nBody",
+    );
+    const cookie = await f.authenticate();
+    const global = "/api/v1/configuration/global";
+    expect((await f.request(global)).status).toBe(401);
+    const view = await (await f.request(global, cookie)).json();
+    expect(view.workspace).toMatchObject({ path: "", settingsScope: "user" });
+    expect(
+      view.connections.some((c: { id: string }) => c.id === f.seed.modelConnections[0]!.id),
+    ).toBe(false);
+    expect(
+      (await f.put(global + "/skills", cookie, { name: "phone-sync", enabled: false })).status,
+    ).toBe(200);
+    expect(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).disabledSkills).toContain(
+      "phone-sync",
+    );
+    expect(
+      (await f.put("/api/v1/configuration/skills", cookie, { name: "phone-sync", enabled: true }))
+        .status,
+    ).toBe(200);
+    const enabled = async (path: string) =>
+      (await (await f.request(path, cookie)).json()).skills.find(
+        (s: { name: string }) => s.name === "phone-sync",
+      ).enabled;
+    expect(await enabled("/api/v1/configuration")).toBe(true);
+    expect(await enabled(global)).toBe(false);
+    expect((await f.put(global + "/connections", cookie, {})).status).toBe(404);
+  } finally {
+    if (previous === undefined) delete process.env.HOME;
+    else process.env.HOME = previous;
+  }
+});
+
 test("paired credentials exchange a private cookie without creating a Hub account; logout preserves pairing", async () => {
   const f = await fixture();
   expect(await (await f.request("/api/v1/auth/status")).json()).toEqual({

@@ -23,7 +23,7 @@ export interface HostModelPreset {
 }
 
 export interface HostConfiguration {
-  workspace: { path: string; skillDirectories: string[] };
+  workspace: { path: string; settingsScope?: "local" | "user"; skillDirectories: string[] };
   defaults: { text?: string; auxText?: string };
   connections: HostConnection[];
   catalog: Array<{ id: string; displayName: string; modelPresets?: HostModelPreset[] }>;
@@ -42,10 +42,13 @@ export interface HostConfiguration {
 
 const PATH = "/api/v1/configuration";
 
-function valid(value: HostConfiguration): HostConfiguration {
+function valid(value: HostConfiguration, global: boolean): HostConfiguration {
   if (
     !value ||
-    !value.workspace?.path ||
+    !value.workspace ||
+    (global
+      ? value.workspace.settingsScope !== "user" || value.workspace.path !== ""
+      : !value.workspace.path || value.workspace.settingsScope === "user") ||
     !value.defaults ||
     !Array.isArray(value.connections) ||
     !Array.isArray(value.catalog) ||
@@ -67,7 +70,13 @@ export function connectionLabel(
 }
 
 /** Reads one workspace's configuration and applies writes from the snapshot they return. */
-export function useHostConfiguration(api: WorkbenchApi, cwd: string | undefined, enabled = true) {
+export function useHostConfiguration(
+  api: WorkbenchApi,
+  cwd: string | undefined,
+  enabled = true,
+  global = false,
+) {
+  const path = global ? PATH + "/global" : PATH;
   const [value, setValue] = useState<HostConfiguration | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -81,7 +90,7 @@ export function useHostConfiguration(api: WorkbenchApi, cwd: string | undefined,
     setLoading(true);
     setError("");
     try {
-      const next = valid(await api.read<HostConfiguration>(PATH, cwd));
+      const next = valid(await api.read<HostConfiguration>(path, cwd), global);
       if (id === request.current) setValue(next);
     } catch (cause) {
       if (id === request.current)
@@ -89,7 +98,7 @@ export function useHostConfiguration(api: WorkbenchApi, cwd: string | undefined,
     } finally {
       if (id === request.current) setLoading(false);
     }
-  }, [api, cwd, enabled]);
+  }, [api, cwd, enabled, path, global]);
 
   useEffect(() => {
     setValue(null);
@@ -117,7 +126,7 @@ export function useHostConfiguration(api: WorkbenchApi, cwd: string | undefined,
       setError("");
       try {
         let next: HostConfiguration;
-        if (change.resource === "mcp") {
+        if (change.resource === "mcp" && !global) {
           const result = await api.put<{
             workspacePath: string;
             servers: HostConfiguration["mcpServers"];
@@ -139,7 +148,10 @@ export function useHostConfiguration(api: WorkbenchApi, cwd: string | undefined,
           };
         } else {
           const { resource, ...body } = change;
-          next = valid(await api.put<HostConfiguration>(`${PATH}/${resource}`, body, workspace));
+          next = valid(
+            await api.put<HostConfiguration>(`${path}/${resource}`, body, workspace),
+            global,
+          );
         }
         if (id !== request.current) return false;
         if (next.workspace.path !== workspace) throw new Error("项目已切换，请刷新设置。");
@@ -155,7 +167,7 @@ export function useHostConfiguration(api: WorkbenchApi, cwd: string | undefined,
         }
       }
     },
-    [api, enabled, value],
+    [api, enabled, value, global, path],
   );
 
   return { value, error, loading, saving, refresh, write };

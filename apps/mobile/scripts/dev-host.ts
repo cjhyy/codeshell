@@ -114,7 +114,7 @@ const projects = [...new Set([...sessions.values()].map((session) => session.cwd
  * A scripted stand-in for the Desktop web API: the configuration resource the
  * App's model picker and settings read and write. No credentials, no files.
  */
-const configuration = {
+const defaultConfiguration = {
   workspace: { path: "/Users/dev/projects/web-app", settingsScope: "local", skillDirectories: [] },
   defaults: { text: "sol", auxText: "" } as { text?: string; auxText?: string },
   connections: [
@@ -191,6 +191,17 @@ const configuration = {
   ],
   restartRequired: false,
 };
+const globalConfiguration = structuredClone(defaultConfiguration);
+globalConfiguration.workspace = { path: "", settingsScope: "user", skillDirectories: [] };
+globalConfiguration.skills = globalConfiguration.skills.filter(
+  (skill) => skill.source !== "project",
+);
+const projectConfigurations = new Map<string, typeof defaultConfiguration>();
+for (const project of projects) {
+  const value = structuredClone(defaultConfiguration);
+  value.workspace.path = project.path;
+  projectConfigurations.set(project.path, value);
+}
 const projectSkill = {
   content: "---\ndescription: 根据提交生成发布说明\n---\n整理本次发布的主要更改。",
   revision: "1",
@@ -216,7 +227,19 @@ const webApi = {
     request: import("node:http").IncomingMessage,
     response: import("node:http").ServerResponse,
   ) {
-    const path = new URL(request.url ?? "/", "http://localhost").pathname;
+    const url = new URL(request.url ?? "/", "http://localhost");
+    const global =
+      url.pathname === "/api/v1/configuration/global" ||
+      url.pathname.startsWith("/api/v1/configuration/global/");
+    const path = global
+      ? url.pathname.replace("/configuration/global", "/configuration")
+      : url.pathname;
+    const header = request.headers["x-codeshell-workspace"];
+    const cwd =
+      typeof header === "string" ? decodeURIComponent(header) : defaultConfiguration.workspace.path;
+    const configuration = global
+      ? globalConfiguration
+      : (projectConfigurations.get(cwd) ?? defaultConfiguration);
     const send = (value: unknown) => {
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify(value));
@@ -254,6 +277,19 @@ const webApi = {
     if (path === "/api/v1/mobile-workbench/plugins")
       return send({ plugins: configuration.plugins });
     if (path === "/api/v1/skills") return send({ skills: configuration.skills, directories: [] });
+    if (global && path === "/api/v1/configuration/skill") {
+      const name = url.searchParams.get("name");
+      return send({
+        name,
+        content: configuration.skills.find((item) => item.name === name)?.description ?? "",
+      });
+    }
+    if (global && path === "/api/v1/configuration/mcp" && request.method === "PUT") {
+      const body = await readBody(request);
+      const entry = configuration.mcpServers.find((item) => item.name === body.name);
+      if (entry) entry.enabled = body.enabled === true;
+      return send(configuration);
+    }
     if (path === "/api/v1/skills/detail") {
       const name = new URL(request.url!, "http://localhost").searchParams.get("name");
       return send(

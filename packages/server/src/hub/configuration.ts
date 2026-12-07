@@ -20,7 +20,7 @@ import {
   unavailableParameters,
 } from "./model-parameter-metadata.js";
 
-const ROOT = "/api/v1/configuration";
+export const GLOBAL_CONFIGURATION = "/api/v1/configuration/global";
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_SKILL_BYTES = 2 * 1024 * 1024;
 const MAX_CONNECTIONS = 512;
@@ -41,6 +41,8 @@ export class HubConfigurationError extends Error {
 
 export interface HubConfigurationOptions {
   cwd: string;
+  /** Only the paired Desktop host mounts the separate user-settings resource. */
+  userScope?: boolean;
   /** Host serializes changes against active/staged runs and refreshes its idle worker. */
   withMutation?: <T>(write: () => Promise<T>) => Promise<T>;
   /** Recheck the device after reading its request body, before writing settings. */
@@ -55,7 +57,10 @@ export interface HubConfigurationOptions {
 
 /** The caller must authenticate and check Origin before dispatching any request here. */
 export function createHubConfiguration(options: HubConfigurationOptions) {
-  const settingsManager = () => new SettingsManager(options.cwd, "full");
+  const scope = options.userScope ? "user" : "local";
+  const ROOT = options.userScope ? GLOBAL_CONFIGURATION : "/api/v1/configuration";
+  const cwd = options.userScope ? "" : options.cwd;
+  const settingsManager = () => new SettingsManager(cwd, "full");
   let closed = false;
   const probes = new Set<AbortController>();
   const probeOwners = new Map<AbortController, string>();
@@ -141,10 +146,10 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
     for (const id of connectionRevisions.keys())
       if (!connectionIds.has(id)) connectionRevisions.delete(id);
     const catalog = getMergedCatalog();
-    const disabled = computeEffectiveDisabledLists(manager, options.cwd);
+    const disabled = computeEffectiveDisabledLists(manager, cwd);
     invalidateSkillCache();
-    const allSkills = scanSkills(options.cwd);
-    const enabledSkills = new Set(scanSkills(options.cwd, disabled).map((skill) => skill.name));
+    const allSkills = scanSkills(cwd);
+    const enabledSkills = new Set(scanSkills(cwd, disabled).map((skill) => skill.name));
     const mcpServers = mergePluginMcpServers(
       settings.mcpServers,
       disabled.disabledPlugins,
@@ -152,11 +157,10 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
     );
     return {
       workspace: {
-        path: options.cwd,
-        settingsScope: "local" as const,
+        path: cwd,
+        settingsScope: scope,
         skillDirectories: [
-          join(options.cwd, ".code-shell", "skills"),
-          join(options.cwd, ".agents", "skills"),
+          ...(cwd ? [join(cwd, ".code-shell", "skills"), join(cwd, ".agents", "skills")] : []),
           join(userHome(), ".code-shell", "skills"),
         ],
       },
@@ -232,7 +236,7 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
     const selectedName = boundedString(name, "name", 256);
     invalidateSkillCache();
     // Resolve only from the same catalog the engine uses. A client never supplies a path.
-    const skill = scanSkills(options.cwd).find((entry) => entry.name === selectedName);
+    const skill = scanSkills(cwd).find((entry) => entry.name === selectedName);
     if (!skill) throw new HubConfigurationError(404, "skill not found");
     if (Buffer.byteLength(skill.content) > MAX_SKILL_BYTES) {
       throw new HubConfigurationError(413, "skill is too large to display");
@@ -254,7 +258,7 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
         ? input.auxText
         : boundedString(input.auxText, "auxText", 128);
     const manager = settingsManager();
-    manager.mutateSettingsForScope("local", options.cwd, (current) => {
+    manager.mutateSettingsForScope(scope, cwd, (current) => {
       const effective = settingsManager().get();
       if (text !== undefined) requireTextConnection(effective, text);
       if (auxText) requireTextConnection(effective, auxText);
@@ -407,22 +411,30 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
     if (typeof input.enabled !== "boolean")
       throw new HubConfigurationError(400, "enabled must be boolean");
     const enabled = input.enabled;
-    settingsManager().mutateSettingsForScope("local", options.cwd, (current) => {
+    settingsManager().mutateSettingsForScope(scope, cwd, (current) => {
       if (kind === "plugins") {
         if (!loadPluginCatalog().some((plugin) => plugin.name === name))
           throw new HubConfigurationError(404, "插件已不存在，请刷新列表。");
       } else {
         invalidateSkillCache();
-        const skill = scanSkills(options.cwd).find((entry) => entry.name === name);
+        const skill = scanSkills(cwd).find((entry) => entry.name === name);
         if (!skill) throw new HubConfigurationError(404, "skill not found");
         if (
           enabled &&
           skill.source === "plugin" &&
-          computeEffectiveDisabledLists(settingsManager(), options.cwd).disabledPlugins.includes(
+          computeEffectiveDisabledLists(settingsManager(), cwd).disabledPlugins.includes(
             name.split(":", 1)[0]!,
           )
         )
           throw new HubConfigurationError(400, "请先启用所属插件。");
+      }
+      if (scope === "user") {
+        const field = kind === "plugins" ? "disabledPlugins" : "disabledSkills";
+        const disabled = new Set<string>(settingsManager().get()[field] ?? []);
+        if (enabled) disabled.delete(name);
+        else disabled.add(name);
+        current[field] = [...disabled];
+        return;
       }
       const overrides = objectOrEmpty(current.capabilityOverrides);
       current.capabilityOverrides = {
@@ -433,11 +445,45 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
     invalidateSkillCache();
   }
 
+  function updateGlobalMcp(input: JsonObject): void {
+    knownFields(input, ["name", "enabled"]);
+    const name = boundedString(input.name, "name", 256);
+    if (typeof input.enabled !== "boolean") throw new HubConfigurationError(400, "启用状态无效。");
+    settingsManager().mutateSettingsForScope("user", cwd, (layer) => {
+      const settings = settingsManager().get();
+      const configured = Object.hasOwn(settings.mcpServers, name);
+      const servers = mergePluginMcpServers(
+        settings.mcpServers,
+        settings.disabledPlugins,
+        settings.mcpServerOverrides,
+      );
+      if (!Object.hasOwn(servers, name)) throw new HubConfigurationError(404, "该服务已不可用。");
+      if (!configured && name.startsWith("host:"))
+        throw new HubConfigurationError(400, "此服务由电脑管理。");
+      const field = configured ? "mcpServers" : "mcpServerOverrides";
+      const entries = objectOrEmpty(layer[field]);
+      layer[field] = {
+        ...entries,
+        [name]: { ...objectOrEmpty(entries[name]), enabled: input.enabled },
+      };
+    });
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const url = new URL(req.url ?? "/", "http://localhost");
     if (url.pathname !== ROOT && !url.pathname.startsWith(`${ROOT}/`)) return false;
     try {
       if (closed) throw new HubConfigurationError(503, "服务正在关闭。");
+      if (options.userScope) {
+        await authorize(req);
+        if (
+          ![
+            ROOT,
+            ...["defaults", "plugins", "skills", "mcp", "skill"].map((name) => ROOT + "/" + name),
+          ].includes(url.pathname)
+        )
+          throw new HubConfigurationError(404, "global configuration endpoint not found");
+      }
       if (req.method === "GET" && url.pathname === ROOT) {
         json(res, 200, snapshot());
       } else if (req.method === "GET" && url.pathname === `${ROOT}/skill`) {
@@ -524,7 +570,9 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
                 ? (input: JsonObject) => updateCapability("skills", input)
                 : url.pathname === `${ROOT}/plugins`
                   ? (input: JsonObject) => updateCapability("plugins", input)
-                  : undefined;
+                  : options.userScope && url.pathname === ROOT + "/mcp"
+                    ? updateGlobalMcp
+                    : undefined;
         if (!update) throw new HubConfigurationError(404, "configuration endpoint not found");
         if (
           req.method !== "PUT" &&
