@@ -1,7 +1,18 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { acquireFileLock } from "@cjhyy/code-shell-core/internal";
 import {
   APPROVAL_LOG_MAX_RECORDS,
   APPROVAL_LOG_RETENTION_MS,
@@ -9,8 +20,8 @@ import {
   type ApprovalLogRecord,
 } from "../../shared/approval-log.js";
 import {
-  APPROVAL_LOG_FILE,
   appendApprovalLog,
+  approvalLogFile,
   approvalLogOperations,
   importLegacyApprovals,
   kernelDecisionLog,
@@ -45,11 +56,15 @@ function entry(patch: Partial<ApprovalLogEntry> = {}): ApprovalLogEntry {
     ...patch,
   };
 }
-const file = (root: string) => join(root, APPROVAL_LOG_FILE);
+const file = (root: string) => approvalLogFile(root);
 const stored = (root: string) =>
   JSON.parse(readFileSync(file(root), "utf8")) as { version: number; records: unknown[] };
+function writeLog(root: string, contents: string) {
+  mkdirSync(dirname(file(root)), { recursive: true });
+  writeFileSync(file(root), contents);
+}
 function seed(root: string, records: unknown[]) {
-  writeFileSync(file(root), JSON.stringify({ version: 1, records }));
+  writeLog(root, JSON.stringify({ version: 1, records }));
 }
 function record(index: number, at: number): ApprovalLogRecord {
   return { ...entry({ at }), id: `seed-${String(index).padStart(5, "0")}` };
@@ -192,7 +207,7 @@ describe("approval log storage", () => {
   test("a log it cannot read is never overwritten", () => {
     for (const contents of ["{not json", JSON.stringify({ version: 2, records: [] }), "[]"]) {
       const root = sessionsRoot();
-      writeFileSync(file(root), contents);
+      writeLog(root, contents);
       expect(() => appendApprovalLog(root, { records: [entry()] }, permit(), NOW)).toThrow();
       expect(() =>
         importLegacyApprovals(root, { entries: [legacy("deny", 1)] }, permit(), NOW),
@@ -200,6 +215,56 @@ describe("approval log storage", () => {
       expect(() => listApprovalLog(root, {}, NOW)).toThrow();
       expect(readFileSync(file(root), "utf8")).toBe(contents);
     }
+  });
+
+  test("keeps its file in a directory of its own, private to the user", () => {
+    const root = sessionsRoot();
+    appendApprovalLog(root, { records: [entry()] }, permit(), NOW);
+    expect(file(root)).toBe(join(root, ".approval-log", "approvals-v1.json"));
+    expect(readdirSync(root)).toEqual([".approval-log"]);
+    expect(statSync(dirname(file(root))).mode & 0o777).toBe(0o700);
+    expect(statSync(file(root)).mode & 0o777).toBe(0o600);
+  });
+
+  test("never writes through a link in place of its directory", () => {
+    const root = sessionsRoot();
+    const elsewhere = join(dirname(root), "elsewhere");
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, join(root, ".approval-log"));
+    expect(() => appendApprovalLog(root, { records: [entry()] }, permit(), NOW)).toThrow();
+    expect(readdirSync(elsewhere)).toEqual([]);
+  });
+
+  test("a writer holding the sessions root's lock never holds up the log", () => {
+    const root = sessionsRoot();
+    // As another file written beside the sessions would: it locks their directory.
+    const release = acquireFileLock(join(root, "other-v1.json"));
+    try {
+      const started = Date.now();
+      appendApprovalLog(root, { records: [entry()] }, permit(), NOW);
+      expect(listApprovalLog(root, {}, NOW).records).toHaveLength(1);
+      expect(Date.now() - started).toBeLessThan(5_000);
+    } finally {
+      release();
+    }
+  });
+
+  test("a time later than now is kept as now, on writes and imports", () => {
+    const root = sessionsRoot();
+    appendApprovalLog(
+      root,
+      { records: [entry({ at: NOW + 10 * 365 * DAY, summary: "future" })] },
+      permit(),
+      NOW,
+    );
+    importLegacyApprovals(root, { entries: [legacy("approve", NOW + DAY)] }, permit(), NOW);
+    expect(listApprovalLog(root, {}, NOW).records.map((row) => row.at)).toEqual([NOW, NOW]);
+    // So it ages out like any other decision instead of topping every page.
+    expect(listApprovalLog(root, {}, NOW + APPROVAL_LOG_RETENTION_MS + 1).records).toEqual([]);
+    // The import's key still names the entry as the window kept it: a repeat is a no-op.
+    expect(
+      importLegacyApprovals(root, { entries: [legacy("approve", NOW + DAY)] }, permit(), NOW),
+    ).toMatchObject({ imported: 0, duplicates: 1 });
   });
 
   test("a revoked business call writes nothing", () => {

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { mutateJsonFile } from "@cjhyy/code-shell-core/internal";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
@@ -21,7 +22,14 @@ import {
 } from "../../shared/approval-log.js";
 import { claimBusinessCommit, type BusinessGrant, type BusinessMethods } from "./business-calls.js";
 
-export const APPROVAL_LOG_FILE = ".approval-log-v1.json";
+/**
+ * The log has a directory of its own: a write locks the file's directory, and
+ * locking the sessions root would queue it behind every other writer there.
+ */
+const APPROVAL_LOG_DIRECTORY = ".approval-log";
+const APPROVAL_LOG_FILE = "approvals-v1.json";
+export const approvalLogFile = (sessionsRoot: string) =>
+  join(sessionsRoot, APPROVAL_LOG_DIRECTORY, APPROVAL_LOG_FILE);
 /** A larger file is refused rather than replaced. */
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 /** A write keeps the newest records that fit; the count and age limits normally bind first. */
@@ -209,12 +217,16 @@ function retain(rows: unknown[], now: number): unknown[] {
   return kept.slice(0, count);
 }
 
-/** Reads (and replaces) the log inside the shared cross-process lock. */
+/** Reads (and replaces) the log inside the cross-process lock on its own directory. */
 function change<R>(
   sessionsRoot: string,
   mutation: (rows: unknown[]) => { value?: unknown[]; result: R },
 ) {
-  return mutateJsonFile<unknown[], R>(join(sessionsRoot, APPROVAL_LOG_FILE), {
+  const directory = join(sessionsRoot, APPROVAL_LOG_DIRECTORY);
+  // Only this user reads the log; the lock and the file never follow a link.
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  if (!lstatSync(directory).isDirectory()) throw Error("The approval log directory is unusable");
+  return mutateJsonFile<unknown[], R>(join(directory, APPROVAL_LOG_FILE), {
     maxBytes: MAX_FILE_BYTES,
     mode: 0o600,
     parse(raw) {
@@ -239,7 +251,12 @@ export function appendApprovalLog(
 ): { ids: string[] } {
   const entries = appendInput(input);
   return change(sessionsRoot, (rows) => {
-    const added = entries.map((entry) => ({ id: randomUUID(), ...entry }));
+    // A time later than now would top every page and never age out.
+    const added = entries.map((entry) => ({
+      id: randomUUID(),
+      ...entry,
+      at: Math.min(entry.at, now),
+    }));
     if (permit) claimBusinessCommit(permit);
     return { value: retain([...added, ...rows], now), result: { ids: added.map((row) => row.id) } };
   });
@@ -362,7 +379,8 @@ export function importLegacyApprovals(
       else {
         known.add(record.id);
         if (key) decided.add(key);
-        added.push(record);
+        // Its key keeps the time the window gave; the record is never dated after now.
+        added.push({ ...record, at: Math.min(record.at, now) });
       }
     }
     if (!added.length) return { result: { imported: 0, duplicates, expired, invalid } };
