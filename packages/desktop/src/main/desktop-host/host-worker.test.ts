@@ -197,6 +197,7 @@ describe("a window's approval through the Host", () => {
                 at: expect.any(Number),
                 via: { kind: "desktop" },
                 sessionId: "s1",
+                requestId: "r1",
                 toolName: "Bash",
                 summary: "npm publish",
                 result: "approved",

@@ -1132,6 +1132,7 @@ export function imDecisionWorkerActions(
               decision,
               subject: approvalLogSubject(request),
               sessionId: route.sessionId,
+              requestId: route.requestId,
             }),
           (error) => log.failed(error),
         );

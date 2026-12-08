@@ -293,6 +293,7 @@ describe("external runtime decision prompts", () => {
         via: { kind: "im", channel: "wechat" },
         runtime: "codex",
         sessionId: XID,
+        requestId: first.requestId,
         cwd: "/repo",
         result: "denied",
         toolName: "Bash",

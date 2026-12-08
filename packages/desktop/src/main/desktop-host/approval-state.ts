@@ -23,8 +23,7 @@ interface CallerView {
 /** What the approval log needs of a request after Core has resolved and dropped it. */
 interface SeenRequest {
   sessionId: string;
-  /** Absent for the Host's own internal requests, which nobody decides. */
-  subject?: { toolName: string; summary: string };
+  subject: { toolName: string; summary: string };
   settledAt?: number;
 }
 const SEEN_LIMIT = 1_000;
@@ -65,15 +64,12 @@ export class HostApprovalState {
       return;
     }
     if (typeof sessionId !== "string") return;
+    // The Host answers its own browser, panel and workspace requests: nobody
+    // decides them, so they are not kept and never take a person's place.
+    if (classifyHostRequest(message, line)) return;
     const key = seenKey(sessionId, requestId);
     this.seen.delete(key);
-    // The Host's own browser, panel and workspace requests are nobody's decision.
-    this.seen.set(
-      key,
-      classifyHostRequest(message, line)
-        ? { sessionId }
-        : { sessionId, subject: approvalLogSubject(params?.request as never) },
-    );
+    this.seen.set(key, { sessionId, subject: approvalLogSubject(params?.request as never) });
     this.prune();
   }
   forgetSession(id: string) {
@@ -105,7 +101,10 @@ export class HostApprovalState {
     };
   }
 
-  /** The log entry for a decision Core accepted. Undefined for the Host's own internal requests. */
+  /**
+   * The log entry for a decision Core accepted, with what the Host saw of its
+   * request. Undefined when a host or deadline decided it.
+   */
   logEntry({
     sessionId,
     requestId,
@@ -115,17 +114,24 @@ export class HostApprovalState {
   }: ApprovalLogDecision): ApprovalLogEntry | undefined {
     this.prune();
     const seen = this.seen.get(seenKey(sessionId, requestId));
-    if (seen && !seen.subject) return;
-    return approvalLogEntry({ at, via, decision, sessionId, subject: seen?.subject });
+    return approvalLogEntry({ at, via, decision, sessionId, requestId, subject: seen?.subject });
   }
 
   private prune() {
     const cutoff = this.now() - SETTLED_MEMORY_MS;
     for (const [key, seen] of this.seen)
       if (seen.settledAt !== undefined && seen.settledAt <= cutoff) this.seen.delete(key);
-    for (const key of this.seen.keys()) {
-      if (this.seen.size <= SEEN_LIMIT) break;
-      this.seen.delete(key);
+    // Over the limit, the request settled the earliest goes first; a request
+    // someone may still decide goes only when none is settled, oldest first.
+    while (this.seen.size > SEEN_LIMIT) {
+      let victim = this.seen.keys().next().value!;
+      let earliest = Infinity;
+      for (const [key, seen] of this.seen)
+        if (seen.settledAt !== undefined && seen.settledAt < earliest) {
+          victim = key;
+          earliest = seen.settledAt;
+        }
+      this.seen.delete(victim);
     }
   }
 

@@ -33,6 +33,8 @@ export interface ApprovalLogEntry {
   runtime?: ApprovalLogRuntime;
   /** The session's title and project are looked up by id when the log is shown. */
   sessionId?: string;
+  /** The request decided; with the session it names one decision. */
+  requestId?: string;
   cwd?: string;
   /** Empty when the recording surface never saw the request's details. */
   toolName: string;
@@ -81,7 +83,7 @@ export interface LegacyApprovalImport {
 
 export interface LegacyApprovalImportResult {
   imported: number;
-  /** Already in the log under the same stable key. */
+  /** Already in the log: the same entry, or a decision on the same request in the same session. */
   duplicates: number;
   /** Outside what the log keeps (older than 90 days, or beyond the newest 5,000). */
   expired: number;
@@ -130,6 +132,7 @@ export const APPROVAL_LOG_MAX_RECORDS = 5_000;
 export const APPROVAL_LOG_LIMITS = {
   id: 600,
   sessionId: 256,
+  requestId: 256,
   cwd: 1024,
   toolName: 200,
   summary: 500,
@@ -212,6 +215,7 @@ export function approvalLogEntry(input: {
   decision: unknown;
   subject?: { toolName: string; summary: string };
   sessionId?: string;
+  requestId?: string;
   cwd?: string;
   runtime?: ApprovalLogRuntime;
 }): ApprovalLogEntry | undefined {
@@ -247,13 +251,14 @@ export function approvalLogEntry(input: {
         detail.pathScope = fields.pathScope;
     }
   }
-  const { sessionId, cwd, runtime } = input;
+  const { sessionId, requestId, cwd, runtime } = input;
   return {
     at: input.at,
     via: boundedVia(input.via),
     ...(runtime ? { runtime } : {}),
     // Identifiers and paths are kept whole or not at all.
     ...(sessionId && sessionId.length <= APPROVAL_LOG_LIMITS.sessionId ? { sessionId } : {}),
+    ...(requestId && requestId.length <= APPROVAL_LOG_LIMITS.requestId ? { requestId } : {}),
     ...(cwd && cwd.length <= APPROVAL_LOG_LIMITS.cwd ? { cwd } : {}),
     toolName: subject?.toolName ?? "",
     summary: subject?.summary ?? "",

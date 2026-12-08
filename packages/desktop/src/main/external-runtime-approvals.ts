@@ -480,6 +480,7 @@ export class ExternalRuntimeApprovals {
             decision,
             subject: approvalLogSubject(entry.request),
             sessionId: entry.sessionId,
+            requestId,
             ...(runtime?.kind ? { runtime: runtime.kind } : {}),
             ...(runtime ? { cwd: runtime.cwd } : {}),
           }),

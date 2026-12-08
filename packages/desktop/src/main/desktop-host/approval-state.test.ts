@@ -37,6 +37,7 @@ describe("HostApprovalState log entries", () => {
       at: 42,
       via: { kind: "desktop" },
       sessionId: "s1",
+      requestId: "r1",
       result: "approved",
       toolName: "Bash",
       summary: "ls -la",
@@ -49,12 +50,28 @@ describe("HostApprovalState log entries", () => {
     expect(state.logEntry(accepted("s1", "r1"))).toMatchObject({ toolName: "", summary: "" });
   });
 
-  test("never turn the Host's own internal requests into a person's decision", () => {
-    const state = new HostApprovalState(() => true);
-    state.observe(requested("s1", "b1", { toolName: "__browser_action__", args: {} }));
-    state.observe(requested("s1", "p1", { toolName: "__panel_action__", args: {} }));
-    expect(state.logEntry(accepted("s1", "b1"))).toBeUndefined();
-    expect(state.logEntry(accepted("s1", "p1"))).toBeUndefined();
+  test("never keep the Host's own requests, so they cannot push out a person's", () => {
+    let now = 0;
+    const state = new HostApprovalState(
+      () => true,
+      () => now,
+    );
+    state.observe(requested("s1", "person-1", bash));
+    // Nobody decides these: the Host answers them itself.
+    for (let i = 0; i < 1_000; i++)
+      state.observe(
+        requested("s2", `browser-${i}`, {
+          toolName: "__browser_action__",
+          args: { action: "click" },
+        }),
+      );
+    state.observe(requested("s2", "panel-1", { toolName: "__panel_action__", args: {} }));
+    now += 60 * 60_000; // an hour on, the person decides
+    expect(state.logEntry(accepted("s1", "person-1"))).toMatchObject({
+      toolName: "Bash",
+      summary: "ls -la",
+    });
+    // A model question is a person's to answer, so it is kept.
     state.observe(
       requested("s1", "q1", {
         toolName: "__ask_user__",
@@ -87,7 +104,24 @@ describe("HostApprovalState log entries", () => {
     expect(state.logEntry(accepted("s2", "r2"))).toMatchObject({ toolName: "" });
   });
 
-  test("remember a bounded number of requests", () => {
+  test("over the limit, forget settled requests first and people still waiting last", () => {
+    const state = new HostApprovalState(() => true);
+    state.observe(requested("s1", "waiting", bash));
+    for (let i = 0; i < 999; i++) {
+      state.observe(requested("s1", `done-${i}`, bash));
+      state.observe(resolved("s1", `done-${i}`));
+    }
+    state.observe(requested("s1", "late-1", bash));
+    state.observe(requested("s1", "late-2", bash));
+    expect(state.logEntry(accepted("s1", "waiting"))).toMatchObject({ toolName: "Bash" });
+    // The two settled the earliest made room.
+    expect(state.logEntry(accepted("s1", "done-0"))).toMatchObject({ toolName: "" });
+    expect(state.logEntry(accepted("s1", "done-1"))).toMatchObject({ toolName: "" });
+    expect(state.logEntry(accepted("s1", "done-2"))).toMatchObject({ toolName: "Bash" });
+    expect(state.logEntry(accepted("s1", "late-2"))).toMatchObject({ toolName: "Bash" });
+  });
+
+  test("remember a bounded number of requests, the people waiting longest going first", () => {
     const state = new HostApprovalState(() => true);
     for (let i = 0; i < 1_100; i++) state.observe(requested("s1", `r${i}`, bash));
     expect(state.logEntry(accepted("s1", "r0"))).toMatchObject({ toolName: "" });

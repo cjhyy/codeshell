@@ -37,6 +37,7 @@ const ENTRY_FIELDS = new Set([
   "via",
   "runtime",
   "sessionId",
+  "requestId",
   "cwd",
   "toolName",
   "summary",
@@ -93,6 +94,7 @@ function readEntry(value: Fields): ApprovalLogEntry | undefined {
     !RESULTS.has(value.result as string) ||
     (value.runtime !== undefined && value.runtime !== "claude" && value.runtime !== "codex") ||
     !optionalText(value.sessionId, APPROVAL_LOG_LIMITS.sessionId) ||
+    !optionalText(value.requestId, APPROVAL_LOG_LIMITS.requestId) ||
     !optionalText(value.cwd, APPROVAL_LOG_LIMITS.cwd) ||
     !fits(value.toolName, APPROVAL_LOG_LIMITS.toolName) ||
     !fits(value.summary, APPROVAL_LOG_LIMITS.summary) ||
@@ -108,6 +110,7 @@ function readEntry(value: Fields): ApprovalLogEntry | undefined {
   const optional = [
     "runtime",
     "sessionId",
+    "requestId",
     "cwd",
     "reason",
     "answer",
@@ -287,8 +290,8 @@ function legacyRecord(value: unknown): ApprovalLogRecord | undefined {
     return;
   const { requestId, sessionId, request } = envelope;
   if (
-    // Request ids are as bounded as session ids; together they stay within an id.
-    !fits(requestId, APPROVAL_LOG_LIMITS.sessionId) ||
+    // A session id and a request id together stay within a record id.
+    !fits(requestId, APPROVAL_LOG_LIMITS.requestId) ||
     !requestId ||
     (sessionId !== undefined && !fits(sessionId, APPROVAL_LOG_LIMITS.sessionId)) ||
     !isFields(request) ||
@@ -305,12 +308,24 @@ function legacyRecord(value: unknown): ApprovalLogRecord | undefined {
     result: denied ? (question ? "skipped" : "denied") : question ? "answered" : "approved",
     via: { kind: "desktop" },
     ...(sessionId ? { sessionId: sessionId as string } : {}),
+    requestId,
     ...approvalLogSubject(request),
     ...(denied && reason ? { reason: clipText(reason, APPROVAL_LOG_LIMITS.reason) } : {}),
   };
 }
 
-/** Imports the window's former history; a stable key per entry makes repeats no-ops. */
+/** A request in its session names one decision; an entry without a request id names none. */
+function decisionKey(entry: ApprovalLogEntry): string | undefined {
+  return entry.requestId === undefined
+    ? undefined
+    : JSON.stringify([entry.sessionId ?? "", entry.requestId]);
+}
+
+/**
+ * Imports the window's former history; a stable key per entry makes repeats
+ * no-ops, and a decision the log already holds (the Host logged it, or the
+ * history kept it twice) is not imported again.
+ */
 export function importLegacyApprovals(
   sessionsRoot: string,
   input: unknown,
@@ -328,17 +343,25 @@ export function importLegacyApprovals(
   const cutoff = now - APPROVAL_LOG_RETENTION_MS;
   return change(sessionsRoot, (rows) => {
     const known = new Set(rows.map(rowId));
+    const decided = new Set<string>();
+    for (const row of rows) {
+      const record = readRecord(row);
+      const key = record && decisionKey(record);
+      if (key) decided.add(key);
+    }
     const added: ApprovalLogRecord[] = [];
     let duplicates = 0;
     let expired = 0;
     let invalid = 0;
     for (const entry of entries) {
       const record = legacyRecord(entry);
+      const key = record && decisionKey(record);
       if (!record) invalid++;
-      else if (known.has(record.id)) duplicates++;
+      else if (known.has(record.id) || (key && decided.has(key))) duplicates++;
       else if (record.at < cutoff) expired++;
       else {
         known.add(record.id);
+        if (key) decided.add(key);
         added.push(record);
       }
     }
@@ -409,7 +432,7 @@ function readApprovalLogDecision(input: unknown): ApprovalLogDecision {
     !via ||
     !fits(input.sessionId, APPROVAL_LOG_LIMITS.sessionId) ||
     !input.sessionId ||
-    !fits(input.requestId, APPROVAL_LOG_LIMITS.sessionId) ||
+    !fits(input.requestId, APPROVAL_LOG_LIMITS.requestId) ||
     !input.requestId ||
     !isTime(input.at) ||
     !(typeof input.decision === "string" || isFields(input.decision))

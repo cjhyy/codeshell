@@ -1035,6 +1035,7 @@ test("a phone's answer to an external prompt reaches the router naming the phone
       via: { kind: "phone", device: "Test iPhone" },
       runtime: "claude",
       sessionId: "external",
+      requestId,
       cwd: "/workspace",
       result: "approved",
       toolName: "Bash",

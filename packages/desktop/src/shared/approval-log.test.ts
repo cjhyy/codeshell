@@ -201,11 +201,24 @@ describe("approvalLogEntry", () => {
     });
   });
 
+  test("names the request it answers, whole or not at all", () => {
+    const decision = { approved: true };
+    expect(approvalLogEntry({ ...base, requestId: "r1", decision })).toMatchObject({
+      sessionId: "s1",
+      requestId: "r1",
+    });
+    const longest = "r".repeat(APPROVAL_LOG_LIMITS.requestId);
+    expect(approvalLogEntry({ ...base, requestId: longest, decision })!.requestId).toBe(longest);
+    for (const requestId of [`${longest}r`, ""])
+      expect(approvalLogEntry({ ...base, requestId, decision })).not.toHaveProperty("requestId");
+  });
+
   test("bounds every value it keeps", () => {
     const entry = approvalLogEntry({
       at: 5,
       via: { kind: "phone", device: "d".repeat(300) },
       sessionId: "s".repeat(300),
+      requestId: "r".repeat(300),
       cwd: "/".repeat(2000),
       subject: bash,
       decision: { approved: false, reason: "r".repeat(900) },
@@ -215,6 +228,7 @@ describe("approvalLogEntry", () => {
     expect(entry.reason).toHaveLength(APPROVAL_LOG_LIMITS.reason);
     // Identifiers and paths are never shortened into something else.
     expect(entry).not.toHaveProperty("sessionId");
+    expect(entry).not.toHaveProperty("requestId");
     expect(entry).not.toHaveProperty("cwd");
     expect(
       approvalLogEntry({ ...base, via: { kind: "im", channel: "c".repeat(65) }, decision: {} })!

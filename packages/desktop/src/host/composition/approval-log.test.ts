@@ -71,6 +71,7 @@ describe("approval log storage", () => {
       result: "denied",
       via: { kind: "phone", device: "iPhone" },
       runtime: "codex",
+      requestId: "request-7",
       cwd: "/work/project",
       reason: "not now",
     });
@@ -239,6 +240,9 @@ describe("approval log storage", () => {
       ["a long tool name", { records: [entry({ toolName: "x".repeat(201) })] }],
       ["a missing tool name", { records: [{ ...entry(), toolName: undefined }] }],
       ["an empty session id", { records: [entry({ sessionId: "" })] }],
+      ["an empty request id", { records: [entry({ requestId: "" })] }],
+      ["a numeric request id", { records: [entry({ requestId: 7 as never })] }],
+      ["a long request id", { records: [entry({ requestId: "r".repeat(257) })] }],
       ["a once scope", { records: [entry({ scope: "once" as never })] }],
       ["an unknown path scope", { records: [entry({ pathScope: "repo" as never })] }],
     ];
@@ -325,6 +329,7 @@ describe("legacy import", () => {
         result: "denied",
         via: { kind: "desktop" },
         sessionId: "session-legacy",
+        requestId: `request-${NOW - 1}`,
         toolName: "Bash",
         summary: `echo ${NOW - 1}`,
         reason: "too risky",
@@ -336,6 +341,7 @@ describe("legacy import", () => {
         result: "approved",
         via: { kind: "desktop" },
         sessionId: "session-legacy",
+        requestId: `request-${NOW - 2}`,
         toolName: "Bash",
         summary: `echo ${NOW - 2}`,
       },
@@ -346,6 +352,7 @@ describe("legacy import", () => {
         result: "answered",
         via: { kind: "desktop" },
         sessionId: "session-legacy",
+        requestId: "question",
         toolName: "__ask_user__",
         summary: "Ship?",
       },
@@ -368,6 +375,43 @@ describe("legacy import", () => {
         NOW,
       ),
     ).toMatchObject({ imported: 1, duplicates: 1 });
+  });
+
+  test("a decision already in the log under its session and request is not imported again", () => {
+    const root = sessionsRoot();
+    // The Host logged a window decision that the window's history also kept.
+    const command = (text: string) => ({ toolName: "Bash", args: { command: text } });
+    appendApprovalLog(
+      root,
+      { records: [entry({ at: NOW - 5, sessionId: "s1", requestId: "req-1", summary: "deploy" })] },
+      permit(),
+      NOW,
+    );
+    const history = [
+      legacy("approve", NOW - 3, {
+        envelope: { sessionId: "s1", requestId: "req-1", request: command("deploy") },
+      }),
+      // The same request id in another session is another decision.
+      legacy("approve", NOW - 2, {
+        envelope: { sessionId: "s2", requestId: "req-1", request: command("npm test") },
+      }),
+      // A request the history kept twice is one decision.
+      legacy("deny", NOW - 1, {
+        envelope: { sessionId: "s2", requestId: "req-1", request: command("npm test") },
+      }),
+    ];
+    expect(importLegacyApprovals(root, { entries: history }, permit(), NOW)).toEqual({
+      imported: 1,
+      duplicates: 2,
+      expired: 0,
+      invalid: 0,
+    });
+    expect(
+      listApprovalLog(root, {}, NOW).records.map((row) => [row.sessionId, row.requestId, row.at]),
+    ).toEqual([
+      ["s2", "req-1", NOW - 2],
+      ["s1", "req-1", NOW - 5],
+    ]);
   });
 
   test("a model question the window declined is imported as skipped", () => {
@@ -406,6 +450,7 @@ describe("legacy import", () => {
         at: NOW - 1,
         result: "approved",
         via: { kind: "desktop" },
+        requestId: "r",
         toolName: "Read",
         summary: "/a",
       },
