@@ -494,4 +494,59 @@ describe("Mimi work progress", () => {
     }
     expect(rows.find((r) => r.title === "limit")?.state).toBe("next");
   });
+  test("failed work whose opened session is no longer listed does not wait in next", () => {
+    const rows = buildPetProgress(
+      [
+        // Its session was archived (or deleted): the catalog no longer lists it.
+        task("archived", "failed", { sessionId: "gone", runId: "r1", startedAt: 1 }),
+        task("dropped", "interrupted", { sessionId: "hidden", startedAt: 1 }),
+        // A launch that never opened a session has nothing else to stand in for it.
+        task("never-opened", "failed", { sessionId: "not-created" }),
+      ],
+      [],
+      [],
+      [],
+      [],
+    );
+    expect(rows.map((row) => [row.id, row.state])).toEqual([["task:never-opened", "next"]]);
+  });
+
+  test("a later success in the same session or request settles an earlier failure", () => {
+    const sessions = [
+      session("failed-here", { terminal: { status: "failed", at: 5, runId: "r1" } }),
+      session("retried-there", { terminal: { status: "completed", at: 9, runId: "r2" } }),
+    ];
+    const map = buildPetWorkMap(sessions, []);
+    const rows = buildPetProgress(
+      [
+        task("first", "failed", {
+          sessionId: "failed-here",
+          requestClientMessageId: "turn",
+          runId: "r1",
+          completedAt: 5,
+        }),
+        task("second", "completed", {
+          sessionId: "retried-there",
+          requestClientMessageId: "turn",
+          runId: "r2",
+          createdAt: 6,
+          completedAt: 9,
+        }),
+        // Same session: a long run finished after a later launch failed.
+        task("long", "completed", { sessionId: "pending-launch", completedAt: 9 }),
+        task("quick-fail", "failed", { sessionId: "pending-launch", createdAt: 3, completedAt: 5 }),
+        // A success before the failure settles nothing.
+        task("early", "completed", { sessionId: "still-failed", completedAt: 2 }),
+        task("late-fail", "failed", { sessionId: "still-failed", createdAt: 3, completedAt: 5 }),
+      ],
+      [],
+      map.allItems!,
+      sessions,
+      [],
+    );
+    expect(rows.filter((row) => row.state === "next").map((row) => row.id)).toEqual([
+      "task:late-fail",
+    ]);
+    expect(rows.find((row) => row.id === "completed:retried-there")?.state).toBe("completed");
+  });
 });

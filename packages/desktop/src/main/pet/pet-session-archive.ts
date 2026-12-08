@@ -1,3 +1,9 @@
+import type {
+  PetLongTask,
+  PetLongTaskControlRequest,
+  PetLongTaskControlResult,
+  PetLongTaskSnapshot,
+} from "@cjhyy/code-shell-pet";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
 
 export interface PetArchivableSession {
@@ -81,4 +87,42 @@ export async function archivePetSessionsBySelector(options: {
     );
   }
   return { action: "archive", archived, count: archived.length };
+}
+
+export interface PetArchivedSessionTasks {
+  getSnapshot(): Promise<PetLongTaskSnapshot> | PetLongTaskSnapshot;
+  control(request: PetLongTaskControlRequest): Promise<PetLongTaskControlResult>;
+  clearTerminalTask(taskId: string): Promise<unknown>;
+}
+
+const LIVE_TASK = new Set<PetLongTask["status"]>(["queued", "running", "waiting"]);
+const TERMINAL_TASK = new Set<PetLongTask["status"]>(["completed", "failed", "cancelled"]);
+
+/**
+ * Archiving a Session, from any entry point, closes Mimi's records on it the
+ * way the work page's own cleanup does: cancel what has not ended, then clear.
+ * Work still under way is left to finish; its end is recorded as usual. One
+ * record that cannot be closed does not keep the others open.
+ */
+export async function closePetTasksForArchivedSession(
+  tasks: PetArchivedSessionTasks,
+  sessionId: string,
+  onError: (taskId: string, error: unknown) => void,
+): Promise<string[]> {
+  const closed: string[] = [];
+  const snapshot = await tasks.getSnapshot();
+  for (const task of snapshot.tasks) {
+    if (task.sessionId !== sessionId || LIVE_TASK.has(task.status)) continue;
+    try {
+      if (!TERMINAL_TASK.has(task.status)) {
+        const result = await tasks.control({ taskId: task.id, action: "cancel" });
+        if (!result.ok) throw new Error(result.message);
+      }
+      await tasks.clearTerminalTask(task.id);
+      closed.push(task.id);
+    } catch (error) {
+      onError(task.id, error);
+    }
+  }
+  return closed;
 }
