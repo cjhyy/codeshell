@@ -10,6 +10,16 @@ const esc = (v) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
   );
 const art = {
+  terminal:'<path d="m5.5 7 5 5-5 5m7 0h5"/>',
+  panel:'<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',
+  edit:'<path d="M13.5 5H7a3 3 0 0 0-3 3v9a3 3 0 0 0 3 3h9a3 3 0 0 0 3-3v-6M10 14l1-4 7-7 3 3-7 7-4 1Z"/>',
+  search:'<circle cx="10" cy="10" r="6.4"/><path d="m15 15 5 5"/>',
+  down:'<path d="m8 10 4 4 4-4"/>',
+  send:'<path d="M12 19V5m-6 6 6-6 6 6"/>',
+  stop:'<rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" stroke="none"/>',
+  list:'<path d="m3 7 2 2 3-4m3 2h9M3 16l2 2 3-4m3 2h9"/>',
+  chevron:'<path d="m9 6 6 6-6 6"/>',
+  
   cloud: '<path d="M7 18a5 5 0 0 1-.5-10 7 7 0 0 1 13 2.1A4.2 4.2 0 0 1 18 18Z"/>',
   pc: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/>',
   chat: '<path d="M4 4h16v12H9l-5 4Z"/>',
@@ -29,8 +39,8 @@ const art = {
   file: '<path d="M6 2h8l4 4v16H6Zm7 1v5h5M9 12h6m-6 4h6"/>',
 };
 const icon = (name) => '<svg aria-hidden="true" viewBox="0 0 24 24">' + art[name] + "</svg>";
-const logo =
-  '<div class="brand"><span class="logomark" aria-hidden="true">&gt;_</span>CodeShell</div>';
+const mark = '<span class="logomark" aria-hidden="true">'+icon("terminal")+'</span>';
+const logo = '<div class="brand">'+mark+'<span>CodeShell</span></div>';
 const targets = {
   cloud: { name: "云端工作区", short: "云端", icon: "cloud" },
   pc: { name: "我的 MacBook", short: "MacBook", icon: "pc" },
@@ -79,7 +89,10 @@ const demoUsers = [
   ["陈予", "chen.yu", "成员"],
   ["许安", "an.xu", "成员"],
 ];
-const selected = { cloud: 0, pc: 0 };
+// Untitled drafts are omitted from history until they contain a message.
+rooms.cloud.push({title:"新会话",time:"刚刚"});
+const selected = { cloud: rooms.cloud.length-1, pc: 0 };
+let compactSidebar = false;
 let target = "cloud",
   connected = false,
   role = "admin",
@@ -147,7 +160,9 @@ function notify(message) {
     box.textContent = "";
   }, 1900);
 }
-function showSheet(title, body) {
+function showSheet(title, body, kind="dialog") {
+  sheet.dataset.kind=kind;
+  document.querySelector(".review").open=false;
   sheet.innerHTML =
     '<div class="sheet-head"><h2 id="sheet-title">' +
     title +
@@ -205,142 +220,83 @@ function chooseTarget(key) {
   sheet.close();
   render();
 }
-function roomButtons() {
-  return rooms[target]
-    .map(
-      (r, i) =>
-        '<button class="navitem" data-action="room" data-id="' +
-        i +
-        '" ' +
-        (selected[target] === i ? 'aria-current="page"' : "") +
-        ">" +
-        icon("chat") +
-        "<span>" +
-        esc(r.title) +
-        "</span></button>",
-    )
-    .join("");
+function hasMessages(room) { return Boolean(room.question || room.messages?.length); }
+
+function actionButton(action, name, glyph, classes="", extra="") {
+  return `<button type="button" data-action="${action}" class="${classes}" aria-label="${name}" title="${name}" ${extra}>${icon(glyph)}</button>`;
 }
+
+function roomButtons(query="") {
+  const rows = rooms[target].map((room, index) => ({ room, index })).filter(({room}) =>
+    hasMessages(room) && room.title.toLowerCase().includes(query.trim().toLowerCase()));
+  rows.sort((a,b)=>(b.room.touched||0)-(a.room.touched||0));
+  return rows.map(({room,index}) => `<button class="navitem history-item" data-action="room" data-id="${index}" ${selected[target]===index?'aria-current="page"':""}><span>${esc(room.title)}</span></button>`).join("") || '<p class="rail-empty">没有匹配的对话</p>';
+}
+
 function adminEntry() {
-  return role === "admin"
-    ? link("/admin/", icon("admin") + "<span>进入管理后台</span>", 'class="navitem"')
-    : "";
+  return role==="admin" ? link("/admin/",icon("admin")+"<span>进入管理后台</span>",'class="navitem" title="进入管理后台"') : "";
 }
-function rail() {
-  return (
-    '<aside class="rail">' +
-    logo +
-    '<button class="newbtn" data-action="new">' +
-    icon("plus") +
-    '新建会话</button><div class="sessions"><p class="rail-label">' +
-    targets[target].short +
-    "的会话</p>" +
-    roomButtons() +
-    '</div><div class="rail-foot">' +
-    adminEntry() +
-    '<div class="person"><span class="avatar">林</span>林舟 · ' +
-    (role === "admin" ? "管理员" : "成员") +
-    "</div></div></aside>"
-  );
+
+function railBody(drawer=false) {
+  const toggle=drawer ? actionButton("close","关闭侧栏","panel","iconbtn") : actionButton("sidebar",compactSidebar?"展开侧栏":"收起侧栏","panel","iconbtn");
+  return `<div class="rail-header">${logo}${toggle}</div>
+    <nav class="primary-nav" aria-label="对话导航"><button class="navitem" data-action="new" aria-label="新建会话" title="新对话">${icon("edit")}<span>新对话</span></button>
+    <button class="navitem" data-action="search-chat" title="搜索对话" aria-label="搜索对话">${icon("search")}<span>搜索对话</span></button></nav>
+    <div class="sessions"><p class="rail-label">最近对话</p>${roomButtons()}</div>
+    <div class="rail-foot">${adminEntry()}<div class="profile"><span class="avatar">林</span><span>林舟<small>${role==="admin"?"管理员":"成员"}</small></span></div></div>`;
 }
-function historySheet() {
-  showSheet(
-    "会话与导航",
-    "<div>" +
-      choice("new", "plus", "新建会话", targets[target].name) +
-      roomButtons() +
-      adminEntry() +
-      "</div>",
-  );
+
+function rail() { return `<aside class="rail ${compactSidebar?"compact":""}">${railBody()}</aside>`; }
+
+function historySheet() { showSheet("会话与导航",railBody(true),"drawer"); }
+
+function searchSheet() {
+  showSheet("搜索对话",`<label class="search-field">${icon("search")}<input id="chat-search" aria-label="搜索当前运行位置的对话" placeholder="搜索${targets[target].short}的对话" autocomplete="off"></label><div id="search-results">${roomButtons()}</div>`);
+  document.getElementById("chat-search").focus();
 }
+
 function thread(room) {
-  let html = "";
-  if (room.question) html += '<div class="bubble-user">' + esc(room.question) + "</div>";
-  function reply(text, extra = "") {
-    return (
-      '<div class="reply"><div class="person"><span class="agent-mark">&gt;_</span>CodeShell</div><div class="reply-body">' +
-      esc(text) +
-      "</div>" +
-      extra +
-      "</div>"
-    );
+  function reply(text,extra="") {
+    return `<article class="reply" aria-label="CodeShell 回复"><div class="reply-body">${esc(text)}</div>${extra}</article>`;
   }
-  if (room.answer) {
-    let extra = "";
-    if (room.items)
-      extra =
-        '<div class="result">' +
-        room.items
-          .map(
-            (item) =>
-              '<div><span class="check">' +
-              icon("file") +
-              "</span>" +
-              item +
-              "<small>待核对</small></div>",
-          )
-          .join("") +
-        "</div>";
-    if (room.approval)
-      extra =
-        '<div class="approval"><strong>' +
-        { pending: "需要你的批准", allow: "已允许本次读取", deny: "已拒绝本次读取" }[
-          room.approval
-        ] +
-        "</strong><p>我的 MacBook · 读取 build.log</p>" +
-        (room.approval === "pending"
-          ? '<div class="actions"><button class="solid" data-action="allow">允许一次</button><button class="soft" data-action="deny">拒绝</button></div>'
-          : "") +
-        "</div>";
-    html += reply(room.answer, extra);
+  let html=room.question?`<div class="bubble-user">${esc(room.question)}</div>`:"";
+  let extra="";
+  if(room.items) extra=`<ul class="result">${room.items.map(item=>`<li>${esc(item)}</li>`).join("")}</ul>`;
+  if(room.approval) {
+    const label={pending:"需要你的批准",allow:"已允许本次读取",deny:"已拒绝本次读取"}[room.approval];
+    const actions=room.approval==="pending"?'<div class="actions"><button class="solid" data-action="allow">允许一次</button><button class="soft" data-action="deny">拒绝</button></div>':"";
+    extra=`<section class="approval"><strong>${icon("admin")}${label}</strong><p>我的 MacBook · 读取 <code>build.log</code></p>${actions}</section>`;
   }
-  for (const msg of room.messages || [])
-    html +=
-      msg.from === "you" ? '<div class="bubble-user">' + esc(msg.text) + "</div>" : reply(msg.text);
-  if (room.running) html += reply("正在整理回复…");
-  if (!html) html = '<p class="empty">在' + targets[target].name + "开始一段对话。</p>";
+  if(room.answer) html+=reply(room.answer,extra);
+  for(const msg of room.messages||[]) html+=msg.from==="you"?`<div class="bubble-user">${esc(msg.text)}</div>`:reply(msg.text);
+  if(room.running)html+='<div class="typing" role="status">正在回复…</div>';
   return html;
 }
+
+function composer(room) {
+  const dest=targets[target];
+  const control=room.running ? actionButton("stop","停止","stop","send-btn") :
+    `<button type="submit" class="send-btn" aria-label="发送" title="发送" ${room.draft?.trim()?"":"disabled"}>${icon("send")}</button>`;
+  return `<form class="compose" id="composer"><div class="compose-box">
+    <textarea id="draft" rows="1" aria-label="消息" placeholder="给 CodeShell 发消息…">${esc(room.draft||"")}</textarea>
+    <div class="compose-tools"><button type="button" class="target-switch" data-action="targets" aria-label="切换位置" title="切换运行位置">${icon(dest.icon)}<span>${dest.name}</span>${icon("down")}</button>${control}</div>
+    </div></form>`;
+}
+
+function suggestions() {
+  return `<div class="suggestions">${target==="cloud"?`<button data-action="seed" data-id="0">${icon("list")}整理发布清单</button><button data-action="seed" data-id="1">${icon("chat")}梳理产品反馈</button><button data-action="computer">${icon("pc")}连接电脑</button>`:`<button data-action="seed" data-id="0">${icon("terminal")}检查本地构建</button><button data-action="seed" data-id="1">${icon("file")}整理项目目录</button>`}</div>`;
+}
+
 function workspace() {
-  const dest = targets[target],
-    room = rooms[target][selected[target]];
-  const mobileMenu =
-    '<button class="iconbtn mobile-only" aria-label="会话与导航" data-action="history">' +
-    icon("menu") +
-    "</button>";
-  return (
-    rail() +
-    '<main class="main"><header class="bar"><div class="crumb">' +
-    mobileMenu +
-    icon("chat") +
-    '<span class="parent">个人空间</span><i>/</i><b>工作台</b></div><span class="pill">已连接</span></header>' +
-    '<div class="scroll"><div class="inner"><section class="target"><div class="target-name"><div class="target-icon">' +
-    icon(dest.icon) +
-    "</div><div><small>运行位置</small><strong>" +
-    dest.name +
-    '</strong></div></div><button data-action="targets">' +
-    icon("switch") +
-    "切换位置</button></section>" +
-    '<div class="thread-top"><div><h1>' +
-    esc(room.title) +
-    '</h1><div class="stamp">' +
-    icon("history") +
-    esc(room.time) +
-    '</div></div></div><div class="thread">' +
-    thread(room) +
-    "</div></div></div>" +
-    '<form class="compose" id="composer"><div class="compose-in"><div class="compose-box"><textarea rows="1" aria-label="消息" id="draft" placeholder="给 CodeShell 发消息…">' +
-    esc(room.draft || "") +
-    "</textarea>" +
-    (room.running
-      ? '<button type="button" class="soft" data-action="stop">停止</button>'
-      : '<button class="solid" type="submit" ' +
-        (room.draft?.trim() ? "" : "disabled") +
-        ">发送</button>") +
-    "</div><small>发送到 " +
-    dest.name +
-    "</small></div></form></main>"
-  );
+  const room=rooms[target][selected[target]];
+  const isNew=!hasMessages(room);
+  const header=`<header class="bar">
+    <div class="bar-left">${actionButton("history","会话与导航","menu","iconbtn mobile-only")}
+      <span class="workspace-name">CodeShell</span>${isNew?"":`<span class="header-divider"></span><h1 class="room-title">${esc(room.title)}</h1>`}
+    </div>${actionButton("new","新建会话","edit","iconbtn mobile-only mobile-new")}</header>`;
+  const home=`<section class="welcome"><div class="welcome-inner"><h1>今天想做什么？</h1>${composer(room)}${suggestions()}</div></section>`;
+  const conversation=isNew?"":`<div class="scroll"><div class="transcript"><div class="thread">${thread(room)}</div></div></div><footer class="chat-bottom">${composer(room)}</footer>`;
+  return `${rail()}<main class="main">${header}${isNew?home:conversation}</main>`;
 }
 function nav(path, mobile = false) {
   return sections
