@@ -234,7 +234,14 @@ export async function pickPhoneAttachments(
     for (const asset of result.assets) {
       const mime = (asset.mimeType || asset.file?.type || "").toLowerCase();
       const ext = assetName(asset, t).split(".").pop()?.toLowerCase();
+      // iOS decodes HEIC/HEIF natively, so on the phone they are re-encoded like photos.
+      const heic =
+        Platform.OS !== "web" &&
+        (mime === "image/heic" ||
+          mime === "image/heif" ||
+          ((!mime || mime === "application/octet-stream") && (ext === "heic" || ext === "heif")));
       const raster =
+        heic ||
         [...mimes.values()].some((value) => value === mime) ||
         mime === "image/jpg" ||
         ((!mime || mime === "application/octet-stream") && !!ext && mimes.has(ext));
