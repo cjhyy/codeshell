@@ -3514,6 +3514,37 @@ describe("useRemoteApp project V2 session creation", () => {
 });
 
 describe("useRemoteApp model questions", () => {
+  test("a legacy host's internal requests leave only genuine decisions on the phone", async () => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
+        for (const toolName of [
+          "__workspace_action__",
+          "__browser_action__",
+          "__credential_action__",
+          "__ask_user__",
+          "Edit",
+        ]) {
+          ws.message({
+            method: "agent/approvalRequest",
+            params: { sessionId: "s1", requestId: toolName, request: { toolName, args: {} } },
+          });
+        }
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.approvals.map((item) => item.toolName)).toEqual([
+        "__ask_user__",
+        "Edit",
+      ]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("a model question exposes Skip/default, keeps waiting on its route and updates in place", async () => {
     setupBrowser();
     const hook = await renderHook(() => useRemoteApp());

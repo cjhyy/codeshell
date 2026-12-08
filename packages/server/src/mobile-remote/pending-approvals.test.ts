@@ -23,6 +23,28 @@ function approvalRequestLine(sessionId: string, requestId: string): string {
 }
 
 describe("PendingMobileApprovals", () => {
+  test("only human decisions are pending or replayed after reconnect", () => {
+    const pending = new PendingMobileApprovals();
+    for (const toolName of [
+      "__workspace_action__",
+      "__browser_action__",
+      "__credential_action__",
+      "__host_action__",
+      "__panel_action__",
+      "__ask_user__",
+      "Edit",
+    ]) {
+      const request = JSON.parse(approvalRequestLine("session", toolName));
+      request.params.request.toolName = toolName;
+      pending.observeOutboundLine(JSON.stringify(request));
+      if (toolName === "__panel_action__") expect(pending.pendingSessions(["session"])).toEqual([]);
+    }
+    expect(pending.replayAllLines()).toEqual(pending.replayLines("session"));
+    expect(pending.replayLines("session").map((line) => JSON.parse(line).params.requestId)).toEqual(
+      ["__ask_user__", "Edit"],
+    );
+  });
+
   test("reconnect replays only requests before the worker's absolute deadline", () => {
     let now = 1_000;
     const pending = new PendingMobileApprovals(() => now);

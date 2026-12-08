@@ -2165,6 +2165,13 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
               riskLevel?: string;
             }
           | undefined;
+        // Older hosts mirror internal worker requests on the mobile connection.
+        if (
+          typeof rq?.toolName === "string" &&
+          rq.toolName.startsWith("__") &&
+          rq.toolName !== "__ask_user__"
+        )
+          return;
         if (rq) {
           const { summary, risk } = summarizeApproval(rq.args, rq.riskLevel, rq.toolName);
           const askOptions = extractAskUserOptions(rq.args);
