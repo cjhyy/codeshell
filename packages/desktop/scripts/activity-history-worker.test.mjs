@@ -4,7 +4,7 @@
 // main-worker-suite.mjs for why it runs under node --test.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -99,6 +99,30 @@ test("real history scans leave the caller responsive and retain validation, owne
         sinceSeq: 0,
       }),
       /root changed/,
+    );
+    // One Focus organize read: a session's new messages come back as a day segment.
+    const now = Date.now();
+    const message = (role, content, timestamp) =>
+      JSON.stringify({ type: "message", timestamp, turnNumber: 1, data: { role, content } });
+    appendFileSync(
+      join(root, "owned", "transcript.jsonl"),
+      `${message("user", "帮我看一下审批记录", now - 2000)}\n${message("assistant", "看完了", now - 1000)}\n`,
+    );
+    const request = { now, since: now - 60_000, seen: {}, ignored: [], limit: 60 };
+    const native = [{ id: "owned", title: "审批记录看不到", cwd: "/workspace" }];
+    const digests = await history.focusDigests({ request, native });
+    assert.deepEqual(
+      digests.segments.map((segment) => [segment.session, segment.prompts, segment.reply]),
+      [["codeshell:owned", ["帮我看一下审批记录"], "看完了"]],
+    );
+    assert.deepEqual(
+      (
+        await history.focusDigests({
+          request: { ...request, seen: { "codeshell:owned": now } },
+          native,
+        })
+      ).segments,
+      [],
     );
     let heartbeats = 0;
     const timer = setInterval(() => heartbeats++, 1);

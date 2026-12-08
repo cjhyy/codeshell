@@ -10,6 +10,8 @@ import { HostedExternalRuntimePorts } from "../../host/composition/external-runt
 import { readPanelTaskModels } from "../panel-app-agent-task-models.js";
 import { transcriptContextOperation } from "../../host/composition/transcript-context.js";
 import { sessionFileOperations } from "../../host/composition/session-files.js";
+import { listFocusNativeSessions } from "../../host/composition/focus-native-sessions.js";
+import { focusDigestRequest, type FocusLogReply } from "../../shared/focus-log.js";
 import { goalRecoveryOperations } from "../../host/composition/goal-recovery.js";
 import { hostedMimiRuleScheduler } from "../../host/composition/mimi-rule-scheduler.js";
 import type { MimiRuleReply } from "../../shared/mimi-rules.js";
@@ -472,6 +474,19 @@ const business = new HostBusinessCalls({
     );
     if (!result) throw Error("Focus storage unavailable");
     return result;
+  },
+  "focus/log": async (input, grant) => {
+    const owner = await storage;
+    grant.assertCurrent();
+    const result = await owner.request<FocusLogReply>("focus/log", { input, permit: grant.permit });
+    if (!result) throw Error("Focus storage unavailable");
+    return result;
+  },
+  "focus/digests": async (input, grant) => {
+    const request = focusDigestRequest(input);
+    const native = await listFocusNativeSessions((options) => catalog.list(options), request.since);
+    grant.assertCurrent();
+    return historyWorker.focusDigests({ request, native });
   },
   ...sessionFileOperations(
     storage,

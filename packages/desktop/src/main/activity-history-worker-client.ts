@@ -33,6 +33,7 @@ export interface ActivityHistoryWorkerRequest {
     | "mimiSegmentMessages"
     | "mimiExternalActivity"
     | "mimiRecentSessions"
+    | "focusDigests"
     | "flush"
     | keyof WorkerViews
     | "files/turnHistory"
@@ -119,6 +120,12 @@ export class ActivityHistoryWorker {
   }): Promise<import("../shared/mimi-recent-sessions.js").MimiRecentSessionsSnapshot> {
     return this.request("mimiRecentSessions", input);
   }
+  /** On-demand session excerpts for one Focus organize run. */
+  focusDigests(
+    input: import("../host/composition/mimi-external-activity.js").FocusDigestWork,
+  ): Promise<import("../shared/focus-log.js").FocusDigests> {
+    return this.request("focusDigests", input);
+  }
 
   roomHistory<K extends keyof import("../shared/room-history.js").RoomHistoryOperations>(
     method: K,
@@ -175,6 +182,7 @@ export class ActivityHistoryWorker {
       ({ method }) =>
         method === "mimiExternalActivity" ||
         method === "mimiRecentSessions" ||
+        method === "focusDigests" ||
         method === "externalMemoryIndex" ||
         method === "activity/runs" ||
         method === "profiles/list",

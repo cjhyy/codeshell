@@ -1,5 +1,6 @@
 import { focusUsage } from "../../host/composition/focus-usage.js";
 import { storeFocusItems } from "../../host/composition/focus-items.js";
+import { FocusLogStore } from "../../host/composition/focus-log-store.js";
 import { runCookieFileWork } from "../../host/composition/cookie-files.js";
 import { commitLinkedFileSources, type LinkedFileWork } from "../../host/composition/linked-file-sources.js";
 import { readMobileInputEvidence } from "../../host/composition/mobile-input-evidence.js";
@@ -90,6 +91,7 @@ let mimiTurns:ReturnType<typeof storedMimiTurns>|undefined;
 let mimiWork: StoredMimiWorkMemory | undefined;
 let mimi: StoredMimiRecords | undefined;
 let batches: OperationBatches | undefined;
+let focusLog: FocusLogStore | undefined;
 // Link-backed source definitions are validated against this process-local registry.
 installDefaultLinkProviders();
 await serveSessionIndexWorker({
@@ -108,6 +110,11 @@ await serveSessionIndexWorker({
     if (command === "focus/items") {
       const { input, permit } = payload as { input: unknown; permit: Int32Array };
       return storeFocusItems(ctx.sessionsRoot, input, permit);
+    }
+    if (command === "focus/log") {
+      const { input, permit } = payload as { input: unknown; permit: Int32Array };
+      focusLog ??= new FocusLogStore(ctx.sessionsRoot);
+      return focusLog.run(input, permit);
     }
     if (command === "sessions/archive" || command === "sessions/deleteFiles")
       return changeSessionFiles(ctx.sessionsRoot, command, payload as Parameters<typeof changeSessionFiles>[2]);

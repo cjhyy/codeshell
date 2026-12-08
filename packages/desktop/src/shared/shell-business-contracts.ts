@@ -50,6 +50,14 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
     input: import("./focus-items.js").FocusCommand;
     result: import("./focus-items.js").FocusReply;
   };
+  "focus/log": {
+    input: import("./focus-log.js").FocusLogCall;
+    result: import("./focus-log.js").FocusLogReply;
+  };
+  "focus/digests": {
+    input: import("./focus-log.js").FocusDigestRequest;
+    result: import("./focus-log.js").FocusDigests;
+  };
   "sessions/archive": { input: { sessionId: string; archivedAt?: number }; result: void };
   "sessions/deleteFiles": { input: { sessionId: string }; result: void };
   "startup/workspaces": { input: Record<string, never>; result: string[] };
