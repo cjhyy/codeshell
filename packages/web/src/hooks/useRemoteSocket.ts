@@ -258,7 +258,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
         if (!(error instanceof AccountRelaySessionExpired) || !recover || relayRecovered)
           throw error;
         log("account.recover_start");
-        let recovered = false;
+        let recovered: boolean;
         try {
           recovered = await recover(signal);
         } catch {
