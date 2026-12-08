@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { FocusPlan, FocusSegment } from "../../shared/focus-log.js";
+import { FOCUS_LIMITS, type FocusPlan, type FocusSegment } from "../../shared/focus-log.js";
 import {
   buildOrganizeBatch,
   ORGANIZE_ITEMS_MAX,
@@ -83,6 +83,20 @@ describe("the system prompt", () => {
 });
 
 describe("the question", () => {
+  test("a day with segments but no saved summary is not sent", () => {
+    const batch = buildOrganizeBatch(
+      plan({ days: { "2026-12-08": "上午在排查。" } }),
+      SEGMENTS,
+      "2026-12-08",
+    );
+    expect(JSON.parse(batch.user).days).toEqual([{ day: "2026-12-08", text: "上午在排查。" }]);
+  });
+
+  test("the prompt tells the model to merge what is already written", () => {
+    expect(ORGANIZE_SYSTEM_PROMPT).toMatch(/already[^\n]*合起来写/);
+    expect(ORGANIZE_SYSTEM_PROMPT).toMatch(/已有的小结[^\n]*合起来写/);
+  });
+
   test("uses short ids and carries the owner's corrections and what is already written", () => {
     const batch = buildOrganizeBatch(
       plan({
@@ -273,6 +287,86 @@ describe("the answer, one case per rule", () => {
     expect(answer.newItems.map((item) => item.title)).toEqual(["新事 1", "新事 2", "新事 3"]);
     expect(answer.records.at(-1)!.item).toBeNull();
     expect(ask(made, plan(), segments, 1)!.newItems).toHaveLength(1);
+  });
+
+  test("two new Focuses with one title are one; every record that names either goes there", () => {
+    const answer = ask({
+      newItems: [
+        { key: "n1", title: "审批记录" },
+        { key: "n2", title: " 审批记录 " },
+      ],
+      records: [
+        { ref: "s1", item: "n1", text: "a" },
+        { ref: "s2", item: "n2", text: "b" },
+      ],
+    })!;
+    expect(answer.newItems).toEqual([
+      { id: "99999999-0000-4000-8000-000000000001", title: "审批记录" },
+    ]);
+    expect(answer.records.map((record) => record.item)).toEqual([
+      "99999999-0000-4000-8000-000000000001",
+      "99999999-0000-4000-8000-000000000001",
+    ]);
+    const only = ask({
+      newItems: [
+        { key: "n1", title: "审批记录" },
+        { key: "n2", title: "审批记录" },
+      ],
+      records: [{ ref: "s1", item: "n2", text: "a" }],
+    })!;
+    expect(only.newItems).toHaveLength(1);
+    expect(only.records[0]!.item).toBe(only.newItems[0]!.id);
+  });
+
+  test("a title of exactly 60 is kept; one over 60 is refused even when the cut meets an emoji", () => {
+    const answer = ask({
+      newItems: [
+        { key: "n1", title: "长".repeat(60) },
+        { key: "n2", title: "长".repeat(59) + "😀尾巴" },
+      ],
+      records: [
+        { ref: "s1", item: "n1", text: "a" },
+        { ref: "s2", item: "n2", text: "b" },
+      ],
+    })!;
+    expect(answer.newItems.map((item) => item.title.length)).toEqual([60]);
+    expect(answer.records.map((record) => record.item === null)).toEqual([false, true]);
+  });
+
+  test("a repeated new key does not replace the first one", () => {
+    const answer = ask({
+      newItems: [
+        { key: "n1", title: "第一件" },
+        { key: "n1", title: "第二件" },
+      ],
+      records: [{ ref: "s1", item: "n1", text: "a" }],
+    })!;
+    expect(answer.newItems.map((item) => item.title)).toEqual(["第一件"]);
+    expect(answer.records[0]!.item).toBe(answer.newItems[0]!.id);
+  });
+
+  test("a title of 60 is accepted and 61 is refused", () => {
+    const answer = ask({
+      newItems: [
+        { key: "n1", title: "长".repeat(60) },
+        { key: "n2", title: "长".repeat(59) + "短短" },
+      ],
+      records: [
+        { ref: "s1", item: "n1", text: "a" },
+        { ref: "s2", item: "n2", text: "b" },
+      ],
+    })!;
+    expect(answer.newItems.map((item) => item.title.length)).toEqual([60]);
+    expect(answer.records.map((record) => record.item === null)).toEqual([false, true]);
+  });
+
+  test("a day summary that is too long is cut", () => {
+    const answer = ask({
+      records: [{ ref: "s1", item: null, text: "a" }],
+      days: [{ day: "2026-12-08", text: "长".repeat(FOCUS_LIMITS.day + 50) }],
+    })!;
+    expect(answer.days[0]!.text.length).toBeLessThanOrEqual(FOCUS_LIMITS.day);
+    expect(answer.days[0]!.text.length).toBeGreaterThan(0);
   });
 
   test("a new Focus nobody points at is not created", () => {
