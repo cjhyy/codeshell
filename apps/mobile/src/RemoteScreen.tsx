@@ -11,7 +11,6 @@ import {
   BackHandler,
   FlatList,
   Modal,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -50,6 +49,7 @@ import { SessionChatControls } from "./SessionChatControls";
 import { usePhoneLanguage } from "./phone-language";
 import { PhonePanelBrowser } from "./PhonePanelBrowser";
 import { PhoneConversation } from "./PhoneConversation";
+import { KeyboardAvoidingBox, useKeyboardVisible } from "./KeyboardAvoidingBox";
 import { colors, ui } from "./theme";
 
 const STATUS_LABEL: Record<RemoteApp["status"], string> = {
@@ -108,6 +108,7 @@ export function RemoteScreen({
   useNotificationOpen(app.reauthenticate ?? app.reconnectNow);
   const relay = !!(target.relay || target.accountRelay);
   const insets = useSafeAreaInsets();
+  const keyboardVisible = useKeyboardVisible();
   const [selection, setSelection] = useState<{ id?: string; creationFailures: number }>();
   const chatList = useRef<FlatList<TranscriptRow>>(null);
   const drafts = useRef(new Map<string, MobileMessageDraft>());
@@ -654,48 +655,51 @@ export function RemoteScreen({
           </View>
         </Modal>
       )}
-      <View style={[styles.tabs, { paddingBottom: Math.max(6, insets.bottom) }]}>
-        {(
-          [
-            { kind: "chat", label: "会话", icon: "message-square" },
-            { kind: "mimi", label: "Mimi", icon: "aperture" },
-            { kind: "settings", label: "设置", icon: "settings" },
-          ] as const
-        ).map((item) => (
-          <Pressable
-            key={item.kind}
-            style={styles.tab}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: place === "computer" && tab === item.kind }}
-            accessibilityLabel={item.label}
-            onPress={() => {
-              // Tapping the tab already shown returns it to its first page.
-              if (place === "computer" && tab === item.kind) {
-                if (item.kind === "chat") returnToChatRoot();
-                if (item.kind === "mimi") setMimiTab("chat");
-              }
-              setPlace("computer");
-              selectTab(item.kind);
-              if (item.kind === "settings") setSettingsSection(null);
-            }}
-          >
-            <Feather
-              name={item.icon}
-              size={21}
-              color={place === "computer" && tab === item.kind ? colors.accent : colors.muted}
-            />
-            <Text
-              style={{
-                fontSize: 11,
-                fontWeight: "500",
-                color: place === "computer" && tab === item.kind ? colors.accent : colors.muted,
+      {/* The tab bar would sit between the composer and the keyboard; drop it while typing. */}
+      {!keyboardVisible && (
+        <View style={[styles.tabs, { paddingBottom: Math.max(6, insets.bottom) }]}>
+          {(
+            [
+              { kind: "chat", label: "会话", icon: "message-square" },
+              { kind: "mimi", label: "Mimi", icon: "aperture" },
+              { kind: "settings", label: "设置", icon: "settings" },
+            ] as const
+          ).map((item) => (
+            <Pressable
+              key={item.kind}
+              style={styles.tab}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: place === "computer" && tab === item.kind }}
+              accessibilityLabel={item.label}
+              onPress={() => {
+                // Tapping the tab already shown returns it to its first page.
+                if (place === "computer" && tab === item.kind) {
+                  if (item.kind === "chat") returnToChatRoot();
+                  if (item.kind === "mimi") setMimiTab("chat");
+                }
+                setPlace("computer");
+                selectTab(item.kind);
+                if (item.kind === "settings") setSettingsSection(null);
               }}
             >
-              {item.label}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
+              <Feather
+                name={item.icon}
+                size={21}
+                color={place === "computer" && tab === item.kind ? colors.accent : colors.muted}
+              />
+              <Text
+                style={{
+                  fontSize: 11,
+                  fontWeight: "500",
+                  color: place === "computer" && tab === item.kind ? colors.accent : colors.muted,
+                }}
+              >
+                {item.label}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
       {sheet && (
         <WorkbenchSheet
           title={
@@ -1166,11 +1170,7 @@ function ChatView({
   };
 
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1 }}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-      keyboardVerticalOffset={0}
-    >
+    <KeyboardAvoidingBox style={{ flex: 1 }}>
       {app.chat.goal ? (
         <Text style={styles.goal} numberOfLines={2}>
           🎯 {app.chat.goal}
@@ -1223,6 +1223,7 @@ function ChatView({
           )
         }
         keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
       />
       {showJump ? (
         <Pressable
@@ -1290,7 +1291,7 @@ function ChatView({
         canStop={running && app.status === "online"}
         placeholder={t(app.status === "online" ? "messageCodeshell" : "sendAfterReconnect")}
       />
-    </KeyboardAvoidingView>
+    </KeyboardAvoidingBox>
   );
 }
 

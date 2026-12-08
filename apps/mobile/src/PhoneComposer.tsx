@@ -6,6 +6,8 @@ import { MOBILE_MAX_ATTACHMENTS } from "@codeshell/web/lib/mobileAttachments";
 import { pickPhoneAttachments } from "./attachment-picker";
 import type { MobileMessageDraft } from "./message-draft";
 import { colors, ui } from "./theme";
+import { composerBottomPadding } from "./keyboard-layout";
+import { useKeyboardVisible } from "./KeyboardAvoidingBox";
 
 export function PhoneComposer({
   draft,
@@ -31,6 +33,7 @@ export function PhoneComposer({
   bottomInset: number;
 }) {
   const { t } = usePhoneLanguage();
+  const keyboardVisible = useKeyboardVisible();
   const [sources, setSources] = useState(false);
   const mounted = useRef(false);
   const busy = useRef(false);
@@ -71,7 +74,12 @@ export function PhoneComposer({
   const stop = canStop && draft.empty;
   const sendDisabled = !online || !editable || draft.empty || draft.sending;
   return (
-    <View style={[styles.container, { paddingBottom: Math.max(bottomInset, 8) }]}>
+    <View
+      style={[
+        styles.container,
+        { paddingBottom: composerBottomPadding(bottomInset, keyboardVisible) },
+      ]}
+    >
       {draft.attachments.map((attachment) => (
         <View key={attachment.clientId} style={styles.image}>
           <Feather
