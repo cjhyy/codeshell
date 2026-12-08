@@ -1373,14 +1373,14 @@ describe("applyStreamEvent — background_agent_completed", () => {
           added: 0,
           removed: 0,
           count: 1,
-          origin: { kind: "external-agent", sourceId: "cc-files" },
+          origin: { kind: "external-agent", sourceId: "cc-files", taskCwd: "/repo" },
         },
         {
           path: "/repo/src/b.ts",
           added: 0,
           removed: 0,
           count: 1,
-          origin: { kind: "external-agent", sourceId: "cc-files" },
+          origin: { kind: "external-agent", sourceId: "cc-files", taskCwd: "/repo" },
         },
       ]);
     }

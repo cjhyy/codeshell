@@ -339,6 +339,7 @@ export function aggregateFileChangeSummary(
         kind: "external-agent",
         sourceId,
         ...(provenance ? { cli: provenance.cli, observedAt: provenance.observedAt } : {}),
+        ...(cwd ? { taskCwd: cwd } : {}),
         ...(ref ? { ref } : {}),
       };
       const previous = seenExternalAttribution.get(attributionKey);
