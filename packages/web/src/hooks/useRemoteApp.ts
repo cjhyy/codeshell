@@ -2,6 +2,12 @@ import { useRemotePush, type RemotePushSettings } from "./useRemotePush.js";
 import { useRuntimeModelCatalog, useRuntimeModelRefresh } from "./useRuntimeModelCatalog.js";
 import { PATH_SCOPED, roomApprovalCard, useRoomApprovalReview } from "./roomApprovalReview.js";
 import { useRemoteGoalControls } from "./useRemoteGoalControls.js";
+import {
+  useRemoteCcRoomCreate,
+  withOpenedRoom,
+  type CcRoomCreateRequest,
+  type OpenedRoom,
+} from "./useRemoteCcRoomCreate.js";
 import { RemoteTerminalChannel } from "./remoteTerminalChannel.js";
 import {
   prepareCcRoomSettingChange,
@@ -243,6 +249,11 @@ export interface RemoteApp {
   ccCliKind: CcCliKind;
   setCcCliKind: (kind: CcCliKind) => void;
   openCcSession: (sessionId: string, cwd: string, mode: PermissionMode, kind?: CcCliKind) => void;
+  /** Start a new Host-hosted CLI conversation (roomCreate capability), then view it. */
+  createCcRoom?: (cwd: string, kind: CcCliKind, mode: PermissionMode) => void;
+  ccRoomCreateSupported?: boolean;
+  /** This tab's room.create, until the Host answers. */
+  ccRoomCreating?: CcRoomCreateRequest;
   /** Restart the viewed CLI room under another mode (Host may require approval). */
   setCcRoomPermissionMode?: (mode: PermissionMode) => void;
   /** This tab's in-flight CLI open / mode switch, until the Host answers. */
@@ -1074,6 +1085,21 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     if (!outputClient.begin(sessionId)) requestSessionHistory(sessionId, true);
   }, [outputClient, requestSessionHistory, setLoadingKey]);
 
+  /** Leave the current conversation for a CLI room this tab opens or created. */
+  const beginCcConversation = useCallback(() => {
+    outputClient.cancel();
+    unsentCreatedSessionRef.current = null;
+    replacementSourceRef.current = null;
+    setEmptySessionReplacement(undefined);
+    clearTimeout(pendingCreateRef.current?.timer);
+    pendingCreateRef.current = null;
+    creationPermissionEchoRef.current = null;
+    conversationRevisionRef.current += 1;
+    setLoadingKey("sessionHistory", false);
+    setLoadingKey("roomHistory", false);
+    roomCatchupRef.current = undefined;
+  }, [outputClient, setEmptySessionReplacement, setLoadingKey]);
+
   const goalControls = useRemoteGoalControls({
     sessionId: activeRoomId ? undefined : activeSessionId,
     epoch: conversationRevisionRef.current,
@@ -1088,10 +1114,61 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     publish: (event, expected) => dispatchChat({ kind: "goalProjection", raw: event, expected }),
     notice: setNotice,
   });
+  const ccRoomCreate = useRemoteCcRoomCreate({
+    send: (event) => sendRef.current?.(event) ?? false,
+    online: () => socketOnlineRef.current,
+    revision: () => conversationRevisionRef.current,
+    notice: setNotice,
+  });
 
   const terminal = useMemo(() => new RemoteTerminalChannel(), []);
   const onServerEvent = useCallback(
     (event: MobileServerEvent) => {
+      const patchOpenedRoom = (roomId: string, opened: OpenedRoom) =>
+        setRooms((previous) => withOpenedRoom(previous, roomId, opened));
+      // Bind an opened CLI room's feed. A resumed CLI session's earlier
+      // transcript lives on disk, so subscribeTranscript returns its atomic
+      // backlog first, then keeps appending new lines through the room feed.
+      const enterRoom = (
+        roomId: string,
+        opened: OpenedRoom,
+        cc?: { sessionId: string; cwd: string },
+      ) => {
+        outputClient.cancel();
+        if (activeRoomIdRef.current && activeRoomIdRef.current !== roomId)
+          sendRef.current?.({
+            type: "ccRoom.unsubscribeTranscript",
+            roomId: activeRoomIdRef.current,
+          });
+        activeRoomIdRef.current = roomId;
+        setActiveRoomId(roomId);
+        patchOpenedRoom(roomId, opened);
+        // Refresh metadata even when this room was created after the last
+        // room.list snapshot, so the mobile view can display read-only state.
+        sendRef.current?.({ type: "room.list" });
+        ccHistorySessionRef.current = cc?.sessionId;
+        ccHistoryCwdRef.current = cc?.cwd;
+        ccBacklogLoadedRef.current = !cc?.cwd;
+        boundSessionRef.current = undefined;
+        legacySelectedSessionRef.current = undefined;
+        roomCatchupRef.current = undefined;
+        setApprovals([]);
+        setLoadingKey("sessionHistory", false);
+        setLoadingKey("roomHistory", true);
+        dispatchChat({ kind: "reset" });
+        lastRoomSeqRef.current.set(roomId, 0);
+        appliedRoomSeqsRef.current.delete(roomId);
+        if (cc?.cwd)
+          sendRef.current?.({
+            type: "ccRoom.subscribeTranscript",
+            roomId,
+            cwd: cc.cwd,
+            sessionId: cc.sessionId,
+            limit: 150,
+            kind: ccHistoryKindRef.current,
+          });
+        else requestRoomCatchup(roomId, 0);
+      };
       if (optionsRef.current.externalCliSessions === false && isStandaloneRoomEvent(event)) {
         if (optionsRef.current.externalRoomApprovals) {
           observeRoomAttention(event, activeRoomIdRef.current);
@@ -1139,6 +1216,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         setOutputHistory(undefined);
       }
       if (goalControls.handle(event)) return;
+      const created = ccRoomCreate.handle(event);
+      if (created) {
+        if (created === true) return;
+        // A new room has no CLI transcript yet: its feed is the room log alone.
+        beginCcConversation();
+        ccHistoryKindRef.current = created.kind;
+        return enterRoom(created.roomId, created);
+      }
       if (event.type === "auth.ok") {
         if (optionsRef.current.sessionCatalog === "all") {
           const identity = event.device?.id;
@@ -1945,77 +2030,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           if (request.switching && event.roomId === activeRoomIdRef.current) {
             // Same conversation, restarted under a new mode: keep the feed and
             // subscription, only adopt the mode the Host actually applied.
-            setRooms((previous) =>
-              previous.map((room) =>
-                room.id === event.roomId
-                  ? {
-                      ...room,
-                      open: event.status === "running",
-                      observing: event.status === "observing",
-                      ...(event.permissionMode ? { permissionMode: event.permissionMode } : {}),
-                      ...(event.modelKey !== undefined ? { modelKey: event.modelKey } : {}),
-                    }
-                  : room,
-              ),
-            );
+            patchOpenedRoom(event.roomId, event);
             sendRef.current?.({ type: "room.list" });
             break;
           }
-          outputClient.cancel();
-          // An opened cc room behaves like room.open — bind the room feed. But the
-          // resident room only carries messages from open-time onward; the prior
-          // external-CLI transcript lives on disk, so subscribeTranscript returns
-          // its atomic backlog first, then keeps appending new lines through the
-          // room feed. Without the snapshot the detail view looks empty.
-          if (activeRoomIdRef.current && activeRoomIdRef.current !== event.roomId) {
-            sendRef.current?.({
-              type: "ccRoom.unsubscribeTranscript",
-              roomId: activeRoomIdRef.current,
-            });
-          }
-          activeRoomIdRef.current = event.roomId;
-          setActiveRoomId(event.roomId);
-          setRooms((previous) =>
-            previous.map((room) =>
-              room.id === event.roomId
-                ? {
-                    ...room,
-                    open: event.status === "running",
-                    observing: event.status === "observing",
-                    ...(event.permissionMode ? { permissionMode: event.permissionMode } : {}),
-                    ...(event.modelKey !== undefined ? { modelKey: event.modelKey } : {}),
-                  }
-                : room,
-            ),
-          );
-          // Refresh metadata even when this room was created after the last
-          // room.list snapshot, so the mobile view can display read-only state.
-          sendRef.current?.({ type: "room.list" });
-          ccHistorySessionRef.current = event.sessionId;
-          ccHistoryCwdRef.current = request.cwd;
-          ccBacklogLoadedRef.current = false;
-          boundSessionRef.current = undefined;
-          legacySelectedSessionRef.current = undefined;
-          roomCatchupRef.current = undefined;
-          setApprovals([]);
-          setLoadingKey("sessionHistory", false);
-          setLoadingKey("roomHistory", true);
-          dispatchChat({ kind: "reset" });
-          lastRoomSeqRef.current.set(event.roomId, 0);
-          appliedRoomSeqsRef.current.delete(event.roomId);
-          if (ccHistoryCwdRef.current) {
-            sendRef.current?.({
-              type: "ccRoom.subscribeTranscript",
-              roomId: event.roomId,
-              cwd: ccHistoryCwdRef.current,
-              sessionId: event.sessionId,
-              limit: 150,
-              kind: ccHistoryKindRef.current,
-            });
-          } else {
-            ccBacklogLoadedRef.current = true;
-            requestRoomCatchup(event.roomId, 0);
-          }
+          enterRoom(event.roomId, event, { sessionId: event.sessionId, cwd: request.cwd });
           break;
         }
         case "ccRoom.transcriptSubscribed":
@@ -2912,17 +2931,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         setNotice(t("mobile.connection.offlineTitle"));
         return;
       }
-      outputClient.cancel();
-      unsentCreatedSessionRef.current = null;
-      replacementSourceRef.current = null;
-      setEmptySessionReplacement(undefined);
-      clearTimeout(pendingCreateRef.current?.timer);
-      pendingCreateRef.current = null;
-      creationPermissionEchoRef.current = null;
-      conversationRevisionRef.current += 1;
-      setLoadingKey("sessionHistory", false);
-      setLoadingKey("roomHistory", false);
-      roomCatchupRef.current = undefined;
+      beginCcConversation();
       // Pin the CLI this session belongs to so its on-disk backlog is read with
       // the right reader even if the user switches the pane's CLI afterward.
       ccHistoryKindRef.current = kind;
@@ -3459,6 +3468,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     ccCliKind,
     setCcCliKind,
     openCcSession,
+    createCcRoom: externalCliSessions ? ccRoomCreate.create : undefined,
+    ccRoomCreateSupported: externalCliSessions && ccRoomCreate.supported,
+    ccRoomCreating: ccRoomCreate.creating,
     setCcRoomPermissionMode,
     setCcRoomModel,
     takeOverCcRoom,

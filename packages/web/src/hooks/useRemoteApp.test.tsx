@@ -152,10 +152,14 @@ test("the phone lists CodeShell sessions across providers and ignores standalone
     expect(hook.result.current.roomAttention).toEqual([]);
     expect(hook.result.current.notice).not.toBe("CLI failed");
     expect(hook.result.current.projects[0]?.name).toBe("Project");
-    expect(sent().filter((e) => e.type === "session.select").map((e) => e.sessionId)).toEqual(
-      rows.map((row) => row.id),
+    expect(
+      sent()
+        .filter((e) => e.type === "session.select")
+        .map((e) => e.sessionId),
+    ).toEqual(rows.map((row) => row.id));
+    const cliRequests = sent().filter(
+      (e) => e.type === "room.list" || e.type.startsWith("ccRoom."),
     );
-    const cliRequests = sent().filter((e) => e.type === "room.list" || e.type.startsWith("ccRoom."));
     expect(cliRequests).toEqual([]);
   } finally {
     await hook.unmount();
@@ -6951,7 +6955,11 @@ describe("useRemoteApp CLI room controls", () => {
       await post(payload(b));
       // Two CLIs may reuse the same request id. Resolving the reviewed card
       // must leave the visible conversation's own request answerable.
-      await post({ type: "ccRoom.approvalRequest", roomId: room.id, req: { requestId: "b", toolName: "Read", input: {} } });
+      await post({
+        type: "ccRoom.approvalRequest",
+        roomId: room.id,
+        req: { requestId: "b", toolName: "Read", input: {} },
+      });
       expect(review().review?.card).toMatchObject({
         roomId: other.id,
         requestId: "b",
@@ -7892,3 +7900,144 @@ for (const failure of ["send", "lost", "reply"] as const)
       await hook.unmount();
     }
   });
+
+test("a phone-created CLI room is matched by its requestId, then chats and answers AskUserQuestion", async () => {
+  setupBrowser();
+  const hook = await renderHook(() => useRemoteApp());
+  const ws = FakeWebSocket.instances[0]!;
+  const sent = () => ws.sent.map((payload) => JSON.parse(payload));
+  try {
+    await act(async () => {
+      ws.open();
+      ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
+      await flushMicrotasks();
+    });
+    // An older Host cannot echo the requestId: refuse instead of guessing.
+    expect(hook.result.current.ccRoomCreateSupported).toBe(false);
+    await act(async () => {
+      hook.result.current.createCcRoom?.("/repo", "codex", "acceptEdits");
+      await flushMicrotasks();
+    });
+    expect(sent().some((event) => event.type === "room.create")).toBe(false);
+    expect(hook.result.current.notice).toContain("更新电脑端");
+
+    await act(async () => {
+      ws.message({
+        type: "auth.ok",
+        device: { id: "device-1", name: "Phone" },
+        capabilities: { roomCreate: 1 },
+      });
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      hook.result.current.createCcRoom?.("/repo", "codex", "acceptEdits");
+      await flushMicrotasks();
+    });
+    const create = sent().find((event) => event.type === "room.create");
+    expect(create).toMatchObject({ cwd: "/repo", kind: "codex", permissionMode: "acceptEdits" });
+    expect(typeof create.requestId).toBe("string");
+    expect(hook.result.current.ccRoomCreating).toEqual({
+      cwd: "/repo",
+      kind: "codex",
+      permissionMode: "acceptEdits",
+    });
+
+    // Another phone's create is broadcast too; it must not pull this tab in.
+    await act(async () => {
+      ws.message({ type: "room.opened", roomId: "theirs", status: "running", requestId: "other" });
+      ws.message({ type: "room.opened", roomId: "theirs-legacy", status: "running" });
+      await flushMicrotasks();
+    });
+    expect(hook.result.current.activeRoomId).toBeUndefined();
+    expect(hook.result.current.ccRoomCreating).toBeDefined();
+
+    await act(async () => {
+      ws.message({
+        type: "room.list.ok",
+        rooms: [
+          {
+            id: "mine",
+            name: "repo",
+            cwd: "/repo",
+            kind: "codex",
+            permissionMode: "acceptEdits",
+            createdAt: 1,
+            lastActiveAt: 1,
+            open: true,
+            observing: false,
+          },
+        ],
+      });
+      ws.message({
+        type: "room.opened",
+        roomId: "mine",
+        status: "running",
+        requestId: create.requestId,
+      });
+      await flushMicrotasks();
+    });
+    expect(hook.result.current.activeRoomId).toBe("mine");
+    expect(hook.result.current.ccRoomCreating).toBeUndefined();
+    // No CLI transcript exists yet: the room log is the whole feed.
+    expect(sent().some((event) => event.type === "ccRoom.subscribeTranscript")).toBe(false);
+    expect(sent()).toContainEqual(
+      expect.objectContaining({ type: "room.history", roomId: "mine", page: true }),
+    );
+
+    // Input goes straight to the new room before any CLI session id exists.
+    await act(async () => {
+      void hook.result.current.sendChat({ text: "hello", attachments: [] });
+      await flushMicrotasks();
+    });
+    expect(sent()).toContainEqual(
+      expect.objectContaining({ type: "room.send", roomId: "mine", text: "hello" }),
+    );
+
+    await act(async () => {
+      ws.message({
+        type: "ccRoom.approvalRequest",
+        roomId: "mine",
+        req: {
+          requestId: "ask-1",
+          toolName: "AskUserQuestion",
+          input: {},
+          askUser: { question: "Which?", options: ["A", "B"], multiSelect: false },
+        },
+      });
+      await flushMicrotasks();
+    });
+    expect(hook.result.current.approvals).toMatchObject([
+      { roomId: "mine", requestId: "ask-1", description: "Which?", options: ["A", "B"] },
+    ]);
+    await act(async () => {
+      hook.result.current.respondCcApproval("mine", "ask-1", { behavior: "allow", answer: "B" });
+      await flushMicrotasks();
+    });
+    expect(sent()).toContainEqual(
+      expect.objectContaining({
+        type: "ccRoom.respondApproval",
+        roomId: "mine",
+        requestId: "ask-1",
+        decision: { behavior: "allow", answer: "B" },
+      }),
+    );
+
+    // A refused create reports the Host's reason on this tab's requestId.
+    await act(async () => {
+      hook.result.current.createCcRoom?.("/repo", "claude-code", "bypassPermissions");
+      await flushMicrotasks();
+    });
+    const refused = sent()
+      .filter((event) => event.type === "room.create")
+      .at(-1);
+    await act(async () => {
+      ws.message({ type: "room.error", requestId: refused.requestId, message: "不在可信目录" });
+      await flushMicrotasks();
+    });
+    expect(hook.result.current.ccRoomCreating).toBeUndefined();
+    expect(hook.result.current.notice).toBe("不在可信目录");
+    expect(hook.result.current.activeRoomId).toBe("mine");
+  } finally {
+    await hook.unmount();
+  }
+});

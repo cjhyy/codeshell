@@ -323,6 +323,9 @@ export type MobileClientEvent =
       cwd: string;
       kind?: "claude-code" | "codex";
       permissionMode?: "default" | "acceptEdits" | "bypassPermissions";
+      /** Client correlation id (roomCreate capability), echoed on this
+       * create's room.opened / room.error. Never an authorization input. */
+      requestId?: string;
     }
   | { type: "room.open"; roomId: string }
   | { type: "room.close"; roomId: string }
@@ -514,6 +517,8 @@ export type MobileServerEvent =
         browserActivity?: 1;
         turnQueue?: 1;
         goalControls?: 1;
+        /** room.create echoes requestId on its room.opened / room.error. */
+        roomCreate?: 1;
       };
     }
   | { type: "auth.failed"; message: string }
@@ -548,6 +553,8 @@ export type MobileServerEvent =
         browserActivity?: 1;
         turnQueue?: 1;
         goalControls?: 1;
+        /** room.create echoes requestId on its room.opened / room.error. */
+        roomCreate?: 1;
       };
     }
   | { type: "pair.failed"; message: string }
@@ -741,7 +748,13 @@ export type MobileServerEvent =
   // ── Rooms ─────────────────────────────────────────────────────────────
   | { type: "room.list.ok"; rooms: RoomPublic[] }
   | { type: "room.projects.ok"; projects: MobileProjectMeta[] }
-  | { type: "room.opened"; roomId: string; status: "running" | "missing" | "observing" }
+  | {
+      type: "room.opened";
+      roomId: string;
+      status: "running" | "missing" | "observing";
+      /** The room.create requestId this room answers (roomCreate capability). */
+      requestId?: string;
+    }
   | { type: "room.message"; roomId: string; msg: unknown }
   | {
       type: "room.history.ok";

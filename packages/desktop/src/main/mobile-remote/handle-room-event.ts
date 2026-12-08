@@ -105,6 +105,7 @@ export async function handleRoomEvent(
         type: "room.opened",
         roomId: room.id,
         status: opened.status,
+        ...(event.requestId ? { requestId: event.requestId } : {}),
       });
       return;
     }
@@ -271,7 +272,9 @@ export async function handleRoomEvent(
     reply({
       type: "room.error",
       ...("roomId" in event ? { roomId: event.roomId } : {}),
-      ...(event.type === "room.history" && event.requestId ? { requestId: event.requestId } : {}),
+      ...((event.type === "room.history" || event.type === "room.create") && event.requestId
+        ? { requestId: event.requestId }
+        : {}),
       message: err instanceof Error ? err.message : String(err),
       ...("clientMessageId" in event && typeof event.clientMessageId === "string"
         ? { clientMessageId: event.clientMessageId }

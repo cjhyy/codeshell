@@ -12,6 +12,7 @@ import { readAskQuestions } from "../src/ask-question";
 import { phoneAutoResolveText, phoneTranslate, type PhoneTranslate } from "../src/phone-messages";
 import { composerBottomPadding, keyboardOverlap } from "../src/keyboard-layout";
 import { unsettledMimiInputs, type MimiPendingInput } from "../src/mimi-activity";
+import { cliCreateProblem, cliKindNames } from "../src/cli-room-create";
 
 const translate =
   (language: "zh" | "en"): PhoneTranslate =>
@@ -166,4 +167,38 @@ test("Mimi's page keeps the phone's own echo until her Session shows that input"
       { kind: "assistant", clientMessageId: "mobile-b" },
     ]),
   ).toEqual([pending[1]!]);
+});
+
+// New computer-hosted CLI session panel (kept here because the mobile test shards are full).
+test("the new CLI session panel names the first reason it cannot start", () => {
+  const ready = {
+    online: true,
+    supported: true,
+    projectPath: "/repo",
+    probe: { available: true },
+  };
+  expect(cliCreateProblem(translate("zh"), ready)).toBeUndefined();
+  expect(cliCreateProblem(translate("zh"), { ...ready, probe: null })).toBeUndefined();
+  expect(cliCreateProblem(translate("en"), { ...ready, online: false, supported: false })).toBe(
+    "Reconnect to the computer to start a session.",
+  );
+  expect(cliCreateProblem(translate("zh"), { ...ready, supported: false })).toBe(
+    "请更新电脑端 CodeShell 后再从手机新建会话。",
+  );
+  expect(cliCreateProblem(translate("en"), { ...ready, projectPath: undefined })).toBe(
+    "Select a project to start a session.",
+  );
+  expect(
+    cliCreateProblem(translate("zh"), {
+      ...ready,
+      probe: { available: false, reason: "codex 未安装" },
+    }),
+  ).toBe("codex 未安装");
+  expect(cliCreateProblem(translate("en"), { ...ready, probe: { available: false } })).toBe(
+    "The runtime on the computer is unavailable.",
+  );
+  expect(translate("en")("startingCli", { name: cliKindNames.codex })).toBe("Starting Codex…");
+  expect(translate("zh")("startingCli", { name: cliKindNames["claude-code"] })).toBe(
+    "正在启动 Claude Code…",
+  );
 });

@@ -108,6 +108,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     nativeModelSelection: true,
     fileAttachments: true,
     ccRoomModelSelection: true,
+    roomCreate: true,
     outputJournal: true,
     legacyBasePages: true,
     outputJournalPageFrames: 2048,
