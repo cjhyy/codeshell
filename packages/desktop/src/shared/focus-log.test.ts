@@ -319,6 +319,19 @@ describe("Focus log input", () => {
     expect(() => focusRunBody(structuredClone({ ...base, days: [,] }))).toThrow("Invalid Focus");
   });
 
+  test("a seen entry needs a well-formed session ref", () => {
+    const base = { trigger: "manual", by: "api", newItems: [], records: [], days: [], left: 0 };
+    const seen = (session: string) => () => focusRunBody({ ...base, seen: [{ session, at: 1 }] });
+    expect(seen("claude:abc")().seen).toEqual([{ session: "claude:abc", at: 1 }]);
+    expect(seen("slack:x")).toThrow("Invalid Focus session");
+    expect(seen("claude:..")).toThrow("Invalid Focus session");
+  });
+
+  test("a note repairs a lone surrogate", () => {
+    const edit = { op: "note", item: ITEM, expectedRevision: 1, note: "a\ud800" };
+    expect((focusEditInput(edit) as { note: string }).note).toBe("a\ufffd");
+  });
+
   test("a line limit below 1 yields nothing", () => {
     expect(focusLine("abcdef", 0)).toBe("");
     expect(focusLine("abcdef", -3)).toBe("");
