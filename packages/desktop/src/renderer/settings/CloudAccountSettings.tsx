@@ -56,6 +56,8 @@ export function CloudAccountSettings({
   const [passwordOperation, setPasswordOperation] = useState(false);
   const helpId = useId();
   const [statusLoadFailed, setStatusLoadFailed] = useState(false);
+  // Until the saved account is read from the OS keyring, do not offer sign-in.
+  const [restoring, setRestoring] = useState(true);
   const [operationError, setOperationError] = useState("");
   const [checkVersion, setCheckVersion] = useState(0);
   const [service, setService] = useState<{
@@ -73,13 +75,18 @@ export function CloudAccountSettings({
       statusRevisionRef.current += 1;
       setStatusLoadFailed(false);
       applyStatus(next);
+      setRestoring(false);
     });
     void window.codeshell.cloudAccount.status().then(
       (next) => {
-        if (active && !receivedStatus) applyStatus(next);
+        if (!active || receivedStatus) return;
+        applyStatus(next);
+        setRestoring(false);
       },
       () => {
-        if (active && !receivedStatus) setStatusLoadFailed(true);
+        if (!active || receivedStatus) return;
+        setStatusLoadFailed(true);
+        setRestoring(false);
       },
     );
     return () => {
@@ -215,6 +222,17 @@ export function CloudAccountSettings({
     setPassword("");
     void act(() => window.codeshell.cloudAccount.login(input), { password: true });
   };
+  if (restoring)
+    return (
+      <section
+        className={`flex min-w-0 flex-col gap-6 ${embedded ? "" : "mb-6 w-full max-w-3xl"}`}
+        aria-label={t("settingsX.cloudAccount.title")}
+      >
+        <p role="status" className="text-sm leading-6 text-muted-foreground">
+          {t("settingsX.cloudAccount.restoring")}
+        </p>
+      </section>
+    );
   return (
     <section
       className={`flex min-w-0 flex-col gap-6 ${embedded ? "" : "mb-6 w-full max-w-3xl"}`}
