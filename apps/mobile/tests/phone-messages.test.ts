@@ -8,6 +8,7 @@ import {
   phoneImageSizeProblem,
   phoneImageVerdict,
 } from "../src/image-compression";
+import { readAskQuestions } from "../src/ask-question";
 import { phoneAutoResolveText, phoneTranslate, type PhoneTranslate } from "../src/phone-messages";
 import { composerBottomPadding, keyboardOverlap } from "../src/keyboard-layout";
 
@@ -105,5 +106,49 @@ test("empty and oversized images are separate problems with separate messages", 
     expect(t("imageEmpty")).not.toBe(t("imageTooLarge"));
     expect(t("imageEmpty")).not.toContain("10 MB");
     expect(t("imageTooLarge")).toContain("10 MB");
+  }
+});
+
+test("observed AskUserQuestion cards read questions and options from the tool input", () => {
+  expect(
+    readAskQuestions({
+      questions: [
+        {
+          question: " Which database? ",
+          header: "DB",
+          multiSelect: true,
+          options: [
+            { label: "Postgres", description: "default" },
+            { label: "SQLite" },
+            "MySQL",
+            {},
+          ],
+        },
+        { question: "" },
+        null,
+      ],
+    }),
+  ).toEqual([
+    {
+      question: "Which database?",
+      header: "DB",
+      multiSelect: true,
+      options: [
+        { label: "Postgres", description: "default" },
+        { label: "SQLite" },
+        { label: "MySQL" },
+      ],
+    },
+  ]);
+  // No readable question → the generic tool row is used instead.
+  expect(readAskQuestions(undefined)).toEqual([]);
+  expect(readAskQuestions({ questions: "nope" })).toEqual([]);
+});
+
+test("the observed-question hint is translated in both phone languages", () => {
+  for (const language of ["zh", "en"] as const) {
+    const t = translate(language);
+    expect(t("answerInTerminal")).not.toBe(t("answerInTerminalThenTakeOver"));
+    expect(t("answerInTerminalThenTakeOver")).toContain(t("takeover"));
   }
 });

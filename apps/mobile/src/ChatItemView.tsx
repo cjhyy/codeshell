@@ -8,6 +8,7 @@ import { colors, ui } from "./theme";
 import { MarkdownBody } from "./MarkdownBody";
 import { groupToolActivity } from "@codeshell/account-ui/toolActivityGroups";
 import { foldToolDisplayRecords } from "@codeshell/account-ui/toolDisplayRecords";
+import { readAskQuestions, type AskQuestionView } from "./ask-question";
 
 export function transcriptRows(items: ChatItem[]) {
   return foldToolDisplayRecords(groupToolActivity(items));
@@ -15,6 +16,9 @@ export function transcriptRows(items: ChatItem[]) {
 export type TranscriptRow = ReturnType<typeof transcriptRows>[number];
 
 type Loader = (reference: string) => Promise<MobileHistoryDetail>;
+/** Set when the transcript is a read-only view of a CLI running elsewhere, so
+ * an open question says where it must be answered. */
+export type ObservedQuestionHint = "terminal" | "terminalThenTakeOver";
 
 function Detail({
   reference,
@@ -172,6 +176,94 @@ function ToolCard({ item, load }: { item: Extract<ChatItem, { kind: "tool" }>; l
   );
 }
 
+/** A Claude Code question stays open in the transcript: the questions and
+ * their options are the content, not a collapsible parameter dump. */
+function QuestionCard({
+  item,
+  questions,
+  hint,
+}: {
+  item: Extract<ChatItem, { kind: "tool" }>;
+  questions: AskQuestionView[];
+  hint?: ObservedQuestionHint;
+}) {
+  const { t } = usePhoneLanguage();
+  const status = !item.done
+    ? t("questionWaiting")
+    : item.error
+      ? t("failed")
+      : t("questionAnswered");
+  return (
+    <View style={[styles.tool, styles.question]}>
+      <View style={[ui.row, { gap: 7 }]}>
+        <Feather
+          name={item.done ? (item.error ? "x-circle" : "check") : "help-circle"}
+          size={14}
+          color={item.error ? colors.err : item.done ? colors.muted : colors.link}
+          style={styles.toolIcon}
+        />
+        <Text style={[ui.muted, { flex: 1 }]} numberOfLines={1}>
+          {item.name} · {status}
+        </Text>
+      </View>
+      {questions.map((q, index) => (
+        <View key={index} style={{ gap: 4 }}>
+          {q.header || q.multiSelect ? (
+            <Text style={styles.questionHeader}>
+              {[q.header, q.multiSelect ? t("questionMultiSelect") : undefined]
+                .filter(Boolean)
+                .join(" · ")}
+            </Text>
+          ) : null}
+          <Text selectable style={ui.text}>
+            {q.question}
+          </Text>
+          {q.options.map((option, optionIndex) => (
+            <View key={optionIndex} style={styles.questionOption}>
+              <Text selectable style={[ui.text, { fontWeight: "500" }]}>
+                {option.label}
+              </Text>
+              {option.description ? (
+                <Text selectable style={ui.muted}>
+                  {option.description}
+                </Text>
+              ) : null}
+            </View>
+          ))}
+        </View>
+      ))}
+      {!item.done && hint ? (
+        <Text style={styles.questionHint} accessibilityLiveRegion="polite">
+          {t(hint === "terminalThenTakeOver" ? "answerInTerminalThenTakeOver" : "answerInTerminal")}
+        </Text>
+      ) : null}
+      {item.done && item.result ? (
+        <View>
+          <Text style={ui.muted}>{t("questionAnswer")}</Text>
+          <LongText text={item.result} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function ToolRow({
+  item,
+  load,
+  hint,
+}: {
+  item: Extract<ChatItem, { kind: "tool" }>;
+  load?: Loader;
+  hint?: ObservedQuestionHint;
+}) {
+  const questions = item.name === "AskUserQuestion" ? readAskQuestions(item.args) : [];
+  return questions.length ? (
+    <QuestionCard item={item} questions={questions} hint={hint} />
+  ) : (
+    <ToolCard item={item} load={load} />
+  );
+}
+
 function CollapsedText({
   text,
   reference,
@@ -238,7 +330,7 @@ function ToolGroup({
         <Text style={[ui.muted, { flex: 1 }]}>已完成 {items.length} 次工具调用</Text>
         <Feather name={open ? "chevron-up" : "chevron-down"} size={15} color={colors.muted} />
       </Pressable>
-      {open && items.map((item) => <ToolCard key={item.id} item={item} load={load} />)}
+      {open && items.map((item) => <ToolRow key={item.id} item={item} load={load} />)}
     </View>
   );
 }
@@ -246,9 +338,11 @@ function ToolGroup({
 export const ChatItemView = memo(function ChatItemView({
   item,
   load,
+  observedQuestionHint,
 }: {
   item: TranscriptRow;
   load?: Loader;
+  observedQuestionHint?: ObservedQuestionHint;
 }) {
   const { t } = usePhoneLanguage();
   switch (item.kind) {
@@ -299,7 +393,7 @@ export const ChatItemView = memo(function ChatItemView({
         </View>
       );
     case "tool":
-      return <ToolCard item={item} load={load} />;
+      return <ToolRow item={item} load={load} hint={observedQuestionHint} />;
     case "subagent":
       return (
         <View style={styles.tool}>
@@ -346,6 +440,15 @@ const styles = StyleSheet.create({
   },
   group: { minHeight: 44, marginHorizontal: 16, gap: 8 },
   toolIcon: { width: 16 },
+  question: { gap: 8, paddingVertical: 8 },
+  questionHeader: { color: colors.muted, fontSize: 12 },
+  questionOption: {
+    borderLeftWidth: 2,
+    borderLeftColor: colors.border,
+    paddingLeft: 10,
+    gap: 2,
+  },
+  questionHint: { color: colors.link, fontSize: 13 },
   toolSummary: { flex: 1, fontFamily: "Menlo", fontSize: 12 },
   toolName: { color: colors.text, fontSize: 14, fontWeight: "600", flex: 1 },
   toolStatus: { fontSize: 12, marginLeft: 8 },

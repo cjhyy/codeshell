@@ -59,7 +59,16 @@ export interface CcDiscoveredSession {
 export interface CcHistoryMessage {
   role: "user" | "assistant";
   text: string;
-  tools?: { name: string; summary: string; args?: Record<string, unknown> }[];
+  tools?: {
+    /** Transcript tool_use id, so a live result after the snapshot seals the card. */
+    id?: string;
+    name: string;
+    summary: string;
+    args?: Record<string, unknown>;
+    /** Present once the transcript holds the matching tool_result. */
+    result?: string;
+    isError?: boolean;
+  }[];
   ts?: number;
 }
 

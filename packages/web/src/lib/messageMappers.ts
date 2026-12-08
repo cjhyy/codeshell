@@ -120,15 +120,26 @@ export function ccHistoryToEvents(messages: unknown): unknown[] {
         tool.args && typeof tool.args === "object"
           ? (tool.args as Record<string, unknown>)
           : undefined;
+      // The transcript's tool_use id lets a live tool_result appended after this
+      // snapshot seal the replayed card (e.g. a question answered in the terminal).
+      const id = typeof tool.id === "string" && tool.id ? tool.id : `cc-hist-${i}-${t}`;
       out.push({
         type: "tool_use_start",
         toolCall: {
-          id: `cc-hist-${i}-${t}`,
+          id,
           toolName: typeof tool.name === "string" ? tool.name : "tool",
           summary: typeof tool.summary === "string" ? tool.summary : undefined,
           ...(args ? { args } : {}),
         },
       });
+      // Results already in the transcript seal the card, so finished history
+      // calls stop reading as still running.
+      if (typeof tool.result === "string") {
+        out.push({
+          type: "tool_result",
+          result: { id, result: tool.result, isError: tool.isError === true },
+        });
+      }
     }
     out.push({ type: "turn_complete", reason: "completed" });
   }

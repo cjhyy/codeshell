@@ -140,6 +140,15 @@ describe("TranscriptSubscriptionManager", () => {
           startIndex: late.startIndex,
         }).toEqual(parse(raw, 7));
         expect(late.messages.some((message) => message.tools?.length)).toBe(true);
+        if (kind === "claude-code") {
+          // Incrementally appended tool_result lines seal their ring tool; the
+          // trailing tool(999) has no result and stays open.
+          const tools = manager
+            .subscribe({ ...target, subscriberId: "results", limit: 500 })
+            .messages.flatMap((message) => message.tools ?? []);
+          expect(tools.find((t) => t.id === "call-280")?.result).toBe("result-280");
+          expect(tools.find((t) => t.id === "call-999")?.result).toBeUndefined();
+        }
         const fullRing = manager.subscribe({ ...target, subscriberId: "full", limit: 500 });
         const restarted = cold.subscribe(target);
         expect(fullRing.messages).toEqual(parse(raw, 500).messages);
