@@ -4,7 +4,7 @@ import { mutateJsonFile } from "@cjhyy/code-shell-core/internal";
 import {
   compareTaskInboxRecords,
   deduplicateTaskInboxRecords,
-  isStaleInterrupted,
+  isTaskInboxDefaultVisible,
   shouldReplaceTaskRecord,
 } from "./task-inbox-mappers.js";
 import {
@@ -40,13 +40,13 @@ export function listTaskInboxSnapshot(
 ): TaskInboxListResult {
   const checked = parseTaskInboxListQuery(query);
   const search = checked.search?.trim().toLocaleLowerCase();
-  const hideStale = (checked.visibility ?? "visible") === "visible";
   const records = deduplicateTaskInboxRecords(snapshot.records)
     .filter(
       (record) =>
         (checked.visibility === "all" ||
-          Boolean(record.hidden) === (checked.visibility === "hidden")) &&
-        (hideStale ? !isStaleInterrupted(record, now) : true) &&
+          (checked.visibility === "hidden"
+            ? Boolean(record.hidden)
+            : isTaskInboxDefaultVisible(record, now))) &&
         (!checked.status || record.status === checked.status) &&
         (!checked.source || record.source === checked.source) &&
         (!checked.projectId || record.projectId === checked.projectId) &&

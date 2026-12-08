@@ -80,4 +80,33 @@ describe("task inbox pages", () => {
       done: 1,
     });
   });
+  test("exactly seven days old is still visible; one millisecond older is not", async () => {
+    const { list } = setup([
+      row("edge", "interrupted", STALE_INTERRUPTED_MS),
+      row("past-edge", "interrupted", STALE_INTERRUPTED_MS + 1),
+    ]);
+    expect(ids(await list({ visibility: "visible" }))).toEqual(["edge"]);
+  });
+  test("a cached view drops a record when the clock passes its seven-day mark", async () => {
+    let clock = NOW;
+    const snapshot: TaskInboxSnapshot = {
+      version: 1,
+      records: [
+        row("aging", "interrupted", 7 * DAY - 60_000),
+        row("fresh", "interrupted", DAY),
+        row("waiting", "waiting", DAY),
+      ],
+      errors: [],
+    };
+    const pages = createTaskInboxPages(
+      async () => snapshot,
+      () => clock,
+    );
+    const head = () => pages.list({}, { visibility: "visible", groupHead: 50 }, () => undefined);
+    expect((await head()).groupCounts?.interrupted).toBe(2);
+    clock += 2 * 60_000;
+    const later = await head();
+    expect(later.groupCounts?.interrupted).toBe(1);
+    expect(later.records.map((r) => r.sourceId)).not.toContain("aging");
+  });
 });

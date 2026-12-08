@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTaskInboxStore } from "./task-inbox-store.js";
-import { mapTaskInboxRecord } from "./task-inbox-mappers.js";
+import { STALE_INTERRUPTED_MS, mapTaskInboxRecord } from "./task-inbox-mappers.js";
 
 const task = (sourceId: string, overrides = {}) =>
   mapTaskInboxRecord({
@@ -167,5 +167,30 @@ describe("task inbox persistent projection", () => {
     expect(ids("visible")).toEqual(["fresh", "old-done"]);
     expect(ids("all")).toEqual(["fresh", "old-done", "stale"]);
     expect(ids("hidden")).toEqual([]);
+  });
+  test("a hidden interrupted record past seven days shows only in the hidden and all views", () => {
+    const now = 1_900_000_000_000;
+    const day = 24 * 60 * 60 * 1000;
+    const { store } = setup();
+    store.upsertMany([
+      task("old-hidden", { status: "interrupted", hidden: true, updatedAt: now - 8 * day }),
+      task("shown", { status: "waiting", updatedAt: now - day }),
+    ]);
+    const ids = (visibility: "visible" | "all" | "hidden") =>
+      store
+        .list({ visibility }, now)
+        .records.map((row) => row.sourceId)
+        .sort();
+    expect(ids("hidden")).toEqual(["old-hidden"]);
+    expect(ids("visible")).toEqual(["shown"]);
+    expect(ids("all")).toEqual(["old-hidden", "shown"]);
+  });
+  test("exactly seven days old stays in the visible view", () => {
+    const now = 1_900_000_000_000;
+    const { store } = setup();
+    store.upsert(task("edge", { status: "interrupted", updatedAt: now - STALE_INTERRUPTED_MS }));
+    expect(store.list({ visibility: "visible" }, now).records.map((r) => r.sourceId)).toEqual([
+      "edge",
+    ]);
   });
 });
