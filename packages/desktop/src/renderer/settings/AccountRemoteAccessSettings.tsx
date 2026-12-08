@@ -2,9 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import type { DesktopRelayStatus } from "../../shared/device-relay.js";
+import {
+  COMPUTER_PASSCODE_MIN_LENGTH,
+  type DesktopRelayStatus,
+} from "../../shared/device-relay.js";
 import { useAccountFeature } from "../account/useAccountFeature";
 import { useT } from "../i18n/I18nProvider";
+import { AccountTrustedPhones } from "./AccountTrustedPhones";
 
 /** Account binding is automatic. This switch grants only incoming remote access. */
 export function AccountRemoteAccessSettings({
@@ -21,6 +25,7 @@ export function AccountRemoteAccessSettings({
   const [passcode, setPasscode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [passcodeRevision, setPasscodeRevision] = useState(0);
   const active = useRef(false);
   const working = useRef(false);
   const statusRevision = useRef(0);
@@ -123,12 +128,17 @@ export function AccountRemoteAccessSettings({
           className="space-y-2"
           onSubmit={(event) => {
             event.preventDefault();
-            if (passcode.length < 6 || (enabled && status.state !== "ready")) return;
+            if (
+              passcode.length < COMPUTER_PASSCODE_MIN_LENGTH ||
+              (enabled && status.state !== "ready")
+            )
+              return;
             const value = passcode;
             setPasscode("");
             void perform(async () => {
               if (!enabled) await window.codeshell.mobileRemote.start({ mode: "relay" });
               if (active.current) await relay.configureComputerPasscode!(value);
+              if (active.current) setPasscodeRevision((revision) => revision + 1);
             });
           }}
         >
@@ -137,7 +147,7 @@ export function AccountRemoteAccessSettings({
             <Input
               type="password"
               autoComplete="new-password"
-              minLength={6}
+              minLength={COMPUTER_PASSCODE_MIN_LENGTH}
               maxLength={128}
               value={passcode}
               disabled={pending || busy}
@@ -146,6 +156,13 @@ export function AccountRemoteAccessSettings({
               className="max-w-xs"
             />
           </label>
+          {passcode.length > 0 && passcode.length < COMPUTER_PASSCODE_MIN_LENGTH && (
+            <p className="text-xs text-muted-foreground">
+              {t("settingsX.cloudAccount.computerPasscodeTooShort", {
+                min: String(COMPUTER_PASSCODE_MIN_LENGTH),
+              })}
+            </p>
+          )}
           <p className="text-xs text-muted-foreground">
             {t(
               enabled
@@ -157,7 +174,10 @@ export function AccountRemoteAccessSettings({
             <Button
               type="submit"
               disabled={
-                pending || busy || passcode.length < 6 || (enabled && status.state !== "ready")
+                pending ||
+                busy ||
+                passcode.length < COMPUTER_PASSCODE_MIN_LENGTH ||
+                (enabled && status.state !== "ready")
               }
             >
               {t(
@@ -181,6 +201,13 @@ export function AccountRemoteAccessSettings({
             )}
           </div>
         </form>
+      )}
+      {bound && relay.trustedPhones && (
+        <AccountTrustedPhones
+          trustedPhones={relay.trustedPhones}
+          reloadKey={`${status.hostId ?? ""}:${!!status.computerPasscodeEnabled}:${passcodeRevision}`}
+          disabled={pending}
+        />
       )}
       {error && <p role="alert">{error}</p>}
     </section>

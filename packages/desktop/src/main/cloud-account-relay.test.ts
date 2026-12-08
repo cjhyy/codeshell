@@ -783,6 +783,111 @@ test.each(["lost", "kept", "refused"] as const)(
   },
 );
 
+test.each(["current", "old-404", "old-401"] as const)(
+  "trusted phones are listed and revoked with the device credential on a %s relay",
+  async (relay) => {
+    const identity = { origin: "https://account.example", accountId: randomUUID() };
+    const saved: RelayRegistration = {
+      relayOrigin: identity.origin,
+      publicOrigin: "https://device.example",
+      hostId: randomUUID(),
+      environmentId: randomUUID(),
+      accountId: identity.accountId,
+      name: "Computer",
+      protocolVersion: 1,
+      credentialEpoch: 1,
+      credential: token(),
+      refreshToken: token(),
+      credentialExpiresAt: Date.now() + 600_000,
+      remoteAccessEnabled: true,
+    };
+    let phones = [
+      { id: "phone-a", name: "Alice phone", client: "native-app", lastUsedAt: 2, createdAt: 1 },
+      { id: "phone-b", client: "browser", lastUsedAt: 1, createdAt: 1, expiresAt: 9 },
+      { id: 7, client: "browser" },
+    ];
+    const requests: Array<{ method?: string; body?: unknown; token?: string }> = [];
+    let rejectDevice = false;
+    const controller = new MobileRemoteController({
+      host: { status: () => undefined, stop: async () => {} } as any,
+      tunnel: { stop: async () => {}, isRunning: () => false, isConnected: () => false } as any,
+      binary: {} as any,
+      passcode: { isSet: () => false } as any,
+      store: {
+        load: () => saved,
+        save: () => {},
+        forget: () => {},
+        preflight: () => {},
+      } as any,
+      environmentDir: "/unused",
+      account: {
+        status: () => ({
+          state: "signed-in",
+          origin: identity.origin,
+          account: { id: identity.accountId },
+        }),
+      } as any,
+      accountRequest: async (input) => {
+        expect(input.origin).toBe(identity.origin);
+        expect(input.path).toBe("/api/v1/remote-hosts/trusted-phones");
+        requests.push({ method: input.method, body: input.body, token: input.token });
+        if (relay === "old-404")
+          throw new CloudAccountHttpError(404, input.path, "endpoint_not_found");
+        if (relay === "old-401")
+          throw new CloudAccountHttpError(401, input.path, "account_login_required");
+        if (rejectDevice)
+          throw new CloudAccountHttpError(401, input.path, "invalid_account_device_token");
+        if (input.method === "GET") return { phones };
+        const id = (input.body as { revoke: string }).revoke;
+        const before = phones.length;
+        phones = phones.filter((phone) => phone.id !== id);
+        return { revoked: phones.length < before };
+      },
+      changed: () => {},
+    });
+    try {
+      if (relay !== "current") {
+        expect(await controller.trustedPhones()).toEqual({ supported: false });
+        expect(await controller.trustedPhones({ revoke: "phone-a" })).toEqual({ supported: false });
+        expect(requests.map((request) => request.method)).toEqual(["GET", "POST"]);
+        return;
+      }
+      expect(await controller.trustedPhones()).toEqual({
+        supported: true,
+        phones: [
+          { id: "phone-a", name: "Alice phone", client: "native-app", lastUsedAt: 2 },
+          { id: "phone-b", client: "browser", lastUsedAt: 1 },
+        ],
+      });
+      expect(requests[0]).toEqual({ method: "GET", body: undefined, token: saved.credential });
+      expect(await controller.trustedPhones({ revoke: "phone-a" })).toMatchObject({
+        phones: [{ id: "phone-b" }],
+      });
+      expect(requests.slice(1).map((request) => request.body)).toEqual([
+        { revoke: "phone-a" },
+        undefined,
+      ]);
+      phones.push({ id: "phone-c", client: "browser", lastUsedAt: 3, createdAt: 3 });
+      // Revoke all ends every listed phone; malformed relay entries are never shown.
+      expect(await controller.trustedPhones({ revokeAll: true })).toEqual({
+        supported: true,
+        phones: [],
+      });
+      expect(requests.slice(3).map((request) => request.body)).toEqual([
+        undefined,
+        { revoke: "phone-b" },
+        { revoke: "phone-c" },
+        undefined,
+      ]);
+      // A rejected device credential is still reported, not hidden as an old relay.
+      rejectDevice = true;
+      await expect(controller.trustedPhones()).rejects.toBeInstanceOf(CloudAccountHttpError);
+    } finally {
+      await controller.dispose();
+    }
+  },
+);
+
 test("turning remote access off still stops and retires stale saved permission if secure storage fails", async () => {
   let saved: RelayRegistration | undefined = {
     relayOrigin: "https://account.example",
