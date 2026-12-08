@@ -110,16 +110,28 @@ describe("readRecentHistory", () => {
       ["t-open", "Ship it?", undefined, undefined],
     ]);
   });
-  it("seals ring tools copy-on-write with the history result bound", () => {
+  it("seals ring tools copy-on-write; only question answers keep their text", () => {
     const original = [
-      { role: "assistant" as const, text: "", tools: [{ id: "t1", name: "Bash", summary: "ls" }] },
+      {
+        role: "assistant" as const,
+        text: "",
+        tools: [
+          { id: "t1", name: "Bash", summary: "ls" },
+          { id: "t2", name: "AskUserQuestion", summary: "Ship it?" },
+        ],
+      },
     ];
     const ring = original.slice();
     const long = "r".repeat(5000);
     expect(
       applyHistoryToolResult(ring, { type: "tool_result", id: "t1", result: long, isError: true }),
     ).toBe(true);
-    expect(ring[0].tools?.[0]).toMatchObject({ result: "r".repeat(1000), isError: true });
+    // Bash output is not shipped in snapshots: the card only needs "done/failed".
+    expect(ring[0].tools?.[0]).toMatchObject({ result: "", isError: true });
+    expect(
+      applyHistoryToolResult(ring, { type: "tool_result", id: "t2", result: long, isError: false }),
+    ).toBe(true);
+    expect(ring[0].tools?.[1]).toMatchObject({ result: "r".repeat(1000), isError: false });
     expect(original[0].tools[0]).toEqual({ id: "t1", name: "Bash", summary: "ls" });
     expect(
       applyHistoryToolResult(ring, {

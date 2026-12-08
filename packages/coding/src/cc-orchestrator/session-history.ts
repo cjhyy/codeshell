@@ -28,9 +28,17 @@ export interface HistoryMessage {
 
 /** Bound on a tool result in a live tail event. */
 const TAIL_TOOL_RESULT_MAX = 4000;
-/** Tighter bound for results carried in history snapshots: a snapshot ships
- * many tools at once, and the preview only has to show the outcome. */
+/** Bound for the one kind of result a history snapshot carries as text. */
 const HISTORY_TOOL_RESULT_MAX = 1000;
+/** Tools whose result the phone shows (the user's answer to a question).
+ * Every other history tool only carries completion: its output (Bash, Read,
+ * …) is not shown in a replayed card, so it is not shipped in the snapshot. */
+const HISTORY_RESULT_TOOLS = new Set(["AskUserQuestion"]);
+
+/** The result text a history snapshot keeps for this tool ("" = done, no body). */
+function historyResultText(toolName: string, result: string): string {
+  return HISTORY_RESULT_TOOLS.has(toolName) ? result.slice(0, HISTORY_TOOL_RESULT_MAX) : "";
+}
 
 /** Seal the newest history tool matching a tool_result. Copy-on-write, so a
  * previously served snapshot array is never mutated. Returns false when the
@@ -47,7 +55,7 @@ export function applyHistoryToolResult(
     const next = tools.slice();
     next[at] = {
       ...tools[at],
-      result: event.result.slice(0, HISTORY_TOOL_RESULT_MAX),
+      result: historyResultText(tools[at].name, event.result),
       isError: event.isError,
     };
     messages[index] = { ...messages[index], tools: next };
@@ -188,7 +196,7 @@ export function parseRecentHistory(
       for (const result of toolResultsOf(d.message?.content)) {
         const tool = result.id ? pending.get(result.id) : undefined;
         if (!tool) continue;
-        tool.result = result.result.slice(0, HISTORY_TOOL_RESULT_MAX);
+        tool.result = historyResultText(tool.name, result.result);
         tool.isError = result.isError;
         pending.delete(result.id!);
       }
