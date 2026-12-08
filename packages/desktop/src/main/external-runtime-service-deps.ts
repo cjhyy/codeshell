@@ -85,6 +85,11 @@ export interface ExternalRuntimeServiceDeps {
   /** A message somebody sent was accepted: per-request host state starts over. */
   userTurnInterrupted?: (sessionId: string) => void;
   userTurnStarted?: (sessionId: string) => void;
+  /**
+   * Throws while another producer (the native worker) still runs this Session.
+   * A new external run would otherwise claim `runId` from under it.
+   */
+  assertRunAdmissible?: (sessionId: string) => void;
   /** Drop any prompt still on screen for a session that is going away. */
   cancelApprovals?: (sessionId: string) => void;
   /** Mimi's work-session reporting and owner-turn notice handlers, bound at runtime start. */
@@ -105,8 +110,13 @@ export interface ExternalRuntimeServiceDeps {
 /** Host and native composition supply the authority belonging to the process that owns the Session. */
 export interface ExternalRuntimeLifecycleDeps extends Omit<
   ExternalRuntimeServiceDeps,
-  "registerSession" | "releaseSession" | "userTurnStarted" | "userTurnInterrupted"
+  | "registerSession"
+  | "releaseSession"
+  | "userTurnStarted"
+  | "userTurnInterrupted"
+  | "assertRunAdmissible"
 > {
+  assertRunAdmissible?(sessionId: string): void | Promise<void>;
   registerSession(sessionId: string, cwd: string, owner?: number): void | Promise<void>;
   releaseSession(sessionId: string): void | Promise<void>;
   userTurnStarted?(sessionId: string): void | Promise<void>;

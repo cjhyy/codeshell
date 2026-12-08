@@ -580,6 +580,7 @@ async function createWindow(): Promise<BrowserWindow> {
     bridge.mobileOutput.setViewers(mobileRemote.onlineViewerIds());
     observeWorkerTasks(bridge);
     const externalBridge = bridge;
+    externalBridge.externalRunActive = (id) => externalRuntime.mirror.isRunActive(id);
     desktopModules.start();
 
     externalBridge.setExternalGoalRpcHandler(

@@ -56,6 +56,14 @@ export function createRunOutputJournalPolicy(
         }
       }
     },
+    // Another run claimed this Session (state CAS moved `runId`). The newer
+    // owner's journal now carries the visible conversation; this run's
+    // terminal has no durable place and must not become live output.
+    ownerSuperseded: () => {
+      const { sessionId, startedAt } = getSession().state;
+      const current = manager.readSessionState(sessionId);
+      return !!current?.runId && current.startedAt === startedAt && current.runId !== getRunId();
+    },
     // Title generation can settle after a later run. Its persisted, exact
     // Session metadata remains authoritative; it cannot append turn output
     // under a superseded owner or claim a cursor in that newer run.
@@ -78,6 +86,8 @@ export function buildWrappedOnStream(args: {
     onFailure: () => void;
     onIndependentFailure?: (incarnation: string) => void;
     allowLateMetadata?: (event: StreamEvent) => boolean;
+    /** A newer run claimed the Session; this run's failure output has no owner. */
+    ownerSuperseded?: () => boolean;
     /** Upper bound before streamed deltas are journaled without a durable event. */
     deltaFlushMs?: number;
   };
@@ -95,6 +105,14 @@ export function buildWrappedOnStream(args: {
       runId,
       timestamp: input.timestamp,
     });
+  };
+  const ownerSuperseded = () => {
+    try {
+      return args.outputJournal?.ownerSuperseded?.() === true;
+    } catch {
+      // Unreadable state is a storage failure, which stays visible.
+      return false;
+    }
   };
   const failure = (independent = false) => {
     failed = true;
@@ -215,6 +233,9 @@ export function buildWrappedOnStream(args: {
           event.type === "error" ||
           (event.type === "turn_complete" && event.reason !== "completed")
         ) {
+          // A superseded run lost the Session to a newer owner. Its uncursored
+          // terminal would permanently break display coverage for that owner.
+          if (ownerSuperseded()) return;
           return userOnStream?.({
             ...event,
             outputRecovery: "incomplete",
