@@ -457,6 +457,7 @@ const mobileShell = createMobileGatewayShell({
   // The paired phone app is its own Mimi entrance, not an IM route.
   mimiChat: (message, mobileApp) => mobileMimiChat({ message }, mobileApp ?? {}),
   mimiSessionId: async () => mimiRuntime.dispatcher?.getSessionId(),
+  mimiAppearance: () => mimiShell.appearance(),
   displayWindows: () => [
     ...mimiShell.windows(),
     ...BrowserWindow.getAllWindows().filter(
