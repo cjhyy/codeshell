@@ -49,6 +49,7 @@ if (workerData?.kind === "account-fixture") {
     (method, raw, signal) => {
       if (method.startsWith("devices/")) return devices.run(method, raw, signal);
       if (method.startsWith("projects/")) return projects.run(method, raw, signal);
+      if (method === "cloud/shutdown") return account.close();
       assert.equal(method, "cloud/account");
       return account.run(raw, signal);
     },
@@ -156,6 +157,7 @@ export async function exerciseHostedAccount(options: {
       account,
       projects,
       exercise,
+      closeAccount: () => peer.call<void>("cloud/shutdown", {}),
       stop: async () => {
         peer.close();
         await worker.terminate();
@@ -243,6 +245,34 @@ export async function exerciseHostedAccount(options: {
     assert.ok(!existsSync(file), "late OS approval cannot restore revoked document authority");
     assert.equal(activates, 3);
     assert.equal(opens, 1);
+
+    // Quit closes the workbench that triggered a refresh. Keep the native port
+    // and keyring alive until the Host has committed the rotated session.
+    const signedIn = await active.account.signIn("login", login);
+    const identity = { origin: login.origin, accountId: signedIn.account!.id };
+    const workbench = new AbortController();
+    const sealing = new Promise<void>((resolve) => {
+      entering = resolve;
+    });
+    const profile = active.account.withDocument(workbench.signal, () =>
+      active.account.profile({ action: "read", ...identity }),
+    );
+    await sealing;
+    let drained = false;
+    const closing = active.closeAccount().then(() => {
+      drained = true;
+    });
+    await assert.rejects(active.account.resume(), /已关闭/);
+    assert.equal(drained, false);
+    workbench.abort();
+    release!();
+    await assert.rejects(profile);
+    await closing;
+    await active.stop();
+    active = start();
+    await active.account.connect();
+    assert.equal((await active.account.overview(identity)).account.id, identity.accountId);
+    assert.equal((await active.account.logout()).revocation, "confirmed");
   } finally {
     release?.();
     await active.stop();

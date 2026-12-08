@@ -37,23 +37,26 @@ export class HostedCloudAccount {
     grantFile: string,
     request?: ConstructorParameters<typeof CloudAccountManager>[0]["request"],
   ) {
-    const native = <T>(method: string, input?: unknown, signal?: AbortSignal) =>
-      peer().call<T>(
-        "cloud/" + method,
-        { flow: this.scopes.getStore()?.flow, input },
-        signal ?? this.lifetime.signal,
-      );
+    const native = <T>(method: string, input?: unknown, signal?: AbortSignal) => {
+      const flow = this.scopes.getStore()?.flow;
+      // A detached refresh can finish sealing on the private port after the
+      // account has cancelled all interactive work.
+      const lifetime = method === "seal" && !flow ? undefined : this.lifetime.signal;
+      return peer().call<T>("cloud/" + method, { flow, input }, signal ?? lifetime);
+    };
     const publish = () => {
       if (!this.lifetime.signal.aborted)
         void native("changed", this.manager.nativeAuthority()).catch(() => {});
     };
+    const store = CloudAccountStore.hosted(grantFile, {
+      readSaved: () => native("readSaved"),
+      seal: (grant) => native("seal", grant),
+      checkKeyring: () => native("checkKeyring"),
+    });
     this.manager = new CloudAccountManager({
       request,
-      store: CloudAccountStore.hosted(grantFile, {
-        readSaved: () => native("readSaved"),
-        seal: (grant) => native("seal", grant),
-        checkKeyring: () => native("checkKeyring"),
-      }),
+      store,
+      saveRefreshedGrant: (grant, current) => this.scopes.exit(() => store.save(grant, current)),
       changed: publish,
       authorityChanged: publish,
       openExternal: (url) => native("openLogin", url, this.scopes.getStore()?.signal),
@@ -129,7 +132,7 @@ export class HostedCloudAccount {
     });
   }
   close() {
-    this.lifetime.abort();
-    this.manager.dispose();
+    this.lifetime.abort(new Error("云账号服务已关闭。"));
+    return this.manager.dispose();
   }
 }

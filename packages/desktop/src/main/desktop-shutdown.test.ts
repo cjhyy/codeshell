@@ -372,6 +372,7 @@ test("user can retry a failed save or continue cleanup before forcing quit", asy
 test("cancel after an early save failure retains every service and cancels pending update installation", async () => {
   const calls: string[] = [];
   let fails = true;
+  const rotation = Promise.withResolvers<void>();
   const handler = createDesktopShutdownHandler({
     ownsInstance: () => true,
     flushRenderers: async () => {
@@ -380,6 +381,10 @@ test("cancel after an early save failure retains every service and cancels pendi
     },
     disposeOperationResolution: async () => {
       calls.push("children");
+    },
+    settleAccountRefresh: async () => {
+      calls.push("account");
+      await rotation.promise;
     },
     cleanup: async () => {
       calls.push("cleanup");
@@ -405,11 +410,15 @@ test("cancel after an early save failure retains every service and cancels pendi
   fails = false;
   handler({ preventDefault() {} });
   await settle();
+  expect(calls).toEqual(["save", "cancel-update", "save", "children", "account"]);
+  rotation.resolve();
+  await settle();
   expect(calls).toEqual([
     "save",
     "cancel-update",
     "save",
     "children",
+    "account",
     "cleanup",
     "cache-close",
     "quit",
