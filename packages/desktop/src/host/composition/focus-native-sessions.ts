@@ -1,0 +1,48 @@
+import type { ListSessions } from "../../shared/disk-session-query.js";
+
+/** A CodeShell session the Host's index already decided is the owner's own work. */
+export interface FocusNativeSession {
+  id: string;
+  title: string;
+  cwd: string;
+  status?: string;
+}
+
+const PAGE = 200;
+const MAX_PAGES = 10;
+/** A turn still running keeps writing after its Session directory last changed. */
+const ACTIVE_MARGIN_MS = 24 * 60 * 60_000;
+
+/**
+ * Root sessions the owner started in the desktop app, newest first, back to
+ * `since`, archived ones included. The index never lists Mimi's own or hidden
+ * question sessions (kind pet), quick chats or terminal sessions; automation
+ * runs and sub-agents are dropped here.
+ */
+export async function listFocusNativeSessions(
+  list: ListSessions,
+  since: number,
+): Promise<FocusNativeSession[]> {
+  const sessions: FocusNativeSession[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const result = await list({
+      limit: PAGE,
+      includeArchived: true,
+      ...(cursor ? { cursor } : {}),
+    });
+    for (const row of result.sessions) {
+      if (row.updatedAt < since - ACTIVE_MARGIN_MS) return sessions;
+      if (row.origin !== "desktop" || row.parentSessionId) continue;
+      sessions.push({
+        id: row.engineSessionId,
+        title: row.title,
+        cwd: row.cwd,
+        ...(row.status ? { status: row.status } : {}),
+      });
+    }
+    if (!result.nextCursor) break;
+    cursor = result.nextCursor;
+  }
+  return sessions;
+}
