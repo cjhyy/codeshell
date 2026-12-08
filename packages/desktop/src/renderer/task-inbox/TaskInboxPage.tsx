@@ -128,7 +128,7 @@ export function TaskInboxPage({ onOpenTaskInboxRecord, onOpenTrace }: TaskInboxP
   // Until the complete list is read, unfiltered counts come from Main.
   const groupCount = (group: TaskInboxGroup) =>
     !complete && !filtering && snapshot?.groupCounts
-      ? snapshot.groupCounts[group]
+      ? (snapshot.groupCounts[group] ?? 0)
       : grouped[group].length;
   const filteredCount = TASK_INBOX_GROUPS.reduce((count, group) => count + groupCount(group), 0);
   const filter = (key: keyof TaskInboxFilters, value: string) => {

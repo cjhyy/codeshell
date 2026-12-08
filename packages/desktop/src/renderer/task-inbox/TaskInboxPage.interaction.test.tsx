@@ -202,6 +202,43 @@ describe("TaskInboxPage", () => {
     expect(requests[0].query).toEqual({ visibility: "visible", limit: 200 });
   };
 
+  test("the interrupted group sits after failed and before done", async () => {
+    await render();
+    await settle(() =>
+      requests[0].request.resolve(
+        snapshot([
+          row("d", { status: "done" }),
+          row("i", { status: "interrupted" }),
+          row("f", { status: "failed" }),
+          row("r", { status: "running" }),
+          row("w", { status: "waiting" }),
+        ]),
+      ),
+    );
+    const headings = nodes()
+      .filter((node) => node.tagName === "H2")
+      .map(textOf);
+    expect(headings.map((text) => text.replace(/\d+$/, ""))).toEqual([
+      "等待处理",
+      "运行中",
+      "失败",
+      "已中断",
+      "已完成",
+    ]);
+  });
+  test("group counts missing a group key never turn the total into NaN", async () => {
+    await render();
+    await settle(() =>
+      requests[0].request.resolve({
+        ...snapshot([row("head")]),
+        // An older Main or Host sends no `interrupted` key.
+        groupCounts: { waiting: 0, running: 51, failed: 0, done: 0 } as any,
+      }),
+    );
+    expect(textOf(container)).not.toContain("NaN");
+    expect(textOf(container)).toContain("51 项");
+  });
+
   test("existing activity Session detail loads masked writes on demand and delegates resolution to native confirmation", async () => {
     const calls: unknown[] = [];
     let resolved = false;
