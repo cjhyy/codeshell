@@ -98,6 +98,71 @@ afterEach(async () => {
 });
 
 describe("ReviewPanel workspace requests", () => {
+  test("independent review shows progress and localized coverage without preparing a chat draft", async () => {
+    const report = deferred<import("../../shared/review").IndependentReviewRecord>();
+    const requests: unknown[][] = [];
+    Object.assign(window, {
+      codeshell: {
+        runIndependentReview: (...args: unknown[]) => {
+          requests.push(args);
+          return report.promise;
+        },
+      },
+    });
+    const container = document.createElement("div");
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        <ReviewPanel cwd="/repo" sessionId="session-a" gitAvailable={false} turnDiff={snapshot} />,
+      );
+      await flushMicrotasks();
+    });
+
+    await clickButton(container, "AI 审查");
+    expect(text(container)).toContain("当前范围 · 本轮改动");
+    expect(text(container)).toContain("先生成草稿，由你发送");
+    expect(requests).toHaveLength(0);
+    await clickButton(container, "运行独立审查");
+    expect(requests[0]?.slice(0, 2)).toEqual([
+      "session-a",
+      { kind: "snapshot", diff: snapshot, label: undefined, instructions: "" },
+    ]);
+    expect(text(container)).toContain("正在审查当前改动");
+
+    await act(async () => {
+      report.resolve({
+        id: "review-one",
+        fingerprint: "patch",
+        createdAt: 1,
+        progress: { version: 1, totalBatches: 2, completed: [0], failed: [1] },
+        completedBatches: 1,
+        failedBatches: 1,
+        skippedHunks: 2,
+        filesWithoutHunks: 0,
+        findings: [
+          {
+            priority: "P2",
+            title: "Potential regression",
+            scenario: "With a new install",
+            remedy: "Retain the prior command",
+            rootId: "turn",
+            path: "/repo/note.txt",
+            side: "after",
+            line: 1,
+          },
+        ],
+      });
+      await flushMicrotasks();
+    });
+
+    const panelText = text(container);
+    expect(panelText).toContain("发现 1 个可能的问题");
+    expect(panelText).toContain("完成 1 / 2 批，失败 1 批，跳过 2 个补丁区块，0 个文件无可审查行");
+    expect(panelText).toContain("部分改动未审查");
+    expect(panelText).toContain("note.txt:1 · 修改后");
+    expect(panelText).not.toContain("turn /");
+  });
+
   test("a file named __all__ is a single-file filter for both viewer and review draft", async () => {
     const requests: any[][] = [];
     Object.assign(window, {
@@ -126,8 +191,8 @@ describe("ReviewPanel workspace requests", () => {
         await flushMicrotasks();
       });
       await chooseReviewFile(container, "__all__");
-      await clickButton(container, "准备 AI 代码审查");
-      await clickButton(container, "添加审查草稿");
+      await clickButton(container, "AI 审查");
+      await clickButton(container, "写入对话草稿");
       expect({
         visiblePaths: visiblePaths(container),
         request: requests[0],
@@ -139,7 +204,7 @@ describe("ReviewPanel workspace requests", () => {
         ],
       });
       await chooseReviewFile(container, "全部文件（2）");
-      await clickButton(container, "添加审查草稿");
+      await clickButton(container, "写入对话草稿");
       expect(visiblePaths(container)).toEqual(["__all__", "other.txt"]);
       expect(text(container)).toContain("other.txt");
       expect(requests[1]).toEqual([
@@ -191,10 +256,10 @@ describe("ReviewPanel workspace requests", () => {
       expect(new Set(values).size).toBe(paths.length + 1);
       expect(values).not.toContain("");
       expect(values).not.toContain("__simple_select_empty__");
-      await clickButton(container, "准备 AI 代码审查");
+      await clickButton(container, "AI 审查");
       for (const [index, path] of paths.entries()) {
         await chooseReviewFile(container, path);
-        await clickButton(container, "添加审查草稿");
+        await clickButton(container, "写入对话草稿");
         expect(visiblePaths(container)).toEqual([path]);
         expect(requests[index]).toEqual([
           "session-a",
@@ -207,7 +272,7 @@ describe("ReviewPanel workspace requests", () => {
         await flushMicrotasks();
       });
       expect(visiblePaths(container)).toEqual(paths);
-      await clickButton(container, "添加审查草稿");
+      await clickButton(container, "写入对话草稿");
       expect(requests.at(-1)).toEqual([
         "session-a",
         { kind: "snapshot", diff, label: undefined, instructions: "" },
@@ -279,9 +344,7 @@ describe("ReviewPanel workspace requests", () => {
         );
         await flushMicrotasks();
       });
-      const open = nodes(container).find(
-        (node) => node.getAttribute?.("aria-label") === "准备 AI 代码审查",
-      );
+      const open = nodes(container).find((node) => node.getAttribute?.("aria-label") === "AI 审查");
       await act(async () => {
         propsOf(open).onClick();
         await flushMicrotasks();
@@ -292,7 +355,7 @@ describe("ReviewPanel workspace requests", () => {
         await flushMicrotasks();
       });
       const add = nodes(container).find(
-        (node) => node.tagName?.toLowerCase() === "button" && text(node) === "添加审查草稿",
+        (node) => node.tagName?.toLowerCase() === "button" && text(node) === "写入对话草稿",
       );
       await act(async () => {
         propsOf(add).onClick();

@@ -249,6 +249,15 @@ export function ReviewPanel({
   const currentReviewContext = useRef(reviewContext);
   currentReviewContext.current = reviewContext;
   const finishedReport = independent.state?.phase === "done" ? independent.state.result : undefined;
+  const totalBatches = finishedReport
+    ? (finishedReport.progress?.totalBatches ??
+      finishedReport.completedBatches + finishedReport.failedBatches)
+    : 0;
+  const partialReview =
+    finishedReport &&
+    (finishedReport.completedBatches < totalBatches ||
+      finishedReport.skippedHunks > 0 ||
+      finishedReport.filesWithoutHunks > 0);
   useEffect(() => {
     if (!sessionId || !showReviewOptions || !window.codeshell.listIndependentReviews) return;
     let current = true;
@@ -443,8 +452,7 @@ export function ReviewPanel({
             variant="ghost"
             size="sm"
             type="button"
-            aria-label={t("panels.review.prepareAiReview")}
-            title={t("panels.review.prepareAiReviewHint")}
+            aria-label={t("panels.review.aiReview")}
             disabled={
               aiReview.phase === "preparing" || (activeScope === "turn" && !hasReviewableTurnDiff)
             }
@@ -490,67 +498,94 @@ export function ReviewPanel({
       </div>
 
       {showReviewOptions && sessionId && (
-        <div className="shrink-0 space-y-2 border-b border-border px-3 py-2">
-          <p className="text-xs text-muted-foreground">{t("panels.review.prepareAiReviewHint")}</p>
+        <div className="max-h-[65%] shrink-0 space-y-3 overflow-y-auto border-b border-border px-3 py-3">
+          <p className="break-all text-xs font-medium">
+            {t("panels.review.reviewScopeSummary", {
+              scope: activeTurnFileSel ? triggerLabel + " · " + activeTurnFileSel : triggerLabel,
+            })}
+          </p>
           <label className="flex flex-col gap-1 text-xs">
             {t("panels.review.reviewInstructions")}
             <Textarea
               value={instructions}
               onChange={(event) => setInstructions(event.target.value)}
               maxLength={2000}
+              disabled={independent.state?.phase === "running"}
               rows={2}
               placeholder={t("panels.review.reviewInstructionsPlaceholder")}
               className="resize-y rounded-md border border-border bg-background px-2 py-1.5 text-xs"
             />
           </label>
-          <Button
-            variant="ghost"
-            size="sm"
-            type="button"
-            onClick={prepareReview}
-            disabled={
-              aiReview.phase === "preparing" || (activeScope === "turn" && !hasReviewableTurnDiff)
-            }
-            className="flex items-center gap-1 rounded-md bg-primary px-2 py-1.5 text-xs text-primary-foreground disabled:opacity-50"
-          >
-            {aiReview.phase === "preparing" && (
-              <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
-            )}
-            {t(
-              aiReview.phase === "preparing"
-                ? "panels.review.preparingReview"
-                : "panels.review.addReviewDraft",
-            )}
-          </Button>
-          {independent.state?.phase === "running" ? (
-            <Button size="sm" variant="ghost" onClick={independent.cancel}>
-              {t("panels.review.cancelIndependent")}
-            </Button>
-          ) : (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={startIndependentReview}
-              disabled={activeScope === "turn" && !hasReviewableTurnDiff}
-            >
-              {t("panels.review.runIndependent")}
-            </Button>
+          <div className="flex flex-wrap gap-x-6 gap-y-3">
+            <div className="min-w-40 flex-1 space-y-1">
+              {independent.state?.phase === "running" ? (
+                <Button size="sm" type="button" variant="outline" onClick={independent.cancel}>
+                  {t("panels.review.cancelIndependent")}
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  type="button"
+                  onClick={startIndependentReview}
+                  disabled={activeScope === "turn" && !hasReviewableTurnDiff}
+                >
+                  {t("panels.review.runIndependent")}
+                </Button>
+              )}
+              <p className="text-xs text-muted-foreground">
+                {t("panels.review.independentReviewHint")}
+              </p>
+            </div>
+            <div className="min-w-40 flex-1 space-y-1">
+              <Button
+                variant="outline"
+                size="sm"
+                type="button"
+                onClick={prepareReview}
+                disabled={
+                  aiReview.phase === "preparing" ||
+                  (activeScope === "turn" && !hasReviewableTurnDiff)
+                }
+              >
+                {aiReview.phase === "preparing" && (
+                  <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                )}
+                {t(
+                  aiReview.phase === "preparing"
+                    ? "panels.review.preparingReview"
+                    : "panels.review.addReviewDraft",
+                )}
+              </Button>
+              <p className="text-xs text-muted-foreground">
+                {t("panels.review.prepareAiReviewHint")}
+              </p>
+            </div>
+          </div>
+          {independent.state?.phase === "running" && (
+            <p role="status" className="text-xs text-muted-foreground">
+              {t("panels.review.independentRunning")}
+            </p>
           )}
           {reports.length > 0 && independent.state?.phase !== "running" && (
-            <SimpleSelect
-              size="sm"
-              ariaLabel={t("panels.review.independentHistory")}
-              placeholder={t("panels.review.independentHistory")}
-              value={finishedReport?.id ?? ""}
-              options={reports.map((report) => ({
-                value: report.id,
-                label: new Date(report.createdAt).toLocaleString(),
-              }))}
-              onChange={(id) => {
-                const report = reports.find((item) => item.id === id);
-                if (report) independent.restore(report);
-              }}
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-muted-foreground">
+                {t("panels.review.independentHistory")}
+              </span>
+              <SimpleSelect
+                size="sm"
+                ariaLabel={t("panels.review.independentHistory")}
+                placeholder={t("panels.review.independentHistory")}
+                value={finishedReport?.id ?? ""}
+                options={reports.map((report) => ({
+                  value: report.id,
+                  label: new Date(report.createdAt).toLocaleString(),
+                }))}
+                onChange={(id) => {
+                  const report = reports.find((item) => item.id === id);
+                  if (report) independent.restore(report);
+                }}
+              />
+            </div>
           )}
           {fixError && (
             <p role="alert" className="text-xs text-status-err">
@@ -562,19 +597,32 @@ export function ReviewPanel({
               {independent.state.error}
             </p>
           )}
-          {independent.state?.phase === "done" && (
-            <div aria-live="polite" className="max-h-64 overflow-auto text-xs">
+          {finishedReport && (
+            <div aria-live="polite" className="space-y-1 border-t border-border pt-2 text-xs">
+              <p className="font-medium">
+                {finishedReport.findings.length > 0
+                  ? t("panels.review.independentFindings", {
+                      count: finishedReport.findings.length,
+                    })
+                  : t(
+                      finishedReport.completedBatches > 0
+                        ? "panels.review.independentNoFindings"
+                        : totalBatches > 0
+                          ? "panels.review.independentNoCompletedBatches"
+                          : "panels.review.independentNoLines",
+                    )}
+              </p>
               <p className="text-muted-foreground">
                 {t("panels.review.independentCoverage", {
-                  completedBatches: independent.state.result.completedBatches,
-                  totalBatches:
-                    independent.state.result.progress?.totalBatches ??
-                    independent.state.result.completedBatches +
-                      independent.state.result.failedBatches,
-                  failedBatches: independent.state.result.failedBatches,
-                  skippedHunks: independent.state.result.skippedHunks,
-                  filesWithoutHunks: independent.state.result.filesWithoutHunks,
+                  completedBatches: finishedReport.completedBatches,
+                  totalBatches,
+                  failedBatches: finishedReport.failedBatches,
+                  skippedHunks: finishedReport.skippedHunks,
+                  filesWithoutHunks: finishedReport.filesWithoutHunks,
                 })}
+                {finishedReport.completedBatches > 0 &&
+                  partialReview &&
+                  " " + t("panels.review.independentPartial")}
               </p>
               {finishedReport?.progress &&
                 finishedReport.completedBatches < finishedReport.progress.totalBatches && (
@@ -592,18 +640,22 @@ export function ReviewPanel({
                     {t("panels.review.resumeIndependent")}
                   </Button>
                 )}
-              {independent.state.result.findingsLimited && (
+              {finishedReport.findingsLimited && (
                 <p className="text-muted-foreground">{t("panels.review.findingsLimited")}</p>
               )}
-              {independent.state.result.findings.length > 0 && (
+              {finishedReport.findings.length > 0 && (
                 <ul className="mt-2 space-y-2">
-                  {independent.state.result.findings.map((finding, index) => (
+                  {finishedReport.findings.map((finding, index) => (
                     <li key={index} className="space-y-1 border-l border-border pl-2">
                       <p className="font-medium">
                         {finding.priority} {finding.title}
                       </p>
-                      <p className="font-mono text-muted-foreground">
-                        {finding.rootId} / {finding.path}:{finding.line} ·{" "}
+                      <p className="break-all font-mono text-muted-foreground" title={finding.path}>
+                        {finding.rootId !== "turn" && finding.rootId + " / "}
+                        {finding.path.startsWith(cwd + "/")
+                          ? finding.path.slice(cwd.length + 1)
+                          : finding.path}
+                        :{finding.line} ·{" "}
                         {t(
                           finding.side === "before"
                             ? "panels.review.independentBefore"
@@ -637,9 +689,7 @@ export function ReviewPanel({
                         )}
                       {finishedReport && rechecks[finishedReport.id + ":" + index] && (
                         <p role="status">
-                          {t(
-                            recheckLabels[rechecks[finishedReport.id + ":" + index]!.status],
-                          )}{" "}
+                          {t(recheckLabels[rechecks[finishedReport.id + ":" + index]!.status])}{" "}
                           {rechecks[finishedReport.id + ":" + index]?.detail}
                         </p>
                       )}
