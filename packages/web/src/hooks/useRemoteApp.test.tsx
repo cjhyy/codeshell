@@ -505,6 +505,80 @@ describe("useRemoteApp session switching recovery", () => {
     return { hook, ws, sent: () => ws.sent.map((line) => JSON.parse(line)) };
   }
 
+  test("work history failure stays with the conversation while browsing Mimi activity and retrying", async () => {
+    setupBrowser();
+    let mimi = false;
+    const hook = await renderHook(() =>
+      useRemoteApp({
+        sessionCatalog: "all",
+        externalCliSessions: mimi,
+        externalRoomApprovals: mimi,
+      }),
+    );
+    const ws = FakeWebSocket.instances[0]!;
+    const sent = () => ws.sent.map((line) => JSON.parse(line));
+    const failRead = async () => {
+      const selection = sent().findLast((event) => event.type === "session.select");
+      ws.message({ ...selection, type: "session.recovery.ready", ok: true, journalRequired: true });
+      await flushMicrotasks();
+      const read = sent().findLast((event) => event.type === "session.historyView");
+      ws.message({ ...read, result: { status: "incomplete" } });
+      await flushMicrotasks();
+    };
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({
+          type: "auth.ok",
+          capabilities: { outputJournal: 1, historyView: 1, turnQueue: 1 },
+        });
+        await flushMicrotasks();
+        hook.result.current.selectSession("work");
+        ws.message({
+          type: "approval.request",
+          approvalId: "decision",
+          sessionId: "work",
+          title: "Read",
+          body: "fixture",
+          risk: "low",
+        });
+        await failRead();
+      });
+      expect(hook.result.current.outputHistoryFailed).toBe(true);
+      expect(hook.result.current.loading.sessionHistory).toBe(false);
+      expect(hook.result.current.approvals.map((a) => a.requestId)).toEqual(["decision"]);
+      expect(hook.result.current.notice).toBeUndefined();
+      expect(await hook.result.current.sendChat({ text: "held", attachments: [] })).toBe(false);
+      hook.result.current.retryQueuedTurn!("draft");
+      hook.result.current.resumeTurnQueue!();
+      expect(sent().some((e) => ["queue.retry", "queue.resume"].includes(e.type))).toBe(false);
+      mimi = true;
+      await hook.rerender();
+      expect(hook.result.current.activeSessionId).toBe("work");
+      expect(hook.result.current.notice).toBeUndefined();
+      mimi = false;
+      await hook.rerender();
+      expect(hook.result.current.outputHistoryFailed).toBe(true);
+      await act(async () => {
+        hook.result.current.respondApproval("decision", "approve");
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.approvals.map((a) => a.requestId)).toEqual(["decision"]);
+      expect(sent().some((e) => e.type === "approval.respond")).toBe(false);
+      await act(async () => {
+        hook.result.current.reloadHistory!();
+        expect(await hook.result.current.sendChat({ text: "held", attachments: [] })).toBe(false);
+        await failRead();
+      });
+      expect(sent().filter((e) => e.type === "session.historyView")).toHaveLength(2);
+      expect(hook.result.current.outputHistoryFailed).toBe(true);
+      expect(hook.result.current.approvals).toHaveLength(1);
+      expect(sent().some((e) => ["chat.send", "approval.respond"].includes(e.type))).toBe(false);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("verified lazy history prepends older rows, keeps reload receipts and exposes recoverable detail errors", async () => {
     const { hook, ws, sent } = await connected(true);
     const cursor = (sequence: number) =>
@@ -1315,7 +1389,8 @@ describe("useRemoteApp session switching recovery", () => {
           await flushMicrotasks();
         });
         expect(hook.result.current.loading.sessionHistory).toBe(false);
-        expect(hook.result.current.notice).toBeTruthy();
+        expect(hook.result.current.outputHistoryFailed).toBe(true);
+        expect(hook.result.current.notice).toBeUndefined();
       } finally {
         now.mockRestore();
         await hook.unmount();
@@ -5888,7 +5963,8 @@ describe("useRemoteApp native output journal", () => {
         await flushMicrotasks();
       });
       expect(text(f.hook.result.current.chat)).toBe(before);
-      expect(f.hook.result.current.notice).toBeTruthy();
+      expect(f.hook.result.current.outputHistoryFailed).toBe(true);
+      expect(f.hook.result.current.notice).toBeUndefined();
       f.startNextRun("late-run");
       await act(async () => {
         f.ws.message(
@@ -5933,7 +6009,8 @@ describe("useRemoteApp native output journal", () => {
         }
         await f.pump();
         expect(text(f.hook.result.current.chat)).toBe(before);
-        if (fault !== "room") expect(f.hook.result.current.notice).toBeTruthy();
+        expect(f.hook.result.current.outputHistoryFailed).toBe(fault !== "room");
+        expect(f.hook.result.current.notice).toBeUndefined();
         expect(f.hook.result.current.chat.run).not.toBe("completed");
       } finally {
         await f.cleanup();
@@ -5959,7 +6036,8 @@ describe("useRemoteApp native output journal", () => {
       });
       expect(text(f.hook.result.current.chat)).toBe(before);
       expect(f.hook.result.current.chat.run).not.toBe("completed");
-      expect(f.hook.result.current.notice).toBeTruthy();
+      expect(f.hook.result.current.outputHistoryFailed).toBe(true);
+      expect(f.hook.result.current.notice).toBeUndefined();
     } finally {
       await f.cleanup();
     }

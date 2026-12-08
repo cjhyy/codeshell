@@ -970,7 +970,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         verifiedInputIds: result.verifiedInputIds ?? result.view?.verifiedInputIds,
       });
       setLoadingKey("sessionHistory", false);
-      setNoticeState(undefined);
+      setNoticeState((notice) =>
+        notice === t("mobile.notice.sessionRecoveryHistoryOnly") ? undefined : notice,
+      );
     },
     legacy: (sessionId, events?: Record<string, unknown>[]) => {
       if (boundSessionRef.current !== sessionId || activeRoomIdRef.current) return;
@@ -1010,7 +1012,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       }));
       sessionCursor(sessionId).awaitingSnapshot = true;
       dispatchChat({ kind: "stream_epoch_changed" });
-      setNotice(t("mobile.notice.sessionRecoveryIncomplete"));
       setLoadingKey("sessionHistory", false);
     },
   }));
@@ -2627,8 +2628,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         (input.clientMessageId
           ? uncertainMessageSessionsRef.current.get(input.clientMessageId)
           : undefined) ?? boundSessionRef.current;
-      if (!roomId && sessionId && recoveryFencesRef.current.has(sessionId))
-        return reject("会话记录尚未恢复完成，请先恢复记录再发送。");
+      const rejectIfHistoryFenced = () => {
+        if (roomId || !sessionId || !recoveryFencesRef.current.has(sessionId)) return false;
+        input.onRejected?.("会话记录尚未恢复完成，请先恢复记录再发送。");
+        return true;
+      };
+      if (rejectIfHistoryFenced()) return false;
       const clientMessageId =
         input.clientMessageId ??
         globalThis.crypto?.randomUUID?.() ??
@@ -2714,8 +2719,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       }
       if (conversationRevision !== conversationRevisionRef.current)
         return reject("发送前所选会话已改变，请核对当前会话后再发送。");
-      if (!roomId && sessionId && recoveryFencesRef.current.has(sessionId))
-        return reject("会话记录尚未恢复完成，请先恢复记录再发送。");
+      if (rejectIfHistoryFenced()) return false;
       const summaries = attachments.map(({ name, mime, size }) => ({ name, mime, size }));
       preparedMessagesRef.current.set(clientMessageId, {
         signature,
@@ -3348,6 +3352,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     (action: "queue.cancel" | "queue.retry" | "queue.resume" | "queue.clear", entryId?: string) => {
       const target = turnQueueTargetRef.current;
       if (!target || !turnQueueSupportedRef.current) return;
+      if (
+        target.kind === "session" &&
+        recoveryFencesRef.current.has(target.sessionId) &&
+        (action === "queue.retry" || action === "queue.resume")
+      )
+        return;
       const sent =
         action === "queue.cancel" || action === "queue.retry"
           ? !!entryId && socket.send({ type: action, target, entryId })

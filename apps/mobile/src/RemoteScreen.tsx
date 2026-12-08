@@ -1265,7 +1265,7 @@ function ChatView({
                 <Pressable
                   accessibilityRole="button"
                   style={ui.ghostButton}
-                  disabled={app.status !== "online"}
+                  disabled={!online}
                   onPress={() => app.retryQueuedTurn?.(entry.id)}
                 >
                   <Text style={ui.ghostText}>重新发送</Text>

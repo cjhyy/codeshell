@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
+  AgentServer,
+  ChatSessionManager,
+  Engine,
   SessionManager,
+  createInProcessTransport,
   type MobileClientEvent,
   type MobileHistoryView,
   type MobileHistoryItem,
@@ -12,7 +16,7 @@ import {
   type MobileServerEvent,
   type StreamEvent,
 } from "@cjhyy/code-shell-core";
-import { SessionOutputJournal, SessionOutputCoverageStore } from "@cjhyy/code-shell-core/internal";
+import { readOutputJournal, SessionOutputJournal, SessionOutputCoverageStore } from "@cjhyy/code-shell-core/internal";
 import { initialChatState, reduceStream, transcriptToStreamEvents } from "@cjhyy/code-shell-web";
 import { SessionSnapshotStore } from "../SessionSnapshotStore.js";
 import { MobileOutputRecovery } from "./output-recovery.js";
@@ -408,6 +412,111 @@ for (const mutation of [
     expect((await f.detail(ref)).status).toBe("incomplete");
   });
 }
+
+test("delegated input and queued follow-up are anchored before their live echoes", async () => {
+  const f = fixture(simple());
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<void>();
+  const engine = new Engine({
+    cwd: f.root,
+    sessionStorageDir: f.root,
+    settingsScope: "isolated",
+    headless: true,
+    enabledBuiltinTools: [],
+    maxTurns: 2,
+    llm: {
+      provider: "openai",
+      model: "fixture",
+      baseUrl: "http://fixture.invalid/v1",
+      apiKey: "fixture",
+    },
+    clientDefaults: {
+      retryMaxAttempts: 1,
+      fetch: async (url) => {
+        expect(String(url)).toBe("http://fixture.invalid/v1/chat/completions");
+        entered.resolve();
+        await release.promise;
+        return new Response(
+          'data: {"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    },
+  });
+  const manager = new ChatSessionManager({ runtime: {} as never, engineFactory: () => engine });
+  const [server, client] = createInProcessTransport();
+  new AgentServer({ chatManager: manager, transport: server });
+  const echoes: Array<{ id: string; anchored: boolean }> = [];
+  const queued = Promise.withResolvers<unknown>();
+  client.onMessage((frame) => {
+    if ("method" in frame && frame.method === "agent/streamEvent") {
+      const event = frame.params!.event as StreamEvent;
+      f.snapshots.append("history", event);
+      if (event.type === "session_user_message" && event.clientMessageId) {
+        const anchored = readOutputJournal(f.root, "history").frames.some(
+          ({ event: saved }) =>
+            saved?.type === "session_user_message" &&
+            saved.clientMessageId === event.clientMessageId,
+        );
+        echoes.push({ id: event.clientMessageId, anchored });
+      }
+      if (event.type === "turn_complete" && event.clientMessageId === "follow-up") done.resolve();
+    } else if ("id" in frame && frame.id === "append" && "result" in frame) {
+      queued.resolve(frame.result);
+    } else if ("id" in frame && frame.id === "first" && "error" in frame) {
+      entered.reject(new Error(frame.error?.message));
+    }
+  });
+  try {
+    client.send({
+      jsonrpc: "2.0",
+      method: "agent/run",
+      id: "first",
+      params: {
+        sessionId: "history",
+        task: "internal brief and first step",
+        displayText: "first step",
+        clientMessageId: "active",
+        cwd: f.root,
+      },
+    });
+    await entered.promise;
+    await f.select();
+    client.send({
+      jsonrpc: "2.0",
+      method: "agent/queueFollowUp",
+      id: "append",
+      params: {
+        sessionId: "history",
+        expectedClientMessageId: "active",
+        clientMessageId: "follow-up",
+        text: "another step",
+      },
+    });
+    expect(await queued.promise).toMatchObject({ accepted: true });
+    expect(ok(await f.view()).verifiedInputIds).toEqual(["stable-user", "active"]);
+    release.resolve();
+    await done.promise;
+    expect(ok(await f.view()).verifiedInputIds).toEqual(["stable-user", "active", "follow-up"]);
+    expect(echoes).toEqual([
+      { id: "active", anchored: true },
+      { id: "follow-up", anchored: true },
+    ]);
+  } finally {
+    release.resolve();
+    await manager.closeAllAsync();
+    client.close();
+    server.close();
+  }
+});
+
+test("a published input without its journal anchor still blocks history", async () => {
+  const f = fixture(simple());
+  await f.select();
+  f.snapshots.append("history", input("missing-input"));
+  expect((await f.view()).status).toBe("incomplete");
+});
 
 test("unpaired coverage cannot become unsupported fallback", async () => {
   const f = fixture(simple());

@@ -1916,7 +1916,9 @@ export class AgentServer {
       this.wireInteractiveSession(session, sid);
       try {
         const displayText = typeof params.displayText === "string" ? params.displayText.trim() : "";
-        if (displayText) {
+        const echoDisplayTextOnStart =
+          !!displayText && !!params.clientMessageId && !params.injected && !params.ephemeral;
+        if (displayText && !echoDisplayTextOnStart) {
           const userMessageEvent = {
             type: "session_user_message",
             text: displayText,
@@ -1968,6 +1970,7 @@ export class AgentServer {
           cwd: params.cwd,
           workspaceContext: params.workspaceContext,
           displayText: displayText || undefined,
+          echoDisplayTextOnStart,
           injected: params.injected === true,
           attachments: Array.isArray(params.attachments) ? params.attachments : undefined,
           // Host-injected reminders are automation, not renewed user consent.
