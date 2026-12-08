@@ -31,6 +31,8 @@ import {
   type MimiPendingInput,
 } from "./mimi-activity";
 import { MarkdownBody } from "./MarkdownBody";
+import { MimiByline } from "./MimiAvatar";
+import { mimiTurnStarts, readMimiAppearance } from "./mimi-avatar";
 import { colors, ui } from "./theme";
 import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
 import { WorkbenchCapabilityMissing, type WorkbenchApi } from "./workbench-api";
@@ -348,33 +350,40 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
   const [pending, setPending] = useState<MimiPendingInput[]>([]);
   const [lines, setLines] = useState<LocalLine[]>([]);
   const [busy, setBusy] = useState(false);
+  // The desktop's selected character; unknown until read (default avatar).
+  const [appearance, setAppearance] = useState<string>();
   const sending = useRef(false);
   const list = useRef<FlatList<TranscriptRow>>(null);
   const legacyScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const canSend = online && !busy && !!draft.trim();
 
+  const legacyDesktop = mimiSession === null;
   useEffect(() => {
     if (!online) {
       setMimiSession((known) => (known === null ? undefined : known));
       return;
     }
-    if (!visible || mimiSession !== undefined) return;
+    // Each visit re-reads, so the avatar follows a character changed on the desktop.
+    if (!visible || legacyDesktop) return;
     let active = true;
-    api.read<{ sessionId?: unknown }>("/api/v1/mobile-workbench/mimi").then(
+    api.read<{ sessionId?: unknown; appearance?: unknown }>("/api/v1/mobile-workbench/mimi").then(
       (value) => {
-        if (active && typeof value?.sessionId === "string" && value.sessionId)
-          setMimiSession(value.sessionId);
+        if (!active) return;
+        setAppearance(readMimiAppearance(value));
+        if (typeof value?.sessionId === "string" && value.sessionId)
+          setMimiSession((known) => known ?? (value.sessionId as string));
       },
       (error) => {
         // A transient failure retries on the next visit; only an older desktop
         // falls back to the original exchange.
-        if (active && error instanceof WorkbenchCapabilityMissing) setMimiSession(null);
+        if (active && error instanceof WorkbenchCapabilityMissing)
+          setMimiSession((known) => (known === undefined ? null : known));
       },
     );
     return () => {
       active = false;
     };
-  }, [api, online, visible, mimiSession]);
+  }, [api, online, visible, legacyDesktop]);
 
   const viewing = typeof mimiSession === "string" ? mimiSession : undefined;
   const { selectSession, activeSessionId, activeRoomId, reloadHistory } = app;
@@ -386,7 +395,9 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
 
   const showing = !!viewing && activeSessionId === viewing;
   const items = showing ? app.chat.items : [];
-  const rows = useMemo(() => transcriptRows(items).reverse(), [items]);
+  const chronological = useMemo(() => transcriptRows(items), [items]);
+  const rows = useMemo(() => [...chronological].reverse(), [chronological]);
+  const turnStarts = useMemo(() => mimiTurnStarts(chronological), [chronological]);
   const unsettled = useMemo(() => unsettledMimiInputs(pending, items), [pending, items]);
   const running = showing && (app.chat.run === "running" || app.chat.run === "waiting");
   // Her turns do not stream the owner's input or host receipts; re-read the
@@ -482,7 +493,7 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
   );
   const lineView = (line: LocalLine, index: number) => (
     <View key={"line-" + index} style={styles.reply}>
-      {line.role === "mimi" && <Text style={ui.muted}>Mimi</Text>}
+      {line.role === "mimi" && <MimiByline appearance={appearance} />}
       {line.role === "mimi" ? (
         <MarkdownBody text={line.text} done />
       ) : (
@@ -515,7 +526,18 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
           style={{ flex: 1 }}
           data={rows}
           keyExtractor={(item) => item.id}
-          renderItem={({ item }) => <ChatItemView item={item} load={app.loadHistoryDetail} />}
+          renderItem={({ item }) =>
+            turnStarts.has(item.id) ? (
+              <View>
+                <View style={styles.turnByline}>
+                  <MimiByline appearance={appearance} />
+                </View>
+                <ChatItemView item={item} load={app.loadHistoryDetail} />
+              </View>
+            ) : (
+              <ChatItemView item={item} load={app.loadHistoryDetail} />
+            )
+          }
           contentContainerStyle={{ paddingTop: 8, paddingBottom: 12 }}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="interactive"
@@ -739,6 +761,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
   },
   reply: { alignSelf: "flex-start", maxWidth: "94%", gap: 4 },
+  turnByline: { paddingHorizontal: 16, paddingTop: 8 },
   composer: {
     flexDirection: "row",
     alignItems: "flex-end",

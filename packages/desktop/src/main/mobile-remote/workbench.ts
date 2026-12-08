@@ -18,6 +18,8 @@ export function mobileWorkbench(options: {
   chat: MobileMimiChat;
   /** Mimi's own Session id; the phone views it read-only. */
   mimiSessionId?: () => Promise<string | undefined>;
+  /** The desktop character (MimiAppearance id); the phone shows its avatar. */
+  mimiAppearance?: () => string | undefined;
 }) {
   const mimiSessionId = async () => {
     try {
@@ -98,7 +100,12 @@ export function mobileWorkbench(options: {
     } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/mimi") {
       const sessionId = await mimiSessionId();
       if (!sessionId) return json(503, { error: "Mimi 尚未就绪，请稍后重试" });
-      result = { sessionId };
+      let appearance: string | undefined;
+      try {
+        appearance = options.mimiAppearance?.();
+      } catch {}
+      // Older phones ignore the extra field; older desktops omit it.
+      result = { sessionId, ...(typeof appearance === "string" && appearance && { appearance }) };
     } else if (req.method === "POST" && url.pathname.endsWith("/mimi")) {
       let size = 0;
       const chunks: Buffer[] = [];
