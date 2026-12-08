@@ -72,6 +72,13 @@ export interface FocusDigestsRead extends FocusDigests {
   native?: { truncated: true };
 }
 
+/** What one read of a session saw: the file's time, when it was read, and the last time it handed on. */
+export interface FocusReadNote {
+  mtime: number;
+  readAt: number;
+  through: number;
+}
+
 export interface FocusDigestOptions extends FocusDigestRequest {
   sessionsDir: string;
   native: readonly FocusNativeSession[];
@@ -80,6 +87,15 @@ export interface FocusDigestOptions extends FocusDigestRequest {
   claudeHome?: string;
   codexHome?: string;
   dayOf?: (at: number) => string;
+  /**
+   * Notes the caller keeps from earlier reads, updated by this one. Marks are
+   * message times and a file is always written after its last message, so the
+   * time gate alone never passes over a session the organizer has caught up
+   * with: a file still at the time it was read, quiet for a while before that
+   * read, whose excerpts are all behind the mark now, has nothing new and takes
+   * no place under the bound.
+   */
+  readBefore?: Map<string, FocusReadNote>;
 }
 
 function scrub(text: string): string {
@@ -159,18 +175,22 @@ export function externalFocusEntries(
 /**
  * Discovery titles are the first message cut at DISCOVERED_TITLE_MAX, which
  * can end inside a quoted value, and the redactor only knows a quoted secret
- * by its closing quote. A title that reached the bound loses its open quoted
- * value, read with JSON string rules. Structure only: a title whose quotes
- * all close, or that never reached the bound, is kept as it is.
+ * by its closing quote. A title that reached the bound and ends inside a
+ * string (JSON string rules) opened as a value, after `:` or `=` as in JSON,
+ * YAML and assignments, loses that value. Structure only: any other unpaired
+ * quote (27", a Windows path, a leading quote) is the owner's text and stays.
  */
-function withoutOpenQuote(firstMessage: string, title: string): string {
+function withoutOpenValue(firstMessage: string, title: string): string {
   if (firstMessage.length < DISCOVERED_TITLE_MAX) return title;
   let open = -1;
   for (let index = 0; index < title.length; index += 1) {
     if (open >= 0 && title[index] === "\\") index += 1;
     else if (title[index] === '"') open = open >= 0 ? -1 : index;
   }
-  return open >= 0 ? title.slice(0, open) : title;
+  if (open < 0) return title;
+  const head = title.slice(0, open);
+  const before = head.trimEnd().at(-1);
+  return before === ":" || before === "=" ? head : title;
 }
 
 function nativeState(status: string | undefined, quiet: boolean): FocusSegmentState {
@@ -201,16 +221,37 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
    */
   const partial = (size: number, firstAt: number | undefined, ref: string) =>
     size > FOCUS_TAIL_BYTES && !(firstAt !== undefined && firstAt <= after(ref));
-  const segments: FocusSegment[] = [];
-  const add = (session: FocusSegmentSession, entries: readonly FocusEntry[]) =>
-    segments.push(
-      ...focusSegments(
-        session,
-        // A line stamped ahead of the read would carry the mark past work still to come.
-        entries.filter((entry) => entry.at <= now + FUTURE_SLACK_MS),
-        { after: after(session.session), dayOf: options.dayOf, scrub },
-      ),
+  const notes = options.readBefore;
+  // A file last written before the window holds nothing a read could still want.
+  if (notes)
+    for (const [ref, note] of notes)
+      if (note.mtime + MTIME_GRANULARITY_MS <= options.since) notes.delete(ref);
+  /** Read before at this same file time, quiet for a while before that read, and organized since. */
+  const caughtUp = (ref: string, mtime: number) => {
+    const note = notes?.get(ref);
+    return (
+      note !== undefined &&
+      note.mtime === mtime &&
+      // A write just after a read can keep a coarse file time unchanged.
+      note.mtime + MTIME_GRANULARITY_MS <= note.readAt &&
+      note.through <= after(ref)
     );
+  };
+  const segments: FocusSegment[] = [];
+  const add = (session: FocusSegmentSession, entries: readonly FocusEntry[], mtime: number) => {
+    const made = focusSegments(
+      session,
+      // A line stamped ahead of the read would carry the mark past work still to come.
+      entries.filter((entry) => entry.at <= now + FUTURE_SLACK_MS),
+      { after: after(session.session), dayOf: options.dayOf, scrub },
+    );
+    segments.push(...made);
+    notes?.set(session.session, {
+      mtime,
+      readAt: now,
+      through: made.reduce((last, segment) => Math.max(last, segment.to), after(session.session)),
+    });
+  };
 
   // A run must not repeat a (session, day): a session listed twice is read once.
   const nativeTaken = new Set<string>();
@@ -221,7 +262,8 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
       assertSafeSessionId(row.id);
       const file = join(options.sessionsDir, row.id, "transcript.jsonl");
       const state = fileState(file);
-      if (!state || !changed(state.mtime, ref) || nativeTaken.has(ref)) continue;
+      if (!state || !changed(state.mtime, ref) || caughtUp(ref, state.mtime)) continue;
+      if (nativeTaken.has(ref)) continue;
       nativeTaken.add(ref);
       const events = await readTranscriptTail(file, { maxBytes: FOCUS_TAIL_BYTES });
       const firstAt = events.find((event) => typeof event.timestamp === "number")?.timestamp;
@@ -235,6 +277,7 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
           partial: partial(state.size, firstAt, ref),
         },
         nativeFocusEntries(events),
+        state.mtime,
       );
     } catch {
       // A session removed or replaced during the read contributes nothing this time.
@@ -263,7 +306,8 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
       const found = discover(DISCOVERY_LIMIT + 1, (session) => {
         const ref = `${source}:${session.sessionId}`;
         if (!FOCUS_SESSION.test(ref) || ignored.has(ref) || taken.has(ref)) return false;
-        if (session.mtimeMs !== undefined && !changed(session.mtimeMs, ref)) return false;
+        const mtime = session.mtimeMs;
+        if (mtime !== undefined && (!changed(mtime, ref) || caughtUp(ref, mtime))) return false;
         taken.add(ref);
         return true;
       });
@@ -289,6 +333,7 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
               partial: partial(size, tail.firstAt, ref),
             },
             tail.entries,
+            session.lastModified,
           );
         } catch {
           // A transcript removed between discovery and this read is skipped.
@@ -313,7 +358,7 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
         options.scopes.claude!,
       ),
     claudeLineEvents,
-    (session) => withoutOpenQuote(session.firstMessage, claudeTitleText(session.firstMessage)),
+    (session) => withoutOpenValue(session.firstMessage, claudeTitleText(session.firstMessage)),
   );
   const codexHome = options.codexHome ?? join(homedir(), ".codex");
   let names: Map<string, string> | undefined;
@@ -328,7 +373,7 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
     codexLineEvents,
     (session) =>
       (names ??= readCodexThreadNames(codexHome)).get(session.sessionId) ||
-      withoutOpenQuote(session.firstMessage, codexTitleText(session.firstMessage)),
+      withoutOpenValue(session.firstMessage, codexTitleText(session.firstMessage)),
   );
 
   segments.sort(

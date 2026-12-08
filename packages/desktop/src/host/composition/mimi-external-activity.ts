@@ -10,7 +10,7 @@ import type {
   MimiRecentSessionsSnapshot,
 } from "../../shared/mimi-recent-sessions.js";
 import type { FocusDigestRequest } from "../../shared/focus-log.js";
-import { readFocusDigests, type FocusDigestsRead } from "./focus-digests.js";
+import { readFocusDigests, type FocusDigestsRead, type FocusReadNote } from "./focus-digests.js";
 import type { FocusNativeSession } from "./focus-native-sessions.js";
 import { readMimiRecentSessions } from "./mimi-recent-sessions.js";
 
@@ -37,6 +37,8 @@ export function createMimiExternalActivity(
    * project's own switch, so it reads no external session at all.
    */
   let projectCwds: string[] | undefined;
+  /** What earlier organize reads saw, so a session the organizer has caught up with is not read again. */
+  const readBefore = new Map<string, FocusReadNote>();
   const settings = (cwd: string, scope: "user" | "project"): SettingsRecord => {
     try {
       return new SettingsManager(cwd, "full").getForScope(
@@ -68,7 +70,7 @@ export function createMimiExternalActivity(
     /** Session excerpts for one Focus organize run, under the visibility `recent` uses. */
     async digests(input: FocusDigestWork, sessionsDir: string): Promise<FocusDigestsRead> {
       const read = options.readDigests ?? readFocusDigests;
-      const work = { ...input.request, sessionsDir, native: input.native };
+      const work = { ...input.request, sessionsDir, native: input.native, readBefore };
       if (projectCwds) return read({ ...work, scopes: scopes() });
       // Nothing is marked as read for a source that was not read, so the next run catches up.
       const digests = await read({ ...work, scopes: { claude: null, codex: null } });

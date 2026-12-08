@@ -24,7 +24,12 @@ import {
   focusSegments,
   type FocusEntry,
 } from "./focus-digest-segments.js";
-import { FOCUS_TAIL_BYTES, nativeFocusEntries, readFocusDigests } from "./focus-digests.js";
+import {
+  FOCUS_TAIL_BYTES,
+  nativeFocusEntries,
+  readFocusDigests,
+  type FocusReadNote,
+} from "./focus-digests.js";
 import { listFocusNativeSessions } from "./focus-native-sessions.js";
 import { createMimiExternalActivity } from "./mimi-external-activity.js";
 
@@ -337,6 +342,31 @@ function fixture() {
   return { paths, native, claude, codex, claudeFile, codexFile, read };
 }
 
+/** 250 Claude Code sessions, one every half hour back from now; the oldest is about five days old. */
+function backlog(f: ReturnType<typeof fixture>) {
+  const id = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+  const at = (index: number) => NOW - (250 - index) * 30 * 60_000;
+  // Claude Code writes bookkeeping after each reply: a file is always later than its last message.
+  const write = (index: number, mtime = at(index) + 400, ...more: unknown[]) =>
+    f.claudeFile(
+      "-work-app",
+      id(index),
+      mtime,
+      said("user", `任务 ${index}`, at(index) - 60_000),
+      said("assistant", `完成 ${index}`, at(index)),
+      { type: "system", subtype: "turn_duration", timestamp: iso(at(index) + 400) },
+      ...more,
+    );
+  for (let index = 0; index < 250; index += 1) write(index);
+  return { id, at, write };
+}
+
+const range = (from: number, count: number) =>
+  Array.from({ length: count }, (_, offset) => from + offset);
+const tasks = (digests: FocusDigests) =>
+  new Set(digests.segments.flatMap((segment) => segment.prompts));
+const named = (indexes: readonly number[]) => new Set(indexes.map((index) => `任务 ${index}`));
+
 describe("readFocusDigests", () => {
   test("CodeShell sessions give the owner's requests and the assistant's text only", async () => {
     const f = fixture();
@@ -613,58 +643,59 @@ describe("readFocusDigests", () => {
 
   test("a title cut inside a quoted value keeps none of it; other long titles stay", async () => {
     const f = fixture();
-    // Fake data only: a pasted config whose blank lines become one space in the title.
+    // Fake data only. Blank lines in a paste become one space in the title.
     const secret = "FAKE-hunter2-correct-horse-battery-staple-000";
-    const pasted =
-      "帮我看看这个配置为什么连不上：" + "\n".repeat(150) + `{"password": "${secret}"}`;
-    const plain = '修一下 "导出" 按钮：' + "把审批记录页面的筛选和导出整理一下，".repeat(12);
-    // Short enough to be whole: an unpaired quote here is the owner's own text.
-    const inches = '换成 27" 显示器以后，审批页的布局乱了';
-    const cut = "claude:11111111-1111-4111-8111-111111111111";
-    const kept = "claude:22222222-2222-4222-8222-222222222222";
-    const whole = "claude:33333333-3333-4333-8333-333333333333";
-    const codex = "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    for (const [ref, first] of [
-      [cut, pasted],
-      [kept, plain],
-      [whole, inches],
-    ])
+    const filler = "把审批记录页面的筛选和导出整理一下，".repeat(12);
+    const firsts = {
+      json: "帮我看看这个配置为什么连不上：" + "\n".repeat(150) + `{"password": "${secret}"}`,
+      // An escaped quote earlier in the paste does not end its string.
+      escaped:
+        "改一下这个配置：" + "\n".repeat(140) + `{"note": "a \\" b", "password": "${secret}"}`,
+      assigned: "帮我配一下环境变量：" + "\n".repeat(150) + `export API_TOKEN="${secret}"`,
+      // Unpaired quotes that open no value are the owner's own text.
+      paired: `修一下 "导出" 按钮：${filler}`,
+      inches: `换成 27" 显示器以后布局乱了：${filler}`,
+      path: `日志在 "C:\\Users\\me\\" 下面：${filler}`,
+      leading: `"Error: connection refused ${filler}`,
+      // Never cut: whatever it holds is whole.
+      short: '报错信息是 message: "connection refused',
+    };
+    const ids = Object.keys(firsts).map(
+      (_, index) => `${index + 1}`.repeat(8) + "-1111-4111-8111-111111111111",
+    );
+    Object.values(firsts).forEach((first, index) =>
       f.claudeFile(
         "-work-app",
-        ref.slice("claude:".length),
+        ids[index]!,
         NOW - HOUR,
         said("user", first, NOW - 2 * HOUR),
         said("assistant", "看到了", NOW - HOUR),
-      );
+      ),
+    );
+    const codex = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     f.codexFile(
-      codex.slice("codex:".length),
+      codex,
       NOW - HOUR,
-      codexSaid("user", pasted, NOW - 2 * HOUR),
+      codexSaid("user", firsts.json, NOW - 2 * HOUR),
       codexSaid("assistant", "看到了", NOW - HOUR),
     );
     const digests = await f.read();
     const titles = new Map(digests.segments.map((segment) => [segment.session, segment.title]));
-    expect(titles.get(cut)).toBe('帮我看看这个配置为什么连不上： {"password":');
-    expect(titles.get(codex)).toBe('帮我看看这个配置为什么连不上： {"password":');
-    expect(titles.get(kept)).toBe(focusLine(plain, FOCUS_LIMITS.sessionTitle));
-    expect(titles.get(whole)).toBe(inches);
+    const title = (name: keyof typeof firsts) =>
+      titles.get(`claude:${ids[Object.keys(firsts).indexOf(name)]}`);
+    expect(title("json")).toBe('帮我看看这个配置为什么连不上： {"password":');
+    expect(titles.get(`codex:${codex}`)).toBe('帮我看看这个配置为什么连不上： {"password":');
+    expect(title("escaped")).toBe('改一下这个配置： {"note": "a \\" b", "password":');
+    expect(title("assigned")).toBe("帮我配一下环境变量： export API_TOKEN=");
+    for (const name of ["paired", "inches", "path", "leading", "short"] as const)
+      expect(title(name)).toBe(focusLine(firsts[name], FOCUS_LIMITS.sessionTitle));
     // The whole message is scrubbed before it is shortened, so the prompt keeps none of it either.
     expect(JSON.stringify(digests.segments)).not.toContain("FAKE-hunter2");
   });
 
   test("sessions passed over before discovery take no place; what does not fit is marked", async () => {
     const f = fixture();
-    const id = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
-    // Session 0 is the oldest, about five days back; one every half hour after it.
-    const at = (index: number) => NOW - (250 - index) * 30 * 60_000;
-    for (let index = 0; index < 250; index += 1)
-      f.claudeFile(
-        "-work-app",
-        id(index),
-        at(index),
-        said("user", `任务 ${index}`, at(index) - 60_000),
-        said("assistant", `完成 ${index}`, at(index)),
-      );
+    const { id, at } = backlog(f);
     for (let index = 0; index < 3; index += 1)
       f.claudeFile(
         "-work-app",
@@ -672,20 +703,15 @@ describe("readFocusDigests", () => {
         NOW - 60_000,
         said("user", "引用不合格", NOW - 90_000),
       );
-    const tasks = (digests: FocusDigests) =>
-      new Set(digests.segments.flatMap((segment) => segment.prompts));
-    const range = (from: number, count: number) =>
-      Array.from({ length: count }, (_, offset) => from + offset);
     const claudeOnly = { claude: everywhere, codex: null };
     const newest = range(50, 200);
-    const oldest = new Set(range(0, 50).map((index) => `任务 ${index}`));
     // The 200 newest were organized after their last write: the 50 before them are read.
     const organized = await f.read({
       scopes: claudeOnly,
       limit: 1_000,
       seen: Object.fromEntries(newest.map((index) => [`claude:${id(index)}`, at(index) + 5_000])),
     });
-    expect(tasks(organized)).toEqual(oldest);
+    expect(tasks(organized)).toEqual(named(range(0, 50)));
     expect(organized.sources.claude).toEqual({ enabled: true });
     // The same when the 200 newest are marked not to count.
     const ignored = await f.read({
@@ -693,12 +719,208 @@ describe("readFocusDigests", () => {
       limit: 1_000,
       ignored: newest.map((index) => `claude:${id(index)}`),
     });
-    expect(tasks(ignored)).toEqual(oldest);
+    expect(tasks(ignored)).toEqual(named(range(0, 50)));
     expect(ignored.sources.claude).toEqual({ enabled: true });
+    // Exactly as many changed as one read takes: nothing was left out.
+    const full = await f.read({
+      scopes: claudeOnly,
+      limit: 1_000,
+      ignored: range(0, 50).map((index) => `claude:${id(index)}`),
+    });
+    expect(tasks(full)).toEqual(named(newest));
+    expect(full.sources.claude).toEqual({ enabled: true });
     // All 250 changed: the newest 200 are read, and the source says some were left out.
     const crowded = await f.read({ scopes: claudeOnly, limit: 1_000 });
-    expect(tasks(crowded)).toEqual(new Set(newest.map((index) => `任务 ${index}`)));
+    expect(tasks(crowded)).toEqual(named(newest));
     expect(crowded.sources.claude).toEqual({ enabled: true, truncated: true });
+  });
+
+  test("once the organizer has caught up with a session it takes no place, until the file changes", async () => {
+    const f = fixture();
+    const { id, write } = backlog(f);
+    f.native(
+      "s-own",
+      NOW - HOUR,
+      message("user", "本机会话", NOW - 2 * HOUR),
+      message("assistant", [{ type: "text", text: "好" }], NOW - HOUR),
+    );
+    const notes = new Map<string, FocusReadNote>();
+    const seen: Record<string, number> = {};
+    const run = async (minutes: number) => {
+      const digests = await f.read({
+        now: NOW + minutes * 60_000,
+        seen: { ...seen },
+        limit: 1_000,
+        readBefore: notes,
+        native: [{ id: "s-own", title: "本机", cwd: "" }],
+        scopes: { claude: everywhere, codex: null },
+      });
+      // What the organizer (08) stores for a saved run: each session's last excerpt time.
+      for (const segment of digests.segments)
+        seen[segment.session] = Math.max(seen[segment.session] ?? 0, segment.to);
+      return digests;
+    };
+    const readAt = (minutes: number) =>
+      [...notes].filter(([, note]) => note.readAt === NOW + minutes * 60_000).map(([ref]) => ref);
+    const first = await run(0);
+    expect(tasks(first)).toEqual(new Set([...named(range(50, 200)), "本机会话"]));
+    expect(first.sources.claude).toEqual({ enabled: true, truncated: true });
+    // The 200 just organized are passed over before the bound: the 50 behind them are reached.
+    const second = await run(10);
+    expect(tasks(second)).toEqual(named(range(0, 50)));
+    expect(second.sources.claude).toEqual({ enabled: true });
+    // Everything caught up: nothing is even opened.
+    const third = await run(20);
+    expect(third.segments).toEqual([]);
+    expect(readAt(20)).toEqual([]);
+    expect(notes.get("codeshell:s-own")?.readAt).toBe(NOW);
+    // A new message moves the file's time: that session is read again, and only it.
+    write(120, NOW + 24 * 60_000, said("user", "任务 120 的追问", NOW + 24 * 60_000));
+    const fourth = await run(30);
+    expect(fourth.segments.map((segment) => [segment.session, segment.prompts])).toEqual([
+      [`claude:${id(120)}`, ["任务 120 的追问"]],
+    ]);
+    expect(readAt(30)).toEqual([`claude:${id(120)}`]);
+    // A write with no new message (Claude Code's own bookkeeping) is read once, then left.
+    write(130, NOW + 34 * 60_000);
+    expect((await run(40)).segments).toEqual([]);
+    expect(readAt(40)).toEqual([`claude:${id(130)}`]);
+    expect((await run(50)).segments).toEqual([]);
+    expect(readAt(50)).toEqual([]);
+  });
+
+  test("a run the organizer could not save leaves its sessions to be read again", async () => {
+    const f = fixture();
+    backlog(f);
+    const notes = new Map<string, FocusReadNote>();
+    // No mark moves between the two reads.
+    const read = (minutes: number) =>
+      f.read({
+        now: NOW + minutes * 60_000,
+        limit: 1_000,
+        readBefore: notes,
+        scopes: { claude: everywhere, codex: null },
+      });
+    const first = await read(0);
+    const again = await read(10);
+    expect(tasks(again)).toEqual(named(range(50, 200)));
+    expect(tasks(again)).toEqual(tasks(first));
+    expect(again.sources.claude).toEqual({ enabled: true, truncated: true });
+  });
+
+  test("a file written within two seconds before a read is read again, though its time has not moved", async () => {
+    const f = fixture();
+    const claudeId = "11111111-1111-4111-8111-111111111111";
+    // Whole-second file times: a reply written just after the read keeps the time it had.
+    const second = NOW - 1_000;
+    const write = (...replies: [string, number][]) => {
+      f.native(
+        "s-busy",
+        second,
+        message("user", "问题", NOW - 5_000),
+        ...replies.map(([text, at]) => message("assistant", [{ type: "text", text }], at)),
+      );
+      f.claudeFile(
+        "-work-app",
+        claudeId,
+        second,
+        said("user", "问题", NOW - 5_000),
+        ...replies.map(([text, at]) => said("assistant", text, at)),
+      );
+    };
+    const notes = new Map<string, FocusReadNote>();
+    const read = (now: number, seen: Record<string, number>) =>
+      f.read({
+        now,
+        seen,
+        readBefore: notes,
+        native: [{ id: "s-busy", title: "t", cwd: "" }],
+        scopes: { claude: everywhere, codex: null },
+      });
+    write(["先回一段", NOW - 600]);
+    const first = await read(NOW - 300, {});
+    expect(first.segments.map((segment) => segment.reply)).toEqual(["先回一段", "先回一段"]);
+    write(["先回一段", NOW - 600], ["写完的回答", NOW - 100]);
+    const marks = Object.fromEntries(
+      first.segments.map((segment) => [segment.session, segment.to]),
+    );
+    const next = await read(NOW + 60_000, marks);
+    expect(next.segments.map((segment) => [segment.session, segment.reply])).toEqual([
+      [`claude:${claudeId}`, "写完的回答"],
+      ["codeshell:s-busy", "写完的回答"],
+    ]);
+  });
+
+  test("notes about files last written before the window are dropped", async () => {
+    const since = NOW - 7 * 24 * HOUR;
+    const note = (mtime: number) => ({ mtime, readAt: mtime + 60_000, through: mtime });
+    // At since - 2s the time gate already passes the file over, so its note is no use.
+    const notes = new Map([
+      ["claude:old", note(since - 2_001)],
+      ["claude:gated", note(since - 2_000)],
+      ["claude:edge", note(since - 1_999)],
+    ]);
+    await fixture().read({ since, readBefore: notes, scopes: { claude: null, codex: null } });
+    expect([...notes.keys()]).toEqual(["claude:edge"]);
+  });
+
+  test("a note never hides what a lower mark asks for, as when the log starts over", async () => {
+    const f = fixture();
+    const claudeId = "11111111-1111-4111-8111-111111111111";
+    f.claudeFile(
+      "-work-app",
+      claudeId,
+      NOW - HOUR + 400,
+      said("user", "问题", NOW - 2 * HOUR),
+      said("assistant", "回答", NOW - HOUR),
+    );
+    const notes = new Map<string, FocusReadNote>();
+    const read = (minutes: number, seen: Record<string, number>) =>
+      f.read({
+        now: NOW + minutes * 60_000,
+        seen,
+        readBefore: notes,
+        scopes: { claude: everywhere, codex: null },
+      });
+    // Organized before this worker started: the read finds nothing new.
+    expect((await read(0, { [`claude:${claudeId}`]: NOW - HOUR })).segments).toEqual([]);
+    const again = await read(10, {});
+    expect(again.segments.map((segment) => [segment.prompts, segment.reply])).toEqual([
+      [["问题"], "回答"],
+    ]);
+  });
+
+  test("a caught-up copy of a session does not hide newer messages in its other copy", async () => {
+    const f = fixture();
+    const id = "11111111-1111-4111-8111-111111111111";
+    const ref = `claude:${id}`;
+    // Organized up to the fork. Work went on in the old folder; the new one only got bookkeeping.
+    const forked = [
+      said("user", "问题", NOW - 3 * HOUR),
+      said("assistant", "回答", NOW - 2 * HOUR),
+    ];
+    const later = said("user", "在原目录接着问", NOW - HOUR);
+    f.claudeFile("-work-app", id, NOW - HOUR + 400, ...forked, later);
+    const bookkeeping = {
+      type: "system",
+      subtype: "turn_duration",
+      timestamp: iso(NOW - HOUR / 2),
+    };
+    f.claudeFile("-work-app-renamed", id, NOW - HOUR / 2, ...forked, bookkeeping);
+    const notes = new Map<string, FocusReadNote>();
+    const read = async (minutes: number) =>
+      (
+        await f.read({
+          now: NOW + minutes * 60_000,
+          seen: { [ref]: NOW - 2 * HOUR },
+          readBefore: notes,
+          scopes: { claude: everywhere, codex: null },
+        })
+      ).segments.map((segment) => [segment.session, segment.prompts]);
+    // The newest copy is read first, and has nothing after the mark.
+    expect(await read(0)).toEqual([]);
+    // Once it is caught up it takes no place, not even its session's: the other copy is read.
+    expect(await read(10)).toEqual([[ref, ["在原目录接着问"]]]);
   });
 
   test("a long transcript is partial only when its tail does not reach the mark", async () => {
@@ -734,16 +956,38 @@ describe("readFocusDigests", () => {
       said("user", "新的问题", NOW - 2 * HOUR),
       said("assistant", "新的回答", NOW - HOUR),
     );
-    const read = async (mark: number) =>
+    const read = async (mark: number, claudeMark = mark) =>
       (
         await f.read({
           native: [{ id: "s-long", title: "长会话", cwd: "" }],
           scopes: { claude: everywhere, codex: null },
-          seen: { "codeshell:s-long": mark, [`claude:${claudeId}`]: mark },
+          seen: { "codeshell:s-long": mark, [`claude:${claudeId}`]: claudeMark },
         })
       ).segments.map((segment) => [segment.source, segment.day, segment.partial]);
+    /** The time of the first whole line in a file's last FOCUS_TAIL_BYTES, as a tail read sees it. */
+    const firstRead = (file: string) => {
+      const bytes = readFileSync(file);
+      const tail = bytes.subarray(bytes.length - FOCUS_TAIL_BYTES).toString("utf8");
+      const line = tail
+        .split("\n")
+        .slice(1)
+        .find((one) => one.trim())!;
+      const stamp = (JSON.parse(line) as { timestamp: number | string }).timestamp;
+      return typeof stamp === "number" ? stamp : Date.parse(stamp);
+    };
     // Both tails begin before the mark: everything after it was read.
     expect(await read(NOW - 20 * HOUR)).toEqual([
+      ["claude", "2026-12-08", false],
+      ["codeshell", "2026-12-08", false],
+    ]);
+    // A mark exactly at the first line read: nothing after it is missing.
+    const nativeFirst = firstRead(join(f.paths.sessionsDir, "s-long", "transcript.jsonl"));
+    const claudeFirst = firstRead(
+      join(f.paths.claudeHome, "projects", "-work-app", `${claudeId}.jsonl`),
+    );
+    expect(await read(nativeFirst, claudeFirst)).toEqual([
+      ["claude", "2026-12-07", false],
+      ["codeshell", "2026-12-07", false],
       ["claude", "2026-12-08", false],
       ["codeshell", "2026-12-08", false],
     ]);
@@ -832,6 +1076,20 @@ describe("readFocusDigests", () => {
     ).toEqual([
       [`claude:${claudeId}`, [], "同一秒内的最终回答"],
       ["codeshell:s-coarse", [], "同一秒内的最终回答"],
+    ]);
+    // The same at the window's start: a file whose time falls just before it is still found.
+    const since = NOW - 7 * 24 * HOUR + 300;
+    const early = "22222222-2222-4222-8222-222222222222";
+    f.claudeFile(
+      "-work-app",
+      early,
+      Math.floor((since + 400) / 1000) * 1000,
+      said("user", "窗口开头的问题", since + 400),
+    );
+    const start = await f.read({ since, scopes: { claude: everywhere, codex: null } });
+    expect(start.segments.map((segment) => [segment.session, segment.prompts])).toEqual([
+      [`claude:${early}`, ["窗口开头的问题"]],
+      [`claude:${claudeId}`, ["问题"]],
     ]);
   });
 
@@ -966,6 +1224,67 @@ describe("the organize read in the history worker", () => {
     await activity.digests({ request, native }, "/sessions");
     expect(scopes[1]).toEqual(scopes[0]);
     expect(digests[0]).toMatchObject({ ...request, native, sessionsDir: "/sessions" });
+  });
+
+  test("every organize read in the worker shares one set of read notes", async () => {
+    const notes: unknown[] = [];
+    const activity = createMimiExternalActivity({
+      readDigests: async (options) => {
+        notes.push(options.readBefore);
+        return {
+          segments: [],
+          left: 0,
+          sources: { claude: { enabled: false }, codex: { enabled: false } },
+        };
+      },
+    });
+    const work = {
+      request: { now: NOW, since: NOW - HOUR, seen: {}, ignored: [], limit: 60 },
+      native: [],
+    };
+    // Before and after the projection reports the project list.
+    await activity.digests(work, "/sessions");
+    await activity.snapshot({ projectCwds: [] });
+    await activity.digests(work, "/sessions");
+    expect(notes[0]).toBeInstanceOf(Map);
+    expect(notes[1]).toBe(notes[0]);
+  });
+
+  test("the next organize run builds on what the last one read", async () => {
+    const f = fixture();
+    backlog(f);
+    const activity = createMimiExternalActivity({
+      readDigests: (options) =>
+        readFocusDigests({
+          ...options,
+          claudeHome: f.paths.claudeHome,
+          codexHome: f.paths.codexHome,
+          dayOf: utcDay,
+        }),
+    });
+    const seen: Record<string, number> = {};
+    const organize = async (minutes: number) => {
+      const request = {
+        now: NOW + minutes * 60_000,
+        since: NOW - 7 * 24 * HOUR,
+        seen: { ...seen },
+        ignored: [],
+        limit: 1_000,
+      };
+      const digests = await activity.digests({ request, native: [] }, f.paths.sessionsDir);
+      for (const segment of digests.segments)
+        seen[segment.session] = Math.max(seen[segment.session] ?? 0, segment.to);
+      return digests;
+    };
+    await withClaudeShown(async () => {
+      await activity.snapshot({ projectCwds: [] });
+      const first = await organize(0);
+      expect(tasks(first)).toEqual(named(range(50, 200)));
+      expect(first.sources.claude).toEqual({ enabled: true, truncated: true });
+      const second = await organize(10);
+      expect(tasks(second)).toEqual(named(range(0, 50)));
+      expect(second.sources.claude).toEqual({ enabled: true });
+    });
   });
 
   test("the organize read honours a project's own switch the way the recent list does", async () => {
