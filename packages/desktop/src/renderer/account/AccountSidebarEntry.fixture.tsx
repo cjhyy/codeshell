@@ -227,7 +227,7 @@ const api: CloudAccountApi = {
   },
   status: () => {
     if (
-      ["late-response", "late-failure", "cleanup"].includes(scenario) ||
+      ["late-response", "late-failure", "cleanup", "restoring"].includes(scenario) ||
       (["github-connect-late-status", "github-connect-late-failure"].includes(scenario) &&
         githubRequests.length > 0)
     ) {
@@ -964,6 +964,21 @@ try {
       }
     });
     assertSignedIn("event-user");
+  } else if (scenario === "restoring") {
+    // A saved account is still being read: neither entry may claim "signed out".
+    assert.equal(props(trigger())["aria-label"], "正在读取本机账号…");
+    assertTriggerDetails("正在读取本机账号…");
+    await open();
+    assert.ok(text(accountPage()!).includes("正在读取本机账号…"));
+    assert.equal(
+      nodes(accountPage()!).some((node) => props(node).type === "password"),
+      false,
+      "Sign-in is not offered before the saved account is known",
+    );
+    await settle(() => {
+      for (const request of requests) request.resolve(signedIn("saved-user"));
+    });
+    assertSignedIn("saved-user");
   } else if (scenario === "unavailable") {
     assert.equal(props(trigger())["aria-label"], "登录账号");
     assertTriggerDetails("暂时无法读取账号状态");
