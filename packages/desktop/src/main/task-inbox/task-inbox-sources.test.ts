@@ -670,6 +670,37 @@ describe("task inbox authoritative sources", () => {
     expect(calls).toEqual([[entries[0], { webContentsId: 7 }]]);
   });
 
+  test("a running sub-agent's title is trimmed and cut like the finished card's", async () => {
+    const long = "研".repeat(199) + "😀" + "尾".repeat(100);
+    const entry = (agentId: string, description: string): TaskInboxBackgroundEntry => ({
+      kind: "subagent",
+      agentId,
+      childSessionId: `child-${agentId}`,
+      runtimeGeneration: 1,
+      description,
+      status: "running",
+      startedAt: 40,
+      canCancel: false,
+      sourceSession: { sessionId: "session-a" },
+    });
+    const sources = createTaskInboxSources(
+      base({
+        background: {
+          available: () => true,
+          list: async () => [entry("blank", "  \n "), entry("long", long)],
+          cancel: async () => true,
+        },
+      }),
+    );
+    const agents = await read(sources, "subagent");
+    const blank = agents.find((row) => row.sessionId === "child-blank")!;
+    const cut = agents.find((row) => row.sessionId === "child-long")!;
+    expect(blank.title.trim()).not.toBe("");
+    expect(blank.title).toBe(blank.sourceId);
+    expect(Array.from(cut.title)).toHaveLength(200);
+    expect(cut.title).toBe(Array.from(long).slice(0, 200).join(""));
+  });
+
   test("legacy active Run snapshot remains read-only interrupted history", async () => {
     const sources = createTaskInboxSources(
       base({

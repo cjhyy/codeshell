@@ -420,7 +420,10 @@ export interface PetDispatchOptions {
   ): Promise<Record<string, unknown>> | Record<string, unknown>;
   /** Read-only source/task view over the shared owner conversation; no routing authority. */
   contextLinks?: Pick<PetContextLinkStore, "record" | "query">;
-  /** Same rebuilt local read model as the task center; absence/failure retains the ledger fallback. */
+  /**
+   * Same rebuilt local read model as the task center; absence/failure retains the ledger fallback.
+   * Implementations must apply `options.statuses` before the cut: list_pending relies on it.
+   */
   taskInbox?(options?: TaskInboxPetViewOptions): Promise<TaskInboxPetView> | TaskInboxPetView;
   /**
    * Topic-segment controller. beginTurn (before each chat turn) may return a
