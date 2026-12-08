@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { MobileApprovalAccess } from "../../shared/pending-approvals.js";
-import { recordQuietly, type ApprovalLogDecision } from "../../shared/approval-log.js";
+import {
+  recordQuietly,
+  type ApprovalLogDecision,
+  type ApprovalLogVia,
+} from "../../shared/approval-log.js";
 import { readMobileSnapshot } from "./read-snapshot.js";
 import {
   buildSessionHistory,
@@ -235,6 +239,24 @@ function workerHoldsNoSuchRequest(reply: WorkerReply): boolean {
 const STALE_APPROVAL_MESSAGE =
   "This confirmation has expired, was already handled, or belongs to another session.";
 
+/** The phone a decision came from, named when known. A failed lookup is only reported. */
+function phoneVia(
+  log: OrchestratorCtx["approvalLog"],
+  deviceId: string | undefined,
+): ApprovalLogVia {
+  let device: string | undefined;
+  try {
+    device = log && deviceId ? log.deviceName(deviceId) : undefined;
+  } catch (error) {
+    try {
+      log?.failed(error);
+    } catch {
+      // Still a phone, just unnamed.
+    }
+  }
+  return device ? { kind: "phone", device } : { kind: "phone" };
+}
+
 /** Keeps a decision the kernel accepted from a phone, without throwing into or delaying it. */
 function logPhoneDecision(
   log: OrchestratorCtx["approvalLog"],
@@ -244,16 +266,7 @@ function logPhoneDecision(
   if (!log) return;
   recordQuietly(
     (entry: ApprovalLogDecision) => log.record(entry),
-    (): ApprovalLogDecision => {
-      let device: string | undefined;
-      try {
-        device = deviceId ? log.deviceName(deviceId) : undefined;
-      } catch (error) {
-        log.failed(error); // still recorded as a phone, just unnamed
-      }
-      const at = Date.now();
-      return { ...accepted, at, via: device ? { kind: "phone", device } : { kind: "phone" } };
-    },
+    (): ApprovalLogDecision => ({ ...accepted, at: Date.now(), via: phoneVia(log, deviceId) }),
     (error) => log.failed(error),
   );
 }
@@ -995,6 +1008,7 @@ export async function handleClientEvent(
             ...(event.scope ? { scope: event.scope } : {}),
             ...(event.pathScope ? { pathScope: event.pathScope } : {}),
           },
+          phoneVia(ctx.approvalLog, deviceId),
         );
         if (!settled) throw new Error("审批已结束，或不属于当前会话。");
       } catch (error) {

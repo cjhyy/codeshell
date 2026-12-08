@@ -73,10 +73,17 @@ function setup(
       send: (channel: string, payload: unknown) => sent.push({ channel, payload }),
     },
   };
+  /** The approval log, as the router records into it. */
+  const logged: unknown[] = [];
+  const logFailures: unknown[] = [];
   const router = new ExternalRuntimeApprovals({
     windows: () => [window] as never,
     now: () => env.clock,
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    approvalLog: {
+      append: (entry) => logged.push(entry),
+      failed: (error) => logFailures.push(error),
+    },
   });
   approvals = router;
   const resolutions: ExternalApprovalEvent[] = [];
@@ -135,7 +142,9 @@ function setup(
 
   /** One external prompt; resolves with what the runtime is told. */
   const ask = (request: ExternalApprovalRequest, sessionId = XID) => {
-    const decision = router.request(sessionId, request);
+    const decision = router.request(sessionId, request, {
+      runtime: { kind: "codex", cwd: "/repo" },
+    });
     const requestId = (sent.at(-1)!.payload as { requestId: string }).requestId;
     return { decision, requestId, code: externalDecisionCode(sessionId, requestId) };
   };
@@ -191,6 +200,8 @@ function setup(
     promptOf,
     reply,
     nativeAnswers,
+    logged,
+    logFailures,
     decisions,
     resolutions,
     readFailures,
@@ -261,6 +272,37 @@ describe("external runtime decision prompts", () => {
       approved: false,
       reason: "User declined via the originating IM conversation",
     });
+  });
+
+  test("an owner's IM answer is kept in the approval log; Mimi's deadline is not", async () => {
+    const t = setup({ timeoutMs: 10 * 60_000 });
+    await watchBlocked();
+    const first = t.ask(bash);
+    await t.graceOver(() => t.promptOf(first.code)?.phase === "im");
+    expect(await t.reply(`回答 ${first.code} 拒绝`)).toContain("本次操作未授权");
+    await first.decision;
+    expect(t.logged).toEqual([
+      {
+        at: expect.any(Number),
+        via: { kind: "im", channel: "wechat" },
+        runtime: "codex",
+        sessionId: XID,
+        cwd: "/repo",
+        result: "denied",
+        toolName: "Bash",
+        summary: "rm -rf build",
+        reason: "User declined via the originating IM conversation",
+      },
+    ]);
+    const second = t.ask(bash);
+    await t.graceOver(() => t.promptOf(second.code)?.phase === "im");
+    t.timers.advance(env.clock + 10 * 60_000);
+    await expect(second.decision).resolves.toEqual({
+      approved: false,
+      reason: "approval timed out",
+    });
+    expect(t.logged).toHaveLength(1);
+    expect(t.logFailures).toEqual([]);
   });
 
   test("拒绝 on a question skips it, and says so", async () => {
@@ -638,26 +680,22 @@ describe("reading both sources", () => {
     expect(failures[0]![1]).toContain("native unreadable");
   });
 
-  test("an answer reaches the worker's decision with who gave it", async () => {
+  test("an answer reaches whichever source holds the decision, with who gave it", async () => {
     const answered: unknown[] = [];
+    const approve = async (entry: ImDecision, decision: unknown, via?: unknown) => {
+      answered.push([entry.envelope.requestId, decision, via]);
+    };
     const both = withExternalDecisions(
-      {
-        read: () => [external],
-        approve: async () => undefined,
-        isExternal: (sessionId) => sessionId === XID,
-      },
-      {
-        read: () => [native],
-        approve: async (entry, decision, via) => {
-          answered.push([entry.envelope.requestId, decision, via]);
-        },
-      },
+      { read: () => [external], approve, isExternal: (sessionId) => sessionId === XID },
+      { read: () => [native], approve },
     );
     await both.approve(native, { approved: true }, { kind: "im", channel: "wechat" });
     await both.approve(native, { approved: false, failure: "timed_out" });
+    await both.approve(external, { approved: false, reason: "no" }, { kind: "im" });
     expect(answered).toEqual([
       ["req-1", { approved: true }, { kind: "im", channel: "wechat" }],
       ["req-1", { approved: false, failure: "timed_out" }, undefined],
+      ["external-approval-1", { approved: false, reason: "no" }, { kind: "im" }],
     ]);
   });
 });

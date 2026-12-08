@@ -1041,6 +1041,64 @@ describe("a phone's decision in the approval log", () => {
       if (!log.failed) expect(failures).toEqual([broken]);
     }
   });
+
+  test("an external session's prompt is answered naming the phone, even when its name is unreadable", async () => {
+    const harness = createHarness({
+      requestedWorkspaceRoot: "/primary",
+      lookupSession: () => undefined,
+    });
+    const calls: unknown[][] = [];
+    harness.ctx.externalCommands = {
+      observe: () => undefined,
+      isExternal: () => true,
+      respondApproval: async (...args: unknown[]) => {
+        calls.push(args);
+        return true;
+      },
+    } as unknown as MobileExternalRuntimeCommands;
+    const log = {
+      record: () => undefined,
+      deviceName: (_id: string): string | undefined => "Test iPhone",
+      failed: (_error: unknown) => undefined,
+    };
+    harness.ctx.approvalLog = log;
+    const answer = () =>
+      handleClientEvent(harness.ctx, {
+        type: "approval.respond",
+        deviceId: "phone-1",
+        sessionId: "session-1",
+        approvalId: "external-approval-1",
+        decision: "approve",
+        answer: "main",
+      });
+    await answer();
+    log.deviceName = () => {
+      throw new Error("Trusted device store is corrupt");
+    };
+    log.failed = () => {
+      throw new Error("logger down");
+    };
+    await answer();
+    expect(calls).toEqual([
+      [
+        undefined,
+        "phone-1",
+        "session-1",
+        "external-approval-1",
+        { approved: true, answer: "main" },
+        { kind: "phone", device: "Test iPhone" },
+      ],
+      [
+        undefined,
+        "phone-1",
+        "session-1",
+        "external-approval-1",
+        { approved: true, answer: "main" },
+        { kind: "phone" },
+      ],
+    ]);
+    expect(harness.replies).toEqual([]);
+  });
 });
 
 test("session creation echoes optional browser correlation while legacy clients keep the original reply", async () => {

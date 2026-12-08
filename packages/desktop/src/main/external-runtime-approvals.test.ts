@@ -5,11 +5,15 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
+  approvalsForRuntime,
+  askUserApprovalRequest,
   ExternalRuntimeApprovals,
   EXTERNAL_APPROVAL_ID_PREFIX,
   isExternalApprovalRequestId,
   parseExternalApprovalDecision,
+  settleWindowDecision,
   type ExternalApprovalEvent,
+  type ExternalApprovalRequest,
 } from "./external-runtime-approvals.js";
 
 interface FakeWindow {
@@ -546,5 +550,235 @@ describe("ExternalRuntimeApprovals", () => {
     expect(owner.sent).toHaveLength(sentBefore);
     expect(approvals.settle(otherId, { approved: false }, 1)).toBe(true);
     await other;
+  });
+});
+
+describe("the approval log", () => {
+  const bashRequest = {
+    toolName: "Bash",
+    args: { command: "npm publish" },
+    description: "Publish",
+    riskLevel: "high" as const,
+  };
+  const codex = { kind: "codex" as const, cwd: "/repo" };
+  function logged(append?: (entry: unknown) => unknown, timeoutMs?: number) {
+    const owner = fakeWindow(1);
+    const recorded: unknown[] = [];
+    const failures: unknown[] = [];
+    const approvals = new ExternalRuntimeApprovals({
+      windows: () => [owner.window] as never,
+      ownerWebContentsId: () => 1,
+      now: () => 42,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      approvalLog: {
+        append: append ?? ((entry) => recorded.push(entry)),
+        failed: (error) => failures.push(error),
+      },
+    });
+    const ask = (
+      sessionId = "sess",
+      asked: ExternalApprovalRequest = bashRequest,
+      options: Parameters<ExternalRuntimeApprovals["request"]>[2] = { runtime: codex },
+    ) => {
+      const decision = approvals.request(sessionId, asked, options);
+      const { requestId } = owner.sent.at(-1)!.payload as { requestId: string };
+      return { decision, requestId };
+    };
+    return { approvals, ask, recorded, failures };
+  }
+
+  test("a person's answer is kept with its runtime, where it was given and what it asked", async () => {
+    const t = logged();
+    const approved = t.ask();
+    expect(
+      t.approvals.settle(
+        approved.requestId,
+        { approved: true, always: true, scope: "session" },
+        1,
+        { kind: "desktop" },
+      ),
+    ).toBe(true);
+    const asked = t.ask("sess", askUserApprovalRequest("Which branch?"), {
+      runtime: { kind: "claude", cwd: "/repo" },
+    });
+    expect(
+      t.approvals.settleForSession("sess", asked.requestId, { approved: true, answer: "main" }, 1, {
+        kind: "phone",
+        device: "Test iPhone",
+      }),
+    ).toBe(true);
+    const denied = t.ask();
+    expect(
+      t.approvals.settle(denied.requestId, { approved: false, reason: "Not today" }, undefined, {
+        kind: "im",
+        channel: "wechat",
+      }),
+    ).toBe(true);
+    await Promise.all([approved.decision, asked.decision, denied.decision]);
+    expect(t.recorded).toEqual([
+      {
+        at: 42,
+        via: { kind: "desktop" },
+        runtime: "codex",
+        sessionId: "sess",
+        cwd: "/repo",
+        result: "approved",
+        toolName: "Bash",
+        summary: "npm publish",
+        scope: "session",
+      },
+      {
+        at: 42,
+        via: { kind: "phone", device: "Test iPhone" },
+        runtime: "claude",
+        sessionId: "sess",
+        cwd: "/repo",
+        result: "answered",
+        toolName: "__ask_user__",
+        summary: "Which branch?",
+        answer: "main",
+      },
+      {
+        at: 42,
+        via: { kind: "im", channel: "wechat" },
+        runtime: "codex",
+        sessionId: "sess",
+        cwd: "/repo",
+        result: "denied",
+        toolName: "Bash",
+        summary: "npm publish",
+        reason: "Not today",
+      },
+    ]);
+    expect(t.failures).toEqual([]);
+  });
+
+  test("full access, deadlines, withdrawals and stopped sessions are nobody's answer", async () => {
+    const t = logged(undefined, 20);
+    // Full access answering for the person names nobody.
+    const automatic = t.ask();
+    expect(t.approvals.settle(automatic.requestId, { approved: true }, 1)).toBe(true);
+    // Mimi's deadline and the router's own.
+    const expired = t.ask();
+    expect(t.approvals.expire(expired.requestId)).toBe(true);
+    const timedOut = t.ask();
+    await expect(timedOut.decision).resolves.toEqual({
+      approved: false,
+      reason: "approval timed out",
+    });
+    // The asker went away; the session stopped; the window closed.
+    const asker = new AbortController();
+    const withdrawn = t.ask("sess", bashRequest, { runtime: codex, signal: asker.signal });
+    asker.abort();
+    const stopped = t.ask("stopping");
+    t.approvals.cancelSession("stopping");
+    const closed = t.ask("closing");
+    t.approvals.cancelWindow(1);
+    await Promise.all(
+      [automatic, expired, withdrawn, stopped, closed].map((item) => item.decision),
+    );
+    // A late answer to any of them settles nothing and records nothing.
+    expect(t.approvals.settle(timedOut.requestId, { approved: true }, 1, { kind: "desktop" })).toBe(
+      false,
+    );
+    expect(t.recorded).toEqual([]);
+    expect(t.failures).toEqual([]);
+  });
+
+  test("a prompt raised without its runtime is kept without one, inventing nothing", async () => {
+    const t = logged();
+    const plain = t.ask("sess", { toolName: "Write" }, {});
+    t.approvals.settle(plain.requestId, { approved: true }, 1, { kind: "desktop" });
+    await plain.decision;
+    expect(t.recorded).toEqual([
+      {
+        at: 42,
+        via: { kind: "desktop" },
+        sessionId: "sess",
+        result: "approved",
+        toolName: "Write",
+        summary: "Write",
+      },
+    ]);
+  });
+
+  test("a log that throws or rejects cannot fail the answer", async () => {
+    const broken = new Error("log unavailable");
+    for (const append of [
+      () => {
+        throw broken;
+      },
+      () => Promise.reject(broken),
+    ]) {
+      const t = logged(append);
+      const asked = t.ask();
+      expect(t.approvals.settle(asked.requestId, { approved: true }, 1, { kind: "desktop" })).toBe(
+        true,
+      );
+      await expect(asked.decision).resolves.toEqual({ approved: true });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(t.failures).toEqual([broken]);
+    }
+  });
+
+  test("a window's answer is a person's unless full access sent it", async () => {
+    const t = logged();
+    const person = t.ask();
+    expect(
+      settleWindowDecision(t.approvals, { requestId: person.requestId, approved: true }, 1),
+    ).toBe(true);
+    const automatic = t.ask();
+    expect(
+      settleWindowDecision(
+        t.approvals,
+        { requestId: automatic.requestId, approved: true, automatic: true },
+        1,
+      ),
+    ).toBe(true);
+    // Another window, or a prompt that is gone, settles nothing.
+    const other = t.ask();
+    expect(
+      settleWindowDecision(t.approvals, { requestId: other.requestId, approved: true }, 2),
+    ).toBe(false);
+    expect(settleWindowDecision(t.approvals, { requestId: "missing", approved: true }, 1)).toBe(
+      false,
+    );
+    expect(settleWindowDecision(null, { requestId: other.requestId, approved: true }, 1)).toBe(
+      false,
+    );
+    expect(settleWindowDecision(t.approvals, { approved: true }, 1)).toBe(false);
+    await Promise.all([person.decision, automatic.decision]);
+    expect(t.recorded).toEqual([
+      expect.objectContaining({ via: { kind: "desktop" }, result: "approved", toolName: "Bash" }),
+    ]);
+    t.approvals.cancelSession("sess");
+  });
+
+  test("each runtime start names its runtime and workspace on every prompt it raises", async () => {
+    // A short deadline, so a lost signal fails here instead of waiting out the default.
+    const t = logged(undefined, 1_000);
+    for (const [kind, name] of [
+      ["claude-code", "claude"],
+      ["codex", "codex"],
+    ] as const) {
+      const pending = approvalsForRuntime(t.approvals, kind, "/work").request("sess", bashRequest);
+      const { requestId } = t.approvals.pendingAll().at(-1)!;
+      t.approvals.settle(requestId, { approved: true }, 1, { kind: "desktop" });
+      await pending;
+      expect(t.recorded.at(-1)).toMatchObject({ runtime: name, cwd: "/work" });
+    }
+    // Its own options still reach the router.
+    const asker = new AbortController();
+    const withdrawn = approvalsForRuntime(t.approvals, "codex", "/work").request(
+      "sess",
+      bashRequest,
+      { signal: asker.signal },
+    );
+    asker.abort();
+    await expect(withdrawn).resolves.toEqual({
+      approved: false,
+      reason: "the request was withdrawn before the prompt was answered",
+    });
+    expect(t.recorded).toHaveLength(2);
   });
 });

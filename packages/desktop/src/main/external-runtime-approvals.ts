@@ -18,6 +18,14 @@
 import type { BrowserWindow } from "electron";
 import { randomUUID } from "node:crypto";
 import { dlog } from "./desktop-logger.js";
+import {
+  approvalLogEntry,
+  approvalLogSubject,
+  recordQuietly,
+  type ApprovalLogEntry,
+  type ApprovalLogRuntime,
+  type ApprovalLogVia,
+} from "../shared/approval-log.js";
 
 /** Mirrors core's ApprovalRequest closely enough for the wire. */
 export interface ExternalApprovalRequest {
@@ -124,9 +132,16 @@ export function parseExternalApprovalDecision(
   };
 }
 
+/** The runtime start a prompt came from, as the approval log names it. */
+export interface ExternalApprovalRuntime {
+  kind: ApprovalLogRuntime;
+  cwd: string;
+}
+
 interface Pending {
   sessionId: string;
   request: ExternalApprovalRequest;
+  runtime?: ExternalApprovalRuntime;
   targetWebContentsId: number;
   createdAt: number;
   expiresAt: number;
@@ -144,6 +159,40 @@ interface Pending {
 const APPROVAL_TIMEOUT_MS = 10 * 60_000;
 
 const WITHDRAWN_REASON = "the request was withdrawn before the prompt was answered";
+
+/** `approvals` as one runtime start asks: each prompt names that runtime and its workspace. */
+export function approvalsForRuntime(
+  approvals: Pick<ExternalRuntimeApprovals, "request">,
+  kind: "claude-code" | "codex",
+  cwd: string,
+): Pick<ExternalRuntimeApprovals, "request"> {
+  const runtime: ExternalApprovalRuntime = { kind: kind === "codex" ? "codex" : "claude", cwd };
+  return {
+    request: (sessionId, request, options) =>
+      approvals.request(sessionId, request, { ...options, runtime }),
+  };
+}
+
+/**
+ * A window's answer (`externalRuntime:approvalDecision`). Full access answering
+ * for the person marks it `automatic`, and that is nobody's decision to log.
+ */
+export function settleWindowDecision(
+  approvals: Pick<ExternalRuntimeApprovals, "settle"> | null | undefined,
+  payload: Record<string, unknown> | null | undefined,
+  senderWebContentsId: number,
+): boolean {
+  const requestId = typeof payload?.requestId === "string" ? payload.requestId : "";
+  return (
+    !!requestId &&
+    !!approvals?.settle(
+      requestId,
+      parseExternalApprovalDecision(payload),
+      senderWebContentsId,
+      payload?.automatic === true ? undefined : { kind: "desktop" },
+    )
+  );
+}
 
 export class ExternalRuntimeApprovals {
   private readonly pending = new Map<string, Pending>();
@@ -165,6 +214,8 @@ export class ExternalRuntimeApprovals {
       onPendingChange?: (event: ExternalApprovalEvent) => void;
       /** Test seam: the clock a prompt's `createdAt` / deadline is read from. */
       now?: () => number;
+      /** Desktop's local log of people's answers; a record that fails is only reported. */
+      approvalLog?: { append(entry: ApprovalLogEntry): unknown; failed(error: unknown): void };
     },
   ) {}
 
@@ -179,8 +230,11 @@ export class ExternalRuntimeApprovals {
   request(
     sessionId: string,
     request: ExternalApprovalRequest,
-    /** `signal`: abort withdraws the prompt (its asker, a delegated worker, ended). */
-    options?: { signal?: AbortSignal },
+    /**
+     * `signal`: abort withdraws the prompt (its asker, a delegated worker, ended).
+     * `runtime`: the runtime start that asked, named in the approval log.
+     */
+    options?: { signal?: AbortSignal; runtime?: ExternalApprovalRuntime },
   ): Promise<ExternalApprovalDecision> {
     const signal = options?.signal;
     if (signal?.aborted) return Promise.resolve({ approved: false, reason: WITHDRAWN_REASON });
@@ -212,6 +266,7 @@ export class ExternalRuntimeApprovals {
       this.pending.set(requestId, {
         sessionId,
         request,
+        ...(options?.runtime ? { runtime: options.runtime } : {}),
         targetWebContentsId: target.webContents.id,
         createdAt,
         expiresAt: createdAt + timeoutMs,
@@ -263,12 +318,14 @@ export class ExternalRuntimeApprovals {
   /**
    * Answer a pending prompt. Unknown ids are ignored: a decision arriving after
    * a timeout (or twice) must not throw at the renderer, which cannot know the
-   * prompt already settled.
+   * prompt already settled. `via` names the person who answered, for the
+   * approval log; full access answering for them passes none.
    */
   settle(
     requestId: string,
     decision: ExternalApprovalDecision,
     callerWebContentsId?: number,
+    via?: ApprovalLogVia,
   ): boolean {
     const entry = this.pending.get(requestId);
     if (!entry) return false;
@@ -276,7 +333,7 @@ export class ExternalRuntimeApprovals {
       dlog("external-runtime", "approval.wrong_window", { requestId });
       return false;
     }
-    this.finish(requestId, decision, "answered");
+    this.finish(requestId, decision, "answered", via);
     dlog("external-runtime", "approval.settled", { requestId, approved: decision.approved });
     return true;
   }
@@ -298,11 +355,12 @@ export class ExternalRuntimeApprovals {
     requestId: string,
     decision: ExternalApprovalDecision,
     ownerWebContentsId: number,
+    via?: ApprovalLogVia,
   ): boolean {
     const entry = this.pending.get(requestId);
     if (!entry || entry.sessionId !== sessionId || entry.targetWebContentsId !== ownerWebContentsId)
       return false;
-    return this.settle(requestId, decision, ownerWebContentsId);
+    return this.settle(requestId, decision, ownerWebContentsId, via);
   }
 
   /**
@@ -384,6 +442,7 @@ export class ExternalRuntimeApprovals {
     requestId: string,
     decision: ExternalApprovalDecision,
     cause: ExternalApprovalCause,
+    via?: ApprovalLogVia,
   ): boolean {
     const timedOut = cause === "timed_out";
     const entry = this.pending.get(requestId);
@@ -391,6 +450,23 @@ export class ExternalRuntimeApprovals {
     this.pending.delete(requestId);
     clearTimeout(entry.timer);
     entry.resolve(decision);
+    // Only an answer a person gave is kept; deadlines and withdrawals name nobody.
+    if (cause === "answered" && via) {
+      const log = this.deps.approvalLog;
+      recordQuietly(
+        log && ((record: ApprovalLogEntry) => log.append(record)),
+        () =>
+          approvalLogEntry({
+            at: this.deps.now?.() ?? Date.now(),
+            via,
+            decision,
+            subject: approvalLogSubject(entry.request),
+            sessionId: entry.sessionId,
+            ...(entry.runtime ? { runtime: entry.runtime.kind, cwd: entry.runtime.cwd } : {}),
+          }),
+        (error) => log?.failed(error),
+      );
+    }
     const target = [...this.deps.windows()].find(
       (window) => !window.isDestroyed() && window.webContents.id === entry.targetWebContentsId,
     );
