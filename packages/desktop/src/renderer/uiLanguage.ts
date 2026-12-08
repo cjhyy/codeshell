@@ -8,7 +8,6 @@ export {
   loadUILanguage,
   deviceUILanguage,
   setAccountUILanguage,
-  followAccountUILanguage,
   UI_LANGUAGE_CHANGE_EVENT,
   saveUILanguage,
   languageLabel,

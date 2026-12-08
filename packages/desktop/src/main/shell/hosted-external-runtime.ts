@@ -20,6 +20,7 @@ export type ExternalRuntimeNativeServices = Pick<
   | "toolContextOverrides"
   | "userTurnInterrupted"
   | "userTurnStarted"
+  | "assertRunAdmissible"
   | "mimiTools"
 >;
 

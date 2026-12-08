@@ -74,6 +74,8 @@ type MobileShellOptions = Required<
   ) => Promise<{ text: string; suppressReply?: boolean }>;
   /** Mimi's own Session, which the phone opens read-only. */
   mimiSessionId?: () => Promise<string | undefined>;
+  /** The selected desktop character, shown as Mimi's avatar on the phone. */
+  mimiAppearance?: () => string | undefined;
   mainDirectory: string;
   mainWindows: Set<BrowserWindow>;
   displayWindows: () => BrowserWindow[];
@@ -143,6 +145,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
         recentSessions: () => desktopHost.callBusiness("mimi/recentSessions", { sinceDays: 1 }),
         chat: options.mimiChat,
         ...(options.mimiSessionId && { mimiSessionId: options.mimiSessionId }),
+        ...(options.mimiAppearance && { mimiAppearance: options.mimiAppearance }),
       }),
       devices: mobileDevices,
       automations: options.automations,
