@@ -4,8 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -25,6 +23,7 @@ import { EdgeBack } from "./EdgeBack";
 import { ACTIVITY_LIMIT, recentActivity, type ActivityRow } from "./mimi-activity";
 import { MarkdownBody } from "./MarkdownBody";
 import { colors, ui } from "./theme";
+import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
 import type { WorkbenchApi } from "./workbench-api";
 
 type WorkspaceProps = {
@@ -360,10 +359,7 @@ function MimiChat({ api, online }: { api: WorkbenchApi; online: boolean }) {
     }
   }
   return (
-    <KeyboardAvoidingView
-      style={styles.pane}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-    >
+    <KeyboardAvoidingBox style={styles.pane}>
       <ScrollView
         style={{ flex: 1 }}
         ref={scroll}
@@ -422,7 +418,7 @@ function MimiChat({ api, online }: { api: WorkbenchApi; online: boolean }) {
           <Feather name="arrow-up" size={20} color={canSend ? colors.accentText : colors.muted} />
         </Pressable>
       </View>
-    </KeyboardAvoidingView>
+    </KeyboardAvoidingBox>
   );
 }
 

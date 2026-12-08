@@ -2,8 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -18,6 +16,7 @@ import { ChatItemView } from "./ChatItemView";
 import { ApprovalCard } from "./ApprovalCard";
 import { SessionChatControls } from "./SessionChatControls";
 import { PhoneComposer } from "./PhoneComposer";
+import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
 import { colors, ui } from "./theme";
 
 export function PhoneConversation({
@@ -89,11 +88,7 @@ export function PhoneConversation({
   };
 
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1 }}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-      keyboardVerticalOffset={0}
-    >
+    <KeyboardAvoidingBox style={{ flex: 1 }}>
       {app.chat.goal ? (
         <Text style={styles.goal} numberOfLines={2}>
           🎯 {app.chat.goal}
@@ -116,6 +111,7 @@ export function PhoneConversation({
             : item.id
         }
         renderItem={({ item }) => <ChatItemView item={item} />}
+        keyboardShouldPersistTaps="handled"
         onScroll={onScroll}
         scrollEventThrottle={64}
         onContentSizeChange={() => {
@@ -229,7 +225,7 @@ export function PhoneConversation({
                   : t("messageCodeshell")
         }
       />
-    </KeyboardAvoidingView>
+    </KeyboardAvoidingBox>
   );
 }
 
