@@ -332,7 +332,11 @@ const messages = {
     "GIF 超过 10 MB，请选择较小的动图。",
     "This GIF exceeds 10 MB. Choose a smaller GIF.",
   ],
-  imageSize: ["图片为空或超过 10 MB。", "The image is empty or exceeds 10 MB."],
+  imageEmpty: ["无法读取这张图片，或图片为空。", "Could not read this image, or it is empty."],
+  imageTooLarge: [
+    "图片压缩后仍超过 10 MB，请换一张。",
+    "The image is still larger than 10 MB after compression. Choose another one.",
+  ],
   cannotReadAttachment: ["无法读取所选附件。", "Could not read the selected attachment."],
   fileSize: ["文件不可用或超过 20 MiB。", "File unavailable or larger than 20 MiB."],
   attachmentSlots: ["还可添加 {count} 个附件。", "Remaining attachment slots: {count}."],
