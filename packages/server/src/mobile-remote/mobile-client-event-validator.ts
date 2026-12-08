@@ -1,5 +1,5 @@
-import type { MobileClientEvent, MobileImageAttachment } from "./types.js";
-import { MAX_MOBILE_ATTACHMENTS, MAX_MOBILE_IMAGE_BYTES } from "./mobile-limits.js";
+import type { MobileClientEvent, MobileAttachment } from "./types.js";
+import { isMobileImage, validMobileUpload, MAX_MOBILE_ATTACHMENTS } from "./mobile-limits.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -7,7 +7,6 @@ const PERMISSION_MODES = new Set(["default", "acceptEdits", "bypassPermissions"]
 const KINDS = new Set(["claude-code", "codex"]);
 const SCOPES = new Set(["once", "session", "project"]);
 const PATH_SCOPES = new Set(["file", "dir", "tool"]);
-const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const MAX_ID_LENGTH = 512;
 const MAX_NAME_LENGTH = 512;
 const MAX_PATH_LENGTH = 32_768;
@@ -75,9 +74,7 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
       valid =
         boundedString(event.clientId, MAX_ID_LENGTH) &&
         boundedString(event.name, MAX_NAME_LENGTH) &&
-        member(event.mime, IMAGE_MIMES) &&
-        isPositiveInteger(event.size) &&
-        event.size <= MAX_MOBILE_IMAGE_BYTES;
+        validMobileUpload(event.mime, event.size);
       break;
     case "session.select":
       valid =
@@ -267,7 +264,8 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         boundedPath(event.cwd) &&
         optionalBoundedString(event.name, MAX_NAME_LENGTH) &&
         optionalMember(event.kind, KINDS) &&
-        optionalMember(event.permissionMode, PERMISSION_MODES);
+        optionalMember(event.permissionMode, PERMISSION_MODES) &&
+        optionalBoundedString(event.requestId, MAX_ID_LENGTH);
       break;
     case "room.open":
     case "room.close":
@@ -532,19 +530,17 @@ function optionalAttachments(value: unknown): boolean {
   );
 }
 
-function isAttachment(value: unknown): value is MobileImageAttachment {
+function isAttachment(value: unknown): value is MobileAttachment {
   if (
     !isRecord(value) ||
     !boundedString(value.clientId, MAX_ID_LENGTH) ||
     !boundedString(value.name, MAX_NAME_LENGTH) ||
-    !member(value.mime, IMAGE_MIMES) ||
-    !isPositiveInteger(value.size) ||
-    value.size > MAX_MOBILE_IMAGE_BYTES
+    !validMobileUpload(value.mime, value.size)
   ) {
     return false;
   }
   return value.transport === "inline"
-    ? boundedString(value.dataUrl, MAX_MESSAGE_LENGTH)
+    ? isMobileImage(value.mime) && boundedString(value.dataUrl, MAX_MESSAGE_LENGTH)
     : value.transport === "upload" && boundedString(value.uploadId, MAX_ID_LENGTH);
 }
 

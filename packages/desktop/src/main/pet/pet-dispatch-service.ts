@@ -220,6 +220,11 @@ export type PetDispatchCommand =
       pendingNotices?: PetPendingNoticeSource;
       /** In-process callback for the admitted foreground gateway turn. */
       onAdmitted?(): void;
+      /**
+       * Main-only: the owner's paired phone app. Its turns keep desktop
+       * semantics (no Gateway route); only the stated source differs.
+       */
+      entrance?: "mobile-app";
       source?: {
         kind: "im-gateway";
         /** Original inbound text before a host handoff adds other context. */
@@ -1462,7 +1467,9 @@ export class PetDispatchService {
                   kind: command.source.kind,
                   channel: command.source.channel.slice(0, 32),
                 }
-              : { kind: "desktop", channel: "mimi" },
+              : command.entrance === "mobile-app"
+                ? { kind: "mobile-app", channel: "mobile" }
+                : { kind: "desktop", channel: "mimi" },
           ...(command.hostWake
             ? {
                 hostWake: {

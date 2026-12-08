@@ -200,6 +200,38 @@ export async function credentialRotationAcceptance(api, tls, root, network) {
     } finally {
       await retired.close();
     }
+    // A saved continuity proof survives close/start (an app restart); only the
+    // owner's saved registration may supply it, and only for account credentials.
+    const saved = token();
+    const options = {
+      relayOrigin: origin,
+      hostId,
+      publicOrigin,
+      ca: tls.cert,
+      localHost: target,
+      getCredential: async () => activeToken,
+      continuity: saved,
+    };
+    assert.throws(() => api.createDeviceRelayConnector({ ...options, continuity: "short" }));
+    assert.throws(() =>
+      api.createDeviceRelayConnector({
+        ...options,
+        getCredential: undefined,
+        credential: activeToken,
+      }),
+    );
+    const restarted = api.createDeviceRelayConnector(options);
+    try {
+      restarted.start();
+      await until(() => controls[4]?.ready);
+      assert.equal(controls[4].continuity, saved);
+      await restarted.close();
+      restarted.start();
+      await until(() => controls[5]?.ready);
+      assert.equal(controls[5].continuity, saved);
+    } finally {
+      await restarted.close();
+    }
     lifetime.abort();
     assert.throws(
       () => connector.start(),

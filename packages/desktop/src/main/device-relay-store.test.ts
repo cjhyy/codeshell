@@ -152,3 +152,39 @@ test("relay custody discards unrelated fields on OS encryption and legacy-file r
   expect(cipher.decrypt(Buffer.from(bytes))).not.toContain("fixture");
   expect(JSON.parse(cipher.decrypt(Buffer.from(bytes)))).toEqual(registration);
 });
+
+test("relay custody keeps an account's continuity and passcode verifier and drops unreadable ones", async () => {
+  const { path, cipher, registration, store } = setup();
+  const custody = relayGrantCustody(path, {
+    available: async () => true,
+    encrypt: async (text) => cipher.encrypt(text),
+    decrypt: async (bytes) => cipher.decrypt(bytes),
+  });
+  const account = {
+    ...registration,
+    accountId: randomUUID(),
+    refreshToken: randomBytes(32).toString("base64url"),
+    credentialExpiresAt: Date.now() + 600_000,
+    relayContinuity: randomBytes(32).toString("base64url"),
+    computerPasscode: {
+      version: randomBytes(16).toString("hex"),
+      salt: randomBytes(16).toString("hex"),
+      hash: randomBytes(32).toString("hex"),
+    },
+  };
+  store.save(account);
+  expect(await custody.readSaved()).toEqual(account);
+  // A malformed optional value never costs the registration itself.
+  store.save({
+    ...account,
+    relayContinuity: "short",
+    computerPasscode: { ...account.computerPasscode, hash: "zz" },
+  });
+  const read = await custody.readSaved();
+  expect(read?.credential).toBe(account.credential);
+  expect(read).not.toHaveProperty("relayContinuity");
+  expect(read).not.toHaveProperty("computerPasscode");
+  // Legacy (non-account) registrations never carry account continuity.
+  const legacy = await custody.seal({ ...registration, relayContinuity: account.relayContinuity });
+  expect(JSON.parse(cipher.decrypt(Buffer.from(legacy)))).toEqual(registration);
+});

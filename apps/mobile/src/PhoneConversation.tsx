@@ -2,12 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
   type NativeSyntheticEvent,
   type NativeScrollEvent,
@@ -18,7 +15,8 @@ import { usePhoneLanguage } from "./phone-language";
 import { ChatItemView } from "./ChatItemView";
 import { ApprovalCard } from "./ApprovalCard";
 import { SessionChatControls } from "./SessionChatControls";
-import { ImageAttachments } from "./ImageAttachments";
+import { PhoneComposer } from "./PhoneComposer";
+import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
 import { colors, ui } from "./theme";
 
 export function PhoneConversation({
@@ -41,8 +39,7 @@ export function PhoneConversation({
   const { t } = usePhoneLanguage();
   const list = useRef<FlatList>(null);
   const atBottom = useRef(true);
-  const { text: draft, sending } = composer;
-  const hasInput = Boolean(draft.trim() || composer.attachments.length);
+  const { sending } = composer;
   const running = app.chat.run === "running" || app.chat.run === "waiting";
   const room = roomId && app.activeRoom?.id === roomId ? app.activeRoom : undefined;
   const kind = roomId ? "room" : "session";
@@ -91,11 +88,7 @@ export function PhoneConversation({
   };
 
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1 }}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-      keyboardVerticalOffset={0}
-    >
+    <KeyboardAvoidingBox style={{ flex: 1 }}>
       {app.chat.goal ? (
         <Text style={styles.goal} numberOfLines={2}>
           🎯 {app.chat.goal}
@@ -117,7 +110,19 @@ export function PhoneConversation({
             ? JSON.stringify([item.sourceRunId, item.agentId, item.id])
             : item.id
         }
-        renderItem={({ item }) => <ChatItemView item={item} />}
+        renderItem={({ item }) => (
+          <ChatItemView
+            item={item}
+            observedQuestionHint={
+              room?.observing
+                ? app.takeOverCcRoom
+                  ? "terminalThenTakeOver"
+                  : "terminal"
+                : undefined
+            }
+          />
+        )}
+        keyboardShouldPersistTaps="handled"
         onScroll={onScroll}
         scrollEventThrottle={64}
         onContentSizeChange={() => {
@@ -209,53 +214,29 @@ export function PhoneConversation({
             onChange={refreshDraft}
           />
         )}
-      {rememberScope && writable && (
-        <ImageAttachments draft={composer} online={canSend} onChange={refreshDraft} />
-      )}
-      <View style={[styles.composer, { paddingBottom: Math.max(bottomInset, 8) }]}>
-        <TextInput
-          style={[ui.input, styles.composerInput]}
-          value={draft}
-          editable={writable}
-          onChangeText={(text) => {
-            composer.edit(text);
-            refreshDraft();
-          }}
-          placeholder={
-            room?.observing
-              ? t("observeMode")
-              : !online
-                ? t("sendAfterReconnect")
-                : room?.kind === "codex"
-                  ? t("messageCodex")
-                  : room
-                    ? t("messageClaude")
-                    : t("messageCodeshell")
-          }
-          placeholderTextColor={colors.muted}
-          multiline
-          accessibilityLabel={t("messageInput")}
-        />
-        {running && !hasInput ? (
-          <Pressable
-            style={[ui.button, styles.sendButton, { backgroundColor: colors.err }]}
-            disabled={!online || !writable}
-            onPress={app.stopRun}
-          >
-            <Text style={ui.buttonText}>{t("stop")}</Text>
-          </Pressable>
-        ) : (
-          <Pressable
-            style={[ui.button, styles.sendButton, (!hasInput || !canSend) && { opacity: 0.5 }]}
-            onPress={send}
-            disabled={!hasInput || !canSend || sending}
-            accessibilityLabel={t("send")}
-          >
-            <Text style={ui.buttonText}>{sending ? "…" : t("send")}</Text>
-          </Pressable>
-        )}
-      </View>
-    </KeyboardAvoidingView>
+      <PhoneComposer
+        draft={composer}
+        online={canSend}
+        editable={writable}
+        attachments={rememberScope && writable}
+        onChange={refreshDraft}
+        bottomInset={bottomInset}
+        onSend={send}
+        onStop={app.stopRun}
+        canStop={running && online && writable}
+        placeholder={
+          room?.observing
+            ? t("observeMode")
+            : !online
+              ? t("sendAfterReconnect")
+              : room?.kind === "codex"
+                ? t("messageCodex")
+                : room
+                  ? t("messageClaude")
+                  : t("messageCodeshell")
+        }
+      />
+    </KeyboardAvoidingBox>
   );
 }
 
@@ -324,16 +305,4 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   loading: { paddingHorizontal: 14, paddingVertical: 8 },
-  composer: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    gap: 8,
-    paddingHorizontal: 10,
-    paddingTop: 8,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-    backgroundColor: colors.bg,
-  },
-  composerInput: { flex: 1, maxHeight: 140 },
-  sendButton: { minWidth: 64 },
 });

@@ -11,7 +11,6 @@ import {
   BackHandler,
   FlatList,
   Modal,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -45,12 +44,12 @@ import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
 import { formatSessionActivity } from "./session-activity";
 import { MobileMessageDraft, type PhoneModelChoice } from "./message-draft";
-import { ImageAttachments } from "./ImageAttachments";
+import { PhoneComposer } from "./PhoneComposer";
 import { SessionChatControls } from "./SessionChatControls";
-import { PhoneLanguageControl, usePhoneLanguage } from "./phone-language";
+import { usePhoneLanguage } from "./phone-language";
 import { PhonePanelBrowser } from "./PhonePanelBrowser";
-import { CliSessionBrowser } from "./CliSessionBrowser";
 import { PhoneConversation } from "./PhoneConversation";
+import { KeyboardAvoidingBox, useKeyboardVisible } from "./KeyboardAvoidingBox";
 import { colors, ui } from "./theme";
 
 const STATUS_LABEL: Record<RemoteApp["status"], string> = {
@@ -102,12 +101,14 @@ export function RemoteScreen({
   const [browseCli, setBrowseCli] = useState(false);
   const app = useRemoteApp({
     sessionCatalog: "all",
-    externalCliSessions: tab === "mimi" && browseCli,
+    externalCliSessions: tab === "mimi",
+    discoverExternalCliSessions: browseCli,
     externalRoomApprovals: tab === "mimi",
   });
   useNotificationOpen(app.reauthenticate ?? app.reconnectNow);
   const relay = !!(target.relay || target.accountRelay);
   const insets = useSafeAreaInsets();
+  const keyboardVisible = useKeyboardVisible();
   const [selection, setSelection] = useState<{ id?: string; creationFailures: number }>();
   const chatList = useRef<FlatList<TranscriptRow>>(null);
   const drafts = useRef(new Map<string, MobileMessageDraft>());
@@ -503,10 +504,8 @@ export function RemoteScreen({
         <View style={{ flex: 1, display: place === "computer" ? "flex" : "none" }}>
           {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
           <View style={{ flex: 1, display: tab === "mimi" ? "flex" : "none" }}>
-            {tab === "mimi" && mimiTab === "activity" && (
-              <CliSessionBrowser app={app} onBrowse={() => setBrowseCli(true)} />
-            )}
             <MimiWorkspace
+              onBrowseHistory={setBrowseCli}
               tab={mimiTab}
               onTab={setMimiTab}
               onSettings={relay ? undefined : () => setMimiSettings(true)}
@@ -637,6 +636,11 @@ export function RemoteScreen({
             >
               <Text style={ui.ghostText}>{t("sessionsBack")}</Text>
             </Pressable>
+            {app.notice && (
+              <Text accessibilityRole="alert" style={styles.notice}>
+                {app.notice}
+              </Text>
+            )}
             <PhoneConversation
               key={roomId}
               app={app}
@@ -651,48 +655,51 @@ export function RemoteScreen({
           </View>
         </Modal>
       )}
-      <View style={[styles.tabs, { paddingBottom: Math.max(6, insets.bottom) }]}>
-        {(
-          [
-            { kind: "chat", label: "会话", icon: "message-square" },
-            { kind: "mimi", label: "Mimi", icon: "aperture" },
-            { kind: "settings", label: "设置", icon: "settings" },
-          ] as const
-        ).map((item) => (
-          <Pressable
-            key={item.kind}
-            style={styles.tab}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: place === "computer" && tab === item.kind }}
-            accessibilityLabel={item.label}
-            onPress={() => {
-              // Tapping the tab already shown returns it to its first page.
-              if (place === "computer" && tab === item.kind) {
-                if (item.kind === "chat") returnToChatRoot();
-                if (item.kind === "mimi") setMimiTab("chat");
-              }
-              setPlace("computer");
-              selectTab(item.kind);
-              if (item.kind === "settings") setSettingsSection(null);
-            }}
-          >
-            <Feather
-              name={item.icon}
-              size={21}
-              color={place === "computer" && tab === item.kind ? colors.accent : colors.muted}
-            />
-            <Text
-              style={{
-                fontSize: 11,
-                fontWeight: "500",
-                color: place === "computer" && tab === item.kind ? colors.accent : colors.muted,
+      {/* The tab bar would sit between the composer and the keyboard; drop it while typing. */}
+      {!keyboardVisible && (
+        <View style={[styles.tabs, { paddingBottom: Math.max(6, insets.bottom) }]}>
+          {(
+            [
+              { kind: "chat", label: "会话", icon: "message-square" },
+              { kind: "mimi", label: "Mimi", icon: "aperture" },
+              { kind: "settings", label: "设置", icon: "settings" },
+            ] as const
+          ).map((item) => (
+            <Pressable
+              key={item.kind}
+              style={styles.tab}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: place === "computer" && tab === item.kind }}
+              accessibilityLabel={item.label}
+              onPress={() => {
+                // Tapping the tab already shown returns it to its first page.
+                if (place === "computer" && tab === item.kind) {
+                  if (item.kind === "chat") returnToChatRoot();
+                  if (item.kind === "mimi") setMimiTab("chat");
+                }
+                setPlace("computer");
+                selectTab(item.kind);
+                if (item.kind === "settings") setSettingsSection(null);
               }}
             >
-              {item.label}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
+              <Feather
+                name={item.icon}
+                size={21}
+                color={place === "computer" && tab === item.kind ? colors.accent : colors.muted}
+              />
+              <Text
+                style={{
+                  fontSize: 11,
+                  fontWeight: "500",
+                  color: place === "computer" && tab === item.kind ? colors.accent : colors.muted,
+                }}
+              >
+                {item.label}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
       {sheet && (
         <WorkbenchSheet
           title={
@@ -952,7 +959,6 @@ function Header({
             );
           })}
         </View>
-        <PhoneLanguageControl />
         {onDot ? (
           <Pressable
             accessibilityRole="button"
@@ -1137,9 +1143,8 @@ function ChatView({
   const rows = useMemo(() => transcriptRows(app.chat.items).reverse(), [app.chat.items]);
   const [showJump, setShowJump] = useState(false);
   const { t } = usePhoneLanguage();
-  const { text: draft, sending } = composer;
+  const { sending } = composer;
   const online = app.status === "online" && !app.loading.sessionHistory && !app.outputHistoryFailed;
-  const canSend = !composer.empty && online;
   const running = app.chat.run === "running" || app.chat.run === "waiting";
   const approvals = app.approvals.filter(
     (a) => !a.roomId && (!a.sessionId || a.sessionId === sessionId),
@@ -1165,11 +1170,7 @@ function ChatView({
   };
 
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1 }}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-      keyboardVerticalOffset={0}
-    >
+    <KeyboardAvoidingBox style={{ flex: 1 }}>
       {app.chat.goal ? (
         <Text style={styles.goal} numberOfLines={2}>
           🎯 {app.chat.goal}
@@ -1222,6 +1223,7 @@ function ChatView({
           )
         }
         keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
       />
       {showJump ? (
         <Pressable
@@ -1271,67 +1273,25 @@ function ChatView({
               )}
             </View>
           ))}
-      <View style={[styles.composer, { paddingBottom: Math.max(bottomInset, 8) }]}>
-        <View style={styles.chips}>
-          <SessionChatControls
-            app={app}
-            sessionId={sessionId}
-            composer={composer}
-            onChange={refreshDraft}
-            onNewNativeSession={onNewNativeSession}
-          />
-          <Pressable accessibilityRole="button" style={styles.chip} onPress={onSettings}>
-            <Text style={styles.chipText}>{t("conversationDetails")}</Text>
-          </Pressable>
-        </View>
-        <ImageAttachments draft={composer} online={online} onChange={refreshDraft} />
-        <View style={styles.composerBox}>
-          <TextInput
-            style={styles.composerInput}
-            value={draft}
-            onChangeText={(text) => {
-              composer.edit(text);
-              refreshDraft();
-            }}
-            placeholder={t(app.status === "online" ? "messageCodeshell" : "sendAfterReconnect")}
-            placeholderTextColor={colors.muted}
-            multiline
-            accessibilityLabel={t("messageInput")}
-          />
-          {running && !canSend ? (
-            <Pressable
-              style={[styles.sendButton, { backgroundColor: colors.text }]}
-              onPress={app.stopRun}
-              accessibilityRole="button"
-              accessibilityLabel={t("stop")}
-            >
-              <View style={styles.stopGlyph} />
-            </Pressable>
-          ) : (
-            <Pressable
-              style={[
-                styles.sendButton,
-                (!canSend || app.status !== "online") && { backgroundColor: colors.panelAlt },
-              ]}
-              onPress={send}
-              disabled={!canSend || app.status !== "online" || sending}
-              accessibilityRole="button"
-              accessibilityLabel={t("send")}
-            >
-              {sending ? (
-                <ActivityIndicator size="small" color={colors.accentText} />
-              ) : (
-                <Feather
-                  name="arrow-up"
-                  size={18}
-                  color={canSend && app.status === "online" ? colors.accentText : colors.muted}
-                />
-              )}
-            </Pressable>
-          )}
-        </View>
-      </View>
-    </KeyboardAvoidingView>
+      <SessionChatControls
+        app={app}
+        sessionId={sessionId}
+        composer={composer}
+        onChange={refreshDraft}
+        onNewNativeSession={onNewNativeSession}
+        onDetails={onSettings}
+      />
+      <PhoneComposer
+        draft={composer}
+        online={online}
+        onChange={refreshDraft}
+        bottomInset={bottomInset}
+        onSend={send}
+        onStop={app.stopRun}
+        canStop={running && app.status === "online"}
+        placeholder={t(app.status === "online" ? "messageCodeshell" : "sendAfterReconnect")}
+      />
+    </KeyboardAvoidingBox>
   );
 }
 
@@ -1470,73 +1430,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     backgroundColor: colors.accent,
   },
-  chips: { flexDirection: "row", gap: 6, paddingBottom: 6, paddingHorizontal: 2 },
-  chip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    maxWidth: "60%",
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    backgroundColor: colors.panel,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  chipDanger: { borderColor: colors.err },
-  chipText: { color: colors.muted, fontSize: 12, fontWeight: "500", flexShrink: 1 },
-  composer: {
-    paddingHorizontal: 12,
-    paddingTop: 6,
-    backgroundColor: colors.bg,
-  },
-  composerBox: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    gap: 8,
-    paddingLeft: 4,
-    paddingRight: 6,
-    paddingVertical: 6,
-    borderRadius: 24,
-    backgroundColor: colors.panel,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  composerInput: {
-    flex: 1,
-    maxHeight: 140,
-    minHeight: 36,
-    paddingTop: 8,
-    paddingBottom: 8,
-    color: colors.text,
-    fontSize: 16,
-    lineHeight: 21,
-  },
-  sendButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.accent,
-  },
-  attachButton: { width: 36, height: 36, alignItems: "center", justifyContent: "center" },
-  thumbs: { gap: 8, paddingTop: 6, paddingBottom: 8, paddingHorizontal: 6 },
-  thumb: { width: 56, height: 56, borderRadius: 12, backgroundColor: colors.panel },
-  thumbRemove: {
-    position: "absolute",
-    top: -4,
-    right: -4,
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.panelAlt,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  stopGlyph: { width: 12, height: 12, borderRadius: 2, backgroundColor: colors.bg },
   jump: {
     position: "absolute",
     alignSelf: "center",

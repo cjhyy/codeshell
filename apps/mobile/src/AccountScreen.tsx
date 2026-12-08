@@ -14,14 +14,11 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AccountWebError, type AccountWebSession } from "@codeshell/account-ui/account-api";
-import {
-  parseWebsiteComputers,
-  websiteComputerClaim,
-  type WebsiteComputer,
-} from "@codeshell/account-ui/website-devices";
+import { parseWebsiteComputers, type WebsiteComputer } from "@codeshell/account-ui/website-devices";
 import { ACCOUNT_ORIGIN, mobileAccountClient, registrationPolicy } from "./account-client";
 import { claimComputer, createFirstPasskey } from "./computer-passkey";
 import { claimNativeRelay } from "./relay-session";
+import { claimComputerWithPasscode } from "./relay-reclaim";
 import { relayFetch } from "./platform";
 import type { HostTarget } from "./host-target";
 
@@ -104,15 +101,7 @@ export function AccountScreen({
         passcode = previous?.passcode ?? (codeEntry?.hostId === host.hostId ? codeEntry.value : "");
         if (passcode.length < 6) throw new Error("请输入至少 6 个字符的电脑口令。");
         setCodeEntry({ hostId: host.hostId, value: "" });
-        uri = websiteComputerClaim(
-          await api.request(
-            "/remote-hosts/" + host.hostId + "/passcode-access",
-            "POST",
-            { passcode },
-            operation.signal,
-          ),
-          host,
-        );
+        uri = await claimComputerWithPasscode(api, host, passcode, operation.signal);
         setCodeEntry(undefined);
       } else uri = await claimComputer(api, host, operation.signal);
       operation.signal.throwIfAborted();

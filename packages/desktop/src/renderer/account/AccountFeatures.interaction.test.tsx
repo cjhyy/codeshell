@@ -36,6 +36,7 @@ for (const scenario of [
   "remote-cleanup-pending",
   "credential-cleanup",
   "remote-access",
+  "remote-access-old-relay",
 ])
   test(`account feature lifecycle: ${scenario}`, () => {
     const result = Bun.spawnSync({

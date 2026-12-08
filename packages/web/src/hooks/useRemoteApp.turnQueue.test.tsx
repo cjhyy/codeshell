@@ -136,14 +136,51 @@ function entry(id: string, text: string, ownDevice = true) {
 }
 
 describe("useRemoteApp Host turn queue", () => {
+  test("background session output does not request a command queue before selecting the session", async () => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok", capabilities: { turnQueue: 1 } });
+        ws.message({
+          type: "session.stream",
+          sessionId: target.sessionId,
+          seq: 1,
+          event: { type: "message_start", role: "assistant" },
+        });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.activeSessionId).toBe(target.sessionId);
+      expect(ws.sent.map((line) => JSON.parse(line).type)).not.toContain("queue.sync");
+      await act(async () => {
+        ws.close();
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        window.dispatchEvent(new Event("online"));
+        await flushMicrotasks();
+      });
+      const next = FakeWebSocket.instances.at(-1)!;
+      await act(async () => {
+        next.open();
+        next.message({ type: "auth.ok", capabilities: { turnQueue: 1 } });
+        await flushMicrotasks();
+      });
+      const events = next.sent.map((line) => JSON.parse(line).type);
+      expect(events).not.toContain("queue.sync");
+      expect(events).not.toContain("session.select");
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("a queued admission resolves the send without a bubble; the bubble appears when it runs", async () => {
     const { hook, ws, sent } = await connected();
     try {
       expect(hook.result.current.turnQueueSupported).toBe(true);
-      expect(sent().filter((event) => event.type === "queue.sync")).toContainEqual({
-        type: "queue.sync",
-        target,
-      });
+      expect(sent().filter((event) => event.type === "queue.sync")).toEqual([]);
       let pending!: Promise<boolean>;
       await act(async () => {
         pending = hook.result.current.sendChat({ text: "later", attachments: [] });
@@ -321,6 +358,14 @@ describe("useRemoteApp Host turn queue", () => {
       await act(async () => {
         restarted.open();
         restarted.message({ type: "auth.ok", capabilities: { turnQueue: 1 } });
+        await flushMicrotasks();
+      });
+      const sentOnReconnect = restarted.sent.map((line) => JSON.parse(line));
+      expect(sentOnReconnect.filter((event) => event.type === "session.select")).toEqual([
+        { type: "session.select", sessionId: target.sessionId },
+      ]);
+      expect(sentOnReconnect.some((event) => event.type === "queue.sync")).toBe(false);
+      await act(async () => {
         restarted.message(state([], 1, "host-2"));
         await flushMicrotasks();
       });

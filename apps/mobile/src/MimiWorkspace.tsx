@@ -1,11 +1,11 @@
 import { RoomApprovalInbox } from "./RoomApprovalInbox";
 import Feather from "@expo/vector-icons/Feather";
-import { useEffect, useRef, useState } from "react";
+import { randomUUID } from "expo-crypto";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
-  KeyboardAvoidingView,
-  Platform,
+  FlatList,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -20,16 +20,26 @@ import type {
   MimiRecentExternalSession,
   MobileRecentActivitySnapshot,
 } from "../../../packages/desktop/src/shared/mimi-recent-sessions";
+import { CliSessionBrowser } from "./CliSessionBrowser";
 import { EdgeBack } from "./EdgeBack";
-import { ACTIVITY_LIMIT, recentActivity, type ActivityRow } from "./mimi-activity";
+import { ChatItemView, transcriptRows, type TranscriptRow } from "./ChatItemView";
+import {
+  ACTIVITY_LIMIT,
+  recentActivity,
+  unsettledMimiInputs,
+  type ActivityRow,
+  type MimiPendingInput,
+} from "./mimi-activity";
 import { MarkdownBody } from "./MarkdownBody";
 import { colors, ui } from "./theme";
-import type { WorkbenchApi } from "./workbench-api";
+import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
+import { WorkbenchCapabilityMissing, type WorkbenchApi } from "./workbench-api";
 
 type WorkspaceProps = {
   api: WorkbenchApi;
   app: RemoteApp;
   onOpen: (id: string) => void;
+  onBrowseHistory: (visible: boolean) => void;
   visible: boolean;
 };
 
@@ -71,7 +81,14 @@ function openExternal(app: RemoteApp, session: MimiRecentExternalSession) {
   );
 }
 
-function ActivityList({ api, app, visible, onOpen, inbox }: WorkspaceProps & { inbox: boolean }) {
+function ActivityList({
+  api,
+  app,
+  visible,
+  onOpen,
+  onBrowseHistory,
+  inbox,
+}: WorkspaceProps & { inbox: boolean }) {
   const [mode, setMode] = useState<"time" | "project">("time");
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [snapshot, setSnapshot] = useState<MobileRecentActivitySnapshot>();
@@ -310,86 +327,123 @@ function ActivityList({ api, app, visible, onOpen, inbox }: WorkspaceProps & { i
             可在电脑的 Mimi 设置中开启 {disabledSources.join("、")} 外部会话。
           </Text>
         )}
+        <CliSessionBrowser app={app} onBrowse={onBrowseHistory} />
       </ScrollView>
     </View>
   );
 }
 
-function MimiChat({ api, online }: { api: WorkbenchApi; online: boolean }) {
+type LocalLine = { role: "mimi" | "status"; text: string };
+
+/**
+ * Mimi's page shows her own Session read-only (history plus live output, so
+ * her intermediate text and tool progress appear) and sends through her
+ * entrance. Desktops without that Session view keep the original exchange.
+ */
+function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; visible: boolean }) {
+  const online = app.status === "online";
   const [draft, edit] = useState("");
-  const [messages, setMessages] = useState<
-    Array<{ role: "user" | "mimi" | "status"; text: string }>
-  >([]);
+  // undefined: not known yet; null: this desktop predates the Session view.
+  const [mimiSession, setMimiSession] = useState<string | null>();
+  const [pending, setPending] = useState<MimiPendingInput[]>([]);
+  const [lines, setLines] = useState<LocalLine[]>([]);
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
-  const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const list = useRef<FlatList<TranscriptRow>>(null);
+  const legacyScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const canSend = online && !busy && !!draft.trim();
+
+  useEffect(() => {
+    if (!online) {
+      setMimiSession((known) => (known === null ? undefined : known));
+      return;
+    }
+    if (!visible || mimiSession !== undefined) return;
+    let active = true;
+    api.read<{ sessionId?: unknown }>("/api/v1/mobile-workbench/mimi").then(
+      (value) => {
+        if (active && typeof value?.sessionId === "string" && value.sessionId)
+          setMimiSession(value.sessionId);
+      },
+      (error) => {
+        // A transient failure retries on the next visit; only an older desktop
+        // falls back to the original exchange.
+        if (active && error instanceof WorkbenchCapabilityMissing) setMimiSession(null);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [api, online, visible, mimiSession]);
+
+  const viewing = typeof mimiSession === "string" ? mimiSession : undefined;
+  const { selectSession, activeSessionId, activeRoomId, reloadHistory } = app;
+  // An external CLI room opened from the activity list keeps the selection.
+  useEffect(() => {
+    if (visible && online && viewing && !activeRoomId && activeSessionId !== viewing)
+      selectSession(viewing);
+  }, [visible, online, viewing, activeRoomId, activeSessionId, selectSession]);
+
+  const showing = !!viewing && activeSessionId === viewing;
+  const items = showing ? app.chat.items : [];
+  const rows = useMemo(() => transcriptRows(items).reverse(), [items]);
+  const unsettled = useMemo(() => unsettledMimiInputs(pending, items), [pending, items]);
+  const running = showing && (app.chat.run === "running" || app.chat.run === "waiting");
+  // Her turns do not stream the owner's input or host receipts; re-read the
+  // Session once a turn ends while this phone still shows its own echo.
+  const wasRunning = useRef(false);
+  const awaitingEcho = unsettled.some((input) => input.state === "delivered");
+  useEffect(() => {
+    if (wasRunning.current && !running && awaitingEcho && showing) reloadHistory?.();
+    wasRunning.current = running;
+  }, [running, awaitingEcho, showing, reloadHistory]);
+
   async function send() {
     const message = draft.trim();
     if (!canSend || sending.current) return;
     sending.current = true;
     setBusy(true);
     edit("");
-    setMessages((previous) => [...previous, { role: "user", text: message }]);
+    const clientMessageId = "mobile-" + randomUUID();
+    const settle = (state: MimiPendingInput["state"], note?: string) =>
+      setPending((previous) =>
+        previous.map((input) =>
+          input.clientMessageId === clientMessageId
+            ? { ...input, state, ...(note ? { note } : {}) }
+            : input,
+        ),
+      );
+    setPending((previous) => [...previous, { clientMessageId, text: message, state: "sending" }]);
+    list.current?.scrollToOffset({ offset: 0, animated: false });
     try {
-      const reply = await api.chat(message);
-      setMessages((previous) => [
-        ...previous,
-        reply.text
-          ? { role: "mimi", text: reply.text }
-          : { role: "status", text: reply.queued ? "消息已排队" : "本轮对话已结束" },
-      ]);
+      const reply = await api.chat(message, clientMessageId);
+      if (reply.accepted) {
+        if (reply.sessionId && mimiSession === undefined) setMimiSession(reply.sessionId);
+        settle("delivered");
+        if (reply.text) setLines((previous) => [...previous, { role: "mimi", text: reply.text }]);
+      } else {
+        // Older desktop: the whole turn's reply arrives in this response.
+        settle("delivered");
+        setLines((previous) => [
+          ...previous,
+          reply.text
+            ? { role: "mimi", text: reply.text }
+            : { role: "status", text: reply.queued ? "消息已排队" : "本轮对话已结束" },
+        ]);
+      }
     } catch (cause) {
-      setMessages((previous) => [
-        ...previous,
-        { role: "status", text: cause instanceof Error ? cause.message : "未能确认发送状态" },
-      ]);
+      settle("failed", cause instanceof Error ? cause.message : "未能确认发送状态");
     } finally {
       sending.current = false;
       setBusy(false);
     }
   }
-  return (
-    <KeyboardAvoidingView
-      style={styles.pane}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-    >
-      <ScrollView
-        style={{ flex: 1 }}
-        ref={scroll}
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="interactive"
-        onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: false })}
-        contentContainerStyle={[styles.transcript, !messages.length && styles.emptyChat]}
-      >
-        {!messages.length && (
-          <>
-            <Feather name="message-circle" size={28} color={colors.muted} />
-            <Text style={ui.title}>和 Mimi 聊聊</Text>
-            <Text style={ui.muted}>
-              {online ? "想了解哪个项目的进展？" : "可以先写草稿，连接电脑后发送。"}
-            </Text>
-          </>
-        )}
-        {messages.map((message, index) => (
-          <View key={index} style={message.role === "user" ? styles.userBubble : styles.reply}>
-            {message.role === "mimi" && <Text style={ui.muted}>Mimi</Text>}
-            {message.role === "mimi" ? (
-              <MarkdownBody text={message.text} done />
-            ) : (
-              <Text selectable style={message.role === "status" ? ui.muted : ui.text}>
-                {message.text}
-              </Text>
-            )}
-          </View>
-        ))}
-        {busy && (
-          <Text accessibilityLiveRegion="polite" style={ui.muted}>
-            正在等待 Mimi 回复…
-          </Text>
-        )}
-      </ScrollView>
-      {!online && messages.length > 0 && <Text style={styles.foot}>电脑已断开，重连后可发送</Text>}
+
+  const composer = (
+    <>
+      {!online && (pending.length > 0 || rows.length > 0) && (
+        <Text style={styles.foot}>电脑已断开，重连后可发送</Text>
+      )}
       <View style={styles.composer}>
         <TextInput
           accessibilityLabel="给 Mimi 发消息"
@@ -412,7 +466,129 @@ function MimiChat({ api, online }: { api: WorkbenchApi; online: boolean }) {
           <Feather name="arrow-up" size={20} color={canSend ? colors.accentText : colors.muted} />
         </Pressable>
       </View>
-    </KeyboardAvoidingView>
+    </>
+  );
+  const pendingBubble = (input: MimiPendingInput) => (
+    <View key={input.clientMessageId} style={styles.userBubble}>
+      <Text selectable style={ui.text}>
+        {input.text}
+      </Text>
+      {input.state !== "delivered" || input.note ? (
+        <Text style={[ui.muted, { fontSize: 12 }]}>
+          {input.state === "sending" ? "发送中…" : input.note}
+        </Text>
+      ) : null}
+    </View>
+  );
+  const lineView = (line: LocalLine, index: number) => (
+    <View key={"line-" + index} style={styles.reply}>
+      {line.role === "mimi" && <Text style={ui.muted}>Mimi</Text>}
+      {line.role === "mimi" ? (
+        <MarkdownBody text={line.text} done />
+      ) : (
+        <Text selectable style={ui.muted}>
+          {line.text}
+        </Text>
+      )}
+    </View>
+  );
+
+  if (viewing) {
+    const loading = !showing || app.loading.sessionHistory;
+    return (
+      <KeyboardAvoidingBox style={styles.pane}>
+        {loading && (
+          <View style={[ui.row, { gap: 8, padding: 12 }]}>
+            <ActivityIndicator color={colors.muted} />
+            <Text style={ui.muted}>正在载入 Mimi 的对话…</Text>
+          </View>
+        )}
+        {showing && app.outputHistoryFailed && !app.loading.sessionHistory && (
+          <Text style={[ui.muted, { padding: 12 }]} accessibilityRole="alert">
+            未能同步 Mimi 的最新消息，稍后会重试。
+          </Text>
+        )}
+        <FlatList
+          ref={list}
+          inverted
+          maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 80 }}
+          style={{ flex: 1 }}
+          data={rows}
+          keyExtractor={(item) => item.id}
+          renderItem={({ item }) => <ChatItemView item={item} load={app.loadHistoryDetail} />}
+          contentContainerStyle={{ paddingTop: 8, paddingBottom: 12 }}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="interactive"
+          ListHeaderComponent={
+            <View style={{ paddingHorizontal: 16, gap: 12 }}>
+              {unsettled.map(pendingBubble)}
+              {lines.map(lineView)}
+              {running && (
+                <Text accessibilityLiveRegion="polite" style={ui.muted}>
+                  Mimi 正在回复…
+                </Text>
+              )}
+            </View>
+          }
+          ListFooterComponent={
+            showing && (app.historyHasEarlier || app.historyEarlierError) ? (
+              <Pressable
+                style={[ui.ghostButton, { margin: 12 }]}
+                onPress={() => void app.loadEarlierHistory?.().catch(() => {})}
+                disabled={app.historyLoadingEarlier || app.loading.sessionHistory || !online}
+              >
+                <Text style={ui.ghostText}>
+                  {app.historyLoadingEarlier
+                    ? "载入中…"
+                    : app.historyEarlierError
+                      ? "载入失败，重试更早的消息"
+                      : "载入更早的消息"}
+                </Text>
+              </Pressable>
+            ) : undefined
+          }
+          ListEmptyComponent={
+            loading || unsettled.length > 0 ? undefined : (
+              <Text style={[ui.muted, { textAlign: "center", padding: 24 }]}>
+                想了解哪个项目的进展？
+              </Text>
+            )
+          }
+        />
+        {composer}
+      </KeyboardAvoidingBox>
+    );
+  }
+  const empty = !pending.length && !lines.length;
+  return (
+    <KeyboardAvoidingBox style={styles.pane}>
+      <ScrollView
+        style={{ flex: 1 }}
+        ref={legacyScroll}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="interactive"
+        onContentSizeChange={() => legacyScroll.current?.scrollToEnd({ animated: false })}
+        contentContainerStyle={[styles.transcript, empty && styles.emptyChat]}
+      >
+        {empty && (
+          <>
+            <Feather name="message-circle" size={28} color={colors.muted} />
+            <Text style={ui.title}>和 Mimi 聊聊</Text>
+            <Text style={ui.muted}>
+              {online ? "想了解哪个项目的进展？" : "可以先写草稿，连接电脑后发送。"}
+            </Text>
+          </>
+        )}
+        {pending.map(pendingBubble)}
+        {lines.map(lineView)}
+        {busy && (
+          <Text accessibilityLiveRegion="polite" style={ui.muted}>
+            正在等待 Mimi 回复…
+          </Text>
+        )}
+      </ScrollView>
+      {composer}
+    </KeyboardAvoidingBox>
   );
 }
 
@@ -455,7 +631,7 @@ export function MimiWorkspace(
             </Text>
             {gear}
           </View>
-          <MimiChat api={props.api} online={app.status === "online"} />
+          <MimiChat api={props.api} app={app} visible={props.visible} />
         </View>
       </View>
     );
@@ -481,7 +657,7 @@ export function MimiWorkspace(
           {gear}
         </View>
         <RoomApprovalInbox app={app} />
-        <MimiChat api={props.api} online={app.status === "online"} />
+        <MimiChat api={props.api} app={app} visible={props.visible && tab === "chat"} />
       </View>
       <View style={[styles.pane, tab !== "activity" && styles.hidden]}>
         <ActivityList {...props} inbox={false} visible={props.visible && tab === "activity"} />

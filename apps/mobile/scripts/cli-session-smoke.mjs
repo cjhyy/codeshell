@@ -29,6 +29,32 @@ try {
   await page.route("**/*", (route) =>
     new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort(),
   );
+  const claudeThread = "claude-recent-thread";
+  await page.route("**/api/v1/desktop/session", (route) => route.fulfill({ json: { ok: true } }));
+  await page.route("**/api/v1/mobile-workbench/recent-sessions", (route) => {
+    const now = Date.now();
+    return route.fulfill({
+      json: {
+        nativeSessions: [],
+        errors: [],
+        refreshedAt: now,
+        external: {
+          refreshedAt: now,
+          sinceDays: 1,
+          sources: { claude: { enabled: true }, codex: { enabled: true } },
+          sessions: [
+            {
+              source: "claude",
+              sessionId: claudeThread,
+              cwd,
+              title: "Claude 最近讨论",
+              lastActiveAt: now,
+            },
+          ],
+        },
+      },
+    });
+  });
   await page.routeWebSocket("**/ws", (ws) => {
     const send = (value) => ws.send(JSON.stringify(value));
     ws.onMessage((payload) => {
@@ -82,10 +108,30 @@ try {
           reply("room.list.ok", { rooms: room ? [room] : [] });
           break;
         case "ccRoom.openSession":
+          if (event.sessionId === claudeThread) {
+            assert.equal(event.kind, "claude-code");
+            assert.equal(event.cwd, cwd);
+            room = {
+              id: "claude-room",
+              name: "Claude 最近讨论",
+              cwd,
+              kind: event.kind,
+              sessionId: claudeThread,
+              observing: true,
+              open: true,
+              permissionMode: "default",
+            };
+            reply("ccRoom.opened", {
+              roomId: room.id,
+              status: "observing",
+              permissionMode: "default",
+            });
+            break;
+          }
           assert.equal(event.sessionId, thread);
           assert.equal(event.cwd, cwd);
           assert.equal(event.kind, "codex");
-          if (!room)
+          if (!room || room.id !== roomId)
             room = {
               id: roomId,
               name: "Codex 读书笔记",
@@ -161,7 +207,23 @@ try {
     .fill(url.origin + "/mobile?pairing=" + "A".repeat(43));
   await page.getByRole("button", { name: "连接电脑", exact: true }).click();
   await page.getByRole("tab", { name: "Mimi", exact: true }).click();
-  await page.getByRole("button", { name: "Claude Code / Codex 会话" }).click();
+  await page.getByRole("button", { name: "最近活动" }).click();
+  for (const sort of ["按时间", "按项目"]) {
+    await page.getByRole("tab", { name: sort }).click();
+    await page.getByRole("button", { name: /Claude 最近讨论/ }).click();
+    await page.getByText("记录已恢复", { exact: true }).waitFor();
+    assert.equal(await page.getByLabel("消息输入框").isEditable(), false);
+    await page.getByLabel("返回会话列表").click();
+  }
+  assert.equal(
+    sent.filter((e) => e.type === "ccRoom.openSession" && e.sessionId === claudeThread).length,
+    2,
+  );
+  assert.equal(
+    sent.some((e) => e.type === "ccRoom.listSessions"),
+    false,
+  );
+  await page.getByRole("button", { name: "浏览更多 CLI 历史会话" }).click();
   await page.getByRole("radio", { name: "读书会" }).click();
   await page.getByText("Claude 读书笔记", { exact: true }).waitFor();
   await page.getByRole("radio", { name: "Codex", exact: true }).click();
@@ -188,11 +250,12 @@ try {
 
   await page.getByRole("button", { name: "继续对话 / 接管" }).click();
   await page.getByRole("button", { name: "确认接管" }).click();
-  await page.getByRole("button", { name: "模型和权限" }).click();
+  await page.getByRole("button", { name: "下条消息的模型" }).click();
   await page.getByRole("radio", { name: "Codex Fixture" }).click();
-  await page.getByText("Codex Fixture · 只读", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "权限模式" }).click();
   await page.getByRole("radio", { name: "工作区读写" }).click();
-  await page.getByText("Codex Fixture · 工作区读写", { exact: true }).waitFor();
+
   await page.getByRole("button", { name: "关闭" }).click();
 
   await page.getByLabel("消息输入框").fill("继续整理讨论");
@@ -220,7 +283,7 @@ try {
     ],
   );
   await page.getByLabel("返回会话列表").click();
-  await page.getByRole("button", { name: "Claude Code / Codex 会话" }).waitFor();
+  await page.getByRole("button", { name: "浏览更多 CLI 历史会话" }).waitFor();
   assert.equal(
     sent.some((event) => event.type === "ccRoom.unsubscribeTranscript" && event.roomId === roomId),
     true,

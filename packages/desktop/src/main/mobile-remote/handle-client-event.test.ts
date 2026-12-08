@@ -1123,6 +1123,32 @@ test("legacy model.set never configures the worker's global default model", asyn
   }
 });
 
+test("Mimi's Session is display-only: the phone cannot run, stop or reconfigure it", async () => {
+  const harness = createHarness({
+    requestedWorkspaceRoot: "/worktree",
+    lookupSession: () => undefined,
+  });
+  harness.ctx.isMimiSession = (id) => id === "pet-mimi";
+  const events = [
+    { type: "chat.send", sessionId: "pet-mimi", text: "hi", clientMessageId: "c1" },
+    { type: "run.stop", sessionId: "pet-mimi" },
+    { type: "permission.setMode", sessionId: "pet-mimi", mode: "bypassPermissions" },
+  ] as const;
+  for (const event of events)
+    await handleClientEvent(harness.ctx, { ...event, deviceId: "phone-1" });
+  expect(harness.metas).toHaveLength(0);
+  expect(harness.preparedRuns).toHaveLength(0);
+  expect(harness.ctx.mobilePermissionModes.size).toBe(0);
+  expect(harness.replies.map((reply) => reply.type)).toEqual(["error", "error", "error"]);
+  expect(harness.replies[0]).toMatchObject({ clientMessageId: "c1" });
+
+  // A selected Mimi Session is also not an implicit target.
+  harness.ctx.deviceState("phone-1").selectedSessionId = "pet-mimi";
+  await handleClientEvent(harness.ctx, { type: "chat.send", deviceId: "phone-1", text: "hi" });
+  expect(harness.metas).toHaveLength(0);
+  expect(harness.replies).toHaveLength(4);
+});
+
 test("external model discovery answers failure with an empty bounded response", async () => {
   const harness = createHarness({
     requestedWorkspaceRoot: "/worktree",

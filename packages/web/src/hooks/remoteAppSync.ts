@@ -217,6 +217,8 @@ export interface RemoteAppOptions {
   sessionCatalog?: "all";
   /** Discover and open standalone CLI histories alongside CodeShell sessions. */
   externalCliSessions?: boolean;
+  /** Scan the selected project for older CLI histories only while its browser is open. */
+  discoverExternalCliSessions?: boolean;
   externalRoomApprovals?: boolean;
 }
 

@@ -1,7 +1,13 @@
-import { stageImageBytes, type InputAttachmentMeta } from "../attachment-service.js";
-import type { MobileAttachmentSummary, MobileImageAttachment, MobileImageMime } from "./types.js";
+import {
+  stageFileFromSpool,
+  stageImageBytes,
+  type InputAttachmentMeta,
+} from "../attachment-service.js";
+import type { MobileAttachmentSummary, MobileAttachment } from "./types.js";
 import type { ClaimedMobileUpload, MobileUploadService } from "./mobile-upload-service.js";
 import {
+  isMobileImage,
+  validMobileUpload,
   MAX_MOBILE_ATTACHMENTS,
   MAX_MOBILE_ATTACHMENT_TOTAL_BYTES,
   MAX_MOBILE_INLINE_IMAGE_BYTES,
@@ -14,34 +20,27 @@ export {
   MAX_MOBILE_INLINE_TOTAL_BYTES,
 } from "./mobile-limits.js";
 
-const ALLOWED_MIMES = new Set<MobileImageMime>([
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "image/gif",
-]);
-
 interface MaterializeInput {
   deviceId: string;
   cwd: string;
   sessionId: string;
-  attachments?: MobileImageAttachment[];
+  attachments?: MobileAttachment[];
   uploads: Pick<MobileUploadService, "release"> & {
     claim(deviceId: string, uploadId: string): ClaimedMobileUpload | Promise<ClaimedMobileUpload>;
   };
 }
 
 interface PreparedInline {
-  descriptor: MobileImageAttachment & { transport: "inline" };
+  descriptor: MobileAttachment & { transport: "inline" };
   bytes: Buffer;
 }
 
 interface PreparedUpload {
-  descriptor: MobileImageAttachment & { transport: "upload" };
+  descriptor: MobileAttachment & { transport: "upload" };
   upload: ClaimedMobileUpload;
 }
 
-function decodeInline(descriptor: MobileImageAttachment & { transport: "inline" }): Buffer {
+function decodeInline(descriptor: MobileAttachment & { transport: "inline" }): Buffer {
   const match = /^data:([^;,]+);base64,([\s\S]*)$/.exec(descriptor.dataUrl);
   if (!match || String(match[1]).toLowerCase() !== descriptor.mime) {
     throw new Error("inline image MIME does not match its data URL");
@@ -60,13 +59,13 @@ function decodeInline(descriptor: MobileImageAttachment & { transport: "inline" 
   return bytes;
 }
 
-function assertBaseFields(descriptor: MobileImageAttachment): void {
+function assertBaseFields(descriptor: MobileAttachment): void {
   if (!descriptor.clientId?.trim()) throw new Error("attachment clientId is required");
   if (!descriptor.name?.trim()) throw new Error("attachment name is required");
-  if (!ALLOWED_MIMES.has(descriptor.mime)) throw new Error("unsupported image MIME");
-  if (!Number.isSafeInteger(descriptor.size) || descriptor.size <= 0) {
-    throw new Error("attachment size is invalid");
-  }
+  if (!validMobileUpload(descriptor.mime, descriptor.size))
+    throw new Error("attachment MIME or size is invalid");
+  if (descriptor.transport === "inline" && !isMobileImage(descriptor.mime))
+    throw new Error("only supported images may be sent inline");
 }
 
 /** Validate phone descriptors, resolve spools, and stage canonical attachment metadata. */
@@ -77,7 +76,7 @@ export async function materializeMobileAttachments(input: MaterializeInput): Pro
 }> {
   const descriptors = input.attachments ?? [];
   if (descriptors.length > MAX_MOBILE_ATTACHMENTS) {
-    throw new Error(`at most ${MAX_MOBILE_ATTACHMENTS} image attachments are allowed`);
+    throw new Error(`at most ${MAX_MOBILE_ATTACHMENTS} attachments are allowed`);
   }
   const seen = new Set<string>();
   const prepared: Array<PreparedInline | PreparedUpload> = [];
@@ -105,7 +104,7 @@ export async function materializeMobileAttachments(input: MaterializeInput): Pro
           upload.mime !== descriptor.mime ||
           upload.size !== descriptor.size
         ) {
-          throw new Error("uploaded image metadata does not match its descriptor");
+          throw new Error("uploaded attachment metadata does not match its descriptor");
         }
         total += upload.size;
         prepared.push({ descriptor, upload });
@@ -117,7 +116,7 @@ export async function materializeMobileAttachments(input: MaterializeInput): Pro
       throw new Error("inline image total exceeds the message limit");
     }
     if (total > MAX_MOBILE_ATTACHMENT_TOTAL_BYTES) {
-      throw new Error("image attachment total exceeds the message limit");
+      throw new Error("attachment total exceeds the message limit");
     }
 
     const metas: InputAttachmentMeta[] = [];
@@ -132,7 +131,12 @@ export async function materializeMobileAttachments(input: MaterializeInput): Pro
       if ("bytes" in item) {
         metas.push(await stageImageBytes({ ...common, bytes: item.bytes }));
       } else {
-        metas.push(await stageImageBytes({ ...common, sourceFile: item.upload.path }));
+        const source = { ...common, sourceFile: item.upload.path };
+        metas.push(
+          isMobileImage(common.mime)
+            ? await stageImageBytes(source)
+            : await stageFileFromSpool(common, item.upload.path),
+        );
       }
     }
     return {

@@ -9,7 +9,12 @@ import type { AccountRelayAccessProvider } from "@cjhyy/code-shell-server/mobile
 import type { NativeCloudAccount } from "./cloud-client.js";
 import type { PrivateHostPeer } from "../../host/native-peer.js";
 import type { AccessIdentity, MobileAction, MobileOpened } from "../../host/remote/mobile.js";
-import type { DesktopRelayEnrollment, DesktopRelayStatus } from "../../shared/device-relay.js";
+import type {
+  DesktopRelayEnrollment,
+  DesktopRelayStatus,
+  DesktopTrustedPhones,
+  DesktopTrustedPhonesRequest,
+} from "../../shared/device-relay.js";
 import {
   localMobileGateway,
   type NativeGatewayResources,
@@ -87,6 +92,9 @@ export class NativeMobile {
     );
     if (this.active === active && typeof version === "string" && /^[0-9a-f]{32}$/.test(version))
       active.passcodeVersion = version;
+  }
+  trustedPhones(request: DesktopTrustedPhonesRequest, document?: AbortSignal) {
+    return this.call<DesktopTrustedPhones>({ op: "trustedPhones", request }, undefined, document);
   }
   async connect() {
     await this.call<DesktopRelayStatus>({ op: "initialize" });

@@ -7,7 +7,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { AppState, Modal, Pressable, Text, View } from "react-native";
+import Feather from "@expo/vector-icons/Feather";
+import { AppState, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { setRuntimeUILanguage, type UILanguage } from "@codeshell/web/lib/uiLanguage";
 import { phoneTranslate, type PhoneTranslate } from "./phone-messages";
@@ -89,55 +90,97 @@ export function usePhoneLanguage() {
   return value;
 }
 
-export function PhoneLanguageControl() {
-  const { preference, language, choose, t } = usePhoneLanguage();
-  const [visible, setVisible] = useState(false);
+export function PhoneLanguageSetting() {
+  const { preference, choose, t } = usePhoneLanguage();
+  const [expanded, setExpanded] = useState(false);
+  const label = (option: Preference) =>
+    option === "system" ? t("followSystem") : option === "zh" ? "中文" : "English";
+  return (
+    <View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("language")}
+        accessibilityState={{ expanded }}
+        style={styles.row}
+        onPress={() => setExpanded(!expanded)}
+      >
+        <Feather name="globe" size={17} color={colors.muted} />
+        <Text style={[ui.text, { flex: 1 }]}>{t("language")}</Text>
+        <Text style={ui.muted}>{label(preference)}</Text>
+        <Feather name={expanded ? "chevron-up" : "chevron-down"} size={16} color={colors.muted} />
+      </Pressable>
+      {expanded &&
+        options.map((option) => (
+          <Pressable
+            key={option}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: preference === option }}
+            style={[styles.row, styles.option]}
+            onPress={() => {
+              choose(option);
+              setExpanded(false);
+            }}
+          >
+            <Text style={[ui.text, { flex: 1 }]}>{label(option)}</Text>
+            {preference === option && <Feather name="check" size={16} color={colors.text} />}
+          </Pressable>
+        ))}
+    </View>
+  );
+}
 
+/** Connection and demo screens have no workbench settings tab. */
+export function PhoneSettingsButton() {
+  const { t } = usePhoneLanguage();
+  const [visible, setVisible] = useState(false);
   return (
     <>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={t("language")}
-        hitSlop={8}
+        accessibilityLabel={t("phoneSettings")}
+        style={styles.icon}
         onPress={() => setVisible(true)}
       >
-        <Text style={ui.ghostText}>{language === "zh" ? "中" : "EN"}</Text>
+        <Feather name="settings" size={19} color={colors.muted} />
       </Pressable>
       <Modal
-        animationType="fade"
-        transparent
         visible={visible}
+        transparent
+        animationType="fade"
         onRequestClose={() => setVisible(false)}
       >
-        <View style={[ui.screen, { justifyContent: "center", padding: 28 }]}>
-          <View style={[{ backgroundColor: colors.panel, borderRadius: 14, padding: 20, gap: 14 }]}>
-            <Text style={ui.title}>{t("language")}</Text>
-            {options.map((option) => (
+        <View style={styles.backdrop}>
+          <View style={styles.sheet} accessibilityViewIsModal>
+            <View style={styles.row}>
+              <Text style={[ui.title, { flex: 1 }]}>{t("phoneSettings")}</Text>
               <Pressable
-                key={option}
-                accessibilityRole="radio"
-                accessibilityState={{ checked: preference === option }}
-                style={ui.ghostButton}
-                onPress={() => {
-                  choose(option);
-                  setVisible(false);
-                }}
+                accessibilityRole="button"
+                accessibilityLabel={t("close")}
+                style={styles.icon}
+                onPress={() => setVisible(false)}
               >
-                <Text style={ui.ghostText}>
-                  {option === "system" ? t("followSystem") : option === "zh" ? "中文" : "English"}
-                </Text>
+                <Feather name="x" size={20} color={colors.text} />
               </Pressable>
-            ))}
-            <Pressable
-              accessibilityRole="button"
-              style={ui.ghostButton}
-              onPress={() => setVisible(false)}
-            >
-              <Text style={ui.ghostText}>{t("cancel")}</Text>
-            </Pressable>
+            </View>
+            <PhoneLanguageSetting />
           </View>
         </View>
       </Modal>
     </>
   );
 }
+
+const styles = StyleSheet.create({
+  row: { ...ui.row, gap: 10, minHeight: 48, paddingHorizontal: 14 },
+  option: { paddingLeft: 42, borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
+  icon: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  backdrop: { flex: 1, justifyContent: "center", padding: 24, backgroundColor: "#0008" },
+  sheet: {
+    alignSelf: "center",
+    width: "100%",
+    maxWidth: 420,
+    borderRadius: 16,
+    backgroundColor: colors.panel,
+    paddingVertical: 8,
+  },
+});

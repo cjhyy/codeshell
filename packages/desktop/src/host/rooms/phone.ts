@@ -165,7 +165,19 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
       current();
       queue.before(event);
       if (event.type === "room.create") {
-        const cwd = await requireRendererProjectPath(event.cwd);
+        const { requestId } = event;
+        const cwd = await requireRendererProjectPath(event.cwd).catch((error: unknown) => {
+          // Say why on the create's correlation id; a bare throw only reaches
+          // the phone as an uncorrelated "Client event failed".
+          current();
+          remote.sendToViewer(viewerId, {
+            type: "room.error",
+            ...(requestId ? { requestId } : {}),
+            message: error instanceof Error ? error.message : String(error),
+          });
+          return undefined;
+        });
+        if (cwd === undefined) return;
         current();
         event = { ...event, cwd };
       }

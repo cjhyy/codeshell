@@ -56,10 +56,10 @@ try {
       switch (frame.type) {
         case "pair.complete":
           send({ type: "pair.ok", device: { id: "test-phone", name: "Phone" } });
-          send({ type: "auth.ok", capabilities: { nativeModelSelection: 1 } });
+          send({ type: "auth.ok", capabilities: { nativeModelSelection: 1, fileAttachments: 1 } });
           break;
         case "auth.device":
-          send({ type: "auth.ok", capabilities: { nativeModelSelection: 1 } });
+          send({ type: "auth.ok", capabilities: { nativeModelSelection: 1, fileAttachments: 1 } });
           break;
         case "session.list":
           reply("session.list.ok", {
@@ -117,22 +117,29 @@ try {
     .fill(url.origin + "/mobile?pairing=" + "A".repeat(43));
   await page.getByRole("button", { name: "连接电脑", exact: true }).click();
   await page.getByRole("button", { name: "继续会话" }).click();
-  await page.getByRole("button", { name: "模型和权限" }).click();
+  await page.getByRole("button", { name: "下条消息的模型" }).click();
   await page.getByRole("radio", { name: "本地模型 · fixture-text" }).click();
+  await page.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "权限模式" }).click();
   await page.getByRole("radio", { name: "允许编辑" }).click();
   await page.getByRole("radio", { name: "跳过确认" }).click();
   await page.getByRole("button", { name: "取消" }).click();
   await page.getByRole("button", { name: "关闭" }).click();
   await page.getByLabel("消息输入框").fill("把笔记按章节整理");
+  assert.equal(await page.getByRole("button", { name: "界面语言" }).count(), 0);
+  await page.getByRole("tab", { name: "设置" }).click();
   await page.getByRole("button", { name: "界面语言" }).click();
   await page.getByRole("radio", { name: "English" }).click();
+  await page.getByRole("tab", { name: "会话", exact: true }).click();
   assert.equal(await page.getByLabel("Message input").inputValue(), "把笔记按章节整理");
-  await page.getByRole("button", { name: "Model and permissions" }).click();
+  await page.getByRole("button", { name: "Permission mode" }).click();
   await page.getByRole("radio", { name: "Allow edits" }).waitFor();
   await page.getByRole("button", { name: "Close" }).click();
   assert.equal(sockets, 1);
+  await page.getByRole("tab", { name: "设置" }).click();
   await page.getByRole("button", { name: "App language" }).click();
   await page.getByRole("radio", { name: "Follow system" }).click();
+  await page.getByRole("tab", { name: "会话", exact: true }).click();
   await page.getByLabel("发送", { exact: true }).click();
   await page.waitForFunction(
     () => document.querySelector('[aria-label="消息输入框"]')?.value === "",
@@ -148,8 +155,10 @@ try {
   assert.equal(sent[0].sessionId, "book");
   assert.equal(sent[0].nativeConnectionId, "fixture-text");
   assert.equal(sent[0].permissionMode, "acceptEdits");
+  assert.equal(await page.getByRole("button", { name: "选择文件" }).count(), 0);
+  await page.getByRole("button", { name: "添加附件" }).click();
   const choosingFile = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: "选择图片文件" }).click();
+  await page.getByRole("button", { name: "选择文件" }).click();
   const chooser = await choosingFile;
   await chooser.setFiles({ name: "fixture.png", mimeType: "image/png", buffer: fixtureImage });
   await page.getByText("fixture.png", { exact: true }).waitFor();
@@ -159,7 +168,7 @@ try {
   assert.equal(events.filter((event) => event.type === "chat.send").length, 1);
 
   await page.getByLabel("发送", { exact: true }).click();
-  await page.getByText("fixture.png", { exact: true }).waitFor({ state: "hidden" });
+  await page.getByLabel("移除 fixture.png").waitFor({ state: "hidden" });
   const imageOnly = events.filter((event) => event.type === "chat.send").at(-1);
   assert.equal(imageOnly.text, "");
   assert.equal(imageOnly.sessionId, "book");
@@ -168,6 +177,34 @@ try {
     { id: "image-ticket-1", bytes: fixtureImage },
     { id: "image-ticket-2", bytes: fixtureImage },
   ]);
+  // Multiple original files can be the entire message, including formats with no registered MIME.
+  await page.getByRole("button", { name: "添加附件" }).click();
+  const pickingDocuments = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "选择文件" }).click();
+  const documents = await pickingDocuments;
+  assert.equal(await documents.element().getAttribute("accept"), "*/*");
+  const pdf = Buffer.from("%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF");
+  const sourceCode = Buffer.from("print('hello')\n");
+  await documents.setFiles([
+    { name: "笔记.pdf", mimeType: "application/pdf", buffer: pdf },
+    { name: "example.py", mimeType: "text/plain", buffer: sourceCode },
+  ]);
+  await page.getByLabel("移除 笔记.pdf").waitFor();
+  await page.getByLabel("发送", { exact: true }).click();
+  await page.getByLabel("移除 笔记.pdf").waitFor({ state: "hidden" });
+  const filesOnly = events.filter((e) => e.type === "chat.send").at(-1);
+  assert.equal(filesOnly.text, "");
+  assert.deepEqual(
+    filesOnly.attachments.map((a) => [a.name, a.mime, a.transport]),
+    [
+      ["笔记.pdf", "application/pdf", "upload"],
+      ["example.py", "text/plain", "upload"],
+    ],
+  );
+  assert.deepEqual(
+    uploaded.slice(-2).map((item) => item.bytes),
+    [pdf, sourceCode],
+  );
   assert.equal(typeof stream, "function");
   stream(1, { type: "stream_request_start", turnNumber: 1 });
   stream(2, { type: "text_delta", text: "## 正在整理 Markdown\n\n**中文** 与 English" });

@@ -44,6 +44,20 @@ export function mobileNewSessionAuthority(cwd: string, projectId?: string | null
 
 /** Re-resolve mounted project authority for every page; no worker or runtime is started. */
 export async function mobileSessionCommandAuthority(sessionId: string) {
+  return sessionAuthority(sessionId, false);
+}
+
+/**
+ * Read-only variant for the phone's paged history and live output of a
+ * selected Session. It also admits Mimi's own Session, which the phone shows
+ * but never writes to: commands keep using mobileSessionCommandAuthority.
+ */
+export async function mobileSessionReadAuthority(sessionId: string) {
+  return sessionAuthority(sessionId, true);
+}
+
+async function sessionAuthority(sessionId: string, readsMimi: boolean) {
+  const refused = (state: { kind?: string } | undefined) => state?.kind === "pet" && !readsMimi;
   assertDesktopSessionId(sessionId);
   const directory = lstatSync(join(sessionsRoot(), sessionId));
   if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error("invalid Session");
@@ -53,7 +67,7 @@ export async function mobileSessionCommandAuthority(sessionId: string) {
     !state ||
     state.ephemeral ||
     state.parentSessionId ||
-    state.kind === "pet" ||
+    refused(state) ||
     state.outputRecoveryIncomplete
   )
     throw new Error("Session recovery unavailable");
@@ -71,7 +85,7 @@ export async function mobileSessionCommandAuthority(sessionId: string) {
       JSON.stringify([state.cwd, state.project, state.workspace]) ||
     boundState.ephemeral ||
     boundState.parentSessionId ||
-    boundState.kind === "pet" ||
+    refused(boundState) ||
     boundState.outputRecoveryIncomplete ||
     !boundDirectory.isDirectory() ||
     boundDirectory.isSymbolicLink() ||
@@ -138,7 +152,7 @@ export async function mobileSessionCommandAuthority(sessionId: string) {
       !now ||
       now.ephemeral ||
       now.parentSessionId ||
-      now.kind === "pet" ||
+      refused(now) ||
       now.outputRecoveryIncomplete ||
       !session.isDirectory() ||
       session.isSymbolicLink() ||
@@ -178,6 +192,7 @@ export async function mobileSessionCommandAuthority(sessionId: string) {
   };
 }
 
+/** Read grant of a selected phone tab (history pages and live output only). */
 export async function mobileOutputRecoveryAuthority(sessionId: string): Promise<string> {
-  return (await mobileSessionCommandAuthority(sessionId)).stamp;
+  return (await mobileSessionReadAuthority(sessionId)).stamp;
 }

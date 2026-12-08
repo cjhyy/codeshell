@@ -1,22 +1,57 @@
 import { usePhoneLanguage } from "./phone-language";
 import { useState } from "react";
-import { FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import type { CcCliKind } from "@codeshell/web/hooks/useRemoteApp";
+import {
+  ActivityIndicator,
+  FlatList,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
+import type { CcCliKind, RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import type { PhoneApp } from "./demo-app";
+import { cliCreateProblem, cliKindNames } from "./cli-room-create";
+import { codexPermissions, permissions } from "./SessionChatControls";
 import { colors, ui } from "./theme";
 
-const cliKinds: { id: CcCliKind; name: string }[] = [
-  { id: "claude-code", name: "Claude Code" },
-  { id: "codex", name: "Codex" },
-];
+const cliKinds = (Object.keys(cliKindNames) as CcCliKind[]).map((id) => ({
+  id,
+  name: cliKindNames[id],
+}));
 
-export function CliSessionBrowser({ app, onBrowse }: { app: PhoneApp; onBrowse?: () => void }) {
+export function CliSessionBrowser({
+  app,
+  onBrowse,
+}: {
+  app: PhoneApp;
+  onBrowse: (visible: boolean) => void;
+}) {
   const { t } = usePhoneLanguage();
   const [visible, setVisible] = useState(false);
+  const [composing, setComposing] = useState(false);
+  const [mode, setMode] = useState<RemoteApp["permissionMode"]>("default");
+  const close = () => {
+    setVisible(false);
+    setComposing(false);
+    onBrowse(false);
+  };
   const project = app.projects?.find((item) => item.path === app.activeProjectCwd);
-  const opening = !!app.ccModeRequest && !app.ccModeRequest.switching;
+  const creating = app.ccRoomCreating;
+  const opening = (!!app.ccModeRequest && !app.ccModeRequest.switching) || !!creating;
   const online = app.status === "online";
   if (!app.openCcSession) return null;
+  const createProblem = cliCreateProblem(t, {
+    online,
+    supported: !!app.ccRoomCreateSupported && !!app.createCcRoom,
+    projectPath: project?.path,
+    probe: app.ccProbe,
+  });
+  const modeOptions =
+    app.ccCliKind === "codex"
+      ? permissions.map((entry, index) => ({ ...entry, label: codexPermissions[index]! }))
+      : permissions;
 
   return (
     <View style={styles.entry}>
@@ -25,39 +60,36 @@ export function CliSessionBrowser({ app, onBrowse }: { app: PhoneApp; onBrowse?:
         style={ui.ghostButton}
         disabled={!online || opening}
         onPress={() => {
-          onBrowse?.();
+          onBrowse(true);
           setVisible(true);
         }}
       >
-        <Text style={ui.ghostText}>{t("cliSessions")}</Text>
+        <Text style={ui.ghostText}>{t("olderCliSessions")}</Text>
       </Pressable>
-      {opening ? (
-        <View style={styles.row}>
-          <Text accessibilityLiveRegion="polite" style={ui.muted}>
-            {t("openingExternalSession")}
-          </Text>
-          <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={app.leaveRoom}>
-            <Text style={ui.ghostText}>{t("cancelOpening")}</Text>
-          </Pressable>
+      {creating && (
+        <View style={styles.row} accessibilityLiveRegion="polite">
+          <ActivityIndicator color={colors.muted} />
+          <Text style={ui.muted}>{t("startingCli", { name: cliKindNames[creating.kind] })}</Text>
         </View>
-      ) : null}
-      <Modal
-        transparent
-        visible={visible}
-        animationType="slide"
-        onRequestClose={() => setVisible(false)}
-      >
+      )}
+      <Modal transparent visible={visible} animationType="slide" onRequestClose={close}>
         <View style={styles.backdrop}>
           <View style={styles.sheet} accessibilityViewIsModal>
             <View style={styles.header}>
               <Text style={ui.title}>{t("externalSession")}</Text>
-              <Pressable
-                accessibilityRole="button"
-                style={ui.ghostButton}
-                onPress={() => setVisible(false)}
-              >
-                <Text style={ui.ghostText}>{t("close")}</Text>
-              </Pressable>
+              <View style={styles.row}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: composing }}
+                  style={composing ? ui.button : ui.ghostButton}
+                  onPress={() => setComposing((value) => !value)}
+                >
+                  <Text style={composing ? ui.buttonText : ui.ghostText}>{t("newCliSession")}</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={close}>
+                  <Text style={ui.ghostText}>{t("close")}</Text>
+                </Pressable>
+              </View>
             </View>
             <View style={styles.row}>
               {cliKinds.map(({ id, name }) => (
@@ -90,6 +122,48 @@ export function CliSessionBrowser({ app, onBrowse }: { app: PhoneApp; onBrowse?:
                 </Pressable>
               ))}
             </ScrollView>
+            {composing && (
+              <View style={styles.create}>
+                <Text style={ui.muted}>{t("newCliSessionTitle")}</Text>
+                <View style={[styles.row, styles.wrap]}>
+                  {modeOptions.map(({ value, label }) => (
+                    <Pressable
+                      key={value}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: value === mode }}
+                      style={value === mode ? ui.button : ui.ghostButton}
+                      onPress={() => setMode(value)}
+                    >
+                      <Text style={value === mode ? ui.buttonText : ui.ghostText}>{t(label)}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+                {mode === "bypassPermissions" && (
+                  <Text style={ui.muted}>{t("cliCreateBypassNote")}</Text>
+                )}
+                {createProblem ? (
+                  <Text style={ui.muted} accessibilityLiveRegion="polite">
+                    {createProblem}
+                  </Text>
+                ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  style={ui.button}
+                  disabled={!!createProblem || opening}
+                  onPress={() => {
+                    if (createProblem || opening || !project) return;
+                    app.createCcRoom?.(project.path, app.ccCliKind ?? "claude-code", mode);
+                    close();
+                  }}
+                >
+                  <Text style={ui.buttonText}>
+                    {creating
+                      ? t("startingCli", { name: cliKindNames[creating.kind] })
+                      : t("createCliSession")}
+                  </Text>
+                </Pressable>
+              </View>
+            )}
             <FlatList
               data={online && project && !app.loading.ccSessions ? (app.ccSessions ?? []) : []}
               keyExtractor={(item) => item.sessionId}
@@ -135,7 +209,7 @@ export function CliSessionBrowser({ app, onBrowse }: { app: PhoneApp; onBrowse?:
                       "default",
                       app.ccCliKind,
                     );
-                    setVisible(false);
+                    close();
                   }}
                 >
                   <Text style={ui.text} numberOfLines={2}>
@@ -169,6 +243,13 @@ const styles = StyleSheet.create({
   },
   header: { ...ui.row, justifyContent: "space-between" },
   projects: { flexGrow: 0 },
+  wrap: { flexWrap: "wrap" },
+  create: {
+    gap: 8,
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
   session: {
     paddingVertical: 12,
     gap: 4,

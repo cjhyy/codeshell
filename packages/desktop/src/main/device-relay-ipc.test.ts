@@ -47,3 +47,43 @@ test("the account computer list entry follows the relay.phone feature gate", () 
     accountComputerListUrl({ state: "ready", registered: true }, { state: "ready" }),
   ).toBeUndefined();
 });
+
+test("the computer passcode channel also lists and revokes trusted phones with strict input", async () => {
+  const handlers = new Map<string, (...args: any[]) => any>();
+  const sender = { isDestroyed: () => false, mainFrame: {} };
+  const event = { sender, senderFrame: sender.mainFrame };
+  const passcodes: Array<string | null> = [];
+  const requests: unknown[] = [];
+  registerDeviceRelayIpc({
+    ipcMain: { handle: (name, handler) => void handlers.set(name, handler) },
+    isMainWindow: (contents) => contents === (sender as any),
+    controller: {
+      configureComputerPasscode: async (passcode: string | null) => void passcodes.push(passcode),
+      trustedPhones: async (request: unknown) => {
+        requests.push(request);
+        return { supported: true, phones: [] };
+      },
+    } as any,
+  });
+  const channel = handlers.get("mobileRemote:computerPasscode")!;
+  await channel(event, "long enough passcode");
+  await channel(event, null);
+  expect(passcodes).toEqual(["long enough passcode", null]);
+  expect(await channel(event, { trustedPhones: {} })).toEqual({ supported: true, phones: [] });
+  await channel(event, { trustedPhones: { revoke: "phone-1" } });
+  await channel(event, { trustedPhones: { revokeAll: true } });
+  expect(requests).toEqual([{}, { revoke: "phone-1" }, { revokeAll: true }]);
+  for (const invalid of [
+    {},
+    { trustedPhones: null },
+    { trustedPhones: {}, extra: 1 },
+    { trustedPhones: { revoke: "" } },
+    { trustedPhones: { revoke: 1 } },
+    { trustedPhones: { revokeAll: false } },
+    { trustedPhones: { revoke: "a", revokeAll: true } },
+    { trustedPhones: { other: "a" } },
+  ])
+    expect(() => channel(event, invalid)).toThrow("受信手机管理不可用。");
+  expect(requests).toHaveLength(3);
+  expect(() => channel({ ...event, senderFrame: {} }, { trustedPhones: {} })).toThrow();
+});

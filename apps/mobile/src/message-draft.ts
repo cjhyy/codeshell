@@ -11,7 +11,7 @@ type SendOptions = Pick<
   "modelKey" | "nativeConnectionId" | "permissionMode"
 >;
 
-export interface PhoneImage extends MobileComposerAttachment {
+export interface PhoneAttachment extends MobileComposerAttachment {
   dispose?(): void;
 }
 
@@ -23,7 +23,7 @@ export type PhoneModelChoice =
 export class MobileMessageDraft {
   text = "";
   sending = false;
-  attachments: PhoneImage[] = [];
+  attachments: PhoneAttachment[] = [];
   private revision = 0;
   model?: PhoneModelChoice;
   private uncertain?: { id: string; options: SendOptions };
@@ -43,38 +43,39 @@ export class MobileMessageDraft {
     this.uncertain = undefined;
   }
 
-  addImages(
-    images: PhoneImage[],
+  addAttachments(
+    files: PhoneAttachment[],
     t: PhoneTranslate = (key, args) => phoneTranslate("zh", key, args),
   ): void {
-    if (!images.length) return;
-    const all = [...this.attachments, ...images];
+    if (!files.length) return;
+    const all = [...this.attachments, ...files];
     if (
       this.sending ||
       this.deliveryUncertain ||
       all.length > MOBILE_MAX_ATTACHMENTS ||
-      all.reduce((bytes, image) => bytes + image.file.size, 0) > MOBILE_MAX_ATTACHMENT_TOTAL_BYTES
+      all.reduce((bytes, attachment) => bytes + attachment.file.size, 0) >
+        MOBILE_MAX_ATTACHMENT_TOTAL_BYTES
     ) {
-      for (const image of images) image.dispose?.();
+      for (const attachment of files) attachment.dispose?.();
       throw new Error(t("attachmentLimit"));
     }
     this.attachments = all;
     this.revision++;
   }
 
-  removeImage(id: string): void {
+  removeAttachment(id: string): void {
     if (this.sending || this.deliveryUncertain) return;
-    const found = this.attachments.find((image) => image.clientId === id);
+    const found = this.attachments.find((attachment) => attachment.clientId === id);
     if (!found) return;
-    this.attachments = this.attachments.filter((image) => image !== found);
+    this.attachments = this.attachments.filter((attachment) => attachment !== found);
     found.dispose?.();
     this.revision++;
   }
 
   dispose(): void {
-    const images = this.attachments;
+    const files = this.attachments;
     this.attachments = [];
-    for (const image of images) image.dispose?.();
+    for (const attachment of files) attachment.dispose?.();
   }
 
   private clearDelivered(): void {

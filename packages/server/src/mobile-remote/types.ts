@@ -16,6 +16,7 @@ export type {
   MobileImageBase,
   MobileImageAttachment,
   MobileAttachmentSummary,
+  MobileAttachment,
   MobileClientEvent,
   MobileServerEvent,
   MobileTurnQueueEntry,

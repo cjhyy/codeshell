@@ -14,6 +14,7 @@ import { lstat, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+  applyHistoryToolResult,
   encodeCwd,
   findCodexRolloutFile,
   parseClaudeTranscriptLine,
@@ -628,6 +629,13 @@ function appendHistory(
     const line = decoder.decode(bytes.subarray(start, newline));
     start = newline + 1;
     if (!line.trim()) continue;
+    // Lines are parsed one at a time, so a Claude tool_result is paired here
+    // with its earlier tool_use; unpaired calls stay open (e.g. a question
+    // still waiting in the terminal).
+    if (kind !== "codex") {
+      for (const event of parseClaudeTranscriptLine(line))
+        if (event.type === "tool_result") applyHistoryToolResult(messages, event);
+    }
     const parsed =
       kind === "codex" ? parseCodexRecentHistory(line, 1) : parseRecentHistory(line, 1);
     for (const message of parsed.messages) {

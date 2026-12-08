@@ -15,7 +15,11 @@ import { BUILTIN_CATALOG } from "@cjhyy/code-shell-core/internal";
 import { persistMobileNativeModel, prepareMobileNativeModel } from "./native-model.js";
 import { hasPersistedMobileInput, MobileNativeSubmissions } from "./native-submissions.js";
 import { getProjectStore } from "../project-store.js";
-import { mobileSessionCommandAuthority } from "./output-recovery-authority.js";
+import {
+  mobileOutputRecoveryAuthority,
+  mobileSessionCommandAuthority,
+  mobileSessionReadAuthority,
+} from "./output-recovery-authority.js";
 import {
   MobileExternalRuntimeCommands,
   isPersistedExternalRuntime,
@@ -592,6 +596,24 @@ test("legacy native Session binds the currently registered project without inven
       recursive: true,
       force: true,
     });
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("Mimi's own Session is readable by a selected phone tab but never a command target", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "mobile-mimi-authority-"));
+  const project = await getProjectStore().createFromPath(cwd);
+  const manager = new SessionManager();
+  const session = manager.create(cwd, "gpt-4o", "openai", undefined, null, undefined, "pet");
+  const sessionId = session.state.sessionId;
+  try {
+    await expect(mobileSessionCommandAuthority(sessionId)).rejects.toThrow("unavailable");
+    const read = await mobileSessionReadAuthority(sessionId);
+    expect(() => read.assertCurrent()).not.toThrow();
+    expect(await mobileOutputRecoveryAuthority(sessionId)).toBe(read.stamp);
+  } finally {
+    await getProjectStore().remove(project.id);
+    rmSync(join(manager.getStorageDir(), sessionId), { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
   }
 });

@@ -8,7 +8,7 @@ import {
   type MobileRunRequest,
 } from "./mobile-run-dispatch.js";
 import type { ClaimedMobileUpload, MobileUploadService } from "./mobile-upload-service.js";
-import type { MobileAttachmentSummary, MobileImageAttachment, PermissionMode } from "./types.js";
+import type { MobileAttachmentSummary, MobileAttachment, PermissionMode } from "./types.js";
 import type { WorkerFrameMeta } from "../worker-bridge-core.js";
 
 type ChatTurnUploads = Pick<MobileUploadService, "claim" | "release" | "finalize">;
@@ -20,7 +20,7 @@ export interface DispatchMobileChatTurnInput {
   projectId?: string;
   rootId?: string;
   text: string;
-  attachments?: MobileImageAttachment[];
+  attachments?: MobileAttachment[];
   clientMessageId?: string;
   modelTraceSource?: string;
   /** Host-resolved per-run model pool key; never a global model setting. */
@@ -86,7 +86,7 @@ export async function dispatchMobileChatTurn(
   const text = input.text.trim();
   if (!text && materialized.metas.length === 0) {
     await settleClaims(input.uploads, input.deviceId, materialized.claims, "release");
-    return { ok: false, message: "消息必须包含文字或图片" };
+    return { ok: false, message: "消息必须包含文字或附件" };
   }
 
   const attachmentHash = materialized.metas.map((meta) => meta.sha256).join(":");

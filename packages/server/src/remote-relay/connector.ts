@@ -34,6 +34,11 @@ export interface DeviceRelayConnectorOptions {
   credential?: string;
   /** Main-owned rotating credentials, resolved before each control connection. */
   getCredential?: (signal: AbortSignal) => Promise<string>;
+  /**
+   * Account mode only: the owner's saved continuity proof. Reusing it after an
+   * app restart keeps phones bound to this computer; omitted, each start mints one.
+   */
+  continuity?: string;
   /** Target is always 127.0.0.1; stopping its Host revokes this capability. */
   localHost: RelayLocalTarget;
   /** Additional trusted CA for private installations; TLS verification stays enabled. */
@@ -63,6 +68,8 @@ export function createDeviceRelayConnector(
     !isRelayHostId(options.hostId) ||
     (!options.getCredential && !isRelayToken(options.credential)) ||
     (options.getCredential !== undefined && typeof options.getCredential !== "function") ||
+    (options.continuity !== undefined &&
+      (!options.getCredential || !isRelayToken(options.continuity))) ||
     (options.issuePairing !== undefined && typeof options.issuePairing !== "function") ||
     !options.localHost ||
     !Number.isInteger(options.localHost.port) ||
@@ -81,8 +88,8 @@ export function createDeviceRelayConnector(
     },
   };
   // Only the main-owned account credential path opts into resumable authority.
-  // Keep this proof across control retries/credential rotation, never persist or
-  // send it on data streams. Explicit close retires it, unlike a socket retry.
+  // Keep this proof across control retries/credential rotation and never send it
+  // on data streams. Only the owner's encrypted registration may persist it.
   let continuity: string | undefined;
   let generation = 0;
   let running = false;
@@ -289,7 +296,9 @@ export function createDeviceRelayConnector(
       config.localHost.signal.throwIfAborted();
       if (running) return;
       if (closing) throw new Error("Device relay connector is closing");
-      continuity = config.getCredential ? randomBytes(32).toString("base64url") : undefined;
+      continuity = config.getCredential
+        ? (config.continuity ?? randomBytes(32).toString("base64url"))
+        : undefined;
       config.localHost.signal.addEventListener("abort", revoke, { once: true });
       running = true;
       failures = 0;

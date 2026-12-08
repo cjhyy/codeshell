@@ -148,7 +148,12 @@ export const mobile = {
         goalExtendFailed: "延长目标失败",
         ccRoomOpenFailed: "cc 会话无法打开",
         ccRoomObserving: "此 CC 会话当前为只读查看，消息未发送",
-        attachmentSendFailed: "图片发送失败：{error}",
+        ccRoomCreateUnsupported: "请更新电脑端 CodeShell 后再从手机新建 Claude Code / Codex 会话。",
+        ccRoomCreateFailed: "电脑未能新建会话",
+        ccRoomCreateTimeout: "电脑未确认新会话，请在会话列表中查看是否已创建。",
+        ccRoomCreatedElsewhere: "新会话已在电脑上创建，可在 CLI 会话中打开。",
+        fileAttachmentsUnsupported: "请更新电脑端 CodeShell 后再发送文件。附件已保留在草稿中。",
+        attachmentSendFailed: "附件发送失败：{error}",
         createOffline: "连接已断开，重新连接后才能新建任务。",
         approvalSendFailed: "审批未送达，请检查连接后重试",
       },
@@ -385,7 +390,16 @@ export const mobile = {
         goalExtendFailed: "Failed to extend goal",
         ccRoomOpenFailed: "Could not open cc session",
         ccRoomObserving: "This CC session is read-only; the message was not sent",
-        attachmentSendFailed: "Could not send images: {error}",
+        ccRoomCreateUnsupported:
+          "Update CodeShell on your computer to start Claude Code / Codex sessions from your phone.",
+        ccRoomCreateFailed: "Your computer could not start the session",
+        ccRoomCreateTimeout:
+          "Your computer did not confirm the new session. Check the session list to see whether it started.",
+        ccRoomCreatedElsewhere:
+          "The new session started on your computer. Open it from CLI sessions.",
+        fileAttachmentsUnsupported:
+          "Update CodeShell on your computer to send files. Your attachments are saved in the draft.",
+        attachmentSendFailed: "Could not send attachments: {error}",
         createOffline: "Disconnected. Reconnect before starting a new task.",
         approvalSendFailed: "The approval was not delivered. Check the connection and try again.",
       },

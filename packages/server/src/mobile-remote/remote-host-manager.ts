@@ -100,8 +100,11 @@ export interface RemoteHostManagerOptions {
   historyView?: boolean;
   /** The attached command Host resolves native text connections per authorized Session. */
   nativeModelSelection?: boolean;
+  fileAttachments?: boolean;
   /** The attached Host supports guarded, catalog-validated CLI room model changes. */
   ccRoomModelSelection?: boolean;
+  /** room.create echoes its requestId on room.opened / room.error. */
+  roomCreate?: boolean;
   /** The attached command Host owns a pending-turn FIFO (queue.* events, chat.queued). */
   turnQueue?: boolean;
   onClientEvent: (event: unknown, ws: WebSocket) => void | Promise<void>;
@@ -844,8 +847,10 @@ export class RemoteHostManager extends EventEmitter {
         type: "pair.ok",
         device,
         ...(this.opts.outputJournal ||
+        this.opts.fileAttachments ||
         this.opts.nativeModelSelection ||
         this.opts.ccRoomModelSelection ||
+        this.opts.roomCreate ||
         this.turnQueueAdvertised ||
         this.goalControlsEnabled ||
         (this.push && !this.opts.devices.isEphemeralDevice(device.id))
@@ -859,8 +864,10 @@ export class RemoteHostManager extends EventEmitter {
                     }
                   : {}),
                 ...(this.opts.outputJournal ? { outputJournal: 1 as const } : {}),
+                ...(this.opts.fileAttachments ? { fileAttachments: 1 as const } : {}),
                 ...(this.opts.nativeModelSelection ? { nativeModelSelection: 1 as const } : {}),
                 ...(this.opts.ccRoomModelSelection ? { ccRoomModelSelection: 1 as const } : {}),
+                ...(this.opts.roomCreate ? { roomCreate: 1 as const } : {}),
                 ...(this.turnQueueAdvertised ? { turnQueue: 1 as const } : {}),
                 ...(this.goalControlsEnabled ? { goalControls: 1 as const } : {}),
                 ...(this.opts.outputJournal && this.opts.historyView
@@ -892,8 +899,10 @@ export class RemoteHostManager extends EventEmitter {
         device,
         ...(this.hostIdentity ? { host: this.hostIdentity } : {}),
         ...(this.opts.outputJournal ||
+        this.opts.fileAttachments ||
         this.opts.nativeModelSelection ||
         this.opts.ccRoomModelSelection ||
+        this.opts.roomCreate ||
         this.turnQueueAdvertised ||
         this.goalControlsEnabled ||
         (this.push && !this.opts.devices.isEphemeralDevice(device.id))
@@ -907,8 +916,10 @@ export class RemoteHostManager extends EventEmitter {
                     }
                   : {}),
                 ...(this.opts.outputJournal ? { outputJournal: 1 as const } : {}),
+                ...(this.opts.fileAttachments ? { fileAttachments: 1 as const } : {}),
                 ...(this.opts.nativeModelSelection ? { nativeModelSelection: 1 as const } : {}),
                 ...(this.opts.ccRoomModelSelection ? { ccRoomModelSelection: 1 as const } : {}),
+                ...(this.opts.roomCreate ? { roomCreate: 1 as const } : {}),
                 ...(this.turnQueueAdvertised ? { turnQueue: 1 as const } : {}),
                 ...(this.goalControlsEnabled ? { goalControls: 1 as const } : {}),
                 ...(this.opts.outputJournal && this.opts.historyView
