@@ -264,7 +264,8 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         boundedPath(event.cwd) &&
         optionalBoundedString(event.name, MAX_NAME_LENGTH) &&
         optionalMember(event.kind, KINDS) &&
-        optionalMember(event.permissionMode, PERMISSION_MODES);
+        optionalMember(event.permissionMode, PERMISSION_MODES) &&
+        optionalBoundedString(event.requestId, MAX_ID_LENGTH);
       break;
     case "room.open":
     case "room.close":

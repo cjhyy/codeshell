@@ -12,12 +12,12 @@ import { colors, ui } from "./theme";
 
 type Mode = RemoteApp["permissionMode"];
 
-const permissions: { value: Mode; label: PhoneMessageKey }[] = [
+export const permissions: { value: Mode; label: PhoneMessageKey }[] = [
   { value: "default", label: "confirmEach" },
   { value: "acceptEdits", label: "allowEdits" },
   { value: "bypassPermissions", label: "skipConfirmation" },
 ];
-const codexPermissions = ["readOnly", "workspaceWrite", "fullAccess"] as const;
+export const codexPermissions = ["readOnly", "workspaceWrite", "fullAccess"] as const;
 
 function Option({
   label,

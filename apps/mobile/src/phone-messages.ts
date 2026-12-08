@@ -244,6 +244,23 @@ const messages = {
   runtimeUnavailable: ["电脑上的运行时暂不可用。", "The runtime on the computer is unavailable."],
   noProjectHistory: ["该项目暂无历史会话。", "This project has no session history."],
   allSessions: ["查看全部会话", "View all sessions"],
+  newCliSession: ["新建", "New"],
+  newCliSessionTitle: ["新建电脑上的会话", "New session on the computer"],
+  createCliSession: ["在电脑上启动", "Start on computer"],
+  startingCli: ["正在启动 {name}…", "Starting {name}…"],
+  cliCreateUnsupported: [
+    "请更新电脑端 CodeShell 后再从手机新建会话。",
+    "Update CodeShell on the computer to start sessions from the phone.",
+  ],
+  cliCreateOffline: [
+    "重新连接电脑后才能新建会话。",
+    "Reconnect to the computer to start a session.",
+  ],
+  cliCreateNeedsProject: ["选择项目后才能新建会话。", "Select a project to start a session."],
+  cliCreateBypassNote: [
+    "只有电脑上已信任的目录才能直接跳过确认，否则电脑会拒绝。",
+    "Only folders trusted on the computer can skip confirmations; others are refused.",
+  ],
   confirmEach: ["逐次确认", "Ask every time"],
   allowEdits: ["允许编辑", "Allow edits"],
   skipConfirmation: ["跳过确认", "Skip confirmations"],

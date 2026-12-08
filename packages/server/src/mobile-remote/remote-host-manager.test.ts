@@ -1137,6 +1137,7 @@ test("output journal is explicitly negotiated on first pairing and subsequent au
     historyView,
     nativeModelSelection,
     ccRoomModelSelection,
+    roomCreate,
   ] of [
     [false, false],
     [false, true],
@@ -1151,11 +1152,12 @@ test("output journal is explicitly negotiated on first pairing and subsequent au
     [false, false, false, false, true],
     [false, true, true, true, true],
     [false, false, false, false, false, true],
+    [false, false, false, false, false, false, true],
   ]) {
     const devices = new TrustedDeviceStore(
       join(
         dir,
-        `devices-${enabled}-${basePages}-${densePages}-${historyView}-${nativeModelSelection}.json`,
+        `devices-${enabled}-${basePages}-${densePages}-${historyView}-${nativeModelSelection}-${roomCreate}.json`,
       ),
     );
     const host = new RemoteHostManager({
@@ -1166,6 +1168,7 @@ test("output journal is explicitly negotiated on first pairing and subsequent au
       historyView,
       nativeModelSelection,
       ccRoomModelSelection,
+      roomCreate,
       onClientEvent() {},
     } as any);
     await host.start({ host: "127.0.0.1", port: 0 });
@@ -1187,11 +1190,12 @@ test("output journal is explicitly negotiated on first pairing and subsequent au
       expect(authenticated?.type).toBe("auth.ok");
       if (authenticated?.type !== "auth.ok") throw new Error("auth failed");
       expect(paired.capabilities).toEqual(
-        enabled || nativeModelSelection || ccRoomModelSelection
+        enabled || nativeModelSelection || ccRoomModelSelection || roomCreate
           ? {
               ...(enabled ? { outputJournal: 1 } : {}),
               ...(nativeModelSelection ? { nativeModelSelection: 1 } : {}),
               ...(ccRoomModelSelection ? { ccRoomModelSelection: 1 } : {}),
+              ...(roomCreate ? { roomCreate: 1 } : {}),
               ...(enabled && basePages ? { legacyBasePages: 1 } : {}),
               ...(enabled && densePages ? { outputJournalPageFrames: 2048 } : {}),
               ...(enabled && historyView ? { historyView: 1, browserActivity: 1 } : {}),

@@ -235,6 +235,27 @@ describe("parseMobileClientEvent", () => {
     ).toBeUndefined();
     expect(parseMobileClientEvent({ type: "room.create", cwd: "/repo\0escape" })).toBeUndefined();
     expect(
+      parseMobileClientEvent({ type: "room.create", cwd: "/repo", requestId: { id: "r1" } }),
+    ).toBeUndefined();
+    expect(
+      parseMobileClientEvent({ type: "room.create", cwd: "/repo", requestId: "x".repeat(10_000) }),
+    ).toBeUndefined();
+    expect(
+      parseMobileClientEvent({
+        type: "room.create",
+        cwd: "/repo",
+        kind: "codex",
+        permissionMode: "acceptEdits",
+        requestId: "cc-create-1",
+      }),
+    ).toEqual({
+      type: "room.create",
+      cwd: "/repo",
+      kind: "codex",
+      permissionMode: "acceptEdits",
+      requestId: "cc-create-1",
+    });
+    expect(
       parseMobileClientEvent({
         type: "pair.complete",
         token: "token",
