@@ -3,6 +3,7 @@ import { externalSessionCwdEnabled } from "@cjhyy/code-shell-capability-coding/o
 import {
   resolveExternalDiscoveryScopes,
   resolveExternalSessionVisibility,
+  sendExternalSessionProjects,
   touchesExternalSessionVisibility,
 } from "./external-session-visibility";
 
@@ -103,5 +104,21 @@ describe("resolveExternalDiscoveryScopes", () => {
     );
     expect(externalSessionCwdEnabled("/work/repo/packages/app/src", scopes.codex!)).toBe(true);
     expect(externalSessionCwdEnabled("/work/repo/packages/other", scopes.codex!)).toBe(false);
+  });
+});
+
+describe("sending the project list to the external-session readers", () => {
+  test("a list that could not be read is never sent as an empty one", async () => {
+    const sent: string[][] = [];
+    const send = async (projectCwds: string[]) => {
+      sent.push(projectCwds);
+    };
+    await sendExternalSessionProjects(async () => {
+      throw Error("project registry unavailable");
+    }, send);
+    expect(sent).toEqual([]);
+    await sendExternalSessionProjects(async () => [{ path: "/work/a" }, { path: "/work/b" }], send);
+    await sendExternalSessionProjects(async () => [], send);
+    expect(sent).toEqual([["/work/a", "/work/b"], []]);
   });
 });

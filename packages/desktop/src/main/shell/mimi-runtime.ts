@@ -27,6 +27,7 @@ import { PetWorkDelegationHost } from "../pet/pet-work-delegation-host.js";
 import { getSessionCwdIndex } from "../session-cwd-index.js";
 import { wirePetNotices, type PetNoticeWiring } from "../pet/pet-notice-wiring.js";
 import { createExternalSessionCatalog } from "../pet/pet-notice-external-sessions.js";
+import { sendExternalSessionProjects } from "../pet/external-session-visibility.js";
 import { hostedExternalGoalNoticeSource } from "../pet/pet-notice-goal-reconcile.js";
 import { createPetNoticeControls, type PetNoticeControls } from "../pet/pet-notice-ipc.js";
 import { wireMimiNoticeTools } from "../pet/pet-mimi-notice-tools.js";
@@ -171,9 +172,10 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     const petWorkMemory = nativeMimiWorkMemory(desktopHost.callBusiness);
     const aggregator = desktopHost.mimiProjection;
     petStateAggregator = aggregator;
-    const reconcileSources = async () =>
-      aggregator.sources(
-        (await mobileOrchestrator.projectList().catch(() => [])).map((project) => project.path),
+    const reconcileSources = () =>
+      sendExternalSessionProjects(
+        () => mobileOrchestrator.projectList(),
+        (projectCwds) => aggregator.sources(projectCwds),
       );
     reconcileExternalAdapters = reconcileSources;
 
