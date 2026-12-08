@@ -2,7 +2,7 @@
  * The single stdin line a `claude -p --input-format stream-json` turn reads.
  *
  * Image attachments the API can take also travel as native `image` content
- * blocks, so the model sees them without spending a Read tool call. Every
+ * blocks, so the model sees them without spending a Read tool call. By default, every
  * attachment — inlined images included — keeps its path reference in the text,
  * exactly as `textWithAttachmentReferences` renders it, so the model still knows
  * where the file lives if it needs to edit or copy it.
@@ -111,8 +111,11 @@ export async function buildClaudeUserMessage(
   for (const attachment of input.attachments ?? []) {
     if (!attachment.path.trim() || !isImageAttachment(attachment)) continue;
     const block = await readInlineImage(attachment.path);
-    if ("fallback" in block) imageFallbacks.push({ reason: block.fallback });
-    else images.push(block);
+    if ("fallback" in block) {
+      if (attachment.imageContentOnly)
+        throw new Error(`Claude Code could not include the attached image (${block.fallback}).`);
+      imageFallbacks.push({ reason: block.fallback });
+    } else images.push(block);
   }
   const text = wrapText(textWithAttachmentReferences(input));
   // Images before text: Anthropic's guidance for best results with vision.

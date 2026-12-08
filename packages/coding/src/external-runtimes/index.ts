@@ -56,6 +56,7 @@ export {
 export type { ClaudeMcpConfigOptions, ClaudeMcpConfigFile } from "./claude-code/mcp-config.js";
 export { writeClaudeMcpConfigFile } from "./claude-code/mcp-config.js";
 export { ClaudeEventTranslator } from "./claude-code/event-translator.js";
+export { CLAUDE_MAX_IMAGE_FILE_BYTES } from "./claude-code/user-message.js";
 export type { ClaudeEventTranslatorOptions } from "./claude-code/event-translator.js";
 export { ClaudeCodeRuntime } from "./claude-code/runtime.js";
 export { runClaudeTextInference } from "./claude-code/text-inference.js";

@@ -154,22 +154,35 @@ describe("Mimi conversations through simulated WeChat", () => {
 
   test("retries an ambiguous send acknowledgement with the same payload and client ID without rerunning Mimi", async () => {
     let modelCalls = 0;
+    const hostReply = deferred<void>();
+    const adapterAck = deferred<Response>();
     const reply = "处理结果：" + "中".repeat(3_500) + "🐱";
     const replay = await createReplay(
       async () => {
         modelCalls += 1;
+        await hostReply.promise;
         return { text: reply, petSessionId: "mimi-replay" };
       },
       {
         send: (_message, attempt) => {
           if (attempt === 1) throw new Error("simulated lost HTTP acknowledgement");
-          return Response.json({ ret: 0 });
+          return adapterAck.promise;
         },
       },
     );
     try {
       replay.enqueue([inbound(30, "分析这篇文章")]);
+      await waitUntil(() => modelCalls === 1);
+      expect((await replay.inbox()).pending).toHaveLength(1);
+      expect(replay.sent).toHaveLength(0);
+      hostReply.resolve();
+      await waitUntil(() => replay.sent.length === 2);
+      const waiting = await replay.inbox();
+      expect(waiting.pending[0]?.attempts).toBe(1);
+      expect(waiting.completed).toEqual({});
+      adapterAck.resolve(Response.json({ ret: 0 }));
       await replay.idle(1);
+      expect(Object.keys((await replay.inbox()).completed)).toHaveLength(1);
       expect(modelCalls).toBe(1);
       expect(replay.sent).toHaveLength(2);
       expect(replay.sent[1]).toEqual(replay.sent[0]);
@@ -177,6 +190,8 @@ describe("Mimi conversations through simulated WeChat", () => {
       expect(replay.errors).toHaveLength(1);
       expect(String(replay.errors[0])).toContain("lost HTTP acknowledgement");
     } finally {
+      hostReply.resolve();
+      adapterAck.resolve(Response.json({ ret: 0 }));
       await replay.stop();
     }
   });
@@ -257,7 +272,7 @@ async function createReplay(
   petChat: PetChat,
   options: {
     media?: () => Response;
-    send?: (message: WireSend, attempt: number) => Response;
+    send?: (message: WireSend, attempt: number) => Response | Promise<Response>;
     retryBaseMs?: number;
   } = {},
 ) {
@@ -343,9 +358,11 @@ async function createReplay(
     });
   }
 
+  const inbox = async () => JSON.parse(await readFile(path, "utf8"));
   return {
     sent,
     errors,
+    inbox,
     remoteCommands: () => remoteCommands,
     texts: () => sent.flatMap((message) => message.item_list.map((item) => item.text_item?.text)),
     enqueue(batch: WireMessage[]) {
@@ -357,8 +374,7 @@ async function createReplay(
         if (deliveredBatches < expectedBatches || !poll) return false;
         const status = gateway.healthSnapshot().inbox as { pending: number; inFlight: number };
         if (status.pending || status.inFlight) return false;
-        const persisted = JSON.parse(await readFile(path, "utf8"));
-        return persisted.pending.length === 0;
+        return (await inbox()).pending.length === 0;
       });
     },
     async stop() {

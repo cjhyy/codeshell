@@ -146,6 +146,8 @@ export class ExternalRuntimeSessionRecorder {
   private contextAnchorPromptTokens = 0;
   private lastError: string | undefined;
   private outcome: ExternalRuntimeTurnOutcome | undefined;
+  /** Mimi reports a failed run's text as its error; streamed prose there is progress. */
+  private readonly failureTextIsErrorOnly: boolean;
 
   constructor(
     private readonly sessionId: string,
@@ -155,6 +157,7 @@ export class ExternalRuntimeSessionRecorder {
     projectBinding?: SessionProjectBinding,
     sessionKind = "work",
   ) {
+    this.failureTextIsErrorOnly = sessionKind === "pet";
     const bundle = this.manager.exists(sessionId)
       ? this.manager.resume(sessionId)
       : this.manager.create(cwd, model, provider, sessionId, null, "desktop", sessionKind);
@@ -920,7 +923,7 @@ export class ExternalRuntimeSessionRecorder {
       streamed: true,
       ...(this.lastError
         ? { text: this.lastError }
-        : this.finalText
+        : this.finalText && (reason === "completed" || !this.failureTextIsErrorOnly)
           ? { text: this.finalText }
           : {}),
     };

@@ -382,6 +382,19 @@ describe("ClaudeCodeRuntime user message (stream-json input)", () => {
     });
   });
 
+  test("a required image without readable pixels fails before starting the CLI", async () => {
+    const fake = fakeClaude(RECORDS_INPUT);
+    const claude = runtime(fake.command);
+    const path = join(attachmentDir(), "absent.png");
+    await expect(
+      claude.send({
+        text: "fixture",
+        attachments: [{ path, kind: "image", imageContentOnly: true }],
+      }),
+    ).rejects.toThrow("unreadable");
+    expect(existsSync(fake.marker)).toBe(false);
+  });
+
   test("oversized, unsupported or missing images fall back to path references", async () => {
     const dir = attachmentDir();
     const huge = join(dir, "huge.png");

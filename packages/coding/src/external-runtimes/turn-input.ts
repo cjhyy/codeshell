@@ -1,6 +1,8 @@
 /** Transport-neutral user input for Codex / Claude Code runtimes. */
 export interface ExternalRuntimeAttachment {
   path: string;
+  /** Deliver pixels only. The Host supplies the durable reference separately. */
+  imageContentOnly?: true;
   kind?: "image" | "file" | "directory";
   mime?: string;
   detail?: "low" | "standard" | "high";
@@ -22,7 +24,7 @@ export function isImageAttachment(attachment: ExternalRuntimeAttachment): boolea
 
 export function textWithAttachmentReferences(input: ExternalRuntimeTurnInput): string {
   const references = (input.attachments ?? [])
-    .filter((attachment) => attachment.path.trim())
+    .filter((attachment) => attachment.path.trim() && !attachment.imageContentOnly)
     .map((attachment) => `- ${attachment.kind ?? "file"}: ${attachment.path}`);
   if (references.length === 0) return input.text;
   return [
