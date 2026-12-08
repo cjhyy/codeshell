@@ -328,6 +328,18 @@ const messages = {
   confirmTakeover: ["确认接管", "Confirm takeover"],
   takingOver: ["正在接管…", "Taking over…"],
   takeover: ["继续对话 / 接管", "Continue chat / Take over"],
+  questionWaiting: ["等待回答", "Waiting for an answer"],
+  questionAnswered: ["已回答", "Answered"],
+  questionMultiSelect: ["可多选", "Multiple choice"],
+  questionAnswer: ["回答", "Answer"],
+  answerInTerminal: [
+    "这个会话在电脑上运行，手机只能查看。请在电脑上运行它的终端里回答。",
+    "This session runs on your computer and is view-only here. Answer it in the terminal running it.",
+  ],
+  answerInTerminalThenTakeOver: [
+    "这个会话在电脑上运行，手机只能查看。请在电脑上运行它的终端里回答；那边的会话退出后，可以用「继续对话 / 接管」在手机上继续。",
+    "This session runs on your computer and is view-only here. Answer it in the terminal running it. After that session exits, use “Continue chat / Take over” to continue on your phone.",
+  ],
   gifTooLarge: [
     "GIF 超过 10 MB，请选择较小的动图。",
     "This GIF exceeds 10 MB. Choose a smaller GIF.",

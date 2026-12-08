@@ -115,7 +115,18 @@ export function PhoneConversation({
             ? JSON.stringify([item.sourceRunId, item.agentId, item.id])
             : item.id
         }
-        renderItem={({ item }) => <ChatItemView item={item} />}
+        renderItem={({ item }) => (
+          <ChatItemView
+            item={item}
+            observedQuestionHint={
+              room?.observing
+                ? app.takeOverCcRoom
+                  ? "terminalThenTakeOver"
+                  : "terminal"
+                : undefined
+            }
+          />
+        )}
         onScroll={onScroll}
         scrollEventThrottle={64}
         onContentSizeChange={() => {

@@ -145,3 +145,16 @@ describe("display-only tool records", () => {
     expect(fold([first, second])[0].id).toBe(fold([first, second, tool("c")])[0].id);
   });
 });
+
+test("an open question between completed tools stays visible outside every fold", () => {
+  const question = tool("ask", {
+    name: "AskUserQuestion",
+    done: false,
+    args: { questions: [{ question: "Ship it?" }] },
+  });
+  const rows = foldToolDisplayRecords(
+    groupToolActivity([tool("a"), tool("b"), question, tool("c"), tool("d")]),
+  );
+  expect(rows.map((row) => row.kind)).toEqual(["tool_group", "tool", "tool_group"]);
+  expect(rows[1]).toBe(question);
+});
