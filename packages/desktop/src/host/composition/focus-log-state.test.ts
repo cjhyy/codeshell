@@ -337,3 +337,287 @@ describe("a run checked just before it is stored", () => {
     expect(fresh.records[0]!.item).toBe(C);
   });
 });
+
+describe("Focus log lines with the wrong shape", () => {
+  const created = JSON.stringify({
+    v: 1,
+    id: "c",
+    at: T0 - 10,
+    kind: "edit",
+    edit: { op: "create", item: A, title: "0.12 发版" },
+  });
+  const line = (change: Record<string, unknown>, at = T0) =>
+    JSON.stringify({ v: 1, id: `l${at}`, at, kind: "edit", edit: change });
+
+  function replay(lines: string[]) {
+    const state = emptyFocusState();
+    for (const text of lines) {
+      const event = parseFocusEvent(text);
+      if (event) applyFocusEvent(state, event);
+      else state.skipped += 1;
+    }
+    return state;
+  }
+
+  function everyViewWorks(state: ReturnType<typeof emptyFocusState>) {
+    expect(() => {
+      focusPlan(state, T0, 0);
+      focusOverview(state, 0);
+      focusDaysView(state);
+      focusItemView(state, null);
+      settleFocusRun(state, {
+        trigger: "manual",
+        by: "api",
+        newItems: [],
+        records: [],
+        days: [],
+        seen: [],
+        left: 0,
+      });
+    }).not.toThrow();
+  }
+
+  test("a note that is not a string is skipped", () => {
+    const state = replay([created, line({ op: "note", item: A })]);
+    expect(state.skipped).toBe(1);
+    expect(state.items.get(A)).toMatchObject({ note: "", revision: 1 });
+    expect(focusPlan(state, T0, 0).items[0]!.note).toBe("");
+    everyViewWorks(state);
+  });
+
+  test("an ignore for something that is not a session is skipped", () => {
+    const state = replay([created, line({ op: "ignore", session: "not a session" })]);
+    expect(state.skipped).toBe(1);
+    expect(state.ignored.size).toBe(0);
+    expect(focusPlan(state, T0, 0).ignored).toEqual([]);
+    everyViewWorks(state);
+  });
+
+  test("bad seen marks and bad records inside a run are skipped one by one", () => {
+    const text = JSON.stringify(
+      run({
+        newItems: [{ id: A, title: "事" }],
+        records: [
+          { ...record("claude:s1", "2026-12-08", A, T0) },
+          { ...record("claude:s2", "2026-12-08", A, T0), at: "later" as unknown as number },
+        ],
+        seen: [
+          { session: "../../etc", at: 9_000_000_000_000 },
+          { session: "claude:s1", at: 1.5 },
+          { session: "claude:s1", at: T0 },
+        ],
+      }),
+    );
+    const state = replay([text]);
+    expect(state.skipped).toBe(0);
+    expect([...state.seen]).toEqual([["claude:s1", T0]]);
+    expect([...state.records.keys()]).toEqual(["claude:s1|2026-12-08"]);
+    expect(focusPlan(state, T0, 0).seen).toEqual({ "claude:s1": T0 });
+    everyViewWorks(state);
+  });
+
+  test("a merge of a Focus into itself is skipped and nothing is orphaned", () => {
+    const state = replay([
+      JSON.stringify(
+        run({
+          newItems: [{ id: A, title: "事" }],
+          records: [record("claude:s1", "2026-12-08", A, T0)],
+        }),
+      ),
+      line({ op: "merge", item: A, into: A }),
+    ]);
+    expect(state.skipped).toBe(1);
+    expect(state.items.has(A)).toBe(true);
+    expect(state.records.get("claude:s1|2026-12-08")!.item).toBe(A);
+    everyViewWorks(state);
+  });
+
+  test("a rename without a title is skipped", () => {
+    const state = replay([
+      created,
+      line({ op: "rename", item: A }),
+      line({ op: "rename", item: A, title: "" }, T0 + 1),
+    ]);
+    expect(state.skipped).toBe(2);
+    expect(state.items.get(A)!.title).toBe("0.12 发版");
+    everyViewWorks(state);
+  });
+
+  test("an op this version does not know is skipped and counted", () => {
+    const state = replay([created, line({ op: "archive", item: A })]);
+    expect(state.skipped).toBe(1);
+    expect(state.items.get(A)).toMatchObject({ closed: false, revision: 1 });
+    everyViewWorks(state);
+  });
+
+  test("runs and weekly reports with the wrong channel are skipped; extra fields are fine", () => {
+    for (const change of [{ trigger: "later" }, { by: 3 }, { left: "4" }])
+      expect(parseFocusEvent(JSON.stringify({ ...run({}), ...change }))).toBeUndefined();
+    expect(
+      parseFocusEvent(
+        JSON.stringify({
+          v: 1,
+          id: "w",
+          at: 1,
+          kind: "week",
+          week: "2026-11-30",
+          text: "x",
+          by: 1,
+        }),
+      ),
+    ).toBeUndefined();
+    expect(parseFocusEvent(JSON.stringify({ ...run({}), later: "field" }))?.kind).toBe("run");
+    expect(parseFocusEvent(line({ op: "close", item: A, reason: "future field" }))).toBeDefined();
+    expect(parseFocusEvent(line({ op: "move", session: "claude:s1", item: null }))).toBeDefined();
+    expect(parseFocusEvent(line({ op: "move", session: "claude:s1", item: "x" }))).toBeUndefined();
+    expect(
+      parseFocusEvent(line({ op: "drop", session: "claude:s1", day: "soon" })),
+    ).toBeUndefined();
+  });
+});
+
+describe("merging Focuses", () => {
+  test("records and pins on the merged Focus move to the target", () => {
+    const state = seeded();
+    applyFocusEvent(state, edit({ op: "move", session: "claude:s7", item: B }));
+    applyFocusEvent(state, edit({ op: "merge", item: B, into: A }, T0 + 2));
+    expect(state.records.get("codex:s2|2026-12-08")!.item).toBe(A);
+    expect(state.pins.get("claude:s7")).toBe(A);
+    expect(state.items.has(B)).toBe(false);
+  });
+
+  test("a session pinned to the target is never also kept out of it", () => {
+    const state = seeded();
+    // s1 belongs to B by the owner's word and is kept out of A; then A and B are one.
+    applyFocusEvent(state, edit({ op: "move", session: "claude:s1", item: B }));
+    applyFocusEvent(state, edit({ op: "merge", item: A, into: B }, T0 + 2));
+    expect(state.pins.get("claude:s1")).toBe(B);
+    expect(state.nots.has("claude:s1")).toBe(false);
+    const plan = focusPlan(state, T0 + 10, 0);
+    expect(plan.pins["claude:s1"]).toBe(B);
+    expect(plan.nots["claude:s1"]).toBeUndefined();
+  });
+
+  test("a merge or delete leaves no empty exclusion behind", () => {
+    const state = seeded();
+    applyFocusEvent(state, edit({ op: "move", session: "claude:s1", item: B }));
+    applyFocusEvent(state, edit({ op: "delete", item: A }, T0 + 2));
+    expect(focusPlan(state, T0 + 10, 0).nots).toEqual({});
+  });
+
+  test("the owner's pin wins over an exclusion when a run is settled", () => {
+    const state = seeded();
+    applyFocusEvent(state, edit({ op: "move", session: "claude:s1", item: B }));
+    // Force the pinned Focus into the exclusions, as an older log could.
+    state.nots.set("claude:s1", new Set([B]));
+    const settled = settleFocusRun(state, {
+      trigger: "manual",
+      by: "api",
+      newItems: [],
+      records: [record("claude:s1", "2026-12-09", A, T0 + DAY)],
+      days: [],
+      seen: [],
+      left: 0,
+    });
+    expect(settled.records[0]!.item).toBe(B);
+  });
+
+  test("a record the model gave to a Focus merged meanwhile follows the merge", () => {
+    const state = seeded();
+    applyFocusEvent(state, edit({ op: "merge", item: A, into: B }));
+    const settled = settleFocusRun(state, {
+      trigger: "manual",
+      by: "api",
+      newItems: [],
+      records: [record("claude:s9", "2026-12-09", A, T0 + DAY)],
+      days: [],
+      seen: [],
+      left: 0,
+    });
+    expect(settled.records[0]!.item).toBe(B);
+  });
+
+  test("a chain of merges leads to the last Focus; a gone or closed end means Other", () => {
+    const state = seeded();
+    applyFocusEvent(state, edit({ op: "create", item: C, title: "第三件" }));
+    applyFocusEvent(state, edit({ op: "merge", item: A, into: B }, T0 + 2));
+    applyFocusEvent(state, edit({ op: "merge", item: B, into: C }, T0 + 3));
+    const ask = () =>
+      settleFocusRun(state, {
+        trigger: "manual",
+        by: "api",
+        newItems: [],
+        records: [record("claude:s9", "2026-12-09", A, T0 + DAY)],
+        days: [],
+        seen: [],
+        left: 0,
+      }).records[0]!.item;
+    expect(ask()).toBe(C);
+    applyFocusEvent(state, edit({ op: "close", item: C }, T0 + 4));
+    expect(ask()).toBeNull();
+    applyFocusEvent(state, edit({ op: "delete", item: C }, T0 + 5));
+    expect(ask()).toBeNull();
+  });
+});
+
+describe("settling a run: titles and notes", () => {
+  const body = (records: FocusRecord[], newItems: FocusRunBody["newItems"]): FocusRunBody => ({
+    trigger: "manual",
+    by: "api",
+    newItems,
+    records,
+    days: [],
+    seen: [],
+    left: 0,
+  });
+
+  test("a new Focus never attaches to a closed one with the same title", () => {
+    const state = seeded();
+    applyFocusEvent(state, edit({ op: "close", item: A }));
+    const settled = settleFocusRun(
+      state,
+      body([record("claude:s9", "2026-12-09", C, T0 + DAY)], [{ id: C, title: "0.12 发版" }]),
+    );
+    expect(settled.newItems).toEqual([{ id: C, title: "0.12 发版" }]);
+    expect(settled.records[0]!.item).toBe(C);
+  });
+
+  test("a title that matches an open Focus attaches to that one", () => {
+    const state = seeded();
+    const settled = settleFocusRun(
+      state,
+      body([record("claude:s9", "2026-12-09", C, T0 + DAY)], [{ id: C, title: "手机 App" }]),
+    );
+    expect(settled.newItems).toEqual([]);
+    expect(settled.records[0]!.item).toBe(B);
+  });
+
+  test("a note is cut for the plan without splitting a character in two", () => {
+    const state = seeded();
+    applyFocusEvent(state, edit({ op: "note", item: A, note: `${"n".repeat(199)}😀尾` }));
+    const cut = focusPlan(state, T0 + 10, 0).items[0]!.note;
+    expect(cut).toBe("n".repeat(199));
+    applyFocusEvent(
+      state,
+      edit({ op: "note", item: A, note: `第一行\n第二行${"x".repeat(300)}` }, T0 + 2),
+    );
+    expect(focusPlan(state, T0 + 10, 0).items[0]!.note.startsWith("第一行\n第二行")).toBe(true);
+  });
+});
+
+describe("views on a big Focus", () => {
+  test("grouping 20,000 records stays quick", () => {
+    const state = emptyFocusState();
+    applyFocusEvent(state, edit({ op: "create", item: A, title: "大事" }));
+    const records: FocusRecord[] = [];
+    for (let index = 0; index < 20_000; index += 1)
+      records.push(record(`claude:s${index}`, "2026-12-08", A, T0 - index));
+    for (let start = 0; start < records.length; start += 200)
+      applyFocusEvent(state, run({ records: records.slice(start, start + 200) }, T0 + start));
+    const started = performance.now();
+    focusPlan(state, T0 + 1, 0);
+    focusItemView(state, A);
+    focusDaysView(state);
+    expect(performance.now() - started).toBeLessThan(150);
+  });
+});

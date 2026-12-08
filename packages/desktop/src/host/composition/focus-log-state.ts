@@ -30,6 +30,8 @@ export interface FocusState {
   nots: Map<string, Set<string>>;
   ignored: Set<string>;
   seen: Map<string, number>;
+  /** Focuses merged away, and where they went. */
+  merged: Map<string, string>;
   /** When the first run was stored; the lookback never reaches further back than it did. */
   firstRunAt?: number;
   lastRun?: { at: number; trigger: "manual" | "schedule"; by: "external" | "api"; left: number };
@@ -47,11 +49,43 @@ export function emptyFocusState(): FocusState {
     nots: new Map(),
     ignored: new Set(),
     seen: new Map(),
+    merged: new Map(),
     skipped: 0,
   };
 }
 
 const KINDS = new Set(["import", "run", "edit", "week"]);
+
+const isId = (value: unknown) => typeof value === "string" && FOCUS_ID.test(value);
+const isSession = (value: unknown) => typeof value === "string" && FOCUS_SESSION.test(value);
+const isDay = (value: unknown) => typeof value === "string" && FOCUS_DAY.test(value);
+const isChannel = (value: unknown) => value === "external" || value === "api";
+
+/** An edit this version can apply: a known op whose required fields have the right type. */
+function editShape(edit: Record<string, unknown>): boolean {
+  switch (edit.op) {
+    case "create":
+    case "rename":
+      return isId(edit.item) && typeof edit.title === "string" && edit.title !== "";
+    case "note":
+      return isId(edit.item) && typeof edit.note === "string";
+    case "close":
+    case "reopen":
+    case "delete":
+      return isId(edit.item);
+    case "merge":
+      return isId(edit.item) && isId(edit.into) && edit.item !== edit.into;
+    case "move":
+      return isSession(edit.session) && (edit.item === null || isId(edit.item));
+    case "ignore":
+    case "unignore":
+      return isSession(edit.session);
+    case "drop":
+      return isSession(edit.session) && isDay(edit.day);
+    default:
+      return false;
+  }
+}
 
 /** One log line as an event, or undefined when this version cannot read it. */
 export function parseFocusEvent(line: string): FocusEvent | undefined {
@@ -82,8 +116,26 @@ export function parseFocusEvent(line: string): FocusEvent | undefined {
     )
   )
     return undefined;
-  if (event.kind === "edit" && (!event.edit || typeof event.edit !== "object")) return undefined;
-  if (event.kind === "week" && (typeof event.week !== "string" || typeof event.text !== "string"))
+  if (
+    event.kind === "run" &&
+    !(
+      (event.trigger === "manual" || event.trigger === "schedule") &&
+      isChannel(event.by) &&
+      Number.isSafeInteger(event.left)
+    )
+  )
+    return undefined;
+  if (
+    event.kind === "edit" &&
+    (!event.edit ||
+      typeof event.edit !== "object" ||
+      !editShape(event.edit as Record<string, unknown>))
+  )
+    return undefined;
+  if (
+    event.kind === "week" &&
+    (typeof event.week !== "string" || typeof event.text !== "string" || !isChannel(event.by))
+  )
     return undefined;
   return value as FocusEvent;
 }
@@ -119,7 +171,14 @@ function applyEdit(state: FocusState, edit: FocusEdit, at: number): void {
       }
     for (const excluded of state.nots.values())
       if (excluded.delete(edit.item) && into) excluded.add(into);
-    if (into) touch(state, into, at, () => undefined);
+    if (into) {
+      state.merged.set(edit.item, into);
+      // A session fixed to the target is never also kept out of it.
+      for (const [session, pin] of state.pins)
+        if (pin === into) state.nots.get(session)?.delete(into);
+      touch(state, into, at, () => undefined);
+    }
+    for (const [session, excluded] of state.nots) if (!excluded.size) state.nots.delete(session);
   } else if (edit.op === "move") {
     const target = edit.item !== null && state.items.has(edit.item) ? edit.item : null;
     const excluded = state.nots.get(edit.session) ?? new Set<string>();
@@ -165,7 +224,9 @@ export function applyFocusEvent(state: FocusState, event: FocusEvent): void {
       !FOCUS_SESSION.test(record.session) ||
       typeof record.day !== "string" ||
       !FOCUS_DAY.test(record.day) ||
-      typeof record.text !== "string"
+      typeof record.text !== "string" ||
+      typeof record.title !== "string" ||
+      !Number.isSafeInteger(record.at)
     )
       continue;
     state.records.set(focusRecordKey(record.session, record.day), {
@@ -182,7 +243,7 @@ export function applyFocusEvent(state: FocusState, event: FocusEvent): void {
     )
       state.days.set(day.day, { text: day.text, at: event.at });
   for (const mark of event.seen)
-    if (mark && typeof mark.session === "string" && Number.isSafeInteger(mark.at))
+    if (mark && isSession(mark.session) && Number.isSafeInteger(mark.at))
       state.seen.set(mark.session, Math.max(state.seen.get(mark.session) ?? 0, mark.at));
   state.firstRunAt ??= event.at;
   state.lastRun = { at: event.at, trigger: event.trigger, by: event.by, left: event.left };
@@ -246,7 +307,11 @@ export function focusOverview(state: FocusState, bytes: number): FocusOverview {
 
 function byDay(records: FocusRecord[]): Map<string, FocusRecord[]> {
   const days = new Map<string, FocusRecord[]>();
-  for (const record of records) days.set(record.day, [...(days.get(record.day) ?? []), record]);
+  for (const record of records) {
+    const rows = days.get(record.day);
+    if (rows) rows.push(record);
+    else days.set(record.day, [record]);
+  }
   for (const rows of days.values())
     rows.sort((a, b) => b.at - a.at || (a.session < b.session ? -1 : 1));
   return days;
@@ -289,13 +354,24 @@ export function focusDaysView(state: FocusState, before?: string, limit?: number
   };
 }
 
+/** Cut to at most `max` UTF-16 units without leaving half a character; line breaks stay. */
+function cutNote(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+}
+
 export function focusPlan(state: FocusState, now: number, bytes: number): FocusPlan {
   const horizon = now - FOCUS_LIMITS.lookbackMs;
   const firstDay = focusDay(horizon);
   const recent = new Map<string, FocusRecord[]>();
   const records: Record<string, string> = {};
   for (const record of state.records.values()) {
-    if (record.item) recent.set(record.item, [...(recent.get(record.item) ?? []), record]);
+    if (record.item) {
+      const rows = recent.get(record.item);
+      if (rows) rows.push(record);
+      else recent.set(record.item, [record]);
+    }
     if (record.at >= horizon) records[focusRecordKey(record.session, record.day)] = record.text;
   }
   return {
@@ -309,7 +385,7 @@ export function focusPlan(state: FocusState, now: number, bytes: number): FocusP
       .map((item) => ({
         id: item.id,
         title: item.title,
-        note: item.note.slice(0, 200),
+        note: cutNote(item.note, 200),
         recent: (recent.get(item.id) ?? [])
           .sort((a, b) => b.at - a.at)
           .slice(0, 3)
@@ -392,11 +468,19 @@ export function settleFocusRun(state: FocusState, run: FocusRunBody): FocusRunBo
       target.set(item.id, item.id);
     }
   }
+  const created = new Set(newItems.map((item) => item.id));
   const usable = (id: string | null | undefined): string | null => {
     if (!id) return null;
-    if (target.has(id)) return target.get(id)!;
-    const item = state.items.get(id);
-    return item && !item.closed ? id : null;
+    let end = target.has(id) ? target.get(id)! : id;
+    // A Focus merged while the batch was out: its records follow the merge.
+    for (const seen = new Set<string>(); end && !state.items.has(end) && !seen.has(end); ) {
+      seen.add(end);
+      end = state.merged.get(end) ?? end;
+    }
+    if (!end) return null;
+    if (created.has(end)) return end;
+    const item = state.items.get(end);
+    return item && !item.closed ? end : null;
   };
   const records = run.records
     .filter((record) => !state.ignored.has(record.session))
