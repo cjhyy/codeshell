@@ -803,6 +803,70 @@ describe("mobile question answer acknowledgment", () => {
       expect(outbound.size).toBe(0);
     });
   }
+
+  test("a request the worker no longer holds is cleared everywhere instead of staying stuck", async () => {
+    const harness = createHarness({
+      requestedWorkspaceRoot: "/primary",
+      lookupSession: () => undefined,
+    });
+    const outbound = new Set<OutboundListener>();
+    const requests: Array<{ id: string }> = [];
+    const resolved: Record<string, unknown>[] = [];
+    harness.pendingApprovals.observeOutboundLine(
+      JSON.stringify({
+        method: "agent/approvalRequest",
+        params: {
+          sessionId: "session-1",
+          requestId: "gone",
+          connectionId: "worker",
+          generation: 2,
+          request: { toolName: "Bash", args: { command: "ls" } },
+        },
+      }),
+    );
+    harness.ctx.broadcastApprovalResolved = (value) => {
+      resolved.push(value);
+    };
+    harness.ctx.getBridge = () =>
+      ({
+        getLastRunContext: () => ({}),
+        subscribeOutbound: (listener: OutboundListener) => {
+          outbound.add(listener);
+          return () => {
+            outbound.delete(listener);
+          };
+        },
+        injectWorkerMessage: (line: string) => {
+          requests.push(JSON.parse(line));
+        },
+      }) as unknown as AgentBridge;
+    const submitted = handleClientEvent(harness.ctx, {
+      type: "approval.respond",
+      deviceId: "phone-1",
+      sessionId: "session-1",
+      approvalId: "gone",
+      decision: "approve",
+    });
+    await Promise.resolve(); // the pending decision is read from its Host owner
+    const error = {
+      code: -32602,
+      message: "No pending approval",
+      data: { failure: "not_pending" },
+    };
+    for (const listener of outbound) listener(JSON.stringify({ id: requests[0]!.id, error }));
+    await submitted;
+    expect(resolved).toEqual([
+      { sessionId: "session-1", requestId: "gone", connectionId: "worker", generation: 2 },
+    ]);
+    expect(harness.replies).toEqual([
+      {
+        type: "error",
+        approvalId: "gone",
+        message:
+          "This confirmation has expired, was already handled, or belongs to another session.",
+      },
+    ]);
+  });
 });
 
 test("session creation echoes optional browser correlation while legacy clients keep the original reply", async () => {
