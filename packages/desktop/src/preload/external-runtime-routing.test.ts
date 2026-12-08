@@ -98,17 +98,20 @@ describe("the shipped preload actually routes", () => {
     expect(handler).not.toContain("Promise.resolve({ ok: true })");
   });
 
-  test("full access's own approval routes like approve and is marked on both transports", () => {
-    const start = source.indexOf("  autoApprove: (sessionId");
+  test("approve hands a person's marker to both transports and adds none of its own", () => {
+    const start = source.indexOf("  approve: (...args");
     expect(start).toBeGreaterThan(-1);
     const body = source.slice(start, source.indexOf("  keepWaitingForQuestion:", start));
-    expect(body.replace(/\s+/g, " ")).toContain(
-      'externalApprovalIds.has(requestId) || requestId.startsWith("external-approval-") ? ipcRenderer .invoke("externalRuntime:approvalDecision"',
+    const flat = body.replace(/\s+/g, " ");
+    expect(flat).toContain("const submission = readApprovalSubmission(args);");
+    expect(flat).toContain(
+      '.invoke("externalRuntime:approvalDecision", externalDecisionPayload(submission))',
     );
-    expect(body).toContain('rpc("agent/approve"');
-    expect(body).toContain("if (!result?.ok)");
-    // Both transports carry the marker, so neither side logs it as a person's decision.
-    expect(body.match(/automatic: true/g)).toHaveLength(2);
+    expect(flat).toContain('return rpc("agent/approve", kernelApproveParams(submission));');
+    // The marker comes only from the caller (approval-submission.test.ts); full
+    // access and other automatic answers use plain approve and are never logged.
+    expect(source).not.toContain("manual: true");
+    expect(source).not.toContain("autoApprove");
   });
 
   test("restored external requests are registered before renderer replay and resolutions retire them", () => {

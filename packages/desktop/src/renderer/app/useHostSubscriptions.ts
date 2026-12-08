@@ -998,8 +998,9 @@ export function useHostSubscriptions({
           return;
         }
         pendingApprovalDecisions.add(env.requestId);
-        // Marked as full access's answer, so it is never logged as a person's decision.
-        const approved = window.codeshell.autoApprove(env.sessionId, env.requestId);
+        const approved = env.sessionId
+          ? window.codeshell.approve(env.sessionId, env.requestId, "approve")
+          : window.codeshell.approve(env.requestId, "approve");
         void approved
           .then((response) => {
             // Native approve returns a JSON-RPC envelope; a server rejection

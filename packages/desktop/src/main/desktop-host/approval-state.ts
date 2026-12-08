@@ -87,6 +87,24 @@ export class HostApprovalState {
     for (const seen of this.seen.values()) seen.settledAt ??= this.now();
   }
 
+  /**
+   * The worker observers that keep this table and log each decision a person
+   * made in the window (`log`: the Host's kernel decision log).
+   */
+  workerObservers(
+    log: {
+      recordWindowDecision(params: Record<string, unknown>, failed: (error: unknown) => void): void;
+    },
+    failed: (error: unknown) => void,
+  ) {
+    return {
+      observeWorkerLine: (line: ParsedWorkerLine) => this.observe(line),
+      workerExited: (generation: number) => this.reset(generation),
+      approvalAccepted: (params: Record<string, unknown>) =>
+        log.recordWindowDecision(params, failed),
+    };
+  }
+
   /** The log entry for a decision Core accepted. Undefined for the Host's own internal requests. */
   logEntry({
     sessionId,

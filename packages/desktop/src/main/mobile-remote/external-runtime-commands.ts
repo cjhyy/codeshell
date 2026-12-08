@@ -1,7 +1,7 @@
 import { PROVIDER_KINDS } from "@cjhyy/code-shell-core/internal";
 import { randomUUID } from "node:crypto";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
-import type { ApprovalLogVia } from "../../shared/approval-log.js";
+import type { ApprovalLogViaSource } from "../../shared/approval-log.js";
 import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "../external-runtime-control.js";
 import type {
   DispatchMobileChatTurnInput,
@@ -667,14 +667,14 @@ export class MobileExternalRuntimeCommands {
     );
   }
 
-  /** `via`: the phone that answered, for the approval log. */
+  /** `via`: the phone that answered, named when the approval log records it. */
   async respondApproval(
     viewer: string | undefined,
     device: string | undefined,
     sessionId: string,
     requestId: string,
     decision: ExternalApprovalDecision,
-    via?: ApprovalLogVia,
+    via?: ApprovalLogViaSource,
   ): Promise<boolean> {
     const current = await this.authorize(viewer, device, sessionId);
     current.authority.assertCurrent();

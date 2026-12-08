@@ -280,7 +280,13 @@ describe("external runtime decision prompts", () => {
     const first = t.ask(bash);
     await t.graceOver(() => t.promptOf(first.code)?.phase === "im");
     expect(await t.reply(`回答 ${first.code} 拒绝`)).toContain("本次操作未授权");
-    await first.decision;
+    // The runtime hears the host's wording as the reason ...
+    await expect(first.decision).resolves.toEqual({
+      approved: false,
+      reason: "User declined via the originating IM conversation",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0)); // recorded after delivery
+    // ... and the log keeps only what the person said (no reason here).
     expect(t.logged).toEqual([
       {
         at: expect.any(Number),
@@ -291,7 +297,6 @@ describe("external runtime decision prompts", () => {
         result: "denied",
         toolName: "Bash",
         summary: "rm -rf build",
-        reason: "User declined via the originating IM conversation",
       },
     ]);
     const second = t.ask(bash);
@@ -301,6 +306,7 @@ describe("external runtime decision prompts", () => {
       approved: false,
       reason: "approval timed out",
     });
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(t.logged).toHaveLength(1);
     expect(t.logFailures).toEqual([]);
   });

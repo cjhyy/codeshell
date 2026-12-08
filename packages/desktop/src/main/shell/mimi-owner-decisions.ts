@@ -12,7 +12,7 @@ import {
 import { createOwnerReplyHandling } from "../pet/pet-notice-action-controls.js";
 import { createPetExternalReplyModel } from "../pet/pet-external-reply-model.js";
 import { dlog } from "../desktop-logger.js";
-import type { ApprovalLogEntry } from "../../shared/approval-log.js";
+import { approvalLogSink, type ApprovalLogCall } from "../../shared/approval-log.js";
 import type { MimiShellOptions, NativeMimiHost, MimiBoundTasks } from "./mimi-shell-types.js";
 export function startMimiDecisions({
   lastUserMessage,
@@ -23,11 +23,11 @@ export function startMimiDecisions({
   aggregator,
   longTaskCoordinator,
   currentSession,
-  recordApproval,
+  callBusiness,
 }: {
   lastUserMessage(sessionId: string): Promise<string | undefined>;
-  /** Keeps an owner's IM answer in Desktop's local approval log. */
-  recordApproval(entry: ApprovalLogEntry): Promise<unknown>;
+  /** The Host's private append: an owner's IM answer is kept in its approval log. */
+  callBusiness: ApprovalLogCall<"approvalLog/append">;
   options: Pick<
     MimiShellOptions,
     "pendingMobileApprovals" | "mobileOrchestrator" | "externalRuntime" | "revealSessionWindow"
@@ -62,10 +62,9 @@ export function startMimiDecisions({
           (method, params, timeoutMs, options) =>
             bridge.requestWorker(method, params, timeoutMs, options),
           (params) => mobileOrchestrator.broadcastApprovalResolved(params),
-          {
-            append: recordApproval,
-            failed: (error) => dlog("main", "pet.im-decision.log_failed", { error: String(error) }),
-          },
+          approvalLogSink(callBusiness, (error) =>
+            dlog("main", "pet.im-decision.log_failed", { error: String(error) }),
+          ),
         ),
       },
       (source, error) =>

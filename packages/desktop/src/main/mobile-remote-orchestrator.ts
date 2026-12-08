@@ -115,7 +115,8 @@ export interface MobileRemoteOrchestratorDeps {
   remote: RemoteHostManager;
   uploads: MobileUploadService;
   pendingApprovals: MobileApprovalAccess;
-  approvalLog?: OrchestratorCtx["approvalLog"];
+  /** Desktop's local log of the decisions people make on a phone. */
+  approvalLog: OrchestratorCtx["approvalLog"];
   roomManager?: RoomManager;
   roomHistory?: OrchestratorCtx["roomHistory"];
   approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;

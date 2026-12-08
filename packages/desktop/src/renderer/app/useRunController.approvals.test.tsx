@@ -213,8 +213,16 @@ describe("accepted approval decisions", () => {
     expect(mirrored).toEqual([
       { requestId: env.requestId, sessionId: env.sessionId, approved: true },
     ]);
-    expect(calls[1].slice(0, 3)).toEqual(["session", "session", "approve"]);
-    expect(calls[1][5]).toBe("session");
+    // The person's own choice, marked so the approval log keeps it.
+    expect(calls[1]).toEqual([
+      {
+        sessionId: "session",
+        requestId: "session",
+        decision: "approve",
+        scope: "session",
+        manual: true,
+      },
+    ]);
   });
 
   test("treats RPC error envelopes as failures and rejects a conflicting concurrent choice", async () => {
@@ -245,8 +253,10 @@ describe("accepted approval decisions", () => {
     const newest = envelope("newest");
     const firstResponse = deferred();
     const secondResponse = deferred();
-    deliver = (sessionId) =>
-      sessionId === "first" ? firstResponse.promise : secondResponse.promise;
+    deliver = (submission) =>
+      (submission as { sessionId?: string }).sessionId === "first"
+        ? firstResponse.promise
+        : secondResponse.promise;
     const hook = await mount([first, second]);
     let a!: Promise<void>;
     let b!: Promise<void>;
@@ -278,7 +288,16 @@ describe("accepted approval decisions", () => {
     expect(hook.result.current.queue).toEqual([newest]);
     expect(hook.result.current.approval).toBe(newest);
     expect(hook.result.current.history.map((entry) => entry.decision)).toEqual(["approve", "deny"]);
-    expect(calls[1].slice(3)).toEqual(["wrong target", undefined, undefined, undefined]);
+    // A denial sends its reason and never a remembered range.
+    expect(calls[1]).toEqual([
+      {
+        sessionId: "second",
+        requestId: "shared-id",
+        decision: "deny",
+        reason: "wrong target",
+        manual: true,
+      },
+    ]);
   });
 
   test("a failed mobile notification cannot undo or reject an accepted decision", async () => {
@@ -356,5 +375,5 @@ test("recovery retirement is scoped to the session even when approval IDs are re
     await hook.result.current!.controller.decideEnvelope(other, "approve");
   });
   expect(calls).toHaveLength(1);
-  expect(calls[0]?.[0]).toBe("other-session");
+  expect(calls[0]?.[0]).toMatchObject({ sessionId: "other-session", manual: true });
 });

@@ -21,10 +21,12 @@ import { dlog } from "./desktop-logger.js";
 import {
   approvalLogEntry,
   approvalLogSubject,
-  recordQuietly,
+  deliveredDecision,
+  recordAfterDelivery,
   type ApprovalLogEntry,
   type ApprovalLogRuntime,
-  type ApprovalLogVia,
+  type ApprovalLogSink,
+  type ApprovalLogViaSource,
 } from "../shared/approval-log.js";
 
 /** Mirrors core's ApprovalRequest closely enough for the wire. */
@@ -55,6 +57,11 @@ export function askUserApprovalRequest(question: string, options?: Record<string
 export interface ExternalApprovalDecision {
   approved: boolean;
   reason?: string;
+  /**
+   * Main's own wording for the model when the person gave no reason (Mimi's IM
+   * refusal). The runtime receives it as the reason; the log never keeps it.
+   */
+  explanation?: string;
   answer?: string;
   /** Remember the approval for `scope`; set only by {@link parseExternalApprovalDecision}. */
   always?: boolean;
@@ -134,9 +141,16 @@ export function parseExternalApprovalDecision(
 
 /** The runtime start a prompt came from, as the approval log names it. */
 export interface ExternalApprovalRuntime {
-  kind: ApprovalLogRuntime;
+  /** Absent for a runtime the log has no name for. */
+  kind?: ApprovalLogRuntime;
   cwd: string;
 }
+
+/** Each runtime kind the log names. Any other is kept without one, never as a guess. */
+const LOG_RUNTIMES: Readonly<Record<string, ApprovalLogRuntime>> = Object.freeze({
+  "claude-code": "claude",
+  codex: "codex",
+});
 
 interface Pending {
   sessionId: string;
@@ -160,22 +174,9 @@ const APPROVAL_TIMEOUT_MS = 10 * 60_000;
 
 const WITHDRAWN_REASON = "the request was withdrawn before the prompt was answered";
 
-/** `approvals` as one runtime start asks: each prompt names that runtime and its workspace. */
-export function approvalsForRuntime(
-  approvals: Pick<ExternalRuntimeApprovals, "request">,
-  kind: "claude-code" | "codex",
-  cwd: string,
-): Pick<ExternalRuntimeApprovals, "request"> {
-  const runtime: ExternalApprovalRuntime = { kind: kind === "codex" ? "codex" : "claude", cwd };
-  return {
-    request: (sessionId, request, options) =>
-      approvals.request(sessionId, request, { ...options, runtime }),
-  };
-}
-
 /**
- * A window's answer (`externalRuntime:approvalDecision`). Full access answering
- * for the person marks it `automatic`, and that is nobody's decision to log.
+ * A window's answer (`externalRuntime:approvalDecision`). Only a person's own
+ * click is marked `manual` and logged; full access answering for them is not.
  */
 export function settleWindowDecision(
   approvals: Pick<ExternalRuntimeApprovals, "settle"> | null | undefined,
@@ -189,7 +190,7 @@ export function settleWindowDecision(
       requestId,
       parseExternalApprovalDecision(payload),
       senderWebContentsId,
-      payload?.automatic === true ? undefined : { kind: "desktop" },
+      payload?.manual === true ? { kind: "desktop" } : undefined,
     )
   );
 }
@@ -215,9 +216,22 @@ export class ExternalRuntimeApprovals {
       /** Test seam: the clock a prompt's `createdAt` / deadline is read from. */
       now?: () => number;
       /** Desktop's local log of people's answers; a record that fails is only reported. */
-      approvalLog?: { append(entry: ApprovalLogEntry): unknown; failed(error: unknown): void };
+      approvalLog: ApprovalLogSink;
     },
   ) {}
+
+  /**
+   * This router as one runtime start asks: every prompt it raises names that
+   * runtime and its workspace in the approval log. Runtime starts get only this.
+   */
+  forRuntime(kind: string, cwd: string): Pick<ExternalRuntimeApprovals, "request"> {
+    const name = Object.hasOwn(LOG_RUNTIMES, kind) ? LOG_RUNTIMES[kind] : undefined;
+    const runtime: ExternalApprovalRuntime = { ...(name ? { kind: name } : {}), cwd };
+    return {
+      request: (sessionId, request, options) =>
+        this.request(sessionId, request, { ...options, runtime }),
+    };
+  }
 
   /**
    * Ask the renderer. Resolves with the user's decision, or a denial when
@@ -319,13 +333,14 @@ export class ExternalRuntimeApprovals {
    * Answer a pending prompt. Unknown ids are ignored: a decision arriving after
    * a timeout (or twice) must not throw at the renderer, which cannot know the
    * prompt already settled. `via` names the person who answered, for the
-   * approval log; full access answering for them passes none.
+   * approval log (a phone is named once the answer is delivered); full access
+   * answering for them passes none.
    */
   settle(
     requestId: string,
     decision: ExternalApprovalDecision,
     callerWebContentsId?: number,
-    via?: ApprovalLogVia,
+    via?: ApprovalLogViaSource,
   ): boolean {
     const entry = this.pending.get(requestId);
     if (!entry) return false;
@@ -355,7 +370,7 @@ export class ExternalRuntimeApprovals {
     requestId: string,
     decision: ExternalApprovalDecision,
     ownerWebContentsId: number,
-    via?: ApprovalLogVia,
+    via?: ApprovalLogViaSource,
   ): boolean {
     const entry = this.pending.get(requestId);
     if (!entry || entry.sessionId !== sessionId || entry.targetWebContentsId !== ownerWebContentsId)
@@ -442,29 +457,33 @@ export class ExternalRuntimeApprovals {
     requestId: string,
     decision: ExternalApprovalDecision,
     cause: ExternalApprovalCause,
-    via?: ApprovalLogVia,
+    via?: ApprovalLogViaSource,
   ): boolean {
     const timedOut = cause === "timed_out";
     const entry = this.pending.get(requestId);
     if (!entry) return false;
     this.pending.delete(requestId);
     clearTimeout(entry.timer);
-    entry.resolve(decision);
+    entry.resolve(deliveredDecision(decision));
     // Only an answer a person gave is kept; deadlines and withdrawals name nobody.
+    // It is written after the answer is delivered.
     if (cause === "answered" && via) {
       const log = this.deps.approvalLog;
-      recordQuietly(
-        log && ((record: ApprovalLogEntry) => log.append(record)),
+      const at = this.deps.now?.() ?? Date.now();
+      const runtime = entry.runtime;
+      recordAfterDelivery(
+        (record: ApprovalLogEntry) => log.append(record),
         () =>
           approvalLogEntry({
-            at: this.deps.now?.() ?? Date.now(),
-            via,
+            at,
+            via: typeof via === "function" ? via() : via,
             decision,
             subject: approvalLogSubject(entry.request),
             sessionId: entry.sessionId,
-            ...(entry.runtime ? { runtime: entry.runtime.kind, cwd: entry.runtime.cwd } : {}),
+            ...(runtime?.kind ? { runtime: runtime.kind } : {}),
+            ...(runtime ? { cwd: runtime.cwd } : {}),
           }),
-        (error) => log?.failed(error),
+        (error) => log.failed(error),
       );
     }
     const target = [...this.deps.windows()].find(

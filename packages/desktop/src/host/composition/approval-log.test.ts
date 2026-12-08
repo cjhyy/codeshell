@@ -122,6 +122,15 @@ describe("approval log storage", () => {
     ).toEqual([NOW - 3]);
   });
 
+  test("a skipped model question is kept, and listed by its own result", () => {
+    const root = sessionsRoot();
+    const skipped = entry({ result: "skipped", toolName: "__ask_user__", summary: "Ship?" });
+    appendApprovalLog(root, { records: [skipped, entry({ at: NOW - 5 })] }, permit(), NOW);
+    expect(listApprovalLog(root, { result: "skipped" }, NOW).records).toEqual([
+      { ...skipped, id: expect.any(String) },
+    ]);
+  });
+
   test("each write drops decisions older than 90 days, and reads never show them", () => {
     const root = sessionsRoot();
     const old = entry({ at: NOW - APPROVAL_LOG_RETENTION_MS - 1 });
@@ -212,7 +221,7 @@ describe("approval log storage", () => {
       ["a legacy flag", { records: [{ ...entry(), legacy: true }] }],
       ["a fractional time", { records: [entry({ at: NOW + 0.5 })] }],
       ["a missing time", { records: [{ ...entry(), at: undefined }] }],
-      ["an unknown result", { records: [entry({ result: "skipped" as never })] }],
+      ["an unknown result", { records: [entry({ result: "ignored" as never })] }],
       ["an unknown place", { records: [entry({ via: { kind: "web" } as never })] }],
       [
         "an extra place field",
@@ -256,7 +265,7 @@ describe("approval log storage", () => {
       { before: { at: NOW } },
       { before: { at: NOW, id: "x", extra: 1 } },
       { via: "web" },
-      { result: "skipped" },
+      { result: "ignored" },
       { sort: "oldest" },
       null,
     ])
@@ -359,6 +368,21 @@ describe("legacy import", () => {
         NOW,
       ),
     ).toMatchObject({ imported: 1, duplicates: 1 });
+  });
+
+  test("a model question the window declined is imported as skipped", () => {
+    const root = sessionsRoot();
+    const skipped = legacy("deny", NOW - 1, {
+      envelope: {
+        sessionId: "session-legacy",
+        requestId: "question",
+        request: { toolName: "__ask_user__", args: { question: "Ship?" }, description: "Ship?" },
+      },
+    });
+    importLegacyApprovals(root, { entries: [skipped] }, permit(), NOW);
+    expect(listApprovalLog(root, {}, NOW).records).toMatchObject([
+      { result: "skipped", toolName: "__ask_user__", summary: "Ship?" },
+    ]);
   });
 
   test("a legacy entry without a session keeps an empty session part in its key", () => {

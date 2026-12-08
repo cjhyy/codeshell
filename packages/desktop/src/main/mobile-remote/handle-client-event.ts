@@ -1,10 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { MobileApprovalAccess } from "../../shared/pending-approvals.js";
-import {
-  recordQuietly,
-  type ApprovalLogDecision,
-  type ApprovalLogVia,
-} from "../../shared/approval-log.js";
+import { logPhoneDecision, phoneVia, type PhoneApprovalLog } from "./approval-log-phone.js";
 import { readMobileSnapshot } from "./read-snapshot.js";
 import {
   buildSessionHistory,
@@ -120,13 +116,7 @@ export interface OrchestratorCtx {
   approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;
   pendingApprovals: Pick<MobileApprovalAccess, "find" | "pendingSessions">;
   /** Desktop's local log of people's decisions. Recording never changes a decision. */
-  approvalLog?: {
-    record(decision: ApprovalLogDecision): unknown;
-    /** The paired phone's name, when known. */
-    deviceName(deviceId: string): string | undefined;
-    /** A decision that could not be recorded is only logged. */
-    failed(error: unknown): void;
-  };
+  approvalLog: PhoneApprovalLog;
   transcriptSubscriptions?: TranscriptSubscriptionManager;
   getBridge: () => AgentBridge | null;
   mobileSessionCwds: Map<string, string | null>;
@@ -238,38 +228,6 @@ function workerHoldsNoSuchRequest(reply: WorkerReply): boolean {
 
 const STALE_APPROVAL_MESSAGE =
   "This confirmation has expired, was already handled, or belongs to another session.";
-
-/** The phone a decision came from, named when known. A failed lookup is only reported. */
-function phoneVia(
-  log: OrchestratorCtx["approvalLog"],
-  deviceId: string | undefined,
-): ApprovalLogVia {
-  let device: string | undefined;
-  try {
-    device = log && deviceId ? log.deviceName(deviceId) : undefined;
-  } catch (error) {
-    try {
-      log?.failed(error);
-    } catch {
-      // Still a phone, just unnamed.
-    }
-  }
-  return device ? { kind: "phone", device } : { kind: "phone" };
-}
-
-/** Keeps a decision the kernel accepted from a phone, without throwing into or delaying it. */
-function logPhoneDecision(
-  log: OrchestratorCtx["approvalLog"],
-  deviceId: string | undefined,
-  accepted: Pick<ApprovalLogDecision, "sessionId" | "requestId" | "decision">,
-): void {
-  if (!log) return;
-  recordQuietly(
-    (entry: ApprovalLogDecision) => log.record(entry),
-    (): ApprovalLogDecision => ({ ...accepted, at: Date.now(), via: phoneVia(log, deviceId) }),
-    (error) => log.failed(error),
-  );
-}
 
 // Monotonic suffix so two requests for the same method in the same millisecond
 // get distinct ids (Date.now() alone collides under concurrency → reply串台).

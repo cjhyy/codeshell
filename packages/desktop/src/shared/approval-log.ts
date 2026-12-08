@@ -2,18 +2,24 @@
  * The local log of approval decisions that people made: approvals and model
  * questions answered in the desktop window, on a paired phone or through
  * Mimi in IM, including prompts from external Claude Code / Codex sessions.
- * Decisions nobody made by hand (full access answering for the user, rules,
- * timeouts, cancellations) are never recorded. The Host's storage thread owns
- * the file; Main and the Host reach it through private business calls.
+ * Only a decision its surface names as a person's is recorded (the window's
+ * `manual` marker, a phone, an IM conversation): full access answering for the
+ * user, rules, timeouts and cancellations name nobody and are never recorded.
+ * The Host's storage thread owns the file; Main and the Host reach it through
+ * private business calls.
  */
 
-export type ApprovalLogResult = "approved" | "denied" | "answered";
+/** `skipped`: a model question the person declined to answer. */
+export type ApprovalLogResult = "approved" | "denied" | "answered" | "skipped";
 
 /** Where the person decided. A phone or IM channel is named when known. */
 export type ApprovalLogVia =
   | { kind: "desktop" }
   | { kind: "phone"; device?: string }
   | { kind: "im"; channel?: string };
+
+/** Where the person decided, or how to find out once the decision was delivered. */
+export type ApprovalLogViaSource = ApprovalLogVia | (() => ApprovalLogVia);
 
 /** Set only for an external session. */
 export type ApprovalLogRuntime = "claude" | "codex";
@@ -90,6 +96,21 @@ export interface ApprovalLogDecision {
   decision: unknown;
   via: ApprovalLogVia;
   at: number;
+}
+
+/**
+ * One of the Host's private approval log calls, as a surface in Main makes it.
+ * It returns the call's own result, so a stand-in that returns nothing is refused.
+ */
+export type ApprovalLogCall<K extends keyof ApprovalLogOperations> = (
+  method: K,
+  input: ApprovalLogOperations[K]["input"],
+) => Promise<ApprovalLogOperations[K]["result"]>;
+
+/** Where a surface in Main sends what it records; a record that fails is only reported. */
+export interface ApprovalLogSink {
+  append(entry: ApprovalLogEntry): unknown;
+  failed(error: unknown): void;
 }
 
 export interface ApprovalLogOperations {
@@ -203,12 +224,17 @@ export function approvalLogEntry(input: {
   const text = (value: unknown, max: number) =>
     typeof value === "string" && value ? clipText(value, max) : undefined;
   let detail: Pick<ApprovalLogEntry, "result" | "reason" | "answer" | "scope" | "pathScope">;
+  const question = subject?.toolName === "__ask_user__";
   if (typeof decision === "string") {
     // Core takes a bare string as the answer to an asynchronous question.
     detail = { result: "answered", answer: text(decision, APPROVAL_LOG_LIMITS.answer) };
   } else if (fields.approved !== true) {
-    detail = { result: "denied", reason: text(fields.reason, APPROVAL_LOG_LIMITS.reason) };
-  } else if (subject?.toolName === "__ask_user__" || typeof fields.answer === "string") {
+    // Only the person's own words are a reason; a host's `explanation` is not kept.
+    detail = {
+      result: question ? "skipped" : "denied",
+      reason: text(fields.reason, APPROVAL_LOG_LIMITS.reason),
+    };
+  } else if (question || typeof fields.answer === "string") {
     detail = { result: "answered", answer: text(fields.answer, APPROVAL_LOG_LIMITS.answer) };
   } else {
     // Core remembers a grant only with `always` and a session or project range.
@@ -235,6 +261,28 @@ export function approvalLogEntry(input: {
   } as ApprovalLogEntry;
 }
 
+/**
+ * A decision as Core or an external runtime receives it. `explanation` is the
+ * host's own wording for the model when the person gave no reason (an IM
+ * refusal); it travels as the reason and is never logged as theirs.
+ */
+export function deliveredDecision<T extends { reason?: string; explanation?: string }>(
+  decision: T,
+): Omit<T, "explanation"> {
+  const { explanation, ...delivered } = decision;
+  return explanation !== undefined && delivered.reason === undefined
+    ? { ...delivered, reason: explanation }
+    : delivered;
+}
+
+/** Main's surfaces log through the Host: one private business call per record. */
+export function approvalLogSink(
+  callBusiness: ApprovalLogCall<"approvalLog/append">,
+  failed: (error: unknown) => void,
+): ApprovalLogSink {
+  return { append: (entry) => callBusiness("approvalLog/append", { records: [entry] }), failed };
+}
+
 /** Hands one record to `record` without letting it throw into, block or fail its caller. */
 export function recordQuietly<T>(
   record: ((value: T) => unknown) | undefined,
@@ -255,4 +303,17 @@ export function recordQuietly<T>(
   } catch (error) {
     report(error);
   }
+}
+
+/**
+ * As {@link recordQuietly}, once the current task is done: the decision's own
+ * delivery goes first, and anything `build` reads (a phone's pairing record)
+ * is read after it.
+ */
+export function recordAfterDelivery<T>(
+  record: ((value: T) => unknown) | undefined,
+  build: () => T | undefined,
+  failed: (error: unknown) => void,
+): void {
+  setTimeout(() => recordQuietly(record, build, failed), 0);
 }

@@ -6,6 +6,7 @@ import { ExternalRuntimeMirror } from "../external-runtime-control.js";
 import { prepareAgentRunMetadata } from "../agent-run-metadata.js";
 import type { SessionCwdIndexEntry } from "../session-cwd-index.js";
 import { MobileExternalRuntimeCommands } from "./external-runtime-commands.js";
+import { phoneApprovalLog } from "./approval-log-phone.js";
 import { MobileNativeSubmissions } from "./native-submissions.js";
 import { answerMobileModelCatalog, prepareMobileNativeModel } from "./native-model.js";
 import { BUILTIN_CATALOG, createWorkspaceContext } from "@cjhyy/code-shell-core/internal";
@@ -873,7 +874,9 @@ describe("a phone's decision in the approval log", () => {
   async function decide(options: {
     event: Record<string, unknown>;
     response: Record<string, unknown>;
-    log?: Partial<NonNullable<OrchestratorCtx["approvalLog"]>>;
+    log?: Partial<OrchestratorCtx["approvalLog"]>;
+    /** The whole log, as a composition root builds it. */
+    approvalLog?: OrchestratorCtx["approvalLog"];
   }) {
     const harness = createHarness({
       requestedWorkspaceRoot: "/primary",
@@ -896,7 +899,7 @@ describe("a phone's decision in the approval log", () => {
         },
       }),
     );
-    harness.ctx.approvalLog = {
+    harness.ctx.approvalLog = options.approvalLog ?? {
       record: (decision) => recorded.push(decision),
       deviceName: (id) => (id === "phone-1" ? "Test iPhone" : undefined),
       failed: (error) => failures.push(error),
@@ -932,10 +935,41 @@ describe("a phone's decision in the approval log", () => {
     for (const listener of outbound)
       listener(JSON.stringify({ id: requests[0]!.id, ...options.response }));
     await submitted;
-    await new Promise((resolve) => setTimeout(resolve, 0)); // a rejected record reports later
+    // Recorded after delivery; a rejected record reports later still.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
     return { recorded, failures, resolved, replies: harness.replies, before, after: Date.now() };
   }
   const accepted = { result: { ok: true } };
+
+  test("as the gateway wires it, an accepted decision is one Host call naming the phone", async () => {
+    const calls: unknown[] = [];
+    const { resolved, replies } = await decide({
+      event: { decision: "approve" },
+      response: accepted,
+      approvalLog: phoneApprovalLog({
+        callBusiness: async (method, input) => void calls.push([method, input]),
+        devices: { listDevices: () => [{ id: "phone-1", name: "Test iPhone" }] },
+        failed: (error) => {
+          throw error;
+        },
+      }),
+    });
+    expect(calls).toEqual([
+      [
+        "approvalLog/recordDecision",
+        {
+          sessionId: "session-1",
+          requestId: "bash-1",
+          decision: { approved: true },
+          via: { kind: "phone", device: "Test iPhone" },
+          at: expect.any(Number),
+        },
+      ],
+    ]);
+    expect(resolved).toHaveLength(1);
+    expect(replies).toEqual([]);
+  });
 
   test("is kept once the kernel accepts it, naming the phone", async () => {
     const { recorded, failures, resolved, replies, before, after } = await decide({
@@ -1042,7 +1076,7 @@ describe("a phone's decision in the approval log", () => {
     }
   });
 
-  test("an external session's prompt is answered naming the phone, even when its name is unreadable", async () => {
+  test("an external session's prompt is answered first; the phone is named when it is recorded", async () => {
     const harness = createHarness({
       requestedWorkspaceRoot: "/primary",
       lookupSession: () => undefined,
@@ -1056,10 +1090,15 @@ describe("a phone's decision in the approval log", () => {
         return true;
       },
     } as unknown as MobileExternalRuntimeCommands;
+    let lookups = 0;
+    const failures: unknown[] = [];
     const log = {
       record: () => undefined,
-      deviceName: (_id: string): string | undefined => "Test iPhone",
-      failed: (_error: unknown) => undefined,
+      deviceName: (_id: string): string | undefined => {
+        lookups++;
+        return "Test iPhone";
+      },
+      failed: (error: unknown) => void failures.push(error),
     };
     harness.ctx.approvalLog = log;
     const answer = () =>
@@ -1072,13 +1111,8 @@ describe("a phone's decision in the approval log", () => {
         answer: "main",
       });
     await answer();
-    log.deviceName = () => {
-      throw new Error("Trusted device store is corrupt");
-    };
-    log.failed = () => {
-      throw new Error("logger down");
-    };
-    await answer();
+    // Only the phone's id travels with the answer; its pairing record is not read yet.
+    expect(lookups).toBe(0);
     expect(calls).toEqual([
       [
         undefined,
@@ -1086,17 +1120,19 @@ describe("a phone's decision in the approval log", () => {
         "session-1",
         "external-approval-1",
         { approved: true, answer: "main" },
-        { kind: "phone", device: "Test iPhone" },
-      ],
-      [
-        undefined,
-        "phone-1",
-        "session-1",
-        "external-approval-1",
-        { approved: true, answer: "main" },
-        { kind: "phone" },
+        expect.any(Function),
       ],
     ]);
+    const via = calls[0]![5] as () => unknown;
+    expect(via()).toEqual({ kind: "phone", device: "Test iPhone" });
+    expect(lookups).toBe(1);
+    // A store it cannot read still leaves a phone, reported.
+    const unreadable = new Error("Trusted device store is corrupt");
+    log.deviceName = () => {
+      throw unreadable;
+    };
+    expect(via()).toEqual({ kind: "phone" });
+    expect(failures).toEqual([unreadable]);
     expect(harness.replies).toEqual([]);
   });
 });

@@ -2,8 +2,11 @@ import { describe, expect, test } from "bun:test";
 import {
   APPROVAL_LOG_LIMITS,
   approvalLogEntry,
+  approvalLogSink,
   approvalLogSubject,
   clipText,
+  deliveredDecision,
+  recordAfterDelivery,
   recordQuietly,
 } from "./approval-log.js";
 
@@ -112,10 +115,49 @@ describe("approvalLogEntry", () => {
     expect(
       approvalLogEntry({ ...base, subject: bash, decision: { approved: true, answer: "ok" } }),
     ).toMatchObject({ result: "answered", answer: "ok" });
-    // A skipped question is a refusal.
+  });
+
+  test("a model question the person declined is skipped, by its tool and not its wording", () => {
+    const question = { toolName: "__ask_user__", summary: "Which branch?" };
+    for (const decision of [
+      { approved: false },
+      { approved: false, reason: "later" },
+      { approved: "true", answer: "main" },
+    ])
+      expect(approvalLogEntry({ ...base, subject: question, decision })).toEqual({
+        ...base,
+        result: "skipped",
+        toolName: "__ask_user__",
+        summary: "Which branch?",
+        ...(decision.reason ? { reason: "later" } : {}),
+      });
+    // Any other tool's refusal stays a denial, whatever it says.
     expect(
-      approvalLogEntry({ ...base, subject: question, decision: { approved: false } }),
-    ).toMatchObject({ result: "denied" });
+      approvalLogEntry({ ...base, subject: bash, decision: { approved: false, reason: "skip" } }),
+    ).toMatchObject({ result: "denied", reason: "skip" });
+  });
+
+  test("the host's own wording for the model is delivered but never kept as the person's reason", () => {
+    const explained = { approved: false, explanation: "User declined via IM" };
+    expect(deliveredDecision(explained)).toEqual({
+      approved: false,
+      reason: "User declined via IM",
+    });
+    expect(approvalLogEntry({ ...base, subject: bash, decision: explained })).toEqual({
+      ...base,
+      result: "denied",
+      ...bash,
+    });
+    // The person's own reason wins and is the one kept.
+    const said = { approved: false, reason: "Not on main", explanation: "User declined via IM" };
+    expect(deliveredDecision(said)).toEqual({ approved: false, reason: "Not on main" });
+    expect(approvalLogEntry({ ...base, subject: bash, decision: said })).toMatchObject({
+      reason: "Not on main",
+    });
+    expect(deliveredDecision({ approved: true, answer: "main" })).toEqual({
+      approved: true,
+      answer: "main",
+    });
   });
 
   test("an approval records only a range that is actually remembered", () => {
@@ -220,6 +262,23 @@ describe("recordQuietly", () => {
     expect(failures).toEqual(["Error: sync", "Error: build", "Error: async"]);
   });
 
+  test("recordAfterDelivery builds and records only after the current task", async () => {
+    const steps: string[] = [];
+    recordAfterDelivery(
+      (value: string) => steps.push(`record ${value}`),
+      () => {
+        steps.push("build");
+        return "it";
+      },
+      () => steps.push("failed"),
+    );
+    steps.push("delivered");
+    await Promise.resolve();
+    expect(steps).toEqual(["delivered"]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(steps).toEqual(["delivered", "build", "record it"]);
+  });
+
   test("hands over what was built and skips nothing to record", () => {
     const seen: unknown[] = [];
     recordQuietly(
@@ -238,5 +297,27 @@ describe("recordQuietly", () => {
       () => {},
     );
     expect(seen).toEqual([2]);
+  });
+});
+
+describe("approvalLogSink", () => {
+  test("hands each record to the Host as one append, and reports failures as told", async () => {
+    const calls: unknown[] = [];
+    const failures: unknown[] = [];
+    const sink = approvalLogSink(
+      async (method, input) => void calls.push([method, input]),
+      (error) => failures.push(error),
+    );
+    const entry = {
+      at: 1,
+      result: "approved" as const,
+      via: { kind: "desktop" as const },
+      toolName: "Bash",
+      summary: "ls",
+    };
+    await sink.append(entry);
+    sink.failed("offline");
+    expect(calls).toEqual([["approvalLog/append", { records: [entry] }]]);
+    expect(failures).toEqual(["offline"]);
   });
 });

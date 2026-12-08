@@ -3,8 +3,10 @@ import { USER_DECISION_TIMEOUT_MS } from "@cjhyy/code-shell-core/internal";
 import {
   approvalLogEntry,
   approvalLogSubject,
+  deliveredDecision,
   recordQuietly,
   type ApprovalLogEntry,
+  type ApprovalLogSink,
   type ApprovalLogVia,
 } from "../../shared/approval-log.js";
 import type { PetLongTask } from "@cjhyy/code-shell-pet";
@@ -50,7 +52,14 @@ import type {
   NoticeTarget,
 } from "./pet-notice-types.js";
 
-type Decision = { approved: boolean; answer?: string; reason?: string; failure?: "timed_out" };
+type Decision = {
+  approved: boolean;
+  answer?: string;
+  reason?: string;
+  /** Mimi's own wording for the model; Core hears it as the reason, the log never keeps it. */
+  explanation?: string;
+  failure?: "timed_out";
+};
 interface Envelope {
   sessionId: string;
   requestId: string;
@@ -1028,9 +1037,10 @@ export class PetImDecisions {
       case "deny":
       case "skip":
         // No reason on a model question: Core reports a skip and the model continues.
+        // The owner gave no reason either way; the model hears Mimi's explanation.
         decision = skippable
           ? { approved: false }
-          : { approved: false, reason: "User declined via the originating IM conversation" };
+          : { approved: false, explanation: "User declined via the originating IM conversation" };
         break;
       case "wait":
         if (!Number.isFinite(this.expiresAt(entry))) return "它已经在一直等你的回答了。";
@@ -1083,12 +1093,6 @@ type WorkerRequest = (
   options: { meta: { origin: "host"; producer: string } },
 ) => Promise<{ ok: true; result: unknown } | { ok: false; message: string; code?: number }>;
 
-/** Desktop's local log of people's decisions; a record that fails is only reported. */
-export interface ImDecisionLog {
-  append(entry: ApprovalLogEntry): unknown;
-  failed(error: unknown): void;
-}
-
 /** Worker-side effects of an IM decision, kept out of the composition root. */
 export function imDecisionWorkerActions(
   requestWorker: WorkerRequest,
@@ -1100,7 +1104,8 @@ export function imDecisionWorkerActions(
     approved: boolean;
     answer?: string;
   }) => void,
-  log?: ImDecisionLog,
+  /** Desktop's local log of people's decisions; a record that fails is only reported. */
+  log: ApprovalLogSink,
 ): Pick<PetImDecisionsOptions, "approve" | "keepWaiting"> {
   const send = async (method: string, params: Record<string, unknown>, producer: string) => {
     const outcome = await requestWorker(method, params, 15_000, {
@@ -1111,9 +1116,13 @@ export function imDecisionWorkerActions(
   return {
     approve: async (entry, decision, via) => {
       const { request, expiresAt: _expiresAt, ...route } = entry.envelope;
-      await send("agent/approve", { ...route, decision }, "pet-im-decision");
+      await send(
+        "agent/approve",
+        { ...route, decision: deliveredDecision(decision) },
+        "pet-im-decision",
+      );
       // Only a person's answer is kept, and only once the worker accepted it.
-      if (via && log)
+      if (via)
         recordQuietly(
           (record: ApprovalLogEntry) => log.append(record),
           () =>

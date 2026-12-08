@@ -6,6 +6,7 @@ import type { ModelTraceApi } from "./model-trace-api.js";
 import type { GoalControlApi } from "./goal-control-api";
 import type { CcRoomModeApi } from "./cc-room-mode-types";
 import type { MobileSessionAnnouncement } from "./mobile-session-announcement.js";
+import type { ApprovalSubmission } from "./approval-submission.js";
 import type { CloudEnvironmentApi } from "../shared/cloud-environment.js";
 import type { CloudWorkbenchApi } from "../shared/cloud-management.js";
 import type {
@@ -1213,6 +1214,12 @@ export interface CodeshellApi
     expectedStartedAt: number,
   ): Promise<{ marked: boolean }>;
   /**
+   * A person's own decision. Only this form carries `manual`, which lets the
+   * Host and Main keep it in the approval log; answers nobody gave by hand
+   * (full access, a closed Quick Chat) use the positional forms below.
+   */
+  approve(submission: ApprovalSubmission): Promise<RpcResponse>;
+  /**
    * Multi-session form. The dual-arg legacy form is also supported at runtime.
    * `scope` (once/session/project) on an approve threads to the engine's
    * ApprovalResult so the grant can be remembered for the session or project.
@@ -1235,8 +1242,6 @@ export interface CodeshellApi
     scope?: "once" | "session" | "project",
     pathScope?: "file" | "dir" | "tool",
   ): Promise<RpcResponse>;
-  /** Full access's own approval: delivered like `approve`, never logged as a person's decision. */
-  autoApprove(sessionId: string | undefined, requestId: string): Promise<RpcResponse>;
   /** Drop a pending question's auto-continue deadline so it waits for an answer. */
   keepWaitingForQuestion(sessionId: string, requestId: string): Promise<RpcResponse>;
   /** Destroy a chat session and free its resources. */

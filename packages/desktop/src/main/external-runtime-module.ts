@@ -7,11 +7,17 @@ import { dlog } from "./desktop-logger.js";
 import type { DesktopModule } from "./desktop-shutdown.js";
 import { installBrowserHostHooks } from "./browser-runtime/host-hooks.js";
 
+/**
+ * What a runtime start may use of the approval router: every prompt it raises
+ * goes through `forRuntime`, so the approval log names its runtime and workspace.
+ */
+export type HostedRuntimeApprovals = Pick<ExternalRuntimeApprovals, "forRuntime" | "cancelSession">;
+
 export interface ExternalRuntimeModuleOptions {
   hosted(
     epoch: number,
     mirror: ExternalRuntimeMirror,
-    approvals: ExternalRuntimeApprovals,
+    approvals: HostedRuntimeApprovals,
     disconnected: () => void,
   ): { control: ExternalRuntimeControl; close(): void };
   approvals: ConstructorParameters<typeof ExternalRuntimeApprovals>[0];

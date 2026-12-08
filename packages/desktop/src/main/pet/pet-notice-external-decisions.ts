@@ -8,7 +8,7 @@ import {
   type ExternalPendingApproval,
 } from "../external-runtime-approvals.js";
 import { codexNativeApprovalPresentation } from "../external-runtime-codex-approvals.js";
-import type { ApprovalLogVia } from "../../shared/approval-log.js";
+import type { ApprovalLogVia, ApprovalLogViaSource } from "../../shared/approval-log.js";
 import type {
   ImDecision,
   ImDecisionDeliveryResolver,
@@ -34,7 +34,7 @@ export interface ExternalDecisionApprovals {
     requestId: string,
     decision: ExternalApprovalDecision,
     callerWebContentsId?: number,
-    via?: ApprovalLogVia,
+    via?: ApprovalLogViaSource,
   ): boolean;
   /** Deny it as timed out (its deadline passed), exactly as the router's own timer would. */
   expire(requestId: string): boolean;
@@ -178,6 +178,9 @@ export function createExternalDecisions(deps: {
                 approved: decision.approved,
                 ...(decision.answer !== undefined ? { answer: decision.answer } : {}),
                 ...(decision.reason !== undefined ? { reason: decision.reason } : {}),
+                ...(decision.explanation !== undefined
+                  ? { explanation: decision.explanation }
+                  : {}),
               },
               undefined,
               via,

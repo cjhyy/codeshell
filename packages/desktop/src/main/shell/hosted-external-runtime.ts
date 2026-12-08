@@ -3,7 +3,7 @@ import { isFeatureEnabled } from "@cjhyy/code-shell-core/extension";
 import { CODING_TOOLS } from "@cjhyy/code-shell-capability-coding/capability";
 import type { createDesktopHost } from "../desktop-host/main.js";
 import { connectExternalRuntimeControl } from "../desktop-host/external-runtime-control-client.js";
-import { approvalsForRuntime, askUserApprovalRequest } from "../external-runtime-approvals.js";
+import { askUserApprovalRequest } from "../external-runtime-approvals.js";
 import { nativeRuntimePolicy } from "../external-runtime-computer-use.js";
 import { createExternalMainToolDispatch } from "../external-runtime-interactive-tools.js";
 import type { ExternalRuntimeModuleOptions } from "../external-runtime-module.js";
@@ -53,7 +53,7 @@ export function bindHostedExternalRuntime(
         const { sessionId, cwd, ownerWebContentsId } = request;
         const mainRoot = request.mainRoot ?? cwd;
         // Every prompt this start raises names its runtime in the approval log.
-        const runtimeApprovals = approvalsForRuntime(approvals, request.kind, cwd);
+        const runtimeApprovals = approvals.forRuntime(request.kind, cwd);
         const admitted = service.readMainAuthority(mainRoot);
         function assertCurrent() {
           signal.throwIfAborted();

@@ -30,7 +30,7 @@ const MAX_APPEND = 100;
 const MAX_IMPORT = 1_000;
 const DEFAULT_PAGE = 100;
 const MAX_PAGE = 500;
-const RESULTS = new Set(["approved", "denied", "answered"]);
+const RESULTS = new Set(["approved", "denied", "answered", "skipped"]);
 const ENTRY_FIELDS = new Set([
   "at",
   "result",
@@ -297,11 +297,12 @@ function legacyRecord(value: unknown): ApprovalLogRecord | undefined {
   )
     return;
   const denied = value.decision === "deny";
+  const question = request.toolName === "__ask_user__";
   return {
     id: `legacy:${sessionId ?? ""}:${requestId}:${at}`,
     legacy: true,
     at,
-    result: denied ? "denied" : request.toolName === "__ask_user__" ? "answered" : "approved",
+    result: denied ? (question ? "skipped" : "denied") : question ? "answered" : "approved",
     via: { kind: "desktop" },
     ...(sessionId ? { sessionId: sessionId as string } : {}),
     ...approvalLogSubject(request),

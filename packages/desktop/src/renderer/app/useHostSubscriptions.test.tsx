@@ -157,9 +157,6 @@ describe("host subscriptions and recovery", () => {
         approve: async (...args: unknown[]) => {
           approveCalls.push(args);
         },
-        autoApprove: async (...args: unknown[]) => {
-          approveCalls.push(["autoApprove", ...args]);
-        },
         mobileRemote: { notifyApprovalResolved: async () => {} },
         externalRuntime: { onSessionState: subscribe("onExternalSessionState") },
         ...Object.fromEntries(
@@ -531,8 +528,7 @@ describe("host subscriptions and recovery", () => {
       read.resolve([write, ask]);
       await flushMicrotasks();
     });
-    // Full access answers with the marked call, so the log never counts it as a person's.
-    expect(approveCalls).toEqual([["autoApprove", "pinned-1", "write"]]);
+    expect(approveCalls).toEqual([["pinned-1", "write", "approve"]]);
     expect(approvals.value).toEqual([]);
     expect(actions).toEqual([
       expect.objectContaining({
@@ -1001,6 +997,23 @@ describe("host subscriptions and recovery", () => {
     expect(approveCalls).toEqual([]);
   });
 
+  test("answers nobody gave by hand are never marked as a person's", async () => {
+    // A closed Quick Chat's late request is denied for it; full access approves another.
+    userSettings = { permissionMode: "bypass" };
+    hook = await renderHook(() => useHostSubscriptions(params));
+    await act(async () => {
+      listeners.get("onApprovalRequest")!({ ...approval("late"), sessionId: "qchat-closed" });
+      listeners.get("onApprovalRequest")!(approval("full-access"));
+      await flushMicrotasks();
+    });
+    expect(approveCalls).toEqual([
+      ["qchat-closed", "late", "deny", "quick chat is no longer active"],
+      ["pinned-1", "full-access", "approve"],
+    ]);
+    // Only the object form carries the marker; none of these calls is one.
+    expect(approveCalls.flat().some((arg) => typeof arg === "object")).toBe(false);
+  });
+
   test("background full access works while the foreground draft has no configuration", async () => {
     params.routing.activeBucketRef.current = "other-project::empty-draft";
     userSettings = { permissionMode: "bypass" };
@@ -1010,7 +1023,7 @@ describe("host subscriptions and recovery", () => {
       await flushMicrotasks();
     });
     expect(permissionReads).toEqual(["pinned-1"]);
-    expect(approveCalls).toEqual([["autoApprove", "pinned-1", "approval-one"]]);
+    expect(approveCalls).toEqual([["pinned-1", "approval-one", "approve"]]);
     expect(approvals.value).toEqual([]);
   });
 
@@ -1369,7 +1382,7 @@ describe("host subscriptions and recovery", () => {
   test("a failed automatic approval stays reviewable without publishing a false resolution", async () => {
     const mirrored: unknown[] = [];
     params.permissions.permissionOverrideForBucketRef.current = () => "bypass";
-    window.codeshell.autoApprove = async () => {
+    window.codeshell.approve = async () => {
       throw new Error("worker unavailable");
     };
     window.codeshell.mobileRemote.notifyApprovalResolved = async (env) => {
@@ -1388,7 +1401,7 @@ describe("host subscriptions and recovery", () => {
   test("a JSON-RPC error response is not advertised as successful approval", async () => {
     const mirrored: unknown[] = [];
     params.permissions.permissionOverrideForBucketRef.current = () => "bypass";
-    window.codeshell.autoApprove = async () => ({
+    window.codeshell.approve = async () => ({
       jsonrpc: "2.0",
       id: "rpc-1",
       error: { code: -32004, message: "No such session" },
@@ -1495,8 +1508,8 @@ describe("host subscriptions and recovery", () => {
       listeners.get("onApprovalRequest")!(approval("reused"));
     });
     expect(approveCalls).toEqual([
-      ["autoApprove", "pinned-1", "reused"],
-      ["autoApprove", "pinned-1", "reused"],
+      ["pinned-1", "reused", "approve"],
+      ["pinned-1", "reused", "approve"],
     ]);
     expect(approvals.value).toEqual([]);
   });

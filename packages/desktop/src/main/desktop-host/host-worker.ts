@@ -19,18 +19,18 @@ import { WorkerBridgeCore } from "@cjhyy/code-shell-server/worker";
 import { parseWorkerLine, type ParsedWorkerLine } from "../worker-line.js";
 import type { WorkerCommand, WorkerNotice, WorkerPort } from "./worker-wire.js";
 
-/** Full access answers through the same call as a person; its marker stops at the Host. */
-function withoutAutomaticMarker(request: WorkbenchRequest) {
+/** A person's own decision is marked `manual` by the window; the marker stops at the Host. */
+function withoutManualMarker(request: WorkbenchRequest) {
   const params: unknown = request.params;
   if (
     request.method !== "agent/approve" ||
     !params ||
     typeof params !== "object" ||
-    !("automatic" in params)
+    !("manual" in params)
   )
-    return { request, automatic: false };
-  const { automatic, ...rest } = params as Record<string, unknown>;
-  return { request: { ...request, params: rest }, automatic: automatic === true };
+    return { request, manual: false };
+  const { manual, ...rest } = params as Record<string, unknown>;
+  return { request: { ...request, params: rest }, manual: manual === true };
 }
 
 /** One stdio executor lives and dies with this particular utility generation. */
@@ -45,13 +45,13 @@ export function bindHostWorker(
     runOperations?: HostRunOperations;
     observeWorkerLine?(line: ParsedWorkerLine): void;
     workerExited?(generation: number): void;
-    /** Core accepted a window's decision; full access's automatic answers are not reported. */
-    approvalAccepted?(params: Record<string, unknown>): void;
+    /** Core accepted a decision a person made in the window (marked `manual`). */
+    approvalAccepted(params: Record<string, unknown>): void;
     petProjection?: {
       observe(line: ParsedWorkerLine): boolean;
       workerState(generation: number, state: "active" | "disconnected" | "reclaimed"): void;
     };
-  } = {},
+  },
 ) {
   let active = true;
   let generation = 0;
@@ -389,7 +389,7 @@ export function bindHostWorker(
       current: () => void,
       beforeDispatch = current,
     ): Promise<unknown> {
-      const { request, automatic } = withoutAutomaticMarker(input);
+      const { request, manual } = withoutManualMarker(input);
       await hostRuntimePath.ready;
       beforeDispatch();
       if (!active || admissions.size >= 128) throw new Error("Agent admission is unavailable");
@@ -449,9 +449,10 @@ export function bindHostWorker(
         ...(error ? { error } : { result: outcome.status === "result" ? outcome.result : null }),
       };
       if (!local) post({ type: "renderer-settled", line: JSON.stringify(response) });
-      if (!error && request.method === "agent/approve" && !automatic)
+      // Only a person's marked decision is logged; anything automatic names nobody.
+      if (!error && request.method === "agent/approve" && manual)
         try {
-          observers.approvalAccepted?.(request.params);
+          observers.approvalAccepted(request.params);
         } catch {
           // The approval log is a side record; an accepted decision stays accepted.
         }

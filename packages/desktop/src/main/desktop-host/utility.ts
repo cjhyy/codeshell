@@ -646,12 +646,9 @@ parent.on("message", ({ data, ports }) => {
       historyFence,
       runOperations,
       output,
-      observeWorkerLine: (line) => approvals.observe(line),
-      workerExited: (generation) => approvals.reset(generation),
-      approvalAccepted: (params) =>
-        decisionLog.recordWindowDecision(params, (error) =>
-          console.warn("[Desktop Host] Approval log", error),
-        ),
+      ...approvals.workerObservers(decisionLog, (error) =>
+        console.warn("[Desktop Host] Approval log", error),
+      ),
       petProjection: projection,
     });
     return;

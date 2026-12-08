@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { approvalLogSink } from "../../shared/approval-log.js";
 import { scriptedReplyModel } from "./test-utils/scripted-reply-model.js";
 import { createPetLongTask, parsePetLongTask } from "../../../../pet/src/long-task.js";
 import type { DesktopPetProjectionSnapshot } from "./pet-state-aggregator.js";
@@ -538,7 +539,11 @@ describe("IM task confirmations", () => {
     expect(await h.reply(code, "1")).not.toContain("已处理");
     expect(h.approvals).toHaveLength(0);
     await h.reply(code, "拒绝");
-    expect(h.approvals[0]!.decision).toMatchObject({ approved: false });
+    // The host's wording tells the model why; it is not something the person said.
+    expect(h.approvals[0]!.decision).toEqual({
+      approved: false,
+      explanation: "User declined via the originating IM conversation",
+    });
   });
 
   test("retries a failed submission with the same dedupe key", async () => {
@@ -1486,7 +1491,7 @@ describe("IM decisions in the approval log", () => {
     await w.actions.approve(question, { approved: true, answer: "main" }, wechat);
     await w.actions.approve(
       bash,
-      { approved: false, reason: "User declined via the originating IM conversation" },
+      { approved: false, explanation: "User declined via the originating IM conversation" },
       { kind: "im" },
     );
     expect(w.recorded).toEqual([
@@ -1514,13 +1519,60 @@ describe("IM decisions in the approval log", () => {
         result: "denied",
         toolName: "Bash",
         summary: "npm publish",
-        reason: "User declined via the originating IM conversation",
+      },
+    ]);
+    // The kernel still hears why, as the reason it reports to the model.
+    expect(w.sent.at(-1)).toEqual([
+      "agent/approve",
+      {
+        sessionId: "session-1",
+        requestId: "request-1",
+        connectionId: "worker",
+        generation: 3,
+        decision: {
+          approved: false,
+          reason: "User declined via the originating IM conversation",
+        },
       },
     ]);
     for (const record of w.recorded as Array<{ at: number }>)
       expect(record.at >= before && record.at <= Date.now()).toBe(true);
     expect(w.resolved).toHaveLength(3);
     expect(w.failures).toEqual([]);
+  });
+
+  test("as Mimi's runtime wires it, a person's answer is one Host append naming the channel", async () => {
+    const writes: unknown[] = [];
+    const failures: unknown[] = [];
+    const actions = imDecisionWorkerActions(
+      async () => accepted,
+      () => {},
+      approvalLogSink(
+        async (method, input) => void writes.push([method, input]),
+        (error) => failures.push(error),
+      ),
+    );
+    await actions.approve(bash, { approved: true }, wechat);
+    // The deadline answers for nobody.
+    await actions.approve(bash, { approved: false, failure: "timed_out" });
+    expect(writes).toEqual([
+      [
+        "approvalLog/append",
+        {
+          records: [
+            {
+              at: expect.any(Number),
+              via: wechat,
+              sessionId: "session-1",
+              result: "approved",
+              toolName: "Bash",
+              summary: "npm publish",
+            },
+          ],
+        },
+      ],
+    ]);
+    expect(failures).toEqual([]);
   });
 
   test("the deadline's own denial and an answer the worker refused are not kept", async () => {

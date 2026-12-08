@@ -4,8 +4,8 @@
  * hole. Every "cannot ask" path below is asserted to deny.
  */
 import { describe, expect, test } from "bun:test";
+import { approvalLogSink } from "../shared/approval-log.js";
 import {
-  approvalsForRuntime,
   askUserApprovalRequest,
   ExternalRuntimeApprovals,
   EXTERNAL_APPROVAL_ID_PREFIX,
@@ -31,12 +31,17 @@ function fakeWindow(id: number, sent: Array<{ channel: string; payload: unknown 
 
 function router(windows: FakeWindow[], owner?: (sessionId: string) => number | undefined) {
   return new ExternalRuntimeApprovals({
+    approvalLog: noLog,
     windows: () => windows as never,
     ...(owner ? { ownerWebContentsId: owner } : {}),
   });
 }
 
 const request = { toolName: "Bash", riskLevel: "high" as const };
+/** Tests that are not about the approval log still have to say where it goes. */
+const noLog = { append: () => {}, failed: () => {} };
+/** The log is written after the answer is delivered. */
+const delivered = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("ExternalRuntimeApprovals", () => {
   test("paired replay and decisions require both the selected Session and its owner", async () => {
@@ -44,6 +49,7 @@ describe("ExternalRuntimeApprovals", () => {
     const other = fakeWindow(2);
     const events: ExternalApprovalEvent[] = [];
     const approvals = new ExternalRuntimeApprovals({
+      approvalLog: noLog,
       windows: () => [owner.window, other.window] as never,
       ownerWebContentsId: (sessionId) => (sessionId === "other-owner" ? 2 : 1),
       onPendingChange: (event) => events.push(event),
@@ -111,6 +117,7 @@ describe("ExternalRuntimeApprovals", () => {
   test("observer failures cannot settle or strand the original approval", async () => {
     const { window, sent } = fakeWindow(1);
     const approvals = new ExternalRuntimeApprovals({
+      approvalLog: noLog,
       windows: () => [window] as never,
       onPendingChange: () => {
         throw new Error("phone disconnected");
@@ -131,6 +138,7 @@ describe("ExternalRuntimeApprovals", () => {
       throw new Error("owner closed");
     };
     const approvals = new ExternalRuntimeApprovals({
+      approvalLog: noLog,
       windows: () => [broken.window] as never,
       onPendingChange: (event) => events.push(event),
     });
@@ -145,6 +153,7 @@ describe("ExternalRuntimeApprovals", () => {
     const { window, sent } = fakeWindow(1);
     const events: ExternalApprovalEvent[] = [];
     const approvals = new ExternalRuntimeApprovals({
+      approvalLog: noLog,
       windows: () => [window] as never,
       timeoutMs: 5,
       onPendingChange: (event) => events.push(event),
@@ -349,6 +358,7 @@ describe("ExternalRuntimeApprovals", () => {
   test("timeout retires the card, excludes it from recovery, and rejects a late answer", async () => {
     const { window, sent } = fakeWindow(1);
     const approvals = new ExternalRuntimeApprovals({
+      approvalLog: noLog,
       windows: () => [window] as never,
       timeoutMs: 5,
     });
@@ -415,6 +425,7 @@ describe("ExternalRuntimeApprovals", () => {
     const other = fakeWindow(2);
     let clock = 1_000;
     const approvals = new ExternalRuntimeApprovals({
+      approvalLog: noLog,
       windows: () => [owner.window, other.window] as never,
       ownerWebContentsId: (sessionId) => (sessionId === "two" ? 2 : 1),
       timeoutMs: 60_000,
@@ -451,6 +462,7 @@ describe("ExternalRuntimeApprovals", () => {
     const mobile: ExternalApprovalEvent[] = [];
     const mimi: ExternalApprovalEvent[] = [];
     const approvals = new ExternalRuntimeApprovals({
+      approvalLog: noLog,
       windows: () => [window] as never,
       onPendingChange: (event) => {
         mobile.push(event);
@@ -480,6 +492,7 @@ describe("ExternalRuntimeApprovals", () => {
     const { window, sent } = fakeWindow(1);
     const events: ExternalApprovalEvent[] = [];
     const approvals = new ExternalRuntimeApprovals({
+      approvalLog: noLog,
       windows: () => [window] as never,
       onPendingChange: (event) => events.push(event),
     });
@@ -505,6 +518,7 @@ describe("ExternalRuntimeApprovals", () => {
     const owner = fakeWindow(1);
     const events: ExternalApprovalEvent[] = [];
     const approvals = new ExternalRuntimeApprovals({
+      approvalLog: noLog,
       windows: () => [owner.window] as never,
       ownerWebContentsId: () => 1,
       onPendingChange: (event) => events.push(event),
@@ -615,6 +629,7 @@ describe("the approval log", () => {
       }),
     ).toBe(true);
     await Promise.all([approved.decision, asked.decision, denied.decision]);
+    await delivered();
     expect(t.recorded).toEqual([
       {
         at: 42,
@@ -681,6 +696,7 @@ describe("the approval log", () => {
     expect(t.approvals.settle(timedOut.requestId, { approved: true }, 1, { kind: "desktop" })).toBe(
       false,
     );
+    await delivered();
     expect(t.recorded).toEqual([]);
     expect(t.failures).toEqual([]);
   });
@@ -690,6 +706,7 @@ describe("the approval log", () => {
     const plain = t.ask("sess", { toolName: "Write" }, {});
     t.approvals.settle(plain.requestId, { approved: true }, 1, { kind: "desktop" });
     await plain.decision;
+    await delivered();
     expect(t.recorded).toEqual([
       {
         at: 42,
@@ -716,22 +733,32 @@ describe("the approval log", () => {
         true,
       );
       await expect(asked.decision).resolves.toEqual({ approved: true });
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await delivered();
+      await delivered();
       expect(t.failures).toEqual([broken]);
     }
   });
 
-  test("a window's answer is a person's unless full access sent it", async () => {
+  test("a window's answer is logged only when a person's click marked it", async () => {
     const t = logged();
     const person = t.ask();
     expect(
-      settleWindowDecision(t.approvals, { requestId: person.requestId, approved: true }, 1),
+      settleWindowDecision(
+        t.approvals,
+        { requestId: person.requestId, approved: true, manual: true },
+        1,
+      ),
     ).toBe(true);
+    // Full access (no marker) and anything but an explicit true name nobody.
     const automatic = t.ask();
+    expect(
+      settleWindowDecision(t.approvals, { requestId: automatic.requestId, approved: true }, 1),
+    ).toBe(true);
+    const loose = t.ask();
     expect(
       settleWindowDecision(
         t.approvals,
-        { requestId: automatic.requestId, approved: true, automatic: true },
+        { requestId: loose.requestId, approved: true, manual: "true" },
         1,
       ),
     ).toBe(true);
@@ -747,7 +774,8 @@ describe("the approval log", () => {
       false,
     );
     expect(settleWindowDecision(t.approvals, { approved: true }, 1)).toBe(false);
-    await Promise.all([person.decision, automatic.decision]);
+    await Promise.all([person.decision, automatic.decision, loose.decision]);
+    await delivered();
     expect(t.recorded).toEqual([
       expect.objectContaining({ via: { kind: "desktop" }, result: "approved", toolName: "Bash" }),
     ]);
@@ -760,25 +788,128 @@ describe("the approval log", () => {
     for (const [kind, name] of [
       ["claude-code", "claude"],
       ["codex", "codex"],
+      // A runtime the log has no name for is kept without one, never as another.
+      ["gemini", undefined],
     ] as const) {
-      const pending = approvalsForRuntime(t.approvals, kind, "/work").request("sess", bashRequest);
+      const pending = t.approvals.forRuntime(kind, "/work").request("sess", bashRequest);
       const { requestId } = t.approvals.pendingAll().at(-1)!;
       t.approvals.settle(requestId, { approved: true }, 1, { kind: "desktop" });
       await pending;
-      expect(t.recorded.at(-1)).toMatchObject({ runtime: name, cwd: "/work" });
+      await delivered();
+      expect(t.recorded.at(-1)).toMatchObject({ cwd: "/work" });
+      if (name) expect(t.recorded.at(-1)).toMatchObject({ runtime: name });
+      else expect(t.recorded.at(-1)).not.toHaveProperty("runtime");
     }
     // Its own options still reach the router.
     const asker = new AbortController();
-    const withdrawn = approvalsForRuntime(t.approvals, "codex", "/work").request(
-      "sess",
-      bashRequest,
-      { signal: asker.signal },
-    );
+    const withdrawn = t.approvals
+      .forRuntime("codex", "/work")
+      .request("sess", bashRequest, { signal: asker.signal });
     asker.abort();
     await expect(withdrawn).resolves.toEqual({
       approved: false,
       reason: "the request was withdrawn before the prompt was answered",
     });
-    expect(t.recorded).toHaveLength(2);
+    await delivered();
+    expect(t.recorded).toHaveLength(3);
+  });
+
+  test("the host's own wording reaches the runtime but is never kept as the person's reason", async () => {
+    const t = logged();
+    const declined = t.ask();
+    t.approvals.settle(
+      declined.requestId,
+      { approved: false, explanation: "User declined via the originating IM conversation" },
+      undefined,
+      { kind: "im", channel: "wechat" },
+    );
+    await expect(declined.decision).resolves.toEqual({
+      approved: false,
+      reason: "User declined via the originating IM conversation",
+    });
+    await delivered();
+    expect(t.recorded).toEqual([
+      expect.objectContaining({ result: "denied", via: { kind: "im", channel: "wechat" } }),
+    ]);
+    expect(t.recorded[0]).not.toHaveProperty("reason");
+  });
+
+  test("a phone is named only once its answer is on its way", async () => {
+    const t = logged();
+    const steps: string[] = [];
+    const asked = t.ask();
+    void asked.decision.then(() => steps.push("delivered"));
+    t.approvals.settleForSession("sess", asked.requestId, { approved: true }, 1, () => {
+      steps.push("named");
+      return { kind: "phone", device: "Pixel" };
+    });
+    await asked.decision;
+    await Promise.resolve();
+    expect(steps).toEqual(["delivered"]);
+    await delivered();
+    expect(steps).toEqual(["delivered", "named"]);
+    expect(t.recorded).toEqual([
+      expect.objectContaining({ via: { kind: "phone", device: "Pixel" }, result: "approved" }),
+    ]);
+  });
+});
+
+describe("the external runtime's approval wiring", () => {
+  test("a person's answer in the window is written once, naming the runtime start that asked", async () => {
+    const { createExternalRuntimeModule } = await import("./external-runtime-module.js");
+    const owner = fakeWindow(1);
+    const writes: unknown[] = [];
+    const failures: unknown[] = [];
+    let asked: Promise<unknown> | undefined;
+    const external = createExternalRuntimeModule(() => ({
+      approvals: {
+        windows: () => [owner.window] as never,
+        ownerWebContentsId: () => 1,
+        // As main/shell/external-runtime.ts wires it: one Host business call per record.
+        approvalLog: approvalLogSink(
+          async (method, input) => void writes.push([method, input]),
+          (error) => failures.push(error),
+        ),
+      },
+      hosted(epoch, _mirror, approvals) {
+        // A Codex start in /work asks, as hosted-external-runtime.ts does.
+        asked = approvals
+          .forRuntime("codex", "/work")
+          .request("sess", { toolName: "Bash", args: { command: "npm publish" } });
+        return {
+          control: { epoch, stopAll: async () => {} } as never,
+          close() {},
+        };
+      },
+    }));
+    external.start();
+    expect(external.control).not.toBeNull();
+    const { requestId } = owner.sent.at(-1)!.payload as { requestId: string };
+    expect(
+      settleWindowDecision(external.approvals, { requestId, approved: true, manual: true }, 1),
+    ).toBe(true);
+    await expect(asked).resolves.toEqual({ approved: true });
+    await delivered();
+    expect(writes).toEqual([
+      [
+        "approvalLog/append",
+        {
+          records: [
+            {
+              at: expect.any(Number),
+              via: { kind: "desktop" },
+              runtime: "codex",
+              sessionId: "sess",
+              cwd: "/work",
+              result: "approved",
+              toolName: "Bash",
+              summary: "npm publish",
+            },
+          ],
+        },
+      ],
+    ]);
+    expect(failures).toEqual([]);
+    await external.dispose();
   });
 });

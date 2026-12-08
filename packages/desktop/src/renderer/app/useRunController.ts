@@ -1528,26 +1528,16 @@ export function useRunController({
     // one delivery promise and record the accepted decision exactly once.
     const submission = Promise.resolve().then(async () => {
       if (!isCurrent()) return;
-      const approveScope = decision === "approve" ? scope : undefined;
-      const approvePathScope = decision === "approve" ? pathScope : undefined;
-      const response = env.sessionId
-        ? await window.codeshell.approve(
-            env.sessionId,
-            env.requestId,
-            decision,
-            reason,
-            undefined,
-            approveScope,
-            approvePathScope,
-          )
-        : await window.codeshell.approve(
-            env.requestId,
-            decision,
-            reason,
-            undefined,
-            approveScope,
-            approvePathScope,
-          );
+      // A person's own choice: marked so the approval log keeps it.
+      const response = await window.codeshell.approve({
+        ...(env.sessionId ? { sessionId: env.sessionId } : {}),
+        requestId: env.requestId,
+        decision,
+        ...(reason !== undefined ? { reason } : {}),
+        ...(decision === "approve" && scope ? { scope } : {}),
+        ...(decision === "approve" && pathScope ? { pathScope } : {}),
+        manual: true,
+      });
       if (!isCurrent()) return;
       // The core RPC bridge returns error envelopes without rejecting.
       if (response?.error) throw new Error(response.error.message);

@@ -1022,10 +1022,13 @@ test("a phone's answer to an external prompt reaches the router naming the phone
       "external",
       requestId,
       { approved: true },
-      { kind: "phone", device: "Test iPhone" },
+      // The phone is named when the record is written, after the answer is delivered.
+      () => ({ kind: "phone", device: "Test iPhone" }),
     ),
   ).toBe(true);
   await expect(pending).resolves.toEqual({ approved: true });
+  expect(recorded).toEqual([]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
   expect(recorded).toEqual([
     {
       at: expect.any(Number),
@@ -1047,6 +1050,7 @@ test("mobile external approval replay and response require the exact authenticat
       { isDestroyed: () => false, webContents: { id: 77, send() {} } } as unknown as BrowserWindow,
     ],
     ownerWebContentsId: () => 77,
+    approvalLog: { append: () => undefined, failed: () => undefined },
   });
   const f = harness({
     approvals: () => approvals,
