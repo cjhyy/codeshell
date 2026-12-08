@@ -87,6 +87,12 @@ export function createDesktopTaskInbox({
       .then(() => markSessionTaskDirty(id))
       .catch((error) => dlog("main", "task-inbox.user-continue", { error: String(error) }));
   }
+  const archiveListeners = new Set<(sessionId: string) => void>();
+  /** Every archive entry point (sidebar, Mimi, mobile, auto-archive) ends up here. */
+  function onSessionArchived(listener: (sessionId: string) => void): () => void {
+    archiveListeners.add(listener);
+    return () => archiveListeners.delete(listener);
+  }
   async function archiveDiskSession(id: string, archivedAt: number | undefined) {
     await desktopHost.callBusiness("sessions/archive", { sessionId: id, archivedAt });
     await taskInboxService.sessionIntent({
@@ -94,6 +100,7 @@ export function createDesktopTaskInbox({
       sessionId: id,
     });
     markSessionTaskDirty(id);
+    if (archivedAt !== undefined) for (const listener of archiveListeners) listener(id);
   }
 
   const taskInboxSources = createTaskInboxSources({
@@ -205,6 +212,7 @@ export function createDesktopTaskInbox({
     taskInboxService,
     listAllDiskSessions,
     archiveDiskSession,
+    onSessionArchived,
     markSessionTaskDirty,
     userContinuedTask,
     observeWorkerTasks,
