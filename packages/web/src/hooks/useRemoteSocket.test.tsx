@@ -8,6 +8,7 @@ import {
   loadAccountRelayCredential,
   remoteDeviceCredential,
 } from "../lib/accountRelaySession.js";
+import { browserRemotePlatform, configureRemotePlatform } from "../lib/platform.js";
 
 class MemoryStorage {
   private readonly values = new Map<string, string>();
@@ -311,7 +312,7 @@ describe("useRemoteSocket resync", () => {
     }
   });
 
-  test("proactive renewal is single-flight and replaces only the authenticated generation without replay", async () => {
+  test("proactive renewal hands off to an authenticated replacement without going offline or replaying", async () => {
     setupBrowser();
     window.location.origin = "https://computer.fixture.test";
     const now = 1_800_000_000_000;
@@ -320,7 +321,7 @@ describe("useRemoteSocket resync", () => {
     let renew: (() => void) | undefined;
     const restoreTimer = defineTestProperty(globalThis, "setTimeout", {
       value: (run: () => void, ms: number, ...args: unknown[]) => {
-        if (ms === 270_000) {
+        if (ms === 240_000) {
           renew = run;
           return -1234;
         }
@@ -354,9 +355,12 @@ describe("useRemoteSocket resync", () => {
       });
     }) as typeof fetch;
     const resync: ResyncReason[] = [];
-    const hook = await renderHook(() =>
-      useRemoteSocket({ onResyncNeeded: (reason) => resync.push(reason) }),
-    );
+    const statuses: string[] = [];
+    const hook = await renderHook(() => {
+      const socket = useRemoteSocket({ onResyncNeeded: (reason) => resync.push(reason) });
+      statuses.push(socket.status);
+      return socket;
+    });
     try {
       const old = FakeWebSocket.instances[0]!;
       await act(async () => {
@@ -368,6 +372,7 @@ describe("useRemoteSocket resync", () => {
       expect(hook.result.current.send({ type: "chat.send", text: "one request" }, generation)).toBe(
         true,
       );
+      statuses.length = 0;
       await act(async () => {
         renew!();
         for (const name of ["focus", "pageshow", "online"]) window.dispatchEvent(new Event(name));
@@ -381,13 +386,26 @@ describe("useRemoteSocket resync", () => {
         await flushMicrotasks();
       });
       expect(FakeWebSocket.instances).toHaveLength(2);
-      expect(old.readyState).toBe(FakeWebSocket.CLOSED);
+      // The old socket keeps serving until its replacement authenticates.
+      expect(old.readyState).toBe(FakeWebSocket.OPEN);
+      expect(hook.result.current.status).toBe("online");
       const current = FakeWebSocket.instances[1]!;
       await act(async () => {
         current.open();
+        // Replacement output before authentication is never surfaced.
+        current.message({ type: "session.list.ok", sessions: [] });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.status).toBe("online");
+      expect(old.readyState).toBe(FakeWebSocket.OPEN);
+      expect(hook.result.current.send({ type: "session.list" }, generation)).toBe(true);
+      expect(old.sent.map((line) => JSON.parse(line).type)).toContain("session.list");
+      await act(async () => {
         current.message({ type: "auth.ok" });
         await flushMicrotasks();
       });
+      expect(old.readyState).toBe(FakeWebSocket.CLOSED);
+      expect(hook.result.current.status).toBe("online");
       expect(hook.result.current.accessRequired).toBe(false);
       expect(hook.result.current.connectionGeneration).toBe(generation + 1);
       expect(
@@ -399,7 +417,10 @@ describe("useRemoteSocket resync", () => {
           .filter((event) => event.type === "chat.send"),
       ).toEqual([{ type: "chat.send", text: "one request" }]);
       expect(current.sent.map((line) => JSON.parse(line).type)).toEqual(["auth.device"]);
-      expect(resync.filter((reason) => reason === "online")).toHaveLength(2);
+      // Only the first connection is an "online" resync; the swap is a handoff.
+      expect(resync.filter((reason) => reason === "online")).toHaveLength(1);
+      expect(resync.at(-1)).toBe("handoff");
+      expect(statuses.every((status) => status === "online")).toBe(true);
       expect(localStorage.getItem("cs.deviceId")).toBe("device-1");
     } finally {
       await hook.unmount();
@@ -407,6 +428,167 @@ describe("useRemoteSocket resync", () => {
       restoreTimer();
     }
   });
+
+  test("a failed replacement keeps the current socket online and retries until the old grant ends", async () => {
+    setupBrowser();
+    window.location.origin = "https://computer.fixture.test";
+    const now = 1_800_000_000_000;
+    const restoreNow = defineTestProperty(Date, "now", { value: () => now });
+    const nativeSet = globalThis.setTimeout;
+    let renew: (() => void) | undefined;
+    let backoff: (() => void) | undefined;
+    const restoreTimer = defineTestProperty(globalThis, "setTimeout", {
+      value: (run: () => void, ms: number, ...args: unknown[]) => {
+        if (ms === 240_000) {
+          renew = run;
+          return -1;
+        }
+        if (ms >= 400 && ms <= 800) {
+          backoff = run;
+          return -2;
+        }
+        return nativeSet(run, ms, ...args);
+      },
+    });
+    globalThis.fetch = (async (url: string, options?: RequestInit) => {
+      if (url === "/__relay/session/resume")
+        return Response.json({ handoff: "h".repeat(43), expiresAt: now + 300_000 });
+      return Response.json({
+        ...(options?.method === "POST" ? {} : { active: true }),
+        deviceId: "account",
+        secretHash: "a".repeat(43),
+        expiresAt: now + 300_000,
+      });
+    }) as typeof fetch;
+    const resync: ResyncReason[] = [];
+    const hook = await renderHook(() =>
+      useRemoteSocket({ onResyncNeeded: (reason) => resync.push(reason) }),
+    );
+    try {
+      const old = FakeWebSocket.instances[0]!;
+      await act(async () => {
+        old.open();
+        old.message({ type: "auth.ok" });
+        renew!();
+        await flushMicrotasks();
+      });
+      const failed = FakeWebSocket.instances[1]!;
+      await act(async () => {
+        failed.onerror?.();
+        await flushMicrotasks();
+      });
+      expect(failed.readyState).toBe(FakeWebSocket.CLOSED);
+      expect(old.readyState).toBe(FakeWebSocket.OPEN);
+      expect(hook.result.current.status).toBe("online");
+      expect(hook.result.current.send({ type: "session.list" })).toBe(true);
+      await act(async () => {
+        backoff!();
+        await flushMicrotasks();
+      });
+      expect(FakeWebSocket.instances).toHaveLength(3);
+      const retry = FakeWebSocket.instances[2]!;
+      await act(async () => {
+        retry.open();
+        // The relay cuts the old stream when its grant really ends.
+        old.readyState = FakeWebSocket.CLOSED;
+        old.onclose?.({ code: 1006 });
+        await flushMicrotasks();
+      });
+      // The pending replacement becomes the connection instead of a fresh redial.
+      expect(FakeWebSocket.instances).toHaveLength(3);
+      expect(hook.result.current.status).toBe("authenticating");
+      await act(async () => {
+        retry.message({ type: "auth.ok" });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.status).toBe("online");
+      expect(resync).toEqual(["online", "online"]);
+    } finally {
+      await hook.unmount();
+      restoreNow();
+      restoreTimer();
+    }
+  });
+
+  test.each([true, false])(
+    "an ended renewal silently re-authorizes through the native recovery hook (recovered=%s)",
+    async (succeeds) => {
+      setupBrowser();
+      window.location.origin = "https://computer.fixture.test";
+      const now = 1_800_000_000_000;
+      const restoreNow = defineTestProperty(Date, "now", { value: () => now });
+      const nativeSet = globalThis.setTimeout;
+      let renew: (() => void) | undefined;
+      const restoreTimer = defineTestProperty(globalThis, "setTimeout", {
+        value: (run: () => void, ms: number, ...args: unknown[]) => {
+          if (ms === 240_000) {
+            renew = run;
+            return -1;
+          }
+          return nativeSet(run, ms, ...args);
+        },
+      });
+      let reclaimed = false;
+      const recoveries: AbortSignal[] = [];
+      configureRemotePlatform({
+        ...browserRemotePlatform,
+        recoverAccountRelay: async (signal) => {
+          recoveries.push(signal);
+          reclaimed = succeeds;
+          return succeeds;
+        },
+      });
+      const calls: string[] = [];
+      globalThis.fetch = (async (url: string) => {
+        calls.push(url);
+        if (url === "/__relay/session/resume")
+          return Response.json({ error: "invalid_relay_authorization" }, { status: 401 });
+        return Response.json({
+          active: true,
+          deviceId: reclaimed ? "reclaimed" : "initial",
+          secretHash: "a".repeat(43),
+          expiresAt: now + 300_000,
+        });
+      }) as typeof fetch;
+      const hook = await renderHook(() => useRemoteSocket({}));
+      try {
+        const old = FakeWebSocket.instances[0]!;
+        await act(async () => {
+          old.open();
+          old.message({ type: "auth.ok" });
+          renew!();
+          await flushMicrotasks();
+        });
+        expect(recoveries).toHaveLength(1);
+        expect(calls).toEqual([
+          "/api/v1/relay/session",
+          "/__relay/session/resume",
+          ...(succeeds ? ["/api/v1/relay/session"] : []),
+        ]);
+        if (succeeds) {
+          expect(hook.result.current.accountAccessRequired).toBe(false);
+          expect(hook.result.current.status).toBe("online");
+          const replacement = FakeWebSocket.instances[1]!;
+          await act(async () => {
+            replacement.open();
+            await flushMicrotasks();
+          });
+          expect(JSON.parse(replacement.sent[0]!)).toMatchObject({
+            type: "auth.device",
+            deviceId: "reclaimed",
+          });
+        } else {
+          expect(hook.result.current.accountAccessRequired).toBe(true);
+          expect(FakeWebSocket.instances).toHaveLength(1);
+        }
+      } finally {
+        await hook.unmount();
+        configureRemotePlatform(browserRemotePlatform);
+        restoreNow();
+        restoreTimer();
+      }
+    },
+  );
 
   test("an offline resume keeps authorization pending and a later focus restores it", async () => {
     setupBrowser();

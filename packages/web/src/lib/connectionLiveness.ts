@@ -4,6 +4,13 @@ const CONNECT_MS = 10_000;
 const CHECK_MS = 15_000;
 const PROBE_MS = 5_000;
 
+export interface ConnectionLivenessOptions {
+  /** How long one read-only probe may stay unanswered. */
+  probeTimeoutMs?: number;
+  /** Consecutive unanswered probes before the transport is declared dead. */
+  maxMissedProbes?: number;
+}
+
 /** One instance per socket. Retired sockets and queued background timers cannot
  * change the next connection's state. Any explicit response, including a denied
  * read-only probe, proves transport liveness; it does not grant permission. */
@@ -15,13 +22,19 @@ export class ConnectionLiveness {
   private ready = false;
   private opened = false;
   private probing = false;
+  private missed = 0;
+  private readonly probeTimeoutMs: number;
+  private readonly maxMissedProbes: number;
 
   constructor(
     private readonly sendProbe: () => void,
     private readonly expire: () => void,
     paused = false,
+    options: ConnectionLivenessOptions = {},
   ) {
     this.paused = paused;
+    this.probeTimeoutMs = options.probeTimeoutMs ?? PROBE_MS;
+    this.maxMissedProbes = Math.max(1, options.maxMissedProbes ?? 1);
     this.arm(CONNECT_MS, () => this.fail());
   }
 
@@ -42,15 +55,25 @@ export class ConnectionLiveness {
   received(): boolean {
     if (this.stopped || this.paused || !this.probing) return false;
     this.probing = false;
+    this.missed = 0;
     this.arm(CHECK_MS, () => this.check());
     return true;
+  }
+
+  /** Any inbound frame on an authenticated socket proves the transport is alive:
+   * it answers an outstanding probe and postpones the next one. */
+  activity(): void {
+    if (this.stopped || this.paused || !this.ready) return;
+    this.probing = false;
+    this.missed = 0;
+    this.arm(CHECK_MS, () => this.check());
   }
 
   check(): void {
     if (this.stopped || this.paused || this.probing || !this.ready) return;
     this.probing = true;
     // Arm before send: a synchronous response must be able to clear this timer.
-    this.arm(PROBE_MS, () => this.fail());
+    this.arm(this.probeTimeoutMs, () => this.missedProbe());
     try {
       this.sendProbe();
     } catch {
@@ -58,9 +81,20 @@ export class ConnectionLiveness {
     }
   }
 
+  private missedProbe(): void {
+    this.missed += 1;
+    if (this.missed >= this.maxMissedProbes) {
+      this.fail();
+      return;
+    }
+    this.probing = false;
+    this.check();
+  }
+
   pause(): void {
     this.paused = true;
     this.probing = false;
+    this.missed = 0;
     this.clear();
   }
 
