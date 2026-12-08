@@ -15,10 +15,14 @@ import {
   environmentIdentity,
   type DeviceRelayConnector,
 } from "@cjhyy/code-shell-server/remote-relay";
-import type {
-  DesktopRelayEnrollment,
-  DesktopRelayState,
-  DesktopRelayStatus,
+import {
+  COMPUTER_PASSCODE_MIN_LENGTH,
+  type DesktopRelayEnrollment,
+  type DesktopRelayState,
+  type DesktopRelayStatus,
+  type DesktopTrustedPhone,
+  type DesktopTrustedPhones,
+  type DesktopTrustedPhonesRequest,
 } from "../shared/device-relay.js";
 import type {
   MobileRemoteGatewayStatus,
@@ -440,9 +444,11 @@ export class MobileRemoteController {
       throw new Error("请先开启并连接这台电脑的账号远程访问。");
     if (
       passcode !== null &&
-      (typeof passcode !== "string" || passcode.length < 6 || passcode.length > 128)
+      (typeof passcode !== "string" ||
+        passcode.length < COMPUTER_PASSCODE_MIN_LENGTH ||
+        passcode.length > 128)
     )
-      throw new Error("电脑访问口令需要 6 至 128 个字符。");
+      throw new Error(`电脑访问口令需要 ${COMPUTER_PASSCODE_MIN_LENGTH} 至 128 个字符。`);
     const signal = document
       ? AbortSignal.any([this.operation.signal, document])
       : this.operation.signal;
@@ -501,6 +507,49 @@ export class MobileRemoteController {
     } finally {
       this.configuringPasscode = false;
       this.publish(this.state);
+    }
+  }
+  /**
+   * Phones the relay keeps trusted through this computer's passcode, read and
+   * revoked with the computer's own device credential. A relay without the
+   * endpoint reports `supported: false` instead of an error.
+   */
+  async trustedPhones(
+    request: DesktopTrustedPhonesRequest = {},
+    document?: AbortSignal,
+  ): Promise<DesktopTrustedPhones> {
+    await this.load();
+    const registration = this.registration;
+    if (!registration?.accountId) throw new Error("请先开启这台电脑的账号远程访问。");
+    const signal = document
+      ? AbortSignal.any([this.operation.signal, document])
+      : this.operation.signal;
+    const send = async (method: "GET" | "POST", body?: { revoke: string }) => {
+      const token = await this.accountDeviceCredential(signal);
+      signal.throwIfAborted();
+      if (this.registration?.hostId !== registration.hostId)
+        throw new Error("本机设备授权已更换。");
+      return (this.deps.accountRequest ?? createCloudAccountTransport())({
+        origin: registration.relayOrigin,
+        path: "/api/v1/remote-hosts/trusted-phones",
+        method,
+        token,
+        ...(body ? { body } : {}),
+        signal,
+      });
+    };
+    const list = async () => trustedPhoneList(await send("GET"));
+    try {
+      const targets = request.revokeAll
+        ? (await list()).map((phone) => phone.id)
+        : request.revoke
+          ? [request.revoke]
+          : [];
+      for (const id of targets) await send("POST", { revoke: id });
+      return { supported: true, phones: await list() };
+    } catch (error) {
+      if (trustedPhonesUnsupported(error)) return { supported: false };
+      throw error;
     }
   }
   private async savePasscodeVerifier(
@@ -1030,3 +1079,35 @@ export class MobileRemoteController {
 
 const ACCOUNT_PAIRING_LIMIT = 6;
 const ACCOUNT_PAIRING_WINDOW_MS = 60_000;
+
+/**
+ * A relay that predates the endpoint answers 404, or (because it treats the
+ * unknown path as an account-management request) rejects the computer's device
+ * credential with `account_login_required`.
+ */
+function trustedPhonesUnsupported(error: unknown): boolean {
+  return (
+    error instanceof CloudAccountHttpError &&
+    (error.status === 404 ||
+      error.status === 405 ||
+      (error.status === 401 && error.code === "account_login_required"))
+  );
+}
+
+function trustedPhoneList(value: unknown): DesktopTrustedPhone[] {
+  const phones = (value as { phones?: unknown } | null)?.phones;
+  if (!Array.isArray(phones)) throw new Error("中继返回的受信手机列表无效。");
+  const result: DesktopTrustedPhone[] = [];
+  for (const entry of phones.slice(0, 64)) {
+    if (!entry || typeof entry !== "object") continue;
+    const { id, name, client, lastUsedAt } = entry as Record<string, unknown>;
+    if (typeof id !== "string" || !id || id.length > 256) continue;
+    result.push({
+      id,
+      ...(typeof name === "string" && name ? { name: name.slice(0, 128) } : {}),
+      ...(typeof client === "string" && client ? { client: client.slice(0, 64) } : {}),
+      ...(typeof lastUsedAt === "number" && Number.isFinite(lastUsedAt) ? { lastUsedAt } : {}),
+    });
+  }
+  return result;
+}

@@ -43,8 +43,27 @@ export interface DesktopRelayEnrollment {
   authorization?: "account";
   name: string;
 }
+/** Minimum length for a newly set or changed computer passcode. */
+export const COMPUTER_PASSCODE_MIN_LENGTH = 10;
+/** A phone the relay keeps trusted through this computer's passcode. */
+export interface DesktopTrustedPhone {
+  id: string;
+  name?: string;
+  client?: string;
+  lastUsedAt?: number;
+}
+/** Lists by default; `revoke` ends one phone, `revokeAll` every listed phone. */
+export interface DesktopTrustedPhonesRequest {
+  revoke?: string;
+  revokeAll?: true;
+}
+/** `supported: false` means the relay predates the trusted-phone endpoint. */
+export type DesktopTrustedPhones =
+  | { supported: false }
+  | { supported: true; phones: DesktopTrustedPhone[] };
 export interface DesktopRelayApi {
   configureComputerPasscode?(passcode: string | null): Promise<void>;
+  trustedPhones?(request?: DesktopTrustedPhonesRequest): Promise<DesktopTrustedPhones>;
   status(): Promise<DesktopRelayStatus>;
   enroll(input: DesktopRelayEnrollment): Promise<DesktopRelayStatus>;
   forget(): Promise<void>;

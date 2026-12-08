@@ -107,7 +107,14 @@ export class CloudAccountHttpError extends Error {
     code?: unknown,
   ) {
     super(accountErrorMessage(status, path, code));
-    if (code === "feature_not_entitled" || code === "authentication_required") this.code = code;
+    // Machine codes callers branch on; `account_login_required` on a device
+    // credential marks a relay that predates a computer-only endpoint.
+    if (
+      code === "feature_not_entitled" ||
+      code === "authentication_required" ||
+      code === "account_login_required"
+    )
+      this.code = code;
   }
 }
 

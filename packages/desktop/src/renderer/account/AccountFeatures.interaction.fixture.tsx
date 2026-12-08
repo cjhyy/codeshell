@@ -99,6 +99,11 @@ const cloudActions: string[] = [];
 const cloudOrigins: string[] = [];
 const retryOrder: string[] = [];
 const remoteCalls: string[] = [];
+const trustedCalls: string[] = [];
+let trustedPhones = [
+  { id: "phone-a", name: "Alice phone", client: "native-app", lastUsedAt: 2 },
+  { id: "phone-b", client: "browser", lastUsedAt: 1 },
+];
 let remoteListener: ((next: any) => void) | undefined;
 let remoteStatus = {
   state: "stopped",
@@ -158,8 +163,16 @@ window.codeshell = {
       remoteListener?.(remoteStatus);
     },
     relay: {
-      ...(scenario === "remote-access"
+      ...(scenario.startsWith("remote-access")
         ? {
+            trustedPhones: async (request: { revoke?: string; revokeAll?: true } = {}) => {
+              trustedCalls.push(JSON.stringify(request));
+              if (scenario === "remote-access-old-relay") return { supported: false };
+              if (request.revoke)
+                trustedPhones = trustedPhones.filter((phone) => phone.id !== request.revoke);
+              if (request.revokeAll) trustedPhones = [];
+              return { supported: true, phones: trustedPhones };
+            },
             configureComputerPasscode: async (value: string | null) => {
               assert.equal(remoteStatus.state, "ready");
               remoteCalls.push(value === null ? "disable-passcode" : "save-passcode");
@@ -242,7 +255,7 @@ const render = async () =>
       <I18nProvider>
         {scenario.startsWith("late-") || scenario === "unmount" ? (
           <FeatureLifecycleProbe />
-        ) : scenario === "remote-access" ? (
+        ) : scenario.startsWith("remote-access") ? (
           <AccountRemoteAccessSettings
             identity={{ origin: "https://account.example", accountId: "account" }}
           />
@@ -344,12 +357,18 @@ try {
       nodes(container).find((n) => n.tagName === "INPUT" && props(n).type === "password");
     const form = () => nodes(container).find((n) => n.tagName === "FORM");
     assert.equal(props(button("开启电脑口令")).disabled, true);
-    await update(() => props(input()).onChange({ target: { value: "fixture-1" } }));
+    // A new passcode needs at least 10 characters.
+    await update(() => props(input()).onChange({ target: { value: "short-123" } }));
+    assert.equal(props(button("开启电脑口令")).disabled, true);
+    assert.ok(text(container).includes("电脑口令至少 10 个字符。"));
+    await update(() => props(form()).onSubmit({ preventDefault() {} }));
+    assert.equal(props(input()).value, "short-123");
+    await update(() => props(input()).onChange({ target: { value: "fixture-001" } }));
     await update(() => props(form()).onSubmit({ preventDefault() {} }));
     assert.equal(props(control())["aria-checked"], true);
     assert.equal(props(input()).value, "");
     assert.ok(button("更换电脑口令"));
-    await update(() => props(input()).onChange({ target: { value: "fixture-2" } }));
+    await update(() => props(input()).onChange({ target: { value: "fixture-002" } }));
     await update(() => props(form()).onSubmit({ preventDefault() {} }));
     await update(() => props(button("关闭电脑口令")).onClick());
     assert.ok(button("开启电脑口令"));
@@ -363,6 +382,31 @@ try {
     ]);
     assert.equal(enrolled, 0);
     assert.equal(resumed, 0);
+    // Trusted phones reload after every passcode change, then revoke one and all.
+    assert.ok(trustedCalls.length >= 3);
+    assert.ok(text(container).includes("Alice phone"));
+    assert.ok(text(container).includes("手机浏览器"));
+    await update(() => props(button("撤销受信手机 Alice phone")).onClick());
+    assert.equal(button("撤销受信手机 Alice phone"), undefined);
+    assert.equal(button("全部撤销"), undefined);
+    trustedPhones = [...trustedPhones, { id: "phone-c", client: "native-app", lastUsedAt: 3 }];
+    await update(() => props(input()).onChange({ target: { value: "fixture-003" } }));
+    await update(() => props(form()).onSubmit({ preventDefault() {} }));
+    assert.ok(button("全部撤销"));
+    await update(() => props(button("全部撤销")).onClick());
+    await update(() => {});
+    assert.ok(text(container).includes("暂无受信手机。"));
+    assert.deepEqual(
+      trustedCalls.filter((call) => call !== "{}"),
+      ['{"revoke":"phone-a"}', '{"revokeAll":true}'],
+    );
+  } else if (scenario === "remote-access-old-relay") {
+    assert.ok(text(container).includes("当前中继不支持受信手机管理。"));
+    assert.equal(
+      nodes(container).find((n) => props(n).role === "alert"),
+      undefined,
+    );
+    assert.deepEqual(trustedCalls, ["{}"]);
   } else if (scenario.startsWith("late-")) {
     assert.equal(button("测试账号功能"), undefined);
     await update(() => subscribed!(featureSnapshot("sign-in")));
