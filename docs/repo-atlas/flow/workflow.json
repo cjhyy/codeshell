@@ -1,0 +1,151 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "一次 Mimi 消息怎样分流",
+    "quality_profile": "standard"
+  },
+  "lanes": [
+    {
+      "id": "window",
+      "label": "桌宠窗口"
+    },
+    {
+      "id": "desk",
+      "label": "工作台与原生运行"
+    },
+    {
+      "id": "provider",
+      "label": "外部运行时"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "bubble",
+      "lane": "window",
+      "col": 0,
+      "type": "frontend",
+      "label": "发送桌宠消息",
+      "sublabel": "气泡与附件"
+    },
+    {
+      "id": "main",
+      "lane": "desk",
+      "col": 0,
+      "type": "frontend",
+      "label": "工作台提交",
+      "sublabel": "消息与会话 ID"
+    },
+    {
+      "id": "ipc",
+      "lane": "desk",
+      "col": 1,
+      "type": "backend",
+      "label": "调用 pet:dispatch",
+      "sublabel": "renderer → main",
+      "width": 150
+    },
+    {
+      "id": "host",
+      "lane": "desk",
+      "col": 2,
+      "type": "backend",
+      "label": "Host 路由本轮",
+      "sublabel": "PetDispatchService"
+    },
+    {
+      "id": "native",
+      "lane": "desk",
+      "col": 3,
+      "type": "backend",
+      "label": "提交 agent/run",
+      "sublabel": "原生 worker"
+    },
+    {
+      "id": "queue",
+      "lane": "desk",
+      "col": 4,
+      "type": "backend",
+      "label": "排入会话队列",
+      "sublabel": "enqueueTurn"
+    },
+    {
+      "id": "model",
+      "lane": "desk",
+      "col": 5,
+      "type": "backend",
+      "label": "进入模型轮次",
+      "sublabel": "TurnLoop.run"
+    },
+    {
+      "id": "external",
+      "lane": "provider",
+      "col": 3,
+      "type": "backend",
+      "label": "建立外部会话",
+      "sublabel": "service.ensure"
+    },
+    {
+      "id": "send",
+      "lane": "provider",
+      "col": 4,
+      "type": "backend",
+      "label": "发送外部输入",
+      "sublabel": "service.send"
+    },
+    {
+      "id": "store",
+      "lane": "provider",
+      "col": 5,
+      "type": "backend",
+      "label": "保存运行回执",
+      "sublabel": "appendRunResult"
+    }
+  ],
+  "edges": [
+    {
+      "from": "bubble",
+      "to": "ipc"
+    },
+    {
+      "from": "main",
+      "to": "ipc"
+    },
+    {
+      "from": "ipc",
+      "to": "host"
+    },
+    {
+      "from": "host",
+      "to": "native"
+    },
+    {
+      "from": "native",
+      "to": "queue"
+    },
+    {
+      "from": "queue",
+      "to": "model"
+    },
+    {
+      "from": "host",
+      "to": "external"
+    },
+    {
+      "from": "external",
+      "to": "send"
+    },
+    {
+      "from": "send",
+      "to": "store"
+    }
+  ],
+  "mainPath": [
+    "main",
+    "ipc",
+    "host",
+    "native",
+    "queue",
+    "model"
+  ]
+}

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#ffffff" />
+    <title>CodeShell · 工作台评审原型</title>
+    <script>
+      if (location.protocol !== "file:") document.write('<base href="/">');
+    </script>
+    <link rel="stylesheet" href="workspace.css" />
+  </head>
+  <body>
+    <div id="frame">
+      <details class="review">
+        <summary aria-label="原型设置" title="原型设置">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h8m4 0h4M4 16h3m4 0h9"/><circle cx="14" cy="8" r="2"/><circle cx="9" cy="16" r="2"/></svg><span>原型设置</span>
+        </summary>
+        <div class="review-tools">
+          <strong>原型预览</strong><small>使用示例数据</small>
+          <label for="role">评审身份</label>
+          <select id="role"><option value="admin">管理员</option><option value="member">普通账号</option></select>
+          <button id="size-toggle" type="button" aria-pressed="false">手机预览</button>
+        </div>
+      </details>
+      <div id="app"></div>
+    </div>
+    <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+    <div id="announcement" role="status" aria-live="polite"></div>
+    <script src="workspace.js"></script>
+  </body>
+</html>

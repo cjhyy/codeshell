@@ -1,0 +1,152 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Mimi 把一次桌面请求交给 Work",
+    "quality_profile": "standard"
+  },
+  "lanes": [
+    {
+      "id": "desktop",
+      "label": "桌面窗口"
+    },
+    {
+      "id": "mimi",
+      "label": "Mimi 调度"
+    },
+    {
+      "id": "work",
+      "label": "Work 会话"
+    }
+  ],
+  "mainPath": [
+    "input",
+    "dispatch",
+    "world",
+    "decide",
+    "launch",
+    "observe",
+    "close",
+    "display"
+  ],
+  "nodes": [
+    {
+      "id": "input",
+      "lane": "desktop",
+      "col": 0,
+      "type": "frontend",
+      "label": "发送消息",
+      "sublabel": "工作台或桌宠",
+      "width": 168
+    },
+    {
+      "id": "dispatch",
+      "lane": "mimi",
+      "col": 0,
+      "type": "backend",
+      "label": "接纳输入",
+      "sublabel": "pet:dispatch",
+      "width": 168
+    },
+    {
+      "id": "world",
+      "lane": "mimi",
+      "col": 1,
+      "type": "database",
+      "label": "准备任务账本",
+      "sublabel": "运行时上下文",
+      "width": 168
+    },
+    {
+      "id": "decide",
+      "lane": "mimi",
+      "col": 2,
+      "type": "backend",
+      "label": "检查派活意图",
+      "sublabel": "管理轮的最终清单",
+      "width": 168
+    },
+    {
+      "id": "launch",
+      "lane": "work",
+      "col": 2,
+      "type": "messagebus",
+      "label": "启动工作会话",
+      "sublabel": "复用或新建",
+      "width": 168
+    },
+    {
+      "id": "observe",
+      "lane": "work",
+      "col": 3,
+      "type": "backend",
+      "label": "跟踪执行",
+      "sublabel": "会话事件",
+      "width": 168
+    },
+    {
+      "id": "close",
+      "lane": "mimi",
+      "col": 3,
+      "type": "database",
+      "label": "记录终态",
+      "sublabel": "归档与汇报",
+      "width": 168
+    },
+    {
+      "id": "display",
+      "lane": "desktop",
+      "col": 3,
+      "type": "frontend",
+      "label": "显示进度与回执",
+      "sublabel": "投影和聊天行",
+      "width": 168
+    },
+    {
+      "id": "reply",
+      "lane": "desktop",
+      "col": 2,
+      "type": "frontend",
+      "label": "直接显示回复",
+      "sublabel": "无需启动 Work",
+      "width": 168
+    }
+  ],
+  "edges": [
+    {
+      "from": "input",
+      "to": "dispatch"
+    },
+    {
+      "from": "dispatch",
+      "to": "world"
+    },
+    {
+      "from": "world",
+      "to": "decide"
+    },
+    {
+      "from": "decide",
+      "to": "launch",
+      "label": "有有效委派"
+    },
+    {
+      "from": "launch",
+      "to": "observe"
+    },
+    {
+      "from": "observe",
+      "to": "close"
+    },
+    {
+      "from": "close",
+      "to": "display"
+    },
+    {
+      "id": "direct-reply",
+      "from": "decide",
+      "to": "reply",
+      "label": "没有委派"
+    }
+  ]
+}
