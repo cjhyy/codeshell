@@ -9,6 +9,7 @@ import {
   readSync,
   renameSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -16,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { acquireLockOnPath } from "@cjhyy/code-shell-core/internal";
 import {
+  FOCUS_ID,
   FOCUS_LEGACY_FILE,
   FOCUS_LIMITS,
   FOCUS_LOG_FILE,
@@ -39,16 +41,36 @@ import {
 } from "./focus-log-state.js";
 
 const LEGACY_MAX_BYTES = 1024 * 1024;
+/** The old store never held more (`focus-items.ts`); this many still fit one import line. */
+const LEGACY_MAX_ITEMS = 256;
 const LEASE_FILE = ".focus-organize-lease.json";
 
 export interface FocusLogStoreOptions {
   now?: () => number;
   newId?: () => string;
-  /** Cross-process lock on the log file itself; returns its release. */
-  lock?: (file: string) => () => void;
+  /**
+   * Cross-process lock on the log file itself; returns its release. While it
+   * waits it calls `checkWait`, which throws once the call is withdrawn.
+   */
+  lock?: (file: string, checkWait?: () => void) => () => void;
 }
 
 type ImportEvent = Extract<FocusEvent, { kind: "import" }>;
+
+/** Throws once Main has withdrawn the call. Claims nothing. */
+function assertNotRevoked(permit: Int32Array): void {
+  if (Atomics.load(permit, 0) !== 0) throw Error("Document write was revoked");
+}
+
+/** A JSON object: a stored change, even one only a newer version can read. */
+function isObjectLine(line: string): boolean {
+  try {
+    const value: unknown = JSON.parse(line);
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Lives on the storage thread. The log is only ever appended to; the state is
@@ -64,7 +86,9 @@ export class FocusLogStore {
   private offset = 0;
   private bytes = 0;
   private identity = "";
-  /** Set while the log is empty and the state is the old store's items. */
+  /** Some complete line is a JSON object: a change is stored, maybe by a newer version. */
+  private stored = false;
+  /** Set while no change is stored and the state is the old store's items. */
   private pendingImport?: ImportEvent;
 
   constructor(
@@ -88,9 +112,21 @@ export class FocusLogStore {
         : focusDaysView(this.state, query.before, query.limit);
     }
     this.ensureFile();
-    const release = (this.options.lock ?? acquireLockOnPath)(this.file);
+    const lock: NonNullable<FocusLogStoreOptions["lock"]> =
+      this.options.lock ?? ((file, checkWait) => acquireLockOnPath(file, undefined, checkWait));
+    // A call withdrawn while it waits stops waiting instead of holding up the thread.
+    const release = lock(this.file, () => assertNotRevoked(permit));
     try {
       this.catchUp();
+      if (this.bytes > this.offset) {
+        // A writer died mid-line. Ending that line repairs its crash and records
+        // nothing of this call, so it comes before the permit is claimed; then
+        // every process reads the line the same way, and this call is checked
+        // against it. A withdrawn call leaves even that to the next writer.
+        assertNotRevoked(permit);
+        this.endTornLine();
+        this.catchUp();
+      }
       if (call.type === "plan") {
         const plan = focusPlan(this.state, call.now, this.bytes);
         const now = this.now();
@@ -99,12 +135,21 @@ export class FocusLogStore {
           return { ...plan, busy: true };
         claimBusinessCommit(permit);
         const temporary = `${this.leaseFile}.${randomUUID()}`;
-        writeFileSync(
-          temporary,
-          JSON.stringify({ owner: call.claim!.owner, until: now + call.claim!.ttlMs }),
-          { flag: "wx", mode: 0o600 },
-        );
-        renameSync(temporary, this.leaseFile);
+        try {
+          writeFileSync(
+            temporary,
+            JSON.stringify({ owner: call.claim!.owner, until: now + call.claim!.ttlMs }),
+            { flag: "wx", mode: 0o600 },
+          );
+          renameSync(temporary, this.leaseFile);
+        } catch (error) {
+          try {
+            unlinkSync(temporary);
+          } catch {
+            // The failed write or rename is the error worth reporting.
+          }
+          throw error;
+        }
         return plan;
       }
       if (call.type === "release") {
@@ -164,6 +209,7 @@ export class FocusLogStore {
     this.offset = 0;
     this.bytes = 0;
     this.identity = identity;
+    this.stored = false;
     this.pendingImport = undefined;
   }
 
@@ -198,39 +244,52 @@ export class FocusLogStore {
       if (!stat.isFile()) throw Error("Invalid Focus log");
       const identity = `${stat.dev}:${stat.ino}`;
       if (identity !== this.identity || stat.size < this.offset) this.reset(identity);
-      this.bytes = stat.size;
-      if (stat.size === 0) {
-        this.reset(identity);
-        this.projectLegacy();
-        return;
-      }
-      if (stat.size === this.offset) return;
+      // While no change is stored the view is the old store's items, projected afresh.
       if (this.pendingImport) this.reset(identity);
       this.bytes = stat.size;
-      const buffer = Buffer.alloc(stat.size - this.offset);
-      let read = 0;
-      while (read < buffer.length) {
-        const count = readSync(fd, buffer, read, buffer.length - read, this.offset + read);
-        if (count === 0) break;
-        read += count;
-      }
-      // A line still being written (or torn by a crash) has no newline yet.
-      const end = buffer.subarray(0, read).lastIndexOf(0x0a);
-      if (end < 0) return;
-      for (const line of buffer.subarray(0, end).toString("utf8").split("\n")) {
-        if (!line.trim()) continue;
-        const event =
-          Buffer.byteLength(line) <= FOCUS_LIMITS.lineBytes ? parseFocusEvent(line) : undefined;
-        if (event) applyFocusEvent(this.state, event);
-        else this.state.skipped += 1;
-      }
-      this.offset += end + 1;
+      if (stat.size > this.offset) this.replay(fd, stat.size);
+      if (!this.stored) this.projectLegacy();
     } finally {
       closeSync(fd);
     }
   }
 
-  /** Until the first change is stored, an empty log shows the old store's items. */
+  /** Apply the complete lines between the last replayed one and `size`. */
+  private replay(fd: number, size: number): void {
+    const buffer = Buffer.alloc(size - this.offset);
+    let read = 0;
+    while (read < buffer.length) {
+      const count = readSync(fd, buffer, read, buffer.length - read, this.offset + read);
+      if (count === 0) break;
+      read += count;
+    }
+    // A line still being written (or torn by a crash) has no newline yet.
+    const end = buffer.subarray(0, read).lastIndexOf(0x0a);
+    if (end < 0) return;
+    for (const line of buffer.subarray(0, end).toString("utf8").split("\n")) {
+      if (!line.trim()) continue;
+      const event =
+        Buffer.byteLength(line) <= FOCUS_LIMITS.lineBytes ? parseFocusEvent(line) : undefined;
+      if (event) applyFocusEvent(this.state, event);
+      else this.state.skipped += 1;
+      // A torn or broken line stores nothing; a newer version's line does.
+      if (!this.stored) this.stored = event !== undefined || isObjectLine(line);
+    }
+    this.offset += end + 1;
+  }
+
+  /** End the line a crashed writer left without its newline. Called with the lock held. */
+  private endTornLine(): void {
+    const fd = openSync(this.file, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW);
+    try {
+      writeSync(fd, "\n");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  }
+
+  /** Until a change is stored, the log shows the old store's items. */
   private projectLegacy(): void {
     let fd: number;
     try {
@@ -243,19 +302,25 @@ export class FocusLogStore {
       if (!stat.isFile() || stat.size > LEGACY_MAX_BYTES) return;
       const body = JSON.parse(readFileSync(fd, "utf8")) as { schema?: unknown; items?: unknown };
       if (body.schema !== 1 || !Array.isArray(body.items)) return;
+      const items: ImportEvent["items"] = [];
+      const ids = new Set<string>();
+      for (const row of body.items as unknown[]) {
+        const item = row as { id?: unknown; title?: unknown; completed?: unknown } | null;
+        if (typeof item?.id !== "string" || !FOCUS_ID.test(item.id) || ids.has(item.id)) continue;
+        const title = focusLine(item.title, FOCUS_LIMITS.title);
+        if (!title) continue;
+        ids.add(item.id);
+        items.push({ id: item.id, title, closed: item.completed === true });
+        if (items.length === LEGACY_MAX_ITEMS) break;
+      }
+      if (!items.length) return;
       const event: ImportEvent = {
         v: 1,
         id: "legacy",
         at: Math.floor(stat.mtimeMs),
         kind: "import",
-        items: body.items.flatMap((row: unknown) => {
-          const item = row as { id?: unknown; title?: unknown; completed?: unknown } | null;
-          if (typeof item?.id !== "string" || typeof item.title !== "string") return [];
-          const title = focusLine(item.title, FOCUS_LIMITS.title);
-          return title ? [{ id: item.id, title, closed: item.completed === true }] : [];
-        }),
+        items,
       };
-      if (!event.items.length) return;
       applyFocusEvent(this.state, event);
       this.pendingImport = event;
     } catch {
@@ -265,7 +330,7 @@ export class FocusLogStore {
     }
   }
 
-  /** Called with the file lock held and the state caught up. */
+  /** Called with the file lock held and every line up to the end of the file replayed. */
   private append(event: FocusEvent, permit: Int32Array): void {
     const events: FocusEvent[] = this.pendingImport
       ? [{ ...this.pendingImport, id: this.newId(), at: event.at }, event]
@@ -273,18 +338,19 @@ export class FocusLogStore {
     const lines = events.map((entry) => `${JSON.stringify(entry)}\n`);
     if (lines.some((line) => Buffer.byteLength(line) > FOCUS_LIMITS.lineBytes))
       throw Error("Focus change is too large");
+    const data = Buffer.from(lines.join(""), "utf8");
     const fd = openSync(this.file, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW);
     try {
-      const size = fstatSync(fd).size;
-      // Bytes past the replayed lines are a line torn by a crashed writer: end it.
-      const torn = size > this.offset;
-      const data = Buffer.from((torn ? "\n" : "") + lines.join(""), "utf8");
+      const stat = fstatSync(fd);
+      // The lock, then the replay, then any torn tail ended: the file cannot have
+      // moved on since. If it has, that order broke, and appending could bury a line.
+      if (`${stat.dev}:${stat.ino}` !== this.identity || stat.size !== this.offset)
+        throw Error("Focus log changed while it was locked");
       claimBusinessCommit(permit);
       let written = 0;
       while (written < data.length) written += writeSync(fd, data, written, data.length - written);
       fsyncSync(fd);
-      if (torn) this.state.skipped += 1;
-      this.offset = size + data.length;
+      this.offset += data.length;
       this.bytes = this.offset;
     } finally {
       closeSync(fd);
@@ -301,5 +367,6 @@ export class FocusLogStore {
       this.state.skipped = skipped;
       for (const entry of events) applyFocusEvent(this.state, entry);
     }
+    this.stored = true;
   }
 }

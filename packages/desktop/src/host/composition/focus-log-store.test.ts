@@ -2,13 +2,17 @@ import { afterEach, expect, test } from "bun:test";
 import {
   appendFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { acquireLockOnPath } from "@cjhyy/code-shell-core/internal";
 import type {
   FocusEditReply,
   FocusItemView,
@@ -69,6 +73,45 @@ function runBody(item: string | null, session = "claude:s1"): FocusRunBody {
     seen: [{ session, at: T0 }],
     left: 0,
   };
+}
+
+/** A permit Main has already withdrawn. */
+function withdrawn() {
+  const value = permit();
+  Atomics.store(value, 0, -1);
+  return value;
+}
+
+const oldId = (index: number) => `aaaaaaaa-0000-4000-8000-${String(index).padStart(12, "0")}`;
+
+function writeLegacy(root: string, items: unknown[]) {
+  writeFileSync(join(root, ".focus-v1.json"), JSON.stringify({ schema: 1, items }));
+}
+
+const titles = (view: FocusOverview) => view.items.map((row) => row.title).sort();
+
+/** The kind of every line in the log; a line that is not JSON shows as null. */
+function kinds(file: string) {
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      try {
+        return (JSON.parse(line) as { kind?: unknown }).kind ?? null;
+      } catch {
+        return null;
+      }
+    });
+}
+
+/** The old items the first stored change imported. */
+function imported(file: string) {
+  const first = JSON.parse(readFileSync(file, "utf8").split("\n")[0]!) as {
+    kind: string;
+    items: Array<{ id: string; title: string; closed: boolean }>;
+  };
+  expect(first.kind).toBe("import");
+  return first.items;
 }
 
 test("reading an absent log creates nothing; a change appends one line", () => {
@@ -328,4 +371,343 @@ test("only one organize run holds the lease until it is released or expires", ()
   expect(plan(mine).busy).toBeUndefined();
   // Looking without claiming never takes the lease.
   expect((store.run({ type: "plan", now: clock }, permit()) as FocusPlan).busy).toBeUndefined();
+});
+
+test("the replay that decides a change happens after the lock is taken", () => {
+  const { root, open } = fixture();
+  const other = open();
+  const item = create(other, "0.12 发版");
+  const store = new FocusLogStore(root, {
+    lock: () => {
+      // Another process got the lock just before this one and closed the Focus.
+      other.run(
+        { type: "edit", edit: { op: "close", item: item.id, expectedRevision: 1 } },
+        permit(),
+      );
+      return () => undefined;
+    },
+  });
+  expect(overview(store).items[0]).toMatchObject({ revision: 1, closed: false });
+  expect(
+    store.run(
+      { type: "edit", edit: { op: "rename", item: item.id, expectedRevision: 1, title: "x" } },
+      permit(),
+    ),
+  ).toMatchObject({ status: "stale", item: { revision: 2, closed: true } });
+});
+
+test("a change refuses to append when the log grew after its replay", () => {
+  const { root, file, open } = fixture();
+  create(open(), "已有的事");
+  let clock = T0;
+  let intrude = false;
+  const store = new FocusLogStore(root, {
+    now: () => {
+      // A writer that skipped the lock appends between the replay and the write.
+      if (intrude) {
+        intrude = false;
+        const edit = { op: "ignore", session: "claude:s9" };
+        appendFileSync(file, `${JSON.stringify({ v: 1, id: "x", at: T0, kind: "edit", edit })}\n`);
+      }
+      return ++clock;
+    },
+  });
+  overview(store);
+  intrude = true;
+  const call = permit();
+  expect(() =>
+    store.run({ type: "edit", edit: { op: "create", title: "不会写入" } }, call),
+  ).toThrow("Focus log changed while it was locked");
+  expect(Atomics.load(call, 0)).toBe(0);
+  expect(kinds(file)).toEqual(["edit", "edit"]);
+  expect(overview(store)).toEqual(overview(open()));
+  expect(overview(store).ignored).toEqual(["claude:s9"]);
+});
+
+test("a call withdrawn while it waits for the lock stops waiting and writes nothing", () => {
+  const { root, file, open } = fixture();
+  create(open(), "已有的事");
+  const before = readFileSync(file, "utf8");
+  const call = permit();
+  let acquired = 0;
+  let released = 0;
+  const store = new FocusLogStore(root, {
+    lock: (_target, checkWait) => {
+      checkWait?.();
+      // Still waiting for another process when Main withdraws the call.
+      Atomics.store(call, 0, -1);
+      checkWait?.();
+      acquired += 1;
+      return () => {
+        released += 1;
+      };
+    },
+  });
+  expect(() =>
+    store.run({ type: "edit", edit: { op: "create", title: "不会写入" } }, call),
+  ).toThrow("Document write was revoked");
+  expect([acquired, released]).toEqual([0, 0]);
+  expect(readFileSync(file, "utf8")).toBe(before);
+});
+
+test("waiting on the real lock ends as soon as the call is withdrawn", () => {
+  const { file, open } = fixture();
+  const store = open();
+  create(store, "已有的事");
+  const before = readFileSync(file, "utf8");
+  // Another process is in the middle of a change.
+  const release = acquireLockOnPath(file);
+  try {
+    expect(() =>
+      store.run({ type: "edit", edit: { op: "create", title: "不会写入" } }, withdrawn()),
+    ).toThrow("Document write was revoked");
+  } finally {
+    release();
+  }
+  expect(readFileSync(file, "utf8")).toBe(before);
+});
+
+test("a whole event missing only its newline is read the same way by every process", () => {
+  const { file, open } = fixture();
+  const writer = open();
+  create(writer, "A");
+  // The last writer died after the closing brace, before its newline.
+  const edit = { op: "create", item: "bbbbbbbb-0000-4000-8000-00000000000b", title: "B" };
+  appendFileSync(file, JSON.stringify({ v: 1, id: "b", at: T0 + 50, kind: "edit", edit }));
+  expect(titles(overview(writer))).toEqual(["A"]);
+  create(writer, "C");
+  const fresh = overview(open());
+  expect(titles(fresh)).toEqual(["A", "B", "C"]);
+  expect(overview(writer)).toEqual(fresh);
+});
+
+test("a withdrawn change leaves a torn tail for the next writer to end", () => {
+  const { file, open } = fixture();
+  const store = open();
+  create(store, "已有的事");
+  appendFileSync(file, '{"v":1,"id":"torn","at":2,"kind":"ed');
+  const before = readFileSync(file, "utf8");
+  expect(() =>
+    store.run({ type: "edit", edit: { op: "create", title: "不会写入" } }, withdrawn()),
+  ).toThrow("Document write was revoked");
+  expect(readFileSync(file, "utf8")).toBe(before);
+  create(store, "之后的事");
+  expect(kinds(file)).toEqual(["edit", null, "edit"]);
+});
+
+test("a first change torn by a crash keeps the old items, and the next change imports them", () => {
+  const { root, file, open } = fixture();
+  const old = oldId(1);
+  writeLegacy(root, [{ id: old, title: "旧事项", completed: false }]);
+  const store = open();
+  expect(overview(store).items.map((row) => row.id)).toEqual([old]);
+  // The first change died after writing half of its import line.
+  const line = JSON.stringify({
+    v: 1,
+    id: "00000000-0000-4000-8000-0000000000aa",
+    at: T0,
+    kind: "import",
+    items: [{ id: old, title: "旧事项", closed: false }],
+  });
+  const half = line.slice(0, Math.floor(line.length / 2));
+  appendFileSync(file, half);
+  expect(overview(open()).items.map((row) => row.id)).toEqual([old]);
+  expect(overview(store).items.map((row) => row.id)).toEqual([old]);
+  create(store, "新的一件事");
+  expect(readFileSync(file, "utf8").split("\n")[0]).toBe(half);
+  expect(kinds(file)).toEqual([null, "import", "edit"]);
+  const fresh = overview(open());
+  expect(titles(fresh)).toEqual(["新的一件事", "旧事项"]);
+  expect(fresh.status.skipped).toBe(1);
+  expect(overview(store)).toEqual(fresh);
+});
+
+test("a log holding only a newer version's line shows no old items and imports nothing", () => {
+  const { root, file, open } = fixture();
+  writeLegacy(root, [{ id: oldId(1), title: "旧事项" }]);
+  writeFileSync(file, `${JSON.stringify({ v: 99, id: "x", at: 1, kind: "future" })}\n`);
+  const store = open();
+  expect(overview(store)).toMatchObject({ items: [], status: { skipped: 1 } });
+  create(store, "新的");
+  expect(kinds(file)).toEqual(["future", "edit"]);
+  expect(titles(overview(open()))).toEqual(["新的"]);
+});
+
+test("an old store that shows up after the first stored change stays hidden", () => {
+  const { root, open } = fixture();
+  const store = open();
+  create(store, "新的");
+  writeLegacy(root, [{ id: oldId(1), title: "旧事项" }]);
+  expect(titles(overview(store))).toEqual(["新的"]);
+  expect(titles(overview(open()))).toEqual(["新的"]);
+});
+
+test("old items are imported once even when another process stores the first change", () => {
+  const { root, file, open } = fixture();
+  const old = oldId(1);
+  writeLegacy(root, [{ id: old, title: "旧事项" }]);
+  // The log exists but holds nothing yet (a plan or release from any instance creates it).
+  writeFileSync(file, "");
+  const mine = open();
+  const theirs = open();
+  expect(overview(mine).items).toHaveLength(1);
+  theirs.run({ type: "edit", edit: { op: "delete", item: old, expectedRevision: 1 } }, permit());
+  create(mine, "新的");
+  expect(kinds(file)).toEqual(["import", "edit", "edit"]);
+  expect(titles(overview(open()))).toEqual(["新的"]);
+  expect(overview(mine)).toEqual(overview(open()));
+});
+
+test("the import keeps each well-formed id once", () => {
+  const { root, file, open } = fixture();
+  writeLegacy(root, [
+    { id: oldId(1), title: "第一" },
+    { id: "not-an-id", title: "坏的" },
+    { id: oldId(1), title: "重复的" },
+    { id: oldId(2).toUpperCase(), title: "大写的" },
+    { id: oldId(3), title: "第三", completed: true },
+  ]);
+  open().run({ type: "edit", edit: { op: "ignore", session: "claude:s1" } }, permit());
+  expect(imported(file)).toEqual([
+    { id: oldId(1), title: "第一", closed: false },
+    { id: oldId(3), title: "第三", closed: true },
+  ]);
+});
+
+test("an old store over the old limit imports its first 256 items and changes still work", () => {
+  const { root, file, open } = fixture();
+  const ids = Array.from({ length: 300 }, (_, index) => oldId(index));
+  writeLegacy(
+    root,
+    ids.map((id) => ({ id, title: "很长的旧标题".repeat(20), completed: false })),
+  );
+  const store = open();
+  expect(overview(store).items).toHaveLength(256);
+  for (const session of ["claude:s1", "claude:s2"])
+    store.run({ type: "edit", edit: { op: "ignore", session } }, permit());
+  expect(imported(file).map((row) => row.id)).toEqual(ids.slice(0, 256));
+  expect(kinds(file)).toEqual(["import", "edit", "edit"]);
+  expect(overview(open()).items).toHaveLength(256);
+});
+
+test("the largest old store fits one import line and every item is replayed", () => {
+  const { root, file, open } = fixture();
+  // 256 items, each with a real UUID and a title of 60 three-byte characters.
+  writeLegacy(
+    root,
+    Array.from({ length: 256 }, (_, index) => ({
+      id: `3f2a9c1e-7b4d-4e8f-9a6b-${index.toString(16).padStart(12, "0")}`,
+      title: "题".repeat(FOCUS_LIMITS.title),
+      completed: false,
+    })),
+  );
+  const store = open();
+  store.run({ type: "edit", edit: { op: "ignore", session: "claude:s1" } }, permit());
+  const line = readFileSync(file, "utf8").split("\n")[0]!;
+  expect(Buffer.byteLength(`${line}\n`)).toBeLessThanOrEqual(FOCUS_LIMITS.lineBytes);
+  expect(imported(file)).toHaveLength(256);
+  const fresh = overview(open());
+  expect(fresh.items).toHaveLength(256);
+  expect(fresh.items.every((row) => row.title === "题".repeat(FOCUS_LIMITS.title))).toBe(true);
+  expect(overview(store)).toEqual(fresh);
+});
+
+test("an old store over 1 MB is treated as absent", () => {
+  const { root, file, open } = fixture();
+  writeFileSync(
+    join(root, ".focus-v1.json"),
+    JSON.stringify({
+      schema: 1,
+      items: [{ id: oldId(1), title: "旧事项" }],
+      padding: "x".repeat(1024 * 1024),
+    }),
+  );
+  const store = open();
+  expect(overview(store).items).toEqual([]);
+  create(store, "新的");
+  expect(kinds(file)).toEqual(["edit"]);
+});
+
+test("a replaced or shortened log is replayed from the start", () => {
+  const { file, open } = fixture();
+  const store = open();
+  create(store, "原来的一");
+  create(store, "原来的二");
+  expect(overview(store).items).toHaveLength(2);
+  // Another file is renamed over the log.
+  const elsewhere = fixture();
+  const writer = elsewhere.open();
+  for (const title of ["换过的一", "换过的二", "换过的三"]) create(writer, title);
+  renameSync(elsewhere.file, file);
+  expect(titles(overview(store))).toEqual(["换过的一", "换过的三", "换过的二"]);
+  expect(overview(store)).toEqual(overview(open()));
+  create(store, "之后的事");
+  expect(overview(store)).toEqual(overview(open()));
+  // The same file cut short in place.
+  writeFileSync(file, `${readFileSync(file, "utf8").split("\n")[0]}\n`);
+  expect(titles(overview(store))).toEqual(["换过的一"]);
+  expect(overview(store)).toEqual(overview(open()));
+});
+
+test("a line over 64 KB is skipped, counted and kept as it is", () => {
+  const { file, open } = fixture();
+  const store = open();
+  create(store, "正常的事");
+  const edit = {
+    op: "create",
+    item: "cccccccc-0000-4000-8000-00000000000c",
+    title: "长".repeat(30_000),
+  };
+  const huge = JSON.stringify({ v: 1, id: "huge", at: T0, kind: "edit", edit });
+  expect(Buffer.byteLength(huge)).toBeGreaterThan(FOCUS_LIMITS.lineBytes);
+  appendFileSync(file, `${huge}\n`);
+  expect(overview(store)).toMatchObject({ items: [{ title: "正常的事" }], status: { skipped: 1 } });
+  create(store, "之后的事");
+  expect(readFileSync(file, "utf8").split("\n")[1]).toBe(huge);
+  const fresh = overview(open());
+  expect(titles(fresh)).toEqual(["之后的事", "正常的事"]);
+  expect(fresh.status.skipped).toBe(1);
+});
+
+test("a lease has run out at the exact moment it ends", () => {
+  const { root } = fixture();
+  let clock = T0;
+  const store = new FocusLogStore(root, { now: () => clock });
+  const claim = (owner: string) =>
+    store.run({ type: "plan", now: clock, claim: { owner, ttlMs: 60_000 } }, permit()) as FocusPlan;
+  expect(claim("aaaaaaaa-0000-4000-8000-00000000000a").busy).toBeUndefined();
+  clock = T0 + 59_999;
+  expect(claim("bbbbbbbb-0000-4000-8000-00000000000b").busy).toBe(true);
+  clock = T0 + 60_000;
+  expect(claim("bbbbbbbb-0000-4000-8000-00000000000b").busy).toBeUndefined();
+});
+
+test("a withdrawn claim or release leaves the lease as it was", () => {
+  const { root } = fixture();
+  const store = new FocusLogStore(root, { now: () => T0 });
+  const lease = join(root, ".focus-organize-lease.json");
+  const owner = "aaaaaaaa-0000-4000-8000-00000000000a";
+  const claim = { owner, ttlMs: 60_000 };
+  expect(() => store.run({ type: "plan", now: T0, claim }, withdrawn())).toThrow(
+    "Document write was revoked",
+  );
+  expect(existsSync(lease)).toBe(false);
+  store.run({ type: "plan", now: T0, claim }, permit());
+  const held = readFileSync(lease, "utf8");
+  expect(() => store.run({ type: "release", owner }, withdrawn())).toThrow(
+    "Document write was revoked",
+  );
+  expect(readFileSync(lease, "utf8")).toBe(held);
+});
+
+test("a lease that cannot be put in place leaves no temporary file behind", () => {
+  const { root } = fixture();
+  const store = new FocusLogStore(root);
+  // Something that is not a file sits where the lease goes, so the rename fails.
+  mkdirSync(join(root, ".focus-organize-lease.json"));
+  const claim = { owner: "aaaaaaaa-0000-4000-8000-00000000000a", ttlMs: 60_000 };
+  expect(() => store.run({ type: "plan", now: T0, claim }, permit())).toThrow();
+  expect(readdirSync(root).filter((name) => name.startsWith(".focus-organize-lease"))).toEqual([
+    ".focus-organize-lease.json",
+  ]);
 });
