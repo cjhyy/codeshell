@@ -1,0 +1,58 @@
+{
+  "repository": {
+    "url": "https://github.com/cjhyy/codeshell",
+    "revision": "0687094c6da8b6c4c181c6c8b99afee015d0e610"
+  },
+  "anchors": {
+    "bubble": {
+      "path": "packages/desktop/src/renderer/pet/PetDesktopWindow.tsx",
+      "line": 252,
+      "label": "源码"
+    },
+    "main": {
+      "path": "packages/desktop/src/renderer/pet/PetStateProvider.tsx",
+      "line": 209,
+      "label": "源码"
+    },
+    "ipc": {
+      "path": "packages/desktop/src/preload/pet-api.ts",
+      "line": 491,
+      "label": "源码"
+    },
+    "host": {
+      "path": "packages/desktop/src/main/pet/pet-dispatch-service.ts",
+      "line": 1915,
+      "label": "源码"
+    },
+    "native": {
+      "path": "packages/desktop/src/main/pet/pet-dispatch-service.ts",
+      "line": 1127,
+      "label": "源码"
+    },
+    "queue": {
+      "path": "packages/core/src/protocol/server.ts",
+      "line": 1843,
+      "label": "源码"
+    },
+    "model": {
+      "path": "packages/core/src/engine/turn-loop.ts",
+      "line": 1069,
+      "label": "源码"
+    },
+    "external": {
+      "path": "packages/desktop/src/main/pet/pet-external-runtime.ts",
+      "line": 175,
+      "label": "源码"
+    },
+    "send": {
+      "path": "packages/desktop/src/main/pet/pet-external-runtime.ts",
+      "line": 199,
+      "label": "源码"
+    },
+    "store": {
+      "path": "packages/desktop/src/main/pet/pet-external-runtime.ts",
+      "line": 245,
+      "label": "源码"
+    }
+  }
+}
