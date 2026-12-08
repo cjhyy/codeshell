@@ -13,6 +13,13 @@ export type MimiGatewayInput = Pick<PetChatControlRequest, "message" | "origin">
   handoff?: string;
   referencedTaskId?: string;
   typingRequestId?: string;
+  /**
+   * Set only by Main for the paired phone app, never from an IM request: the
+   * turn keeps desktop reply semantics and is written to Mimi's Session.
+   */
+  entrance?: "mobile-app";
+  /** Phone-chosen id ("mobile-…"), so the phone can find its input in the Session. */
+  clientMessageId?: string;
 };
 export interface MimiGatewayNative {
   submitted(event: Extract<PetChatEvent, { kind: "user-submitted" }>): void;

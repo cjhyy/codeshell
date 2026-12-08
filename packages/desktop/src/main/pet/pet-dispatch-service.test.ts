@@ -599,6 +599,44 @@ describe("PetDispatchService", () => {
     ).not.toContain("gatewayReply");
   });
 
+  test("names the phone app as its own source while keeping desktop reply semantics", async () => {
+    let request: { method: string; params: Record<string, unknown> } | undefined;
+    const service = new PetDispatchService({
+      metadata: { ensure: async () => ({ petSessionId: "pet-one" }) },
+      aggregator: {
+        getSnapshot: () => snapshot,
+        resolveNavigation: async () => ({ status: "not-found" }),
+      },
+      worker: {
+        requestWorker: async (method, params) => {
+          request = { method, params };
+          return { ok: true, result: { text: "phone answer" } };
+        },
+      },
+      hostCwd: "/safe/pet",
+      hostActions: {
+        gatewayReply: async () => ({ text: "must not run" }),
+        memory: async () => ({ ok: true }),
+      },
+    });
+
+    expect(
+      await service.dispatch({
+        type: "chat",
+        message: "answer directly",
+        clientMessageId: "mobile-one",
+        entrance: "mobile-app",
+      }),
+    ).toMatchObject({ ok: true, type: "chat", result: { text: "phone answer" } });
+    expect(JSON.stringify(petRuntimeWorld(request?.params))).toContain(
+      '"currentMessageSource":{"kind":"mobile-app","channel":"mobile"}',
+    );
+    expect(request?.params.profileParams).not.toHaveProperty("gatewayReply");
+    expect(
+      (request?.params.profileParams as { hostActions?: string[] } | undefined)?.hostActions,
+    ).toEqual(["memory"]);
+  });
+
   test("uses only the validated DelegateWork result for automatic delegation", async () => {
     const starts: unknown[] = [];
     const service = new PetDispatchService({

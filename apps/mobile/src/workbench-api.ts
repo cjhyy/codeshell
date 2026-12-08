@@ -2,6 +2,8 @@ import { fetch as nativeFetch } from "expo/fetch";
 import { remoteDeviceCredential } from "@codeshell/web/lib/accountRelaySession";
 
 class SessionExpired extends Error {}
+/** The connected desktop predates this request (it answered 404). */
+export class WorkbenchCapabilityMissing extends Error {}
 
 export function workbenchApi(origin: string) {
   let auth: Promise<void> | undefined;
@@ -64,11 +66,9 @@ export function workbenchApi(origin: string) {
         )
         .catch(() => "");
       if (detail && response.status !== 404) throw new Error(detail);
-      throw new Error(
-        response.status === 404
-          ? "这台电脑尚未提供此能力，请更新桌面端。"
-          : `电脑请求失败（${response.status}）`,
-      );
+      if (response.status === 404)
+        throw new WorkbenchCapabilityMissing("这台电脑尚未提供此能力，请更新桌面端。");
+      throw new Error(`电脑请求失败（${response.status}）`);
     }
     return response.json();
   };
@@ -117,12 +117,29 @@ export function workbenchApi(origin: string) {
         request("/api/v1/usage/providers/" + id, undefined, undefined, signal, "POST"),
       );
     },
-    async chat(message: string): Promise<{ text: string; queued: boolean }> {
+    /**
+     * Sends to Mimi. A current desktop acknowledges once the message reaches
+     * Mimi (`accepted`) and the reply appears in her Session; an older one
+     * ignores `ack` and answers with the reply text after the whole turn.
+     */
+    async chat(message: string, clientMessageId?: string): Promise<MimiChatReply> {
       await ready();
       return withDeadline(120000, "等待回复超时，消息可能已送达。", (signal) =>
-        request("/api/v1/mobile-workbench/mimi", { message }, undefined, signal),
+        request(
+          "/api/v1/mobile-workbench/mimi",
+          { message, ack: "accepted", ...(clientMessageId && { clientMessageId }) },
+          undefined,
+          signal,
+        ),
       );
     },
   };
 }
 export type WorkbenchApi = ReturnType<typeof workbenchApi>;
+export interface MimiChatReply {
+  text: string;
+  queued: boolean;
+  /** Current desktops: delivered to Mimi; her reply is shown in her Session. */
+  accepted?: boolean;
+  sessionId?: string;
+}

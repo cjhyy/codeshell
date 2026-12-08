@@ -68,7 +68,12 @@ type MobileShellOptions = Required<
     | "setRemoteTerminals"
   >;
   mimi?: WebService["mimi"];
-  mimiChat: (message: string) => Promise<{ text: string; suppressReply?: boolean }>;
+  mimiChat: (
+    message: string,
+    mobileApp?: { clientMessageId?: string; accepted?(): void },
+  ) => Promise<{ text: string; suppressReply?: boolean }>;
+  /** Mimi's own Session, which the phone opens read-only. */
+  mimiSessionId?: () => Promise<string | undefined>;
   mainDirectory: string;
   mainWindows: Set<BrowserWindow>;
   displayWindows: () => BrowserWindow[];
@@ -136,6 +141,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
         list: options.listDiskSessions ?? listDiskSessions,
         recentSessions: () => desktopHost.callBusiness("mimi/recentSessions", { sinceDays: 1 }),
         chat: options.mimiChat,
+        ...(options.mimiSessionId && { mimiSessionId: options.mimiSessionId }),
       }),
       devices: mobileDevices,
       automations: options.automations,

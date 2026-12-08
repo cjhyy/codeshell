@@ -11,6 +11,7 @@ import {
 import { readAskQuestions } from "../src/ask-question";
 import { phoneAutoResolveText, phoneTranslate, type PhoneTranslate } from "../src/phone-messages";
 import { composerBottomPadding, keyboardOverlap } from "../src/keyboard-layout";
+import { unsettledMimiInputs, type MimiPendingInput } from "../src/mimi-activity";
 
 const translate =
   (language: "zh" | "en"): PhoneTranslate =>
@@ -151,4 +152,18 @@ test("the observed-question hint is translated in both phone languages", () => {
     expect(t("answerInTerminal")).not.toBe(t("answerInTerminalThenTakeOver"));
     expect(t("answerInTerminalThenTakeOver")).toContain(t("takeover"));
   }
+});
+
+test("Mimi's page keeps the phone's own echo until her Session shows that input", () => {
+  const pending: MimiPendingInput[] = [
+    { clientMessageId: "mobile-a", text: "first", state: "delivered" },
+    { clientMessageId: "mobile-b", text: "second", state: "sending" },
+  ];
+  expect(unsettledMimiInputs(pending, [])).toEqual(pending);
+  expect(
+    unsettledMimiInputs(pending, [
+      { kind: "user", clientMessageId: "mobile-a" },
+      { kind: "assistant", clientMessageId: "mobile-b" },
+    ]),
+  ).toEqual([pending[1]!]);
 });

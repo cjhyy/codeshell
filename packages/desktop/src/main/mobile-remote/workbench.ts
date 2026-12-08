@@ -5,13 +5,28 @@ import { listPlugins } from "../plugins-service.js";
 import type { ListSessions } from "../../shared/disk-session-query.js";
 import { readMobileRecentActivity } from "./recent-activity.js";
 import type { MimiRecentSessionsSnapshot } from "../../shared/mimi-recent-sessions.js";
+import { sendMobileMimiMessage, type MobileMimiChat } from "./mimi-entrance.js";
 
 export function mobileWorkbench(options: {
   windows: Set<BrowserWindow>;
   list: ListSessions;
   recentSessions: () => Promise<MimiRecentSessionsSnapshot>;
-  chat: (message: string) => Promise<{ text: string; suppressReply?: boolean }>;
+  /**
+   * The phone app's Mimi entrance. `accepted` fires once the message has
+   * reached Mimi's queue; the reply itself is written to Mimi's Session.
+   */
+  chat: MobileMimiChat;
+  /** Mimi's own Session id; the phone views it read-only. */
+  mimiSessionId?: () => Promise<string | undefined>;
 }) {
+  const mimiSessionId = async () => {
+    try {
+      const id = await options.mimiSessionId?.();
+      return typeof id === "string" && id ? id : undefined;
+    } catch {
+      return undefined;
+    }
+  };
   return async (req: IncomingMessage, res: ServerResponse, ctx: DesktopWebRequestContext) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     if (!url.pathname.startsWith("/api/v1/mobile-workbench/")) return false;
@@ -80,6 +95,10 @@ export function mobileWorkbench(options: {
           s ? [{ id: s.id, title: s.title, panels: live.get(s.id) }] : [],
         ),
       };
+    } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/mimi") {
+      const sessionId = await mimiSessionId();
+      if (!sessionId) return json(503, { error: "Mimi 尚未就绪，请稍后重试" });
+      result = { sessionId };
     } else if (req.method === "POST" && url.pathname.endsWith("/mimi")) {
       let size = 0;
       const chunks: Buffer[] = [];
@@ -88,23 +107,29 @@ export function mobileWorkbench(options: {
         if (size > 32768) return json(413, { error: "消息太长" });
         chunks.push(Buffer.from(chunk));
       }
-      let message: unknown;
+      let body: { message?: unknown; ack?: unknown; clientMessageId?: unknown } = {};
       try {
-        message = JSON.parse(Buffer.concat(chunks).toString()).message;
+        body = JSON.parse(Buffer.concat(chunks).toString()) ?? {};
       } catch {}
+      const message = body.message;
       if (typeof message !== "string" || !message.trim() || message.length > 8000)
         return json(400, { error: "请输入有效消息" });
       if (!(await ctx.isAuthorized())) return json(401, { error: "连接已失效" });
-      let reply: { text: string; suppressReply?: boolean };
       try {
-        reply = await options.chat(message);
+        result = await sendMobileMimiMessage(
+          { message, ack: body.ack, clientMessageId: body.clientMessageId },
+          {
+            chat: options.chat,
+            mimiSessionId,
+            onLateFailure: (error) => console.warn("[mobile-workbench] Mimi turn failed", error),
+          },
+        );
       } catch (error) {
         // Report why Mimi could not answer instead of an opaque 500.
         return json(503, {
           error: error instanceof Error && error.message ? error.message : "Mimi 暂时无法回复",
         });
       }
-      result = { text: reply.text, queued: reply.suppressReply === true };
     } else return json(404, { error: "未找到此能力" });
     return (await ctx.isAuthorized()) ? json(200, result) : json(401, { error: "连接已失效" });
   };
