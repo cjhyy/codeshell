@@ -235,7 +235,7 @@ describe("Lightbox dialog interactions", () => {
     }
   });
 
-  test("portals outside the transcript, labels the dialog, traps Tab, and restores the opener", async () => {
+  test("portals outside the transcript, focuses the image title, traps Tab, and restores the opener", async () => {
     const opener = await openViewer();
     const viewer = dialog()!;
     expect(viewer).toBeDefined();
@@ -246,13 +246,9 @@ describe("Lightbox dialog interactions", () => {
     expect(renderedText(title!)).toContain("first image");
 
     const buttons = findElements(viewer, "BUTTON");
-    const close = document.activeElement as HTMLElement;
-    expect(close === buttons[3]).toBe(true);
-    expect(
-      buttons.filter(
-        (button) => button.getAttribute("aria-label") === close.getAttribute("aria-label"),
-      ),
-    ).toHaveLength(1);
+    expect(document.activeElement).toBe(title);
+    const closeButtons = buttons.filter((button) => button.getAttribute("aria-label") === "关闭");
+    expect(closeButtons).toHaveLength(1);
 
     // Native buttons are tabbable; MiniDOM defaults every element to -1.
     buttons.forEach((button) => {
@@ -269,7 +265,7 @@ describe("Lightbox dialog interactions", () => {
     expect(document.activeElement === buttons.at(-1)).toBe(true);
 
     await act(async () => {
-      reactPropsOf(close).onClick({ defaultPrevented: false });
+      reactPropsOf(closeButtons[0]).onClick({ defaultPrevented: false });
       await settle();
     });
     await act(settle);
