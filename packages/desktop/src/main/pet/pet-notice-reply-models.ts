@@ -19,6 +19,11 @@ export type ExternalReplyModel = (modelKey: string, request: ReplyRequest) => Pr
 
 export interface ReplyModelOptions {
   maxTokens?: number;
+  /**
+   * Ask exactly this model (an external runtime key or a text connection)
+   * instead of following Mimi. Nothing else is tried when it fails.
+   */
+  modelKey?: string;
   /** Trace native calls and charge them to Mimi's Session when it is known. */
   accounting?: {
     sessionsRootDir: string;
@@ -32,6 +37,37 @@ export interface ReplyModelOptions {
     request: ReplyRequest,
     bounds: { maxTokens: number },
   ) => Promise<string>;
+}
+
+/** The pinned model, else Mimi's own, else the default session model. */
+function selectedModelKey(settings: Settings, options: Pick<ReplyModelOptions, "modelKey">) {
+  return (
+    options.modelKey ??
+    petChatModelKeyFromSettings(settings) ??
+    sessionModelKeyFromSettings(settings)
+  );
+}
+
+/**
+ * Which kind of model `createReplyModels` would ask with the same options,
+ * without asking it. "none": an API model is needed and none resolves.
+ */
+export function replyModelChannel(
+  cwd: string,
+  options: Pick<ReplyModelOptions, "modelKey" | "readSettings"> = {},
+): "external" | "api" | "none" {
+  let settings: Settings;
+  try {
+    settings = options.readSettings?.() ?? new SettingsManager(cwd, "full").get();
+  } catch {
+    return "none";
+  }
+  const selected = selectedModelKey(settings, options);
+  if (parseExternalRuntimeModelKey(selected)) return "external";
+  const usable = (pick: string | undefined) => resolveLLMConfigForTag(settings, "text", pick);
+  if (options.modelKey)
+    return usable(options.modelKey)?.modelKey === options.modelKey ? "api" : "none";
+  return (usable(resolveAuxKey(settings)) ?? usable(selected ?? undefined)) ? "api" : "none";
 }
 
 /**
@@ -51,7 +87,7 @@ export function createReplyModels(cwd: string, options: ReplyModelOptions = {}):
       },
     ];
   }
-  const selected = petChatModelKeyFromSettings(settings) ?? sessionModelKeyFromSettings(settings);
+  const selected = selectedModelKey(settings, options);
   if (parseExternalRuntimeModelKey(selected)) {
     return [
       async (request) => {
@@ -81,11 +117,13 @@ export function createReplyModels(cwd: string, options: ReplyModelOptions = {}):
       return response.text ?? "";
     });
   const call =
-    (pick: string | undefined, deduplicate = false): ReplyModel =>
+    (pick: string | undefined, deduplicate = false, exact = false): ReplyModel =>
     async (request) => {
       request.signal.throwIfAborted();
       const resolved = resolveLLMConfigForTag(settings, "text", pick);
       if (!resolved) throw new Error("no text model is configured");
+      // A pinned connection that no longer resolves must not become another one.
+      if (exact && resolved.modelKey !== pick) throw new Error("the chosen model is not available");
       // The same model as the one tried before: asking it again cannot help.
       const earlier = deduplicate ? resolveLLMConfigForTag(settings, "text", aux) : null;
       if (earlier && JSON.stringify(earlier) === JSON.stringify(resolved))
@@ -102,5 +140,5 @@ export function createReplyModels(cwd: string, options: ReplyModelOptions = {}):
           )
         : run();
     };
-  return [call(aux), call(main, true)];
+  return options.modelKey ? [call(options.modelKey, false, true)] : [call(aux), call(main, true)];
 }

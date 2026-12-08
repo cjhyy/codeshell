@@ -17,7 +17,13 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function harness(options: { ensureGate?: Promise<void>; ensureFailure?: string } = {}) {
+function harness(
+  options: {
+    ensureGate?: Promise<void>;
+    ensureFailure?: string;
+    kind?: Parameters<typeof createPetExternalReplyModel>[0]["kind"];
+  } = {},
+) {
   const starts: ExternalRuntimeControlStartRequest[] = [];
   const sends: Array<{ sessionId: string; input: DesktopExternalRuntimeTurnInput }> = [];
   const stops: string[] = [];
@@ -45,7 +51,11 @@ function harness(options: { ensureGate?: Promise<void>; ensureFailure?: string }
       stops.push(sessionId);
     },
   } as unknown as Pick<ExternalRuntimeControl, "epoch" | "ensure" | "send" | "stop">;
-  const model = createPetExternalReplyModel({ service: () => service, cwd: "/host/no-repo" });
+  const model = createPetExternalReplyModel({
+    service: () => service,
+    cwd: "/host/no-repo",
+    kind: options.kind,
+  });
   return { model, starts, sends, stops, pending, started: started.promise, sent: sent.promise };
 }
 
@@ -169,5 +179,73 @@ describe("isolated external notice reply interpreter", () => {
     await expect(
       unavailable("claude-code/sonnet", { ...REQUEST, signal: new AbortController().signal }),
     ).rejects.toThrow("未切换到 API");
+  });
+});
+
+describe("a Focus organize question", () => {
+  const kind = (order: string[], discard?: (id: string) => Promise<void>) => ({
+    preset: "focus-organize" as const,
+    traceSource: "focus-organize-external",
+    sessionPrefix: "pet-focus-",
+    discard:
+      discard ??
+      (async (id: string) => {
+        order.push(`discard:${id}`);
+      }),
+  });
+
+  test("runs under its own preset and trace, and its hidden Session is removed after it stops", async () => {
+    const order: string[] = [];
+    const f = harness({ kind: kind(order) });
+    const result = f.model("codex/gpt-6.1-sol", {
+      ...REQUEST,
+      signal: new AbortController().signal,
+    });
+    await f.sent;
+    const start = f.starts[0]!;
+    expect(start.sessionId).toMatch(/^pet-focus-[a-f0-9-]{36}$/);
+    expect(start.toolProfile).toEqual({
+      preset: "focus-organize",
+      instructions: REQUEST.systemPrompt,
+    });
+    expect(f.sends[0]!.input.modelTraceSource).toBe("focus-organize-external");
+    expect(order).toEqual([]);
+    f.pending.get(start.sessionId)!.resolve({ ok: true, reason: "completed", text: "{}" });
+    expect(await result).toBe("{}");
+    expect(f.stops).toEqual([start.sessionId]);
+    expect(order).toEqual([`discard:${start.sessionId}`]);
+  });
+
+  test("a failed or cancelled question is removed too, and a failed removal never hides the outcome", async () => {
+    const order: string[] = [];
+    const failed = harness({ ensureFailure: "External runtime is disabled", kind: kind(order) });
+    await expect(
+      failed.model("codex/gpt-6.1-sol", { ...REQUEST, signal: new AbortController().signal }),
+    ).rejects.toThrow("External runtime is disabled");
+    expect(order).toEqual([`discard:${failed.starts[0]!.sessionId}`]);
+
+    const f = harness({
+      kind: kind(order, async () => {
+        throw new Error("Session storage is unavailable");
+      }),
+    });
+    const result = f.model("codex/gpt-6.1-sol", {
+      ...REQUEST,
+      signal: new AbortController().signal,
+    });
+    await f.sent;
+    f.pending.get(f.sends[0]!.sessionId)!.resolve({ ok: true, reason: "completed", text: "{}" });
+    expect(await result).toBe("{}");
+  });
+
+  test("a question that never reached the runtime leaves nothing to remove", async () => {
+    const order: string[] = [];
+    const f = harness({ kind: kind(order) });
+    const controller = new AbortController();
+    controller.abort(new Error("Already expired"));
+    await expect(
+      f.model("codex/gpt-6.1-sol", { ...REQUEST, signal: controller.signal }),
+    ).rejects.toThrow("Already expired");
+    expect(order).toEqual([]);
   });
 });

@@ -3,18 +3,36 @@ import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-mode
 import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { ExternalReplyModel } from "./pet-notice-reply-models.js";
 
+/** What one kind of hidden question runs as; the default is the notice-reply interpreter. */
+export interface ExternalReplyModelKind {
+  preset: "pet-notice-reply" | "focus-organize";
+  traceSource: string;
+  /** Hidden Session id prefix; a random UUID follows. */
+  sessionPrefix: string;
+  /** Remove what the stopped hidden Session left in CodeShell's own store. */
+  discard?(sessionId: string): Promise<void>;
+}
+
+const NOTICE_REPLY: ExternalReplyModelKind = {
+  preset: "pet-notice-reply",
+  traceSource: "pet-notice-reply-external",
+  sessionPrefix: "pet-reply-",
+};
+
 /** Hidden, tool-free interpreter calls never share Mimi's conversation or cancel one another. */
 export function createPetExternalReplyModel(deps: {
   service(): Pick<ExternalRuntimeControl, "epoch" | "ensure" | "send" | "stop"> | null;
   cwd: string;
+  kind?: ExternalReplyModelKind;
 }): ExternalReplyModel {
+  const kind = deps.kind ?? NOTICE_REPLY;
   return async (modelKey, { systemPrompt, user, signal }) => {
     signal.throwIfAborted();
     const parsed = parseExternalRuntimeModelKey(modelKey);
     if (!parsed?.model) throw new Error("外部通知回复模型配置无效，未切换到 API 模型。");
     const service = deps.service();
     if (!service) throw new Error("外部通知回复模型尚未就绪，未切换到 API 模型。");
-    const sessionId = `pet-reply-${randomUUID()}`;
+    const sessionId = `${kind.sessionPrefix}${randomUUID()}`;
     const assertCurrent = () => {
       signal.throwIfAborted();
       if (deps.service()?.epoch !== service.epoch)
@@ -32,8 +50,10 @@ export function createPetExternalReplyModel(deps: {
       void stop().catch(() => undefined);
     };
     signal.addEventListener("abort", onAbort, { once: true });
+    let started = false;
     try {
       assertCurrent();
+      started = true;
       await Promise.race([
         service.ensure({
           kind: parsed.kind,
@@ -43,7 +63,7 @@ export function createPetExternalReplyModel(deps: {
           model: parsed.model,
           permissionMode: "default",
           authorize: assertCurrent,
-          toolProfile: { preset: "pet-notice-reply", instructions: systemPrompt },
+          toolProfile: { preset: kind.preset, instructions: systemPrompt },
         }),
         aborted,
       ]);
@@ -53,7 +73,7 @@ export function createPetExternalReplyModel(deps: {
           text: user,
           injected: true,
           disableGoal: true,
-          modelTraceSource: "pet-notice-reply-external",
+          modelTraceSource: kind.traceSource,
         }),
         aborted,
       ]);
@@ -63,6 +83,8 @@ export function createPetExternalReplyModel(deps: {
     } finally {
       signal.removeEventListener("abort", onAbort);
       await stop();
+      // Only after the runtime is gone, and never instead of the answer or its error.
+      if (started) await kind.discard?.(sessionId).catch(() => undefined);
     }
   };
 }
