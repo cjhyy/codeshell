@@ -68,6 +68,20 @@ function ask(
   return parseOrganizeAnswer(raw, batch, { newId: ids(), newItemsLeft });
 }
 
+describe("the system prompt", () => {
+  test("explains what a segment's state and partial mean", () => {
+    for (const value of ["running", "done", "failed", "unknown"]) {
+      const line = ORGANIZE_SYSTEM_PROMPT.split("\n").find(
+        (row) => row.includes(value) && row.includes("state"),
+      );
+      expect(line).toBeDefined();
+      expect(line).toMatch(/[一-龥]/);
+    }
+    expect(ORGANIZE_SYSTEM_PROMPT).toContain("state");
+    expect(ORGANIZE_SYSTEM_PROMPT).toContain("partial");
+  });
+});
+
 describe("the question", () => {
   test("uses short ids and carries the owner's corrections and what is already written", () => {
     const batch = buildOrganizeBatch(
