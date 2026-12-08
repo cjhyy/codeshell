@@ -101,7 +101,10 @@ test("real history scans leave the caller responsive and retain validation, owne
       /root changed/,
     );
     // One Focus organize read: a session's new messages come back as a day segment.
-    const now = Date.now();
+    // Both messages must land on one local day, so stay clear of midnight.
+    const clock = Date.now();
+    const midnight = new Date(clock).setHours(0, 0, 0, 0);
+    const now = clock - midnight < 5000 ? midnight + 5000 : clock;
     const message = (role, content, timestamp) =>
       JSON.stringify({ type: "message", timestamp, turnNumber: 1, data: { role, content } });
     appendFileSync(
@@ -110,7 +113,12 @@ test("real history scans leave the caller responsive and retain validation, owne
     );
     const request = { now, since: now - 60_000, seen: {}, ignored: [], limit: 60 };
     const native = [{ id: "owned", title: "审批记录看不到", cwd: "/workspace" }];
+    // The projection's project list reaches the same reader the organize read uses.
+    await history.mimiExternalActivity({ projectCwds: [] });
     const digests = await history.focusDigests({ request, native });
+    assert.deepEqual(digests.sources, { claude: { enabled: false }, codex: { enabled: false } });
+    // A read that fails comes back as an error, not as an empty read.
+    await assert.rejects(history.focusDigests({ request, native: undefined }), Error);
     assert.deepEqual(
       digests.segments.map((segment) => [segment.session, segment.prompts, segment.reply]),
       [["codeshell:owned", ["帮我看一下审批记录"], "看完了"]],
