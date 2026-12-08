@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { phoneAutoResolveText, phoneTranslate, type PhoneTranslate } from "../src/phone-messages";
+import { unsettledMimiInputs, type MimiPendingInput } from "../src/mimi-activity";
 
 const translate =
   (language: "zh" | "en"): PhoneTranslate =>
@@ -23,4 +24,18 @@ test("a recommended answer is inserted literally", () => {
   expect(phoneAutoResolveText(translate("en"), 1_000, "{time}")).toBe(
     "Chooses “{time}” in 0:01 unless you answer",
   );
+});
+
+test("Mimi's page keeps the phone's own echo until her Session shows that input", () => {
+  const pending: MimiPendingInput[] = [
+    { clientMessageId: "mobile-a", text: "first", state: "delivered" },
+    { clientMessageId: "mobile-b", text: "second", state: "sending" },
+  ];
+  expect(unsettledMimiInputs(pending, [])).toEqual(pending);
+  expect(
+    unsettledMimiInputs(pending, [
+      { kind: "user", clientMessageId: "mobile-a" },
+      { kind: "assistant", clientMessageId: "mobile-b" },
+    ]),
+  ).toEqual([pending[1]!]);
 });

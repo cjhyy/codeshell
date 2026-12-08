@@ -45,3 +45,27 @@ export function recentActivity(
     .sort((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
     .slice(0, ACTIVITY_LIMIT);
 }
+
+/** A message this phone sent to Mimi, shown until her Session displays it. */
+export type MimiPendingInput = {
+  clientMessageId: string;
+  text: string;
+  state: "sending" | "delivered" | "failed";
+  note?: string;
+};
+
+/**
+ * Mimi's turns do not stream the owner's message, so the phone keeps its own
+ * echo until the Session (after a history read) contains the same input id.
+ */
+export function unsettledMimiInputs(
+  pending: readonly MimiPendingInput[],
+  items: ReadonlyArray<{ kind: string; clientMessageId?: string }>,
+): MimiPendingInput[] {
+  const shown = new Set(
+    items.flatMap((item) =>
+      item.kind === "user" && item.clientMessageId ? [item.clientMessageId] : [],
+    ),
+  );
+  return pending.filter((input) => !shown.has(input.clientMessageId));
+}

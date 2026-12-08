@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { mimiWorldLedgerProviders, MIMI_LEDGER_LISTS } from "./world-ledger.js";
+import { mimiSourceLedgerProvider } from "./world-source.js";
 
 const mimi = { session: { id: "pet-1", kind: "pet", profileId: "pet", isSubAgent: false } };
 const run = (ledgerContext: unknown, session = mimi.session) =>
@@ -61,5 +62,20 @@ describe("Mimi world ledger providers", () => {
     expect((await run(undefined))[1]).toEqual({ key: "mimi-reusable-sessions", unchanged: true });
     const work = { id: "s-1", kind: "work", profileId: "general", isSubAgent: false };
     expect((await run(undefined, work)).filter(Boolean)).toHaveLength(0);
+  });
+
+  test("the phone app is its own named source, never an IM route", async () => {
+    const source = (currentMessageSource: unknown) =>
+      mimiSourceLedgerProvider({
+        cwd: "/x",
+        preset: {} as never,
+        workspace: {} as never,
+        session: mimi.session,
+        runParams: { runtimeContext: JSON.stringify({ currentMessageSource }) },
+      }) as { text: string } | undefined;
+    const phone = source({ kind: "mobile-app", channel: "mobile" })?.text ?? "";
+    expect(phone).toContain('"currentMessageSource":{"kind":"mobile-app","channel":"mobile"}');
+    expect(phone).not.toContain("GatewayReply");
+    expect(source({ kind: "invented", channel: "mobile" })?.text).toContain('"kind":"unspecified"');
   });
 });

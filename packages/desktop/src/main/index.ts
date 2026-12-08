@@ -429,7 +429,10 @@ desktopHost.onPluginJobsChanged((jobs) => {
 let prepareAccountGitHubLink:
   | ReturnType<typeof registerRemoteLinkIpc>["prepareGitHubLink"]
   | undefined = undefined;
-const mobileMimiChat = (request: Parameters<typeof dispatchGatewayPetChat>[1]) => dispatchGatewayPetChat(
+const mobileMimiChat = (
+  request: Parameters<typeof dispatchGatewayPetChat>[1],
+  mobileApp?: Parameters<typeof dispatchGatewayPetChat>[2],
+) => dispatchGatewayPetChat(
             {
               host: desktopHost.mimiDispatch,
               dispatcher: () => mimiRuntime.dispatcher,
@@ -438,6 +441,7 @@ const mobileMimiChat = (request: Parameters<typeof dispatchGatewayPetChat>[1]) =
               windows: mimiEventWindows,
             },
             request,
+            mobileApp,
           );
 const mobileShell = createMobileGatewayShell({
   mimi: createMobileMimiSettings({
@@ -450,7 +454,9 @@ const mobileShell = createMobileGatewayShell({
         await mimiRuntime.reconcileSources();
     },
   }),
-  mimiChat: message => mobileMimiChat({message}),
+  // The paired phone app is its own Mimi entrance, not an IM route.
+  mimiChat: (message, mobileApp) => mobileMimiChat({ message }, mobileApp ?? {}),
+  mimiSessionId: async () => mimiRuntime.dispatcher?.getSessionId(),
   displayWindows: () => [
     ...mimiShell.windows(),
     ...BrowserWindow.getAllWindows().filter(
@@ -763,7 +769,7 @@ const nativeStartup = registerNativeStartup({
         close: () => stopMobileRemote(),
         status: () => getMobileRemoteGatewayStatus(),
         pairingUrl: () => createMobileRemotePairingUrl(),
-        petChat: mobileMimiChat,
+        petChat: (request) => mobileMimiChat(request),
         isPetChatReady: () => mimiRuntime.ready,
         isSessionRouteReady: () => mimiRuntime.ready && mimiRuntime.sessions !== undefined,
         routeSession: sessionRouteHandler({

@@ -91,6 +91,8 @@ export interface MobileDeviceState {
 
 /** Narrow facade over the orchestrator state used by the three domain handlers. */
 export interface OrchestratorCtx {
+  /** Mimi's own Session: the phone may view it but never run, stop or reconfigure it. */
+  isMimiSession?(sessionId: string): boolean;
   readColdGoal?(
     sessionId: string,
   ): Promise<
@@ -337,6 +339,14 @@ export async function resolveMobileSessionCreateTarget(
   return { cwd };
 }
 
+function isPersistedMimiSession(sessionId: string): boolean {
+  try {
+    return new SessionManager().readSessionState(sessionId)?.kind === "pet";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Route an authenticated mobile client event into the SAME run/permission
  * path the renderer uses, via AgentBridge.injectWorkerMessage.
@@ -522,6 +532,26 @@ export async function handleClientEvent(
   }
   const resolveSessionId = (explicit?: string): string =>
     explicit ?? st.selectedSessionId ?? implicitSessionId ?? ctx.ensureMobileSessionId(st);
+  // Mimi's Session is display-only here; her entrance is the Mimi page
+  // (/api/v1/mobile-workbench/mimi). Goal and subagent commands already need
+  // a command authority, which refuses her Session.
+  if (
+    event.type === "chat.send" ||
+    event.type === "run.stop" ||
+    event.type === "permission.setMode"
+  ) {
+    const target = explicitSessionId ?? st.selectedSessionId ?? implicitSessionId;
+    if (target && (ctx.isMimiSession ?? isPersistedMimiSession)(target)) {
+      reply({
+        type: "error",
+        message: "Mimi 的会话只能查看，请在 Mimi 页给她发消息。",
+        ...(event.type === "chat.send" && event.clientMessageId
+          ? { clientMessageId: event.clientMessageId }
+          : {}),
+      });
+      return;
+    }
+  }
   if (event.type === "session.select") {
     await commandSelection;
     st.selectionRevision = (st.selectionRevision ?? 0) + 1;
