@@ -13,6 +13,7 @@ import {
   appendApprovalLog,
   approvalLogOperations,
   importLegacyApprovals,
+  kernelDecisionLog,
   listApprovalLog,
   runApprovalLog,
 } from "./approval-log.js";
@@ -448,5 +449,125 @@ describe("approval log routing", () => {
     await expect(stopped["approvalLog/list"]({}, grant)).rejects.toThrow(
       "Approval log storage unavailable",
     );
+  });
+});
+
+describe("kernel decisions", () => {
+  const grant = {
+    requestId: "call-2",
+    permit: permit(),
+    signal: new AbortController().signal,
+    assertCurrent() {},
+  };
+  const phone = {
+    sessionId: "s1",
+    requestId: "r1",
+    decision: { approved: true },
+    via: { kind: "phone" as const, device: "iPhone" },
+    at: NOW,
+  };
+  function storage(reply: unknown = { ids: ["x"] }) {
+    const calls: unknown[] = [];
+    return {
+      calls,
+      owner: Promise.resolve({
+        request: async <T>(command: string, payload?: unknown) => {
+          calls.push([command, payload]);
+          return reply as T;
+        },
+      }),
+    };
+  }
+
+  test("Main names a phone's decision and the Host adds what it saw of the request", async () => {
+    const { calls, owner } = storage();
+    const seen: unknown[] = [];
+    const log = kernelDecisionLog(owner, (decision) => {
+      seen.push(decision);
+      return entry({ via: decision.via, sessionId: decision.sessionId });
+    });
+    expect(await log["approvalLog/recordDecision"](phone, grant)).toEqual({ recorded: true });
+    expect(seen).toEqual([phone]);
+    expect(calls).toEqual([
+      [
+        "approvalLog/append",
+        {
+          input: { records: [entry({ via: phone.via, sessionId: "s1" })] },
+          permit: grant.permit,
+        },
+      ],
+    ]);
+  });
+
+  test("a request that was nobody's decision is not recorded", async () => {
+    const { calls, owner } = storage();
+    const log = kernelDecisionLog(owner, () => undefined);
+    expect(await log["approvalLog/recordDecision"](phone, grant)).toEqual({ recorded: false });
+    expect(calls).toEqual([]);
+  });
+
+  test("a caller whose grant has lapsed records nothing", async () => {
+    const { calls, owner } = storage();
+    const log = kernelDecisionLog(owner, () => entry());
+    const lapsed = {
+      ...grant,
+      assertCurrent() {
+        throw new Error("Business call was superseded");
+      },
+    };
+    await expect(log["approvalLog/recordDecision"](phone, lapsed)).rejects.toThrow("superseded");
+    expect(calls).toEqual([]);
+  });
+
+  test("rejects a decision it cannot read", async () => {
+    const { calls, owner } = storage();
+    const log = kernelDecisionLog(owner, () => entry());
+    for (const input of [
+      { ...phone, extra: 1 },
+      { ...phone, sessionId: "" },
+      { ...phone, requestId: 7 },
+      { ...phone, via: { kind: "pager" } },
+      { ...phone, at: -1 },
+      { ...phone, decision: [true] },
+    ])
+      await expect(log["approvalLog/recordDecision"](input as never, grant)).rejects.toThrow();
+    expect(calls).toEqual([]);
+  });
+
+  test("records a window's accepted decision without waiting, reporting failures", async () => {
+    const failures: unknown[] = [];
+    const { calls, owner } = storage();
+    const seen: unknown[] = [];
+    const log = kernelDecisionLog(owner, (decision) => {
+      seen.push(decision);
+      return entry();
+    });
+    log.recordWindowDecision(
+      { sessionId: "s1", requestId: "r1", decision: { approved: false, reason: "no" } },
+      (error) => failures.push(error),
+    );
+    expect(calls).toEqual([]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(seen).toEqual([
+      {
+        sessionId: "s1",
+        requestId: "r1",
+        decision: { approved: false, reason: "no" },
+        via: { kind: "desktop" },
+        at: expect.any(Number),
+      },
+    ]);
+    expect(calls).toHaveLength(1);
+    expect(failures).toEqual([]);
+    const stopped = kernelDecisionLog(storage(null).owner, () => entry());
+    stopped.recordWindowDecision({ sessionId: "s1", requestId: "r1", decision: {} }, (error) =>
+      failures.push(String(error)),
+    );
+    log.recordWindowDecision({ sessionId: "s1" }, (error) => failures.push(String(error)));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(failures).toEqual([
+      "Error: Invalid approval decision",
+      "Error: Approval log storage unavailable",
+    ]);
   });
 });

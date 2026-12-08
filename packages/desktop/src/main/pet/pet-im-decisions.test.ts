@@ -6,7 +6,9 @@ import type { PetChatControlRequest } from "../im-gateway-control-server.js";
 import { buildDeliveryPlan, type DeliveryPlanEntry } from "./pet-delivery-plan.js";
 import {
   collectImDecisions,
+  imDecisionWorkerActions,
   PetImDecisions,
+  type ImDecision,
   type ImDecisionDeliveryResolver,
 } from "./pet-im-decisions.js";
 import type { NoticeDeliveryStatus } from "./pet-notice-ledger.js";
@@ -199,13 +201,16 @@ function harness(...fixtures: ReturnType<typeof fixture>[]) {
   let now = 20_000;
   const published: Sent[] = [];
   const approvals: Array<{ requestId: string; decision: unknown }> = [];
+  /** Who each answer came from, as the log is told (absent: nobody, e.g. the deadline). */
+  const answeredVia: unknown[] = [];
   const errors: unknown[] = [];
   const relay = new PetImDecisions({
     interpret: scriptedReplyModel,
     read: () => fixtures.flatMap((item) => item.read()),
     now: () => now,
-    approve: async (entry, decision) => {
+    approve: async (entry, decision, via) => {
       approvals.push({ requestId: entry.envelope.requestId, decision });
+      answeredVia.push(via);
       const f = fixtures.find((item) => item.task.id === entry.task!.id)!;
       f.snapshot.pending = [];
     },
@@ -230,6 +235,7 @@ function harness(...fixtures: ReturnType<typeof fixture>[]) {
     relay,
     published,
     approvals,
+    answeredVia,
     errors,
     reply,
     time: (value: number) => {
@@ -403,6 +409,15 @@ describe("IM task confirmations", () => {
     // Past the deadline the backstop denies it; the reply is not an answer.
     expect(await h.reply(code, "1")).toBeUndefined();
     expect(h.approvals[0]!.decision).toMatchObject({ approved: false, failure: "timed_out" });
+    // The backstop's denial is nobody's answer.
+    expect(h.answeredVia).toEqual([undefined]);
+  });
+  test("an owner's answer is handed on with the IM channel it came from", async () => {
+    const f = fixture(),
+      h = harness(f);
+    await h.relay.scan();
+    expect(await h.reply(f.read()[0]!.code, "1", { channel: "wechat" })).toContain("已处理");
+    expect(h.answeredVia).toEqual([{ kind: "im", channel: "wechat" }]);
   });
   test("a question resolved on desktop or mobile cannot be answered again through WeChat", async () => {
     const f = fixture(),
@@ -1416,5 +1431,149 @@ describe("decisions routed through the notice router", () => {
     const f = fixture("none");
     delete f.task.completionTarget;
     expect(f.read()).toEqual([]);
+  });
+});
+
+describe("IM decisions in the approval log", () => {
+  const entry = (request: ImDecision["envelope"]["request"]) =>
+    ({
+      code: "CODE",
+      createdAt: 1,
+      envelope: {
+        sessionId: "session-1",
+        requestId: "request-1",
+        connectionId: "worker",
+        generation: 3,
+        expiresAt: 600_000,
+        request,
+      },
+    }) as ImDecision;
+  const bash = entry({ toolName: "Bash", args: { command: "npm publish" }, riskLevel: "high" });
+  const question = entry({
+    toolName: "__ask_user__",
+    description: "Which branch?",
+    args: { question: "Which branch?" },
+  });
+  const wechat = { kind: "im", channel: "wechat" } as const;
+
+  function worker(
+    outcome: { ok: true; result: unknown } | { ok: false; message: string },
+    log: { append?: (entry: unknown) => unknown; failed?: (error: unknown) => void } = {},
+  ) {
+    const sent: unknown[] = [];
+    const resolved: unknown[] = [];
+    const recorded: unknown[] = [];
+    const failures: unknown[] = [];
+    const actions = imDecisionWorkerActions(
+      async (method, params) => {
+        sent.push([method, params]);
+        return outcome;
+      },
+      (params) => resolved.push(params),
+      {
+        append: log.append ?? ((value) => recorded.push(value)),
+        failed: log.failed ?? ((error) => failures.push(error)),
+      },
+    );
+    return { actions, sent, resolved, recorded, failures };
+  }
+  const accepted = { ok: true as const, result: {} };
+
+  test("a person's answer is kept once the worker accepts it, with its channel and request", async () => {
+    const before = Date.now();
+    const w = worker(accepted);
+    await w.actions.approve(bash, { approved: true }, wechat);
+    await w.actions.approve(question, { approved: true, answer: "main" }, wechat);
+    await w.actions.approve(
+      bash,
+      { approved: false, reason: "User declined via the originating IM conversation" },
+      { kind: "im" },
+    );
+    expect(w.recorded).toEqual([
+      {
+        at: expect.any(Number),
+        via: wechat,
+        sessionId: "session-1",
+        result: "approved",
+        toolName: "Bash",
+        summary: "npm publish",
+      },
+      {
+        at: expect.any(Number),
+        via: wechat,
+        sessionId: "session-1",
+        result: "answered",
+        toolName: "__ask_user__",
+        summary: "Which branch?",
+        answer: "main",
+      },
+      {
+        at: expect.any(Number),
+        via: { kind: "im" },
+        sessionId: "session-1",
+        result: "denied",
+        toolName: "Bash",
+        summary: "npm publish",
+        reason: "User declined via the originating IM conversation",
+      },
+    ]);
+    for (const record of w.recorded as Array<{ at: number }>)
+      expect(record.at >= before && record.at <= Date.now()).toBe(true);
+    expect(w.resolved).toHaveLength(3);
+    expect(w.failures).toEqual([]);
+  });
+
+  test("the deadline's own denial and an answer the worker refused are not kept", async () => {
+    const w = worker(accepted);
+    await w.actions.approve(bash, {
+      approved: false,
+      failure: "timed_out",
+      reason: "IM confirmation timed out without an answer.",
+    });
+    // Nobody named as answering it: kept out of the log even without a failure.
+    await w.actions.approve(bash, { approved: false, reason: "Superseded" });
+    expect(w.sent).toHaveLength(2);
+    expect(w.resolved).toHaveLength(2);
+    expect(w.recorded).toEqual([]);
+    expect(w.failures).toEqual([]);
+    const refused = worker({ ok: false, message: "No pending approval" });
+    await expect(refused.actions.approve(bash, { approved: true }, wechat)).rejects.toThrow(
+      "No pending approval",
+    );
+    expect(refused.recorded).toEqual([]);
+    expect(refused.resolved).toEqual([]);
+  });
+
+  test("a log that throws or rejects cannot fail an accepted answer", async () => {
+    const broken = new Error("log unavailable");
+    for (const log of [
+      {
+        append: () => {
+          throw broken;
+        },
+      },
+      { append: () => Promise.reject(broken) },
+      {
+        append: () => Promise.reject(broken),
+        failed: () => {
+          throw new Error("logger down");
+        },
+      },
+    ]) {
+      const w = worker(accepted, log);
+      await w.actions.approve(bash, { approved: true }, wechat);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(w.resolved).toEqual([
+        {
+          sessionId: "session-1",
+          requestId: "request-1",
+          connectionId: "worker",
+          generation: 3,
+          approved: true,
+          answer: undefined,
+        },
+      ]);
+      if (!log.failed) expect(w.failures).toEqual([broken]);
+    }
   });
 });

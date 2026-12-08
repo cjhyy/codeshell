@@ -1235,6 +1235,8 @@ export interface CodeshellApi
     scope?: "once" | "session" | "project",
     pathScope?: "file" | "dir" | "tool",
   ): Promise<RpcResponse>;
+  /** Full access's own approval: delivered like `approve`, never logged as a person's decision. */
+  autoApprove(sessionId: string | undefined, requestId: string): Promise<RpcResponse>;
   /** Drop a pending question's auto-continue deadline so it waits for an answer. */
   keepWaitingForQuestion(sessionId: string, requestId: string): Promise<RpcResponse>;
   /** Destroy a chat session and free its resources. */

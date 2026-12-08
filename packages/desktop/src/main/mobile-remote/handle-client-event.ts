@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { MobileApprovalAccess } from "../../shared/pending-approvals.js";
+import { recordQuietly, type ApprovalLogDecision } from "../../shared/approval-log.js";
 import { readMobileSnapshot } from "./read-snapshot.js";
 import {
   buildSessionHistory,
@@ -114,6 +115,14 @@ export interface OrchestratorCtx {
   roomHistory?: import("../../shared/room-history.js").RoomHistoryAccess;
   approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;
   pendingApprovals: Pick<MobileApprovalAccess, "find" | "pendingSessions">;
+  /** Desktop's local log of people's decisions. Recording never changes a decision. */
+  approvalLog?: {
+    record(decision: ApprovalLogDecision): unknown;
+    /** The paired phone's name, when known. */
+    deviceName(deviceId: string): string | undefined;
+    /** A decision that could not be recorded is only logged. */
+    failed(error: unknown): void;
+  };
   transcriptSubscriptions?: TranscriptSubscriptionManager;
   getBridge: () => AgentBridge | null;
   mobileSessionCwds: Map<string, string | null>;
@@ -225,6 +234,29 @@ function workerHoldsNoSuchRequest(reply: WorkerReply): boolean {
 
 const STALE_APPROVAL_MESSAGE =
   "This confirmation has expired, was already handled, or belongs to another session.";
+
+/** Keeps a decision the kernel accepted from a phone, without throwing into or delaying it. */
+function logPhoneDecision(
+  log: OrchestratorCtx["approvalLog"],
+  deviceId: string | undefined,
+  accepted: Pick<ApprovalLogDecision, "sessionId" | "requestId" | "decision">,
+): void {
+  if (!log) return;
+  recordQuietly(
+    (entry: ApprovalLogDecision) => log.record(entry),
+    (): ApprovalLogDecision => {
+      let device: string | undefined;
+      try {
+        device = deviceId ? log.deviceName(deviceId) : undefined;
+      } catch (error) {
+        log.failed(error); // still recorded as a phone, just unnamed
+      }
+      const at = Date.now();
+      return { ...accepted, at, via: device ? { kind: "phone", device } : { kind: "phone" } };
+    },
+    (error) => log.failed(error),
+  );
+}
 
 // Monotonic suffix so two requests for the same method in the same millisecond
 // get distinct ids (Date.now() alone collides under concurrency → reply串台).
@@ -1027,6 +1059,11 @@ export async function handleClientEvent(
       reply({ type: "error", approvalId: event.approvalId, message: result.message });
       return;
     }
+    logPhoneDecision(ctx.approvalLog, deviceId, {
+      sessionId,
+      requestId: event.approvalId,
+      decision,
+    });
     await ctx.broadcastApprovalResolved({
       ...route,
       approved: event.decision === "approve",

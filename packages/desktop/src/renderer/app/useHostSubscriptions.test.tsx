@@ -157,6 +157,9 @@ describe("host subscriptions and recovery", () => {
         approve: async (...args: unknown[]) => {
           approveCalls.push(args);
         },
+        autoApprove: async (...args: unknown[]) => {
+          approveCalls.push(["autoApprove", ...args]);
+        },
         mobileRemote: { notifyApprovalResolved: async () => {} },
         externalRuntime: { onSessionState: subscribe("onExternalSessionState") },
         ...Object.fromEntries(
@@ -528,7 +531,8 @@ describe("host subscriptions and recovery", () => {
       read.resolve([write, ask]);
       await flushMicrotasks();
     });
-    expect(approveCalls).toEqual([["pinned-1", "write", "approve"]]);
+    // Full access answers with the marked call, so the log never counts it as a person's.
+    expect(approveCalls).toEqual([["autoApprove", "pinned-1", "write"]]);
     expect(approvals.value).toEqual([]);
     expect(actions).toEqual([
       expect.objectContaining({
@@ -1006,7 +1010,7 @@ describe("host subscriptions and recovery", () => {
       await flushMicrotasks();
     });
     expect(permissionReads).toEqual(["pinned-1"]);
-    expect(approveCalls).toEqual([["pinned-1", "approval-one", "approve"]]);
+    expect(approveCalls).toEqual([["autoApprove", "pinned-1", "approval-one"]]);
     expect(approvals.value).toEqual([]);
   });
 
@@ -1365,7 +1369,7 @@ describe("host subscriptions and recovery", () => {
   test("a failed automatic approval stays reviewable without publishing a false resolution", async () => {
     const mirrored: unknown[] = [];
     params.permissions.permissionOverrideForBucketRef.current = () => "bypass";
-    window.codeshell.approve = async () => {
+    window.codeshell.autoApprove = async () => {
       throw new Error("worker unavailable");
     };
     window.codeshell.mobileRemote.notifyApprovalResolved = async (env) => {
@@ -1384,7 +1388,7 @@ describe("host subscriptions and recovery", () => {
   test("a JSON-RPC error response is not advertised as successful approval", async () => {
     const mirrored: unknown[] = [];
     params.permissions.permissionOverrideForBucketRef.current = () => "bypass";
-    window.codeshell.approve = async () => ({
+    window.codeshell.autoApprove = async () => ({
       jsonrpc: "2.0",
       id: "rpc-1",
       error: { code: -32004, message: "No such session" },
@@ -1491,8 +1495,8 @@ describe("host subscriptions and recovery", () => {
       listeners.get("onApprovalRequest")!(approval("reused"));
     });
     expect(approveCalls).toEqual([
-      ["pinned-1", "reused", "approve"],
-      ["pinned-1", "reused", "approve"],
+      ["autoApprove", "pinned-1", "reused"],
+      ["autoApprove", "pinned-1", "reused"],
     ]);
     expect(approvals.value).toEqual([]);
   });

@@ -284,6 +284,11 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     terminals: remoteTerminals,
     uploads: mobileUploads,
     pendingApprovals: pendingMobileApprovals,
+    approvalLog: {
+      record: (decision) => desktopHost.callBusiness("approvalLog/recordDecision", decision),
+      deviceName: (id) => mobileDevices.listDevices().find((device) => device.id === id)?.name,
+      failed: (error) => dlog("main", "mobile.approval_log_failed", { error: String(error) }),
+    },
     hostedRooms,
     getBridge,
     getExternalRuntimeControl: options.getExternalRuntimeControl,

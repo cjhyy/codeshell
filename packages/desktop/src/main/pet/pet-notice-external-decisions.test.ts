@@ -637,6 +637,29 @@ describe("reading both sources", () => {
     expect(failures.map(([name]) => name)).toEqual(["native", "external", "native", "external"]);
     expect(failures[0]![1]).toContain("native unreadable");
   });
+
+  test("an answer reaches the worker's decision with who gave it", async () => {
+    const answered: unknown[] = [];
+    const both = withExternalDecisions(
+      {
+        read: () => [external],
+        approve: async () => undefined,
+        isExternal: (sessionId) => sessionId === XID,
+      },
+      {
+        read: () => [native],
+        approve: async (entry, decision, via) => {
+          answered.push([entry.envelope.requestId, decision, via]);
+        },
+      },
+    );
+    await both.approve(native, { approved: true }, { kind: "im", channel: "wechat" });
+    await both.approve(native, { approved: false, failure: "timed_out" });
+    expect(answered).toEqual([
+      ["req-1", { approved: true }, { kind: "im", channel: "wechat" }],
+      ["req-1", { approved: false, failure: "timed_out" }, undefined],
+    ]);
+  });
 });
 
 describe("external decision requests as prompts read them", () => {

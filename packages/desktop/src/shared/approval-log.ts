@@ -82,8 +82,20 @@ export interface LegacyApprovalImportResult {
   invalid: number;
 }
 
+/** A kernel `agent/approve` decision that was accepted, named by its request. */
+export interface ApprovalLogDecision {
+  sessionId: string;
+  requestId: string;
+  /** Exactly as the kernel accepted it. */
+  decision: unknown;
+  via: ApprovalLogVia;
+  at: number;
+}
+
 export interface ApprovalLogOperations {
   "approvalLog/append": { input: { records: ApprovalLogEntry[] }; result: { ids: string[] } };
+  /** A decision whose request only the Host saw; it adds the request's details. */
+  "approvalLog/recordDecision": { input: ApprovalLogDecision; result: { recorded: boolean } };
   "approvalLog/list": { input: ApprovalLogQuery; result: ApprovalLogPage };
   "approvalLog/importLegacy": {
     input: LegacyApprovalImport;
@@ -143,4 +155,104 @@ export function approvalLogSubject(
     toolName: clipText(toolName, APPROVAL_LOG_LIMITS.toolName),
     summary: clipText(summary, APPROVAL_LOG_LIMITS.summary),
   };
+}
+
+/** Set by hosts and deadlines, never by a person (`ApprovalResult.failure`). */
+const AUTOMATIC_FAILURES = new Set([
+  "cancelled",
+  "session_closed",
+  "owner_lost",
+  "timed_out",
+  "unavailable",
+  "policy_denied",
+]);
+
+function boundedVia(via: ApprovalLogVia): ApprovalLogVia {
+  if (via.kind === "phone")
+    return via.device
+      ? { kind: "phone", device: clipText(via.device, APPROVAL_LOG_LIMITS.device) }
+      : { kind: "phone" };
+  if (via.kind === "im")
+    // A channel is an identifier: a shortened one would name another channel.
+    return via.channel && via.channel.length <= APPROVAL_LOG_LIMITS.channel
+      ? { kind: "im", channel: via.channel }
+      : { kind: "im" };
+  return { kind: "desktop" };
+}
+
+/**
+ * The entry for a decision the kernel or an external runtime accepted.
+ * `subject` is what the recording surface saw of the request; nothing is
+ * filled in from anywhere else. Undefined: a host or deadline decided it.
+ */
+export function approvalLogEntry(input: {
+  at: number;
+  via: ApprovalLogVia;
+  decision: unknown;
+  subject?: { toolName: string; summary: string };
+  sessionId?: string;
+  cwd?: string;
+  runtime?: ApprovalLogRuntime;
+}): ApprovalLogEntry | undefined {
+  const { decision, subject } = input;
+  const fields =
+    decision && typeof decision === "object" && !Array.isArray(decision)
+      ? (decision as Record<string, unknown>)
+      : {};
+  if (AUTOMATIC_FAILURES.has(fields.failure as string)) return;
+  const text = (value: unknown, max: number) =>
+    typeof value === "string" && value ? clipText(value, max) : undefined;
+  let detail: Pick<ApprovalLogEntry, "result" | "reason" | "answer" | "scope" | "pathScope">;
+  if (typeof decision === "string") {
+    // Core takes a bare string as the answer to an asynchronous question.
+    detail = { result: "answered", answer: text(decision, APPROVAL_LOG_LIMITS.answer) };
+  } else if (fields.approved !== true) {
+    detail = { result: "denied", reason: text(fields.reason, APPROVAL_LOG_LIMITS.reason) };
+  } else if (subject?.toolName === "__ask_user__" || typeof fields.answer === "string") {
+    detail = { result: "answered", answer: text(fields.answer, APPROVAL_LOG_LIMITS.answer) };
+  } else {
+    // Core remembers a grant only with `always` and a session or project range.
+    const remembered =
+      fields.always === true && (fields.scope === "session" || fields.scope === "project");
+    detail = { result: "approved" };
+    if (remembered) {
+      detail.scope = fields.scope as "session" | "project";
+      if (fields.pathScope === "file" || fields.pathScope === "dir" || fields.pathScope === "tool")
+        detail.pathScope = fields.pathScope;
+    }
+  }
+  const { sessionId, cwd, runtime } = input;
+  return {
+    at: input.at,
+    via: boundedVia(input.via),
+    ...(runtime ? { runtime } : {}),
+    // Identifiers and paths are kept whole or not at all.
+    ...(sessionId && sessionId.length <= APPROVAL_LOG_LIMITS.sessionId ? { sessionId } : {}),
+    ...(cwd && cwd.length <= APPROVAL_LOG_LIMITS.cwd ? { cwd } : {}),
+    toolName: subject?.toolName ?? "",
+    summary: subject?.summary ?? "",
+    ...Object.fromEntries(Object.entries(detail).filter(([, value]) => value !== undefined)),
+  } as ApprovalLogEntry;
+}
+
+/** Hands one record to `record` without letting it throw into, block or fail its caller. */
+export function recordQuietly<T>(
+  record: ((value: T) => unknown) | undefined,
+  build: () => T | undefined,
+  failed: (error: unknown) => void,
+): void {
+  if (!record) return;
+  const report = (error: unknown) => {
+    try {
+      failed(error);
+    } catch {
+      // A broken logger cannot change a decision that was already accepted.
+    }
+  };
+  try {
+    const value = build();
+    if (value !== undefined) void Promise.resolve(record(value)).catch(report);
+  } catch (error) {
+    report(error);
+  }
 }

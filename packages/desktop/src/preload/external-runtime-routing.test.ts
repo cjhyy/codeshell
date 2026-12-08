@@ -98,6 +98,19 @@ describe("the shipped preload actually routes", () => {
     expect(handler).not.toContain("Promise.resolve({ ok: true })");
   });
 
+  test("full access's own approval routes like approve and is marked on both transports", () => {
+    const start = source.indexOf("  autoApprove: (sessionId");
+    expect(start).toBeGreaterThan(-1);
+    const body = source.slice(start, source.indexOf("  keepWaitingForQuestion:", start));
+    expect(body.replace(/\s+/g, " ")).toContain(
+      'externalApprovalIds.has(requestId) || requestId.startsWith("external-approval-") ? ipcRenderer .invoke("externalRuntime:approvalDecision"',
+    );
+    expect(body).toContain('rpc("agent/approve"');
+    expect(body).toContain("if (!result?.ok)");
+    // Both transports carry the marker, so neither side logs it as a person's decision.
+    expect(body.match(/automatic: true/g)).toHaveLength(2);
+  });
+
   test("restored external requests are registered before renderer replay and resolutions retire them", () => {
     const recovery = source.slice(
       source.indexOf("  getPendingApprovals:"),

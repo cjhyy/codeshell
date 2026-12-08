@@ -1,5 +1,12 @@
 import { createHash } from "node:crypto";
 import { USER_DECISION_TIMEOUT_MS } from "@cjhyy/code-shell-core/internal";
+import {
+  approvalLogEntry,
+  approvalLogSubject,
+  recordQuietly,
+  type ApprovalLogEntry,
+  type ApprovalLogVia,
+} from "../../shared/approval-log.js";
 import type { PetLongTask } from "@cjhyy/code-shell-pet";
 import type { NoticeAttention, NoticeChannel } from "@cjhyy/code-shell-pet/protocol";
 import type { DeliveryPlanEntry } from "./pet-delivery-plan.js";
@@ -236,7 +243,8 @@ export interface PetImDecisionsOptions {
   unreadDecisions?: (
     items?: ImDecision[],
   ) => ((sessionId: string, requestId: string) => boolean) | undefined;
-  approve: (entry: ImDecision, decision: Decision) => Promise<void>;
+  /** `via`: the person's IM conversation that answered; absent for this module's own deadline. */
+  approve: (entry: ImDecision, decision: Decision, via?: ApprovalLogVia) => Promise<void>;
   /** Drop a model question's auto-resolve deadline (回答 码 等待). */
   keepWaiting?: (entry: ImDecision) => Promise<void>;
   /**
@@ -1050,7 +1058,7 @@ export class PetImDecisions {
     this.confirming.delete(code);
     this.answering.add(code);
     try {
-      await this.options.approve(entry, decision);
+      await this.options.approve(entry, decision, { kind: "im", channel: origin?.channel });
       const record = await this.router.decisionRecord(code);
       if (record && !isPromptEnded(record.prompt.phase))
         await this.router.updateDecision(code, { phase: "answered", endedAt: this.now() });
@@ -1075,6 +1083,12 @@ type WorkerRequest = (
   options: { meta: { origin: "host"; producer: string } },
 ) => Promise<{ ok: true; result: unknown } | { ok: false; message: string; code?: number }>;
 
+/** Desktop's local log of people's decisions; a record that fails is only reported. */
+export interface ImDecisionLog {
+  append(entry: ApprovalLogEntry): unknown;
+  failed(error: unknown): void;
+}
+
 /** Worker-side effects of an IM decision, kept out of the composition root. */
 export function imDecisionWorkerActions(
   requestWorker: WorkerRequest,
@@ -1086,6 +1100,7 @@ export function imDecisionWorkerActions(
     approved: boolean;
     answer?: string;
   }) => void,
+  log?: ImDecisionLog,
 ): Pick<PetImDecisionsOptions, "approve" | "keepWaiting"> {
   const send = async (method: string, params: Record<string, unknown>, producer: string) => {
     const outcome = await requestWorker(method, params, 15_000, {
@@ -1094,9 +1109,23 @@ export function imDecisionWorkerActions(
     if (!outcome.ok) throw new Error(outcome.message);
   };
   return {
-    approve: async (entry, decision) => {
-      const { request: _request, expiresAt: _expiresAt, ...route } = entry.envelope;
+    approve: async (entry, decision, via) => {
+      const { request, expiresAt: _expiresAt, ...route } = entry.envelope;
       await send("agent/approve", { ...route, decision }, "pet-im-decision");
+      // Only a person's answer is kept, and only once the worker accepted it.
+      if (via && log)
+        recordQuietly(
+          (record: ApprovalLogEntry) => log.append(record),
+          () =>
+            approvalLogEntry({
+              at: Date.now(),
+              via,
+              decision,
+              subject: approvalLogSubject(request),
+              sessionId: route.sessionId,
+            }),
+          (error) => log.failed(error),
+        );
       broadcastResolved({ ...route, approved: decision.approved, answer: decision.answer });
     },
     keepWaiting: async (entry) => {

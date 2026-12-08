@@ -19,6 +19,20 @@ import { WorkerBridgeCore } from "@cjhyy/code-shell-server/worker";
 import { parseWorkerLine, type ParsedWorkerLine } from "../worker-line.js";
 import type { WorkerCommand, WorkerNotice, WorkerPort } from "./worker-wire.js";
 
+/** Full access answers through the same call as a person; its marker stops at the Host. */
+function withoutAutomaticMarker(request: WorkbenchRequest) {
+  const params: unknown = request.params;
+  if (
+    request.method !== "agent/approve" ||
+    !params ||
+    typeof params !== "object" ||
+    !("automatic" in params)
+  )
+    return { request, automatic: false };
+  const { automatic, ...rest } = params as Record<string, unknown>;
+  return { request: { ...request, params: rest }, automatic: automatic === true };
+}
+
 /** One stdio executor lives and dies with this particular utility generation. */
 export function bindHostWorker(
   port: WorkerPort,
@@ -31,6 +45,8 @@ export function bindHostWorker(
     runOperations?: HostRunOperations;
     observeWorkerLine?(line: ParsedWorkerLine): void;
     workerExited?(generation: number): void;
+    /** Core accepted a window's decision; full access's automatic answers are not reported. */
+    approvalAccepted?(params: Record<string, unknown>): void;
     petProjection?: {
       observe(line: ParsedWorkerLine): boolean;
       workerState(generation: number, state: "active" | "disconnected" | "reclaimed"): void;
@@ -369,10 +385,11 @@ export function bindHostWorker(
       return admission.result;
     },
     async rendererCommand(
-      request: WorkbenchRequest,
+      input: WorkbenchRequest,
       current: () => void,
       beforeDispatch = current,
     ): Promise<unknown> {
+      const { request, automatic } = withoutAutomaticMarker(input);
       await hostRuntimePath.ready;
       beforeDispatch();
       if (!active || admissions.size >= 128) throw new Error("Agent admission is unavailable");
@@ -432,6 +449,12 @@ export function bindHostWorker(
         ...(error ? { error } : { result: outcome.status === "result" ? outcome.result : null }),
       };
       if (!local) post({ type: "renderer-settled", line: JSON.stringify(response) });
+      if (!error && request.method === "agent/approve" && !automatic)
+        try {
+          observers.approvalAccepted?.(request.params);
+        } catch {
+          // The approval log is a side record; an accepted decision stays accepted.
+        }
       current();
       if (error)
         throw new WorkerCommandError({

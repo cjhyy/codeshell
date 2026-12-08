@@ -836,6 +836,28 @@ contextBridge.exposeInMainWorld("codeshell", {
       decision: decision === "approve" ? approveBranch : { approved: false, reason },
     });
   },
+  // Full access answers for the person: routed like `approve`, but marked so the
+  // Host and Main never log it as a person's decision.
+  autoApprove: (sessionId: string | undefined, requestId: string) =>
+    externalApprovalIds.has(requestId) || requestId.startsWith("external-approval-")
+      ? ipcRenderer
+          .invoke("externalRuntime:approvalDecision", {
+            requestId,
+            approved: true,
+            automatic: true,
+          })
+          .then((result) => {
+            if (!result?.ok)
+              throw new Error(result?.error?.message || "The prompt is no longer pending.");
+            externalApprovalIds.delete(requestId);
+            return result;
+          })
+      : rpc("agent/approve", {
+          sessionId,
+          requestId,
+          decision: { approved: true },
+          automatic: true,
+        }),
   keepWaitingForQuestion: (sessionId: string, requestId: string) =>
     rpc("agent/approvalKeepWaiting", { sessionId, requestId }),
   closeSession: (sessionId: string) => rpc("agent/closeSession", { sessionId }),

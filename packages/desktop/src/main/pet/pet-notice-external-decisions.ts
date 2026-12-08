@@ -280,8 +280,8 @@ export function withExternalDecisions(
       return (sessionId, requestId) =>
         external.isExternal(sessionId, requestId) ? missed.external : missed.native;
     },
-    approve: (entry, decision) =>
-      owns(entry) ? external.approve(entry, decision) : native.approve(entry, decision),
+    approve: (entry, decision, via) =>
+      owns(entry) ? external.approve(entry, decision) : native.approve(entry, decision, via),
     ...(keepWaiting
       ? {
           keepWaiting: (entry: ImDecision) =>

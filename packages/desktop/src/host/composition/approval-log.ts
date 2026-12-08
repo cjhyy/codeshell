@@ -8,7 +8,9 @@ import {
   APPROVAL_LOG_RETENTION_MS,
   approvalLogSubject,
   clipText,
+  recordQuietly,
   type ApprovalLogCursor,
+  type ApprovalLogDecision,
   type ApprovalLogEntry,
   type ApprovalLogOperations,
   type ApprovalLogPage,
@@ -351,7 +353,8 @@ export function importLegacyApprovals(
   });
 }
 
-type ApprovalLogCommand = keyof ApprovalLogOperations;
+/** The commands the storage thread serves; recordDecision is answered by the Host first. */
+type ApprovalLogCommand = Exclude<keyof ApprovalLogOperations, "approvalLog/recordDecision">;
 export function isApprovalLogCommand(command: string): command is ApprovalLogCommand {
   return (
     command === "approvalLog/append" ||
@@ -393,4 +396,67 @@ export function approvalLogOperations(storage: Promise<Pick<StateStorage, "reque
     "approvalLog/list": forward("approvalLog/list"),
     "approvalLog/importLegacy": forward("approvalLog/importLegacy"),
   } satisfies Pick<BusinessMethods, ApprovalLogCommand>;
+}
+
+const DECISION_FIELDS = new Set(["sessionId", "requestId", "decision", "via", "at"]);
+/** Main's (or a window's) account of a decision Core accepted. */
+function readApprovalLogDecision(input: unknown): ApprovalLogDecision {
+  const via = isFields(input) ? readVia(input.via) : undefined;
+  if (
+    !isFields(input) ||
+    !onlyFields(input, DECISION_FIELDS) ||
+    !via ||
+    !fits(input.sessionId, APPROVAL_LOG_LIMITS.sessionId) ||
+    !input.sessionId ||
+    !fits(input.requestId, APPROVAL_LOG_LIMITS.sessionId) ||
+    !input.requestId ||
+    !isTime(input.at) ||
+    !(typeof input.decision === "string" || isFields(input.decision))
+  )
+    throw Error("Invalid approval decision");
+  const { sessionId, requestId, decision, at } = input;
+  return { sessionId, requestId, decision, via, at };
+}
+
+/**
+ * Logs decisions Core accepted, with what the Host saw of each request
+ * (`entryFor`; undefined when the request was nobody's decision).
+ */
+export function kernelDecisionLog(
+  storage: Promise<Pick<StateStorage, "request">>,
+  entryFor: (decision: ApprovalLogDecision) => ApprovalLogEntry | undefined,
+) {
+  async function append(decision: ApprovalLogDecision, grant?: BusinessGrant) {
+    const entry = entryFor(decision);
+    if (!entry) return false;
+    const owner = await storage;
+    grant?.assertCurrent();
+    const result = await owner.request<{ ids: string[] }>("approvalLog/append", {
+      input: { records: [entry] },
+      ...(grant ? { permit: grant.permit } : {}),
+    });
+    if (result === null) throw Error("Approval log storage unavailable");
+    return true;
+  }
+  return {
+    /** A phone's decision: Main names the request; only the Host saw what it asked. */
+    "approvalLog/recordDecision": async (input: unknown, grant: BusinessGrant) => ({
+      recorded: await append(readApprovalLogDecision(input), grant),
+    }),
+    /** A window's decision that Core accepted through this Host. Never throws or waits. */
+    recordWindowDecision(params: Record<string, unknown>, failed: (error: unknown) => void) {
+      recordQuietly(
+        (decision: ApprovalLogDecision) => append(decision),
+        () =>
+          readApprovalLogDecision({
+            sessionId: params.sessionId,
+            requestId: params.requestId,
+            decision: params.decision,
+            via: { kind: "desktop" },
+            at: Date.now(),
+          }),
+        failed,
+      );
+    },
+  };
 }

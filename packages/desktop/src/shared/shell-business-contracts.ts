@@ -43,6 +43,7 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
   "approvalLog/append": ApprovalLogOperations["approvalLog/append"];
   "approvalLog/list": ApprovalLogOperations["approvalLog/list"];
   "approvalLog/importLegacy": ApprovalLogOperations["approvalLog/importLegacy"];
+  "approvalLog/recordDecision": ApprovalLogOperations["approvalLog/recordDecision"];
   "sources/addLinkedFiles": { input: import("./linked-file-sources.js").LinkedFileCommit; result: {sourceIds:string[]} };
   "files/turnHistory": {
     input: { sessionId: string; action: "state" | "undo" | "redo" };

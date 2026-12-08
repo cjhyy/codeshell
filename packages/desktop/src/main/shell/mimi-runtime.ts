@@ -319,6 +319,8 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       aggregator,
       longTaskCoordinator,
       currentSession,
+      recordApproval: (entry) =>
+        desktopHost.callBusiness("approvalLog/append", { records: [entry] }),
     });
     // One interpretation of each Session event, handed to the long task and
     // the notice rules (see createSessionOutcomeTap). Which of them reports a
