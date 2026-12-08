@@ -63,6 +63,7 @@ const initialCounts = (): Record<TaskInboxGroup, number> => ({
   waiting: PAGE_SIZE,
   running: PAGE_SIZE,
   failed: PAGE_SIZE,
+  interrupted: PAGE_SIZE,
   done: PAGE_SIZE,
 });
 

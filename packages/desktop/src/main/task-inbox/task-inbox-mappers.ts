@@ -1,3 +1,4 @@
+import { taskInboxGroup } from "../../shared/task-inbox-groups.js";
 import {
   isTaskStatus,
   isTerminalTaskStatus,
@@ -148,17 +149,18 @@ export function shouldReplaceTaskRecord(
   // Equal revisions may refresh controller reachability or clear a stale marker.
   return JSON.stringify(previous) !== JSON.stringify(next);
 }
-export function taskInboxStatusGroup(
-  status: TaskStatus,
-): "waiting" | "running" | "failed" | "done" {
-  if (["waiting", "paused", "interrupted"].includes(status)) return "waiting";
-  if (["queued", "running"].includes(status)) return "running";
-  return status === "failed" ? "failed" : "done";
+/**
+ * An app restart marks every running sub-agent interrupted, and nothing can be
+ * done about the old ones, so the default view stops listing them after a week.
+ */
+export const STALE_INTERRUPTED_MS = 7 * 24 * 60 * 60 * 1000;
+export function isStaleInterrupted(record: TaskInboxRecordV1, now: number): boolean {
+  return record.status === "interrupted" && record.updatedAt < now - STALE_INTERRUPTED_MS;
 }
 export function compareTaskInboxRecords(a: TaskInboxRecordV1, b: TaskInboxRecordV1): number {
-  const priority = { waiting: 0, running: 1, failed: 2, done: 3 };
+  const priority = { waiting: 0, running: 1, failed: 2, interrupted: 3, done: 4 };
   return (
-    priority[taskInboxStatusGroup(a.status)] - priority[taskInboxStatusGroup(b.status)] ||
+    priority[taskInboxGroup(a.status)] - priority[taskInboxGroup(b.status)] ||
     b.updatedAt - a.updatedAt ||
     a.taskKey.localeCompare(b.taskKey)
   );

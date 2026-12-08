@@ -193,7 +193,7 @@ describe("TaskInboxPage", () => {
     await settle(() =>
       requests[0].request.resolve({
         ...snapshot([row("head")]),
-        groupCounts: { waiting: 0, running: 51, failed: 0, done: 0 },
+        groupCounts: { waiting: 0, running: 51, failed: 0, interrupted: 0, done: 0 },
       }),
     );
     expect(textOf(container)).toContain("51");
@@ -408,7 +408,7 @@ describe("TaskInboxPage", () => {
     await settle(() =>
       requests[0].request.resolve({
         ...snapshot([row("a"), row("b")]),
-        groupCounts: { waiting: 0, running: 120, failed: 0, done: 0 },
+        groupCounts: { waiting: 0, running: 120, failed: 0, interrupted: 0, done: 0 },
         projects: [],
       }),
     );

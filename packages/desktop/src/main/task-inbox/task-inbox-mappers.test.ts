@@ -162,15 +162,15 @@ describe("task inbox normalized model", () => {
       oldRun,
     ]);
   });
-  test("waiting and interrupted tasks sort above active, failure and completion", () => {
+  test("waiting sorts above active, failure, interrupted and completion", () => {
     const records = ["done", "running", "failed", "waiting", "interrupted"].map((status) =>
       task({ sourceId: status, status }),
     );
     expect(records.sort(compareTaskInboxRecords).map((row) => row.status)).toEqual([
-      "interrupted",
       "waiting",
       "running",
       "failed",
+      "interrupted",
       "done",
     ]);
   });

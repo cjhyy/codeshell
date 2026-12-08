@@ -480,7 +480,11 @@ export function createTaskInboxSources(deps: TaskInboxSourcesDeps): {
         sourceId: child.engineSessionId,
         sessionId: child.engineSessionId,
         ...(child.parentSessionId ? { parentSessionId: child.parentSessionId } : {}),
-        title: clean(child.title, 1024) ?? child.engineSessionId,
+        // The dispatch description is what the parent asked for; the child's own title is its prompt.
+        title:
+          clean(child.subagentDescription, 1024) ??
+          clean(child.title, 1024) ??
+          child.engineSessionId,
         status,
         capabilities: ["open"],
         createdAt: child.createdAt ?? child.updatedAt,

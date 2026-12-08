@@ -150,4 +150,22 @@ describe("task inbox persistent projection", () => {
     store.upsert(task("d", { status: "waiting", updatedAt: 50 }));
     expect(store.list({ cursor: first.nextCursor, limit: 1 }).records[0].sourceId).toBe("d");
   });
+  test("listing hides interrupted work older than seven days except in the all view", () => {
+    const now = 1_900_000_000_000;
+    const day = 24 * 60 * 60 * 1000;
+    const { store } = setup();
+    store.upsertMany([
+      task("fresh", { status: "interrupted", updatedAt: now - 6 * day }),
+      task("stale", { status: "interrupted", updatedAt: now - 8 * day }),
+      task("old-done", { status: "done", updatedAt: now - 30 * day }),
+    ]);
+    const ids = (visibility: "visible" | "all" | "hidden") =>
+      store
+        .list({ visibility }, now)
+        .records.map((row) => row.sourceId)
+        .sort();
+    expect(ids("visible")).toEqual(["fresh", "old-done"]);
+    expect(ids("all")).toEqual(["fresh", "old-done", "stale"]);
+    expect(ids("hidden")).toEqual([]);
+  });
 });

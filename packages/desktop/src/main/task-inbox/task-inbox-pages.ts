@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { compareTaskInboxRecords, deduplicateTaskInboxRecords } from "./task-inbox-mappers.js";
+import {
+  compareTaskInboxRecords,
+  deduplicateTaskInboxRecords,
+  isStaleInterrupted,
+} from "./task-inbox-mappers.js";
 import {
   isBackgroundWork,
   taskInboxGroup,
@@ -34,6 +38,7 @@ function recordsFingerprint(snapshot: TaskInboxSnapshot): number {
 
 export function createTaskInboxPages(
   read: (visibility: TaskInboxVisibility) => Promise<TaskInboxSnapshot>,
+  now: () => number = Date.now,
 ) {
   type View = { version: number; fingerprint: number; snapshot: TaskInboxSnapshot; bytes: number };
   const pages = new Map<
@@ -66,11 +71,13 @@ export function createTaskInboxPages(
     if (cached && cached.version === current.version && cached.fingerprint === fingerprint)
       return cached;
     const search = query.search?.trim().toLocaleLowerCase();
+    const cutoff = (query.visibility ?? "visible") === "visible" ? now() : undefined;
     const snapshot: TaskInboxSnapshot = Object.freeze({
       ...current,
       records: deduplicateTaskInboxRecords(current.records)
         .filter(
           (record) =>
+            (cutoff === undefined || !isStaleInterrupted(record, cutoff)) &&
             (!query.source || record.source === query.source) &&
             (!query.status || record.status === query.status) &&
             (!query.projectId || record.projectId === query.projectId) &&
@@ -90,7 +97,13 @@ export function createTaskInboxPages(
     return view;
   }
   function groupHead(snapshot: TaskInboxSnapshot, size: number): TaskInboxListResult {
-    const groupCounts: TaskInboxGroupCounts = { waiting: 0, running: 0, failed: 0, done: 0 };
+    const groupCounts: TaskInboxGroupCounts = {
+      waiting: 0,
+      running: 0,
+      failed: 0,
+      interrupted: 0,
+      done: 0,
+    };
     const records: TaskInboxSnapshot["records"] = [];
     const projects = new Set<string>();
     // The view is already in group order, newest first within each group.

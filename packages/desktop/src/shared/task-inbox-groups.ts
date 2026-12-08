@@ -1,13 +1,15 @@
 import type { TaskInboxRecordV1, TaskStatus } from "../main/task-inbox/task-inbox-types";
 
 /** Task page grouping, shared so Main can count groups the renderer will show. */
-export const TASK_INBOX_GROUPS = ["waiting", "running", "failed", "done"] as const;
+export const TASK_INBOX_GROUPS = ["waiting", "running", "failed", "interrupted", "done"] as const;
 export type TaskInboxGroup = (typeof TASK_INBOX_GROUPS)[number];
 
 export function taskInboxGroup(status: TaskStatus): TaskInboxGroup {
-  if (status === "waiting" || status === "paused" || status === "interrupted") return "waiting";
+  if (status === "waiting" || status === "paused") return "waiting";
   if (status === "queued" || status === "running") return "running";
   if (status === "failed") return "failed";
+  // Cut off by an app restart or crash: nothing left to act on, so it must not look like a request.
+  if (status === "interrupted") return "interrupted";
   return "done";
 }
 

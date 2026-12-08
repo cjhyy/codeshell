@@ -4,6 +4,7 @@ import { mutateJsonFile } from "@cjhyy/code-shell-core/internal";
 import {
   compareTaskInboxRecords,
   deduplicateTaskInboxRecords,
+  isStaleInterrupted,
   shouldReplaceTaskRecord,
 } from "./task-inbox-mappers.js";
 import {
@@ -35,14 +36,17 @@ const empty = (): ProjectionFile => ({ schemaVersion: 1, version: 0, records: []
 export function listTaskInboxSnapshot(
   snapshot: TaskInboxSnapshot,
   query: TaskInboxListQuery = {},
+  now: number = Date.now(),
 ): TaskInboxListResult {
   const checked = parseTaskInboxListQuery(query);
   const search = checked.search?.trim().toLocaleLowerCase();
+  const hideStale = (checked.visibility ?? "visible") === "visible";
   const records = deduplicateTaskInboxRecords(snapshot.records)
     .filter(
       (record) =>
         (checked.visibility === "all" ||
           Boolean(record.hidden) === (checked.visibility === "hidden")) &&
+        (hideStale ? !isStaleInterrupted(record, now) : true) &&
         (!checked.status || record.status === checked.status) &&
         (!checked.source || record.source === checked.source) &&
         (!checked.projectId || record.projectId === checked.projectId) &&
@@ -91,8 +95,8 @@ export class TaskInboxStore {
     checkedTaskText(taskKey, "key", 1100);
     return this.load().records.find((record) => record.taskKey === taskKey);
   }
-  list(query: TaskInboxListQuery = {}): TaskInboxListResult {
-    return listTaskInboxSnapshot(this.load(), query);
+  list(query: TaskInboxListQuery = {}, now?: number): TaskInboxListResult {
+    return listTaskInboxSnapshot(this.load(), query, now);
   }
   upsert(record: TaskInboxRecordV1): TaskInboxSnapshot {
     return this.upsertMany([record]);

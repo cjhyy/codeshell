@@ -27,7 +27,7 @@ export function record(id: string, patch: Partial<TaskInboxRecordV1> = {}): Task
 const filters = { source: "", status: "", project: "", search: "" };
 
 describe("task inbox presentation", () => {
-  test("attention is first and interrupted items remain actionable, with stable newest-first order", () => {
+  test("attention is first, interrupted work has its own group, with stable newest-first order", () => {
     const rows = [
       record("running"),
       record("paused", { status: "paused" }),
@@ -37,8 +37,9 @@ describe("task inbox presentation", () => {
       record("cancelled", { status: "cancelled" }),
     ];
     const grouped = groupTaskInboxRecords(rows, filters);
-    expect(TASK_INBOX_GROUPS).toEqual(["waiting", "running", "failed", "done"]);
-    expect(grouped.waiting.map((row) => row.sourceId)).toEqual(["interrupted", "paused"]);
+    expect(TASK_INBOX_GROUPS).toEqual(["waiting", "running", "failed", "interrupted", "done"]);
+    expect(grouped.waiting.map((row) => row.sourceId)).toEqual(["paused"]);
+    expect(grouped.interrupted.map((row) => row.sourceId)).toEqual(["interrupted"]);
     expect(grouped.running).toHaveLength(1);
     expect(grouped.failed).toHaveLength(1);
     expect(grouped.done).toHaveLength(2);

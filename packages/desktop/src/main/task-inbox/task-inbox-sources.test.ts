@@ -174,6 +174,38 @@ describe("task inbox authoritative sources", () => {
     expect(cancels).toBe(0);
   });
 
+  test("a durable sub-agent is titled by the dispatch description, falling back to its own title", async () => {
+    const sources = createTaskInboxSources(
+      base({
+        diskSessions: async () => [
+          disk({
+            id: "child-described",
+            engineSessionId: "child-described",
+            parentSessionId: "p",
+            origin: "subagent",
+            status: "completed",
+            title: "# Handoff Packet ## Task long prompt",
+            subagentDescription: "Review the cut",
+          }),
+          disk({
+            id: "child-plain",
+            engineSessionId: "child-plain",
+            parentSessionId: "p",
+            origin: "subagent",
+            status: "completed",
+            title: "Original title",
+          }),
+          disk({ id: "regular", engineSessionId: "regular", title: "Chat", status: "completed" }),
+        ],
+      }),
+    );
+    expect((await read(sources, "subagent")).map((row) => [row.sourceId, row.title])).toEqual([
+      ["child-described", "Review the cut"],
+      ["child-plain", "Original title"],
+    ]);
+    expect((await read(sources, "session")).map((row) => row.title)).toEqual(["Chat"]);
+  });
+
   test("durable child tasks rebuild without their parents or live worker and never duplicate as Sessions", async () => {
     const sources = createTaskInboxSources(
       base({
