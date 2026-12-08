@@ -352,7 +352,14 @@ test("paired Mobile missing ACK retires an OPEN wire; old generations and foregr
   await act(async () => {
     window.dispatchEvent(new Event("focus"));
     window.dispatchEvent(new Event("online"));
-    clock.advance(5_000);
+    // One slow probe is tolerated; the second consecutive miss retires the wire.
+    clock.advance(15_000);
+    await flushMicrotasks();
+  });
+  expect(hook.result.current.status).toBe("online");
+  expect(first.closeCalls).toBe(0);
+  await act(async () => {
+    clock.advance(15_000);
     await flushMicrotasks();
   });
   expect(hook.result.current.status).toBe("offline");
@@ -366,7 +373,7 @@ test("paired Mobile missing ACK retires an OPEN wire; old generations and foregr
   });
   expect(hook.result.current.connectionGeneration).toBe(oldGeneration + 1);
   expect(hook.result.current.send({ type: "session.list" }, oldGeneration)).toBe(false);
-  expect(first.sent.filter((m) => m.type === "session.list")).toHaveLength(1);
+  expect(first.sent.filter((m) => m.type === "session.list")).toHaveLength(2);
   expect(
     Socket.instances.flatMap((s) => s.sent).filter((m) => m.type === "approval.respond"),
   ).toHaveLength(1);
@@ -416,7 +423,8 @@ test.each(["gateway", "Host"])(
     await act(async () => {
       // Lose the wire before its final output arrives; even without a close event
       // the unanswered control probe retires this authenticated generation.
-      clock.advance(20_000);
+      // Idle check at 15s, then two unanswered 15s probes.
+      clock.advance(45_000);
       await flushMicrotasks();
     });
     expect(socket.closeCalls).toBe(1);
@@ -505,7 +513,7 @@ test.each(["auth.failed", "pair.failed"])(
   },
 );
 
-test("paired Mobile unrelated downstream worker/approval traffic cannot acknowledge a dropped read-only probe", async () => {
+test("paired Mobile downstream traffic proves liveness; only sustained silence retires the wire", async () => {
   browser();
   const clock = new Clock();
   const hook = await renderHook(() => useRemoteSocket({}));
@@ -515,15 +523,71 @@ test("paired Mobile unrelated downstream worker/approval traffic cannot acknowle
     socket.open();
     socket.receive({ type: "auth.ok", device: { id: "phone" } });
     window.dispatchEvent(new Event("focus"));
-    for (let i = 0; i < 5; i++) {
+    // A long streamed answer with no session.list.ok still keeps the wire alive.
+    for (let i = 0; i < 60; i++) {
       socket.receive({ method: "agent/streamEvent", params: { event: { type: "text_delta" } } });
       socket.receive({ type: "error", approvalId: "other", message: "other decision failed" });
       clock.advance(1_000);
     }
     await flushMicrotasks();
   });
-  expect(hook.result.current.status).toBe("offline");
+  expect(hook.result.current.status).toBe("online");
+  expect(socket.closeCalls).toBe(0);
+  // Traffic postpones probes: none were needed while frames kept arriving.
+  expect(socket.sent.filter((frame) => frame.type === "session.list")).toHaveLength(1);
+  await act(async () => {
+    // Idle check, first missed probe: still online.
+    clock.advance(30_000);
+    await flushMicrotasks();
+  });
+  expect(hook.result.current.status).toBe("online");
+  expect(socket.sent.filter((frame) => frame.type === "session.list")).toHaveLength(3);
+  await act(async () => {
+    clock.advance(15_000);
+    await flushMicrotasks();
+  });
+  // The second miss retires the wire and the backoff redial has already started.
   expect(socket.closeCalls).toBe(1);
+  expect(Socket.instances).toHaveLength(2);
+});
+
+test("paired Mobile returning after a long background stay reconnects without waiting for a probe", async () => {
+  browser();
+  const clock = new Clock();
+  let now = 1_800_000_000_000;
+  property(Date, "now", { value: () => now });
+  const hook = await renderHook(() => useRemoteSocket({}));
+  cleanup = () => hook.unmount();
+  const first = Socket.instances[0];
+  await act(async () => {
+    first.open();
+    first.receive({ type: "auth.ok", device: { id: "phone" } });
+    await flushMicrotasks();
+  });
+  // A short glance away keeps the socket and only probes it.
+  await act(async () => {
+    visibility = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+    now += 2_000;
+    visibility = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flushMicrotasks();
+  });
+  expect(Socket.instances).toHaveLength(1);
+  expect(hook.result.current.status).toBe("online");
+  await act(async () => {
+    visibility = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+    now += 30_000;
+    clock.advance(30_000);
+    visibility = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("focus"));
+    await flushMicrotasks();
+  });
+  expect(first.closeCalls).toBe(1);
+  expect(Socket.instances).toHaveLength(2);
+  expect(hook.result.current.status).toBe("connecting");
 });
 
 test.each([true, false])(

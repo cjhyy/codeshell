@@ -11,6 +11,7 @@
  * presents the first computer's device secret.
  */
 import { NativeAccountRelay } from "./account-relay";
+import { rememberedComputerRecovery } from "./relay-reclaim";
 import { hostStorageKey, parseHostInput, type HostTarget } from "./host-target";
 import { fetch as nativeFetch } from "expo/fetch";
 import { AppState, Platform } from "react-native";
@@ -141,6 +142,10 @@ export async function installHostPlatform(target: HostTarget): Promise<void> {
     hostOrigin: () => target.origin,
     accountRelay: () => !!account || !!target.relay,
     requireAccountRelay: !!target.relay,
+    // Account computers re-claim with a keychain-remembered passcode when their
+    // relay authorization ends, instead of asking the user to verify again.
+    recoverAccountRelay: rememberedComputerRecovery(target, relayFetch),
+    logConnection: (event, detail) => console.info("[codeshell] connection", event, detail ?? {}),
     ...(account
       ? {
           nativeAccountRelay: account,

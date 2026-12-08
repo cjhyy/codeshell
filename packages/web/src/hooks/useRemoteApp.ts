@@ -2323,7 +2323,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       // Journal recovery already reselects. Legacy replay needs a new viewer grant
       // after reconnect, but passively observed output never selects a session.
       if (
-        reason === "online" &&
+        (reason === "online" || reason === "handoff") &&
         turnQueueSupportedRef.current &&
         legacySelectedSessionRef.current === sessionId
       )
