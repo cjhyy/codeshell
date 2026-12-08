@@ -7,7 +7,7 @@ import {
   APPROVAL_LOG_MAX_RECORDS,
   APPROVAL_LOG_RETENTION_MS,
   approvalLogSubject,
-  clipText,
+  maskedText,
   recordQuietly,
   type ApprovalLogCursor,
   type ApprovalLogDecision,
@@ -310,7 +310,7 @@ function legacyRecord(value: unknown): ApprovalLogRecord | undefined {
     ...(sessionId ? { sessionId: sessionId as string } : {}),
     requestId,
     ...approvalLogSubject(request),
-    ...(denied && reason ? { reason: clipText(reason, APPROVAL_LOG_LIMITS.reason) } : {}),
+    ...(denied && reason ? { reason: maskedText(reason, APPROVAL_LOG_LIMITS.reason) } : {}),
   };
 }
 

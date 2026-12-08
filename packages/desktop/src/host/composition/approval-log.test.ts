@@ -414,6 +414,25 @@ describe("legacy import", () => {
     ]);
   });
 
+  test("secrets in an imported command or reason are masked", () => {
+    const root = sessionsRoot();
+    const secret = legacy("deny", NOW - 1, {
+      reason: "it would print password=hunter2hunter2",
+      envelope: {
+        sessionId: "session-legacy",
+        requestId: "secret",
+        request: { toolName: "Bash", args: { command: "psql postgres://app:hunter2@db/prod" } },
+      },
+    });
+    importLegacyApprovals(root, { entries: [secret] }, permit(), NOW);
+    expect(listApprovalLog(root, {}, NOW).records).toMatchObject([
+      {
+        summary: "psql postgres://app:[REDACTED]@db/prod",
+        reason: "it would print password=[REDACTED]",
+      },
+    ]);
+  });
+
   test("a model question the window declined is imported as skipped", () => {
     const root = sessionsRoot();
     const skipped = legacy("deny", NOW - 1, {

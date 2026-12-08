@@ -6,8 +6,10 @@
  * `manual` marker, a phone, an IM conversation): full access answering for the
  * user, rules, timeouts and cancellations name nobody and are never recorded.
  * The Host's storage thread owns the file; Main and the Host reach it through
- * private business calls.
+ * private business calls. Credentials in a summary, reason or answer are
+ * masked before the text is clipped, so no part of one is kept.
  */
+import { redactText } from "./redact-secrets.js";
 
 /** `skipped`: a model question the person declined to answer. */
 export type ApprovalLogResult = "approved" | "denied" | "answered" | "skipped";
@@ -142,6 +144,11 @@ export const APPROVAL_LOG_LIMITS = {
   channel: 64,
 } as const;
 
+/** Masks the credentials in a text, then clips it: clipping first can keep a token's start. */
+export function maskedText(text: string, max: number): string {
+  return clipText(redactText(text), max);
+}
+
 /** Shorten to at most `max` code units, ending with "…", without splitting a surrogate pair. */
 export function clipText(text: string, max: number): string {
   if (text.length <= max) return text;
@@ -177,7 +184,7 @@ export function approvalLogSubject(
         : toolName;
   return {
     toolName: clipText(toolName, APPROVAL_LOG_LIMITS.toolName),
-    summary: clipText(summary, APPROVAL_LOG_LIMITS.summary),
+    summary: maskedText(summary, APPROVAL_LOG_LIMITS.summary),
   };
 }
 
@@ -226,7 +233,7 @@ export function approvalLogEntry(input: {
       : {};
   if (AUTOMATIC_FAILURES.has(fields.failure as string)) return;
   const text = (value: unknown, max: number) =>
-    typeof value === "string" && value ? clipText(value, max) : undefined;
+    typeof value === "string" && value ? maskedText(value, max) : undefined;
   let detail: Pick<ApprovalLogEntry, "result" | "reason" | "answer" | "scope" | "pathScope">;
   const question = subject?.toolName === "__ask_user__";
   if (typeof decision === "string") {

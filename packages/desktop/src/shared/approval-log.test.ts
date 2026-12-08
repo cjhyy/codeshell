@@ -72,6 +72,64 @@ describe("approvalLogSubject", () => {
   });
 });
 
+describe("secrets in what is logged", () => {
+  const MASK = "[REDACTED]";
+  // Built at run time, so no complete credential-shaped literal sits in the source.
+  const fake = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+
+  test("each of the review's commands is masked in its summary", () => {
+    for (const [command, secret] of [
+      [`curl -H "Authorization: Bearer abcdefghijklmnop1234" https://api.test/v1`, "abcdefgh"],
+      ["export OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuv", "sk-proj"],
+      [`git clone https://x-access-token:${fake}@github.com/acme/repo.git`, "A1b2C3"],
+      ["psql postgres://app:hunter2hunter2@db.example.test/prod", "hunter2"],
+      [`mysql -u root -pS3cretPassw0rd -e "select 1"`, "S3cret"],
+      ["https://example.test/callback?code=abc123&access_token=zzzzzzzzzzzz", "zzzz"],
+    ] as const) {
+      const { summary } = approvalLogSubject({ toolName: "Bash", args: { command } });
+      expect(summary).toContain(MASK);
+      expect(summary).not.toContain(secret);
+    }
+    // The description a summary falls back to is masked as well.
+    expect(approvalLogSubject({ toolName: "T", description: `use ${fake}` }).summary).toBe(
+      `use ${MASK}`,
+    );
+  });
+
+  test("masks before clipping, so no start of a token is left at the cut", () => {
+    const command = `${"x".repeat(490)} ${fake}`;
+    const { summary } = approvalLogSubject({ toolName: "Bash", args: { command } });
+    expect(summary).toHaveLength(APPROVAL_LOG_LIMITS.summary);
+    expect(summary).not.toContain("ghp_");
+    expect(summary.endsWith("…")).toBe(true);
+  });
+
+  test("a person's reason and answer are masked, then clipped", () => {
+    const at = 5;
+    const via = { kind: "desktop" } as const;
+    const refused = approvalLogEntry({
+      at,
+      via,
+      decision: { approved: false, reason: `${"r".repeat(490)} token=${fake}` },
+    })!;
+    expect(refused.reason).toHaveLength(APPROVAL_LOG_LIMITS.reason);
+    expect(refused.reason).not.toContain("ghp_");
+    const question = { toolName: "__ask_user__", summary: "Which key?" };
+    expect(
+      approvalLogEntry({
+        at,
+        via,
+        subject: question,
+        decision: { approved: true, answer: "Bearer abcdefghijklmnop1234" },
+      })!.answer,
+    ).toBe(`Bearer ${MASK}`);
+    // Core's bare-string answer to an asynchronous question.
+    expect(approvalLogEntry({ at, via, decision: "password: hunter2hunter2" })!.answer).toBe(
+      `password: ${MASK}`,
+    );
+  });
+});
+
 describe("approvalLogEntry", () => {
   const base = { at: 5, via: { kind: "desktop" as const }, sessionId: "s1" };
   const bash = { toolName: "Bash", summary: "rm -rf build" };
