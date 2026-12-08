@@ -144,9 +144,30 @@ export const APPROVAL_LOG_LIMITS = {
   channel: 64,
 } as const;
 
-/** Masks the credentials in a text, then clips it: clipping first can keep a token's start. */
+/** Of a longer text only this much is masked and shown: the Host masks every request it logs. */
+const MASKED_PREFIX = 16 * 1024;
+/** How much of the masked prefix's end is never shown. */
+const CUT_MARGIN = 2 * 1024;
+const TOKEN_CHARACTER = /[\w%+/=.~-]/;
+
+/**
+ * Masks the credentials in a text, then clips it: clipping first can keep a
+ * token's start. Of a longer text only the first 16 KiB is masked, and a
+ * secret the cut splits may no longer match its rule, so the last 2 KiB of
+ * the masked text are dropped, with any run of token characters reaching into
+ * them: it could be the start of a longer secret.
+ */
 export function maskedText(text: string, max: number): string {
-  return clipText(redactText(text), max);
+  if (text.length <= MASKED_PREFIX) return clipText(redactText(text), max);
+  const masked = redactText(text.slice(0, MASKED_PREFIX));
+  let end = Math.max(0, masked.length - CUT_MARGIN);
+  while (
+    end > 0 &&
+    TOKEN_CHARACTER.test(masked.charAt(end - 1)) &&
+    TOKEN_CHARACTER.test(masked.charAt(end))
+  )
+    end -= 1;
+  return clipText(`${masked.slice(0, end).trimEnd()}…`, max);
 }
 
 /** Shorten to at most `max` code units, ending with "…", without splitting a surrogate pair. */

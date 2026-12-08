@@ -104,6 +104,56 @@ describe("secrets in what is logged", () => {
     expect(summary.endsWith("…")).toBe(true);
   });
 
+  const summaryOf = (command: string) =>
+    approvalLogSubject({ toolName: "Bash", args: { command } }).summary;
+
+  test("a long text is masked only at its start, so the Host is not held up", () => {
+    const started = performance.now();
+    for (const command of [
+      "a.".repeat(80_000),
+      "token".repeat(32_000),
+      `"${"value".repeat(32_000)}`,
+    ])
+      summaryOf(command);
+    // Rules without bounds took seconds on each of these 160 KB texts.
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  test("nothing past a long text's first 16 KiB is shown", () => {
+    const key = [
+      "-----BEGIN RSA PRIVATE KEY-----",
+      "Ab0+/".repeat(4_000),
+      "-----END RSA PRIVATE KEY-----",
+    ];
+    // Read whole, the key would be masked and the line after it shown.
+    const summary = summaryOf(
+      `cat > id_rsa <<'EOF'\n${key.join("\n")}\nEOF\necho written-after-it`,
+    );
+    expect(summary).not.toContain("written-after-it");
+    expect(summary.endsWith("…")).toBe(true);
+  });
+
+  test("no part of a secret the 16 KiB cut splits is shown", () => {
+    // A secret value masked to a few characters lets the summary reach the cut,
+    // which falls `into` characters into what follows it.
+    const leadUpTo = (into: number) => {
+      const open = '{"password": "';
+      const close = '"} then ';
+      return open + "p".repeat(16 * 1024 - into - open.length - close.length) + close;
+    };
+    const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJ0ZXN0In0", "c2lnbmF0dXJlLXRlc3Q"].join(".");
+    // Cut 12 characters in, a token is too short for its rule to know it.
+    expect(summaryOf(`${leadUpTo(12)}${jwt} tail`)).not.toContain("eyJ");
+    // Cut before its "@", a URL's password no longer looks like one.
+    const url = "postgres://app:hunter2!correct-horse";
+    expect(summaryOf(`${leadUpTo(url.length)}${url}@db.example.test/prod`)).not.toContain(
+      "hunter2",
+    );
+    // A token longer than the stretch dropped before the cut goes whole.
+    const long = `eyJ${"A".repeat(8_000)}.eyJzdWIi.c2ln`;
+    expect(summaryOf(`${leadUpTo(4_096)}${long} tail`)).toBe(`{"password": "${MASK}"} then…`);
+  });
+
   test("a person's reason and answer are masked, then clipped", () => {
     const at = 5;
     const via = { kind: "desktop" } as const;

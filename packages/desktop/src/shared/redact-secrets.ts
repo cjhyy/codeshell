@@ -29,34 +29,103 @@ const MASK = "[REDACTED]";
 // under the 200-char preview and slips past key-name redaction (F2). These
 // patterns are deliberately high-confidence so ordinary log text isn't mangled:
 //   1. a private key block (to its end line, or to the end of a cut text)
-//   2. a "<secret-key>":"<value>" / <key>=<value> pair whose KEY looks secret
-//      (token/secret/apiKey/authorization/credential/password/value); a JSON
-//      value cut off before its closing quote is masked to the end, and an
-//      Authorization value is masked with its scheme (`Bearer <token>`)
-//   3. the password in a URL's `user:password@`, and a MySQL/MariaDB
+//   2. a quoted value under a quoted key that looks secret (token/secret/apiKey/
+//      authorization/credential/password/value): JSON, a Python dict, a Ruby
+//      or PHP hash (`=>`), or the curly and full-width quotes and colon a
+//      Chinese input method types
+//   3. a <key>=<value> / <key>: <value> whose KEY looks secret, the value
+//      quoted or not; an Authorization value is masked with its scheme
+//   4. a list under a key that looks secret (not a bare `value`), whole
+//   5. the password in a URL's `user:password@`, and a MySQL/MariaDB
 //      client's `-p<password>`
-//   4. common prefixed credential tokens (ghp_/gho_/sk-/xoxb-/AIza/Bearer …),
+//   6. common prefixed credential tokens (ghp_/gho_/sk-/xoxb-/AIza/Bearer …),
 //      JSON Web Tokens and AWS access key ids
+// A quoted value runs to its closing quote, or to the end of its line or of a
+// cut text; a list runs to the bracket that ends it, across lines.
+//
+// The Host masks every approval request it logs, so no text may make this
+// slow. Each variable-length part has an upper bound, or ends a match that
+// cannot fail from there, or (in a token) begins only where a run of its
+// characters begins: no stretch of text is read more than a bounded number
+// of times, and the time grows with the text's length. A value that ends its
+// match has no bound: nothing after it can fail, and a bound would show the
+// rest of a long one.
+const KEY_WORDS = "token|secret|api[_-]?key|apikey|password|passwd|credential|authorization|bearer";
+const QUOTES = [
+  ['"', '"'],
+  ["'", "'"],
+  ["“", "”"],
+  ["＂", "＂"],
+] as const;
+const CLOSING: Record<string, string> = Object.fromEntries(QUOTES);
+const OPENING_QUOTES = QUOTES.map(([open]) => open).join("");
+const quotedValue = (open: string, close: string) => `${open}[^${close}\\n]*${close}?`;
+const quotedKey = (words: string) =>
+  QUOTES.map(
+    ([open, close]) => `${open}[^${close}\\n]{0,128}(?:${words})[^${close}\\n]{0,128}${close}`,
+  ).join("|");
+const QUOTED_KEY = quotedKey(`${KEY_WORDS}|value`);
+const QUOTED_VALUE = QUOTES.map(([open, close]) => quotedValue(open, close)).join("|");
+const KEY_NAME = `[A-Za-z0-9_]{0,64}(?:${KEY_WORDS})[A-Za-z0-9_]{0,64}`;
+// `:`, `=`, a full-width `：`, or Ruby's and PHP's `=>`.
+const SEPARATOR = "\\s{0,16}(?:=>|[:：=])\\s{0,16}";
+// The mask as a pattern: a value masked already is never read as a list.
+const MASKED = MASK.replace(/[[\]]/g, "\\$&");
+
 const PRIVATE_KEY_BLOCK =
-  /(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)[\s\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g;
-const SECRET_JSON_PAIR =
-  /("(?:[^"]*(?:token|secret|api[_-]?key|apikey|password|passwd|credential|authorization|bearer|value)[^"]*)"\s*:\s*)"[^"]*(?:"|$)/gi;
-const SECRET_ASSIGN =
-  /\b([A-Za-z0-9_]*(?:token|secret|api[_-]?key|apikey|password|passwd|credential|authorization|bearer)[A-Za-z0-9_]*\s*[=:]\s*)("?)(?:(?:bearer|basic|digest|token)\s+)?[^\s"',}&]+\2/gi;
+  /(-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----)[\s\S]*?(-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g;
+const SECRET_QUOTED_PAIR = new RegExp(`((?:${QUOTED_KEY})${SEPARATOR})(${QUOTED_VALUE})`, "gi");
+// A key right after the quote its value would open sits inside a quoted string
+// (`rg 'token: ' src`): that quote closes the string and opens no value.
+const SECRET_QUOTED_ASSIGN = QUOTES.map(
+  ([open, close]) =>
+    new RegExp(`(?<![\\w${open}])(${KEY_NAME}${SEPARATOR})(${quotedValue(open, close)})`, "gi"),
+);
+// A list under a secret key: all of it, across lines, to the bracket that
+// ends it (one in a quoted item does not), or to the end of a cut text. The
+// mask, or a list of just the mask, is a value masked already.
+const SECRET_LIST = new RegExp(
+  `((?:${quotedKey(KEY_WORDS)}|(?<!\\w)${KEY_NAME})${SEPARATOR}(?!\\[?${MASKED})\\[)(?:${QUOTED_VALUE}|[^\\]${OPENING_QUOTES}])+\\]?`,
+  "gi",
+);
+// A value that opens with a quote or a bracket is the rules' above: here it
+// would take a masked value's curly or full-width quotes, or a list's
+// bracket, into the mask. The mask itself is this rule's, as it always was.
+// `=>` is the quoted rules' too.
+const SECRET_ASSIGN = new RegExp(
+  `\\b(${KEY_NAME}\\s{0,16}[=:](?!>)\\s{0,16})(?=${MASKED}|[^${OPENING_QUOTES}\\[])(?:(?:bearer|basic|digest|token)\\s{1,16})?[^\\s"',}&]+`,
+  "gi",
+);
 // scheme://user:password@host — the authority ends at its last "@".
-const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^\s/?#@:]*:)[^\s/?#]+@/gi;
-const MYSQL_PASSWORD = /(\b(?:mysql\w*|mariadb[\w-]*)\b[^\n|;&]*?\s-p)('[^']*'|"[^"]*"|[^\s"']+)/g;
+const URL_PASSWORD = /\b([a-z][a-z0-9+.-]{0,31}:\/\/[^\s/?#@:]{0,256}:)[^\s/?#]{1,512}@/gi;
+// Only where the client is the command: first on a line or after ; & | (, past
+// sudo, env, exec, nohup, time or VAR=value, and no further than its end.
+const MYSQL_CLIENT =
+  "mysql(?:admin|binlog|check|dump|import|pump|sh|show|slap)?|mariadb(?:-(?:admin|backup|binlog|check|dump|import|show|slap))?";
+const COMMAND_PREFIX =
+  "(?:(?:sudo|env|exec|nohup|time|-[A-Za-z]{1,8}(?:[ \\t]{1,16}[\\w.@-]{1,64})?|[A-Za-z_]\\w{0,63}=[^\\s;&|]{0,256})[ \\t]{1,16}){0,8}";
+const MYSQL_PASSWORD = new RegExp(
+  `((?:^|[\\n;&|(])[ \\t]{0,64}${COMMAND_PREFIX}(?:[\\w.~/-]{0,128}/)?(?:${MYSQL_CLIENT})(?:\\.exe)?(?=[ \\t])[^\\n;&|]{0,256}?[ \\t]-p)('[^'\\n]*'?|"[^"\\n]*"?|[^\\s'";&|()<>]+)`,
+  "g",
+);
 const PREFIXED_TOKEN =
   /\b(?:ghp|gho|ghu|ghs|ghr|github_pat|sk|pk|rk|xoxb|xoxp|xoxa|xapp|AIza|ya29|glpat)[-_][A-Za-z0-9._-]{8,}/g;
-const JSON_WEB_TOKEN = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
+// Starts only where a run of its characters starts, so no run is read twice.
+const JSON_WEB_TOKEN = /(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]*/g;
 const AWS_ACCESS_KEY_ID = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
-const BEARER = /\b[Bb]earer\s+[A-Za-z0-9._~+/-]{8,}=*/g;
+const BEARER = /\b[Bb]earer\s{1,16}[A-Za-z0-9._~+/-]{8,}=*/g;
+
+const maskQuoted = (_match: string, keyPart: string, value: string) =>
+  `${keyPart}${value[0]}${MASK}${CLOSING[value[0]!]}`;
 
 /** Masks the credentials these fixed formats carry anywhere in `text`. */
 export function redactText(text: string): string {
-  return text
+  let masked = text
     .replace(PRIVATE_KEY_BLOCK, (_m, begin: string, end: string) => `${begin}${MASK}${end}`)
-    .replace(SECRET_JSON_PAIR, (_m, keyPart: string) => `${keyPart}"${MASK}"`)
+    .replace(SECRET_QUOTED_PAIR, maskQuoted);
+  for (const rule of SECRET_QUOTED_ASSIGN) masked = masked.replace(rule, maskQuoted);
+  return masked
+    .replace(SECRET_LIST, (_m, keyPart: string) => `${keyPart}${MASK}]`)
     .replace(SECRET_ASSIGN, (_m, keyPart: string) => `${keyPart}${MASK}`)
     .replace(URL_PASSWORD, (_m, userPart: string) => `${userPart}${MASK}@`)
     .replace(MYSQL_PASSWORD, (_m, option: string) => `${option}${MASK}`)
