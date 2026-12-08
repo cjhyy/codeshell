@@ -62,7 +62,20 @@ import { projectOutputUserEvent } from "./userMessageDisplay.js";
 /** Strip <system-reminder>…</system-reminder> blocks from tool output before
  *  rendering — they're context for the model, not status for the user. */
 function stripSystemReminders(s: string): string {
-  return s.replace(/<system-reminder>[\s\S]*?<\/system-reminder>\s*/g, "");
+  const open = "<system-reminder>";
+  const close = "</system-reminder>";
+  let out = "";
+  let from = 0;
+  for (;;) {
+    const start = s.indexOf(open, from);
+    if (start < 0) break;
+    const end = s.indexOf(close, start + open.length);
+    if (end < 0) break;
+    out += s.slice(from, start);
+    from = end + close.length;
+    while (from < s.length && /\s/.test(s[from]!)) from += 1;
+  }
+  return out + s.slice(from);
 }
 
 export type RunState = "idle" | "running" | "waiting" | "completed" | "error";
@@ -197,12 +210,26 @@ export function runtimeObservationText(event: Record<string, unknown>): string |
   }
   if (event.type !== "runtime_background_terminals" || !Array.isArray(event.terminals)) return;
   const labels = event.terminals.slice(0, 16).flatMap((item: unknown) => {
-    if (!item || typeof item !== "object" || !("processId" in item) || typeof item.processId !== "string" ||
-      !/^[a-zA-Z0-9._:-]{1,128}$/.test(item.processId)) return [];
-    return ["pid" in item && typeof item.pid === "number" && Number.isSafeInteger(item.pid) && item.pid > 0
-      ? `${item.processId}（PID ${item.pid}）` : item.processId];
+    if (
+      !item ||
+      typeof item !== "object" ||
+      !("processId" in item) ||
+      typeof item.processId !== "string" ||
+      !/^[a-zA-Z0-9._:-]{1,128}$/.test(item.processId)
+    )
+      return [];
+    return [
+      "pid" in item &&
+      typeof item.pid === "number" &&
+      Number.isSafeInteger(item.pid) &&
+      item.pid > 0
+        ? `${item.processId}（PID ${item.pid}）`
+        : item.processId,
+    ];
   });
-  return labels.length ? `Codex 后台终端：${labels.join("、")}${event.hasMore === true ? " 等" : ""}` : undefined;
+  return labels.length
+    ? `Codex 后台终端：${labels.join("、")}${event.hasMore === true ? " 等" : ""}`
+    : undefined;
 }
 
 /** Unwrap an incoming line into the inner StreamEvent, or null if it isn't an
@@ -225,6 +252,19 @@ function asStreamEvent(
   // Bare event (history replay may hand us {type, …} directly).
   if (typeof obj.type === "string") return { event: obj };
   return null;
+}
+
+function toolIdentity(event: Record<string, unknown>, id: string) {
+  const agentId = typeof event.agentId === "string" ? event.agentId : undefined;
+  const runId = typeof event.runId === "string" ? event.runId : undefined;
+  return {
+    key: runId || agentId ? JSON.stringify([runId, agentId, id]) : id,
+    matches: (item: ChatItem): item is Extract<ChatItem, { kind: "tool" }> =>
+      item.kind === "tool" &&
+      item.id === id &&
+      item.agentId === agentId &&
+      item.sourceRunId === runId,
+  };
 }
 
 export function reduceStream(state: ChatState, raw: unknown): ChatState {
@@ -328,11 +368,11 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
         | { id: string; toolName: string; args?: Record<string, unknown>; summary?: string }
         | undefined;
       if (!call) return s;
-      // Idempotent: a duplicate start for the same call id is a no-op.
-      if (s.items.some((i) => i.kind === "tool" && i.id === call.id)) return s;
+      const owner = toolIdentity(event, call.id);
+      if (s.items.some(owner.matches)) return s;
       // A tool_result may have arrived BEFORE this start (out-of-order); apply
       // the buffered orphan now so the card isn't stuck open with no result.
-      const orphan = s.orphanResults?.[call.id];
+      const orphan = s.orphanResults?.[owner.key];
       const item: ChatItem = {
         kind: "tool",
         id: call.id,
@@ -348,10 +388,11 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
           : {}),
         error: orphan?.error,
         agentId: event.agentId as string | undefined,
+        ...(typeof event.runId === "string" ? { sourceRunId: event.runId } : {}),
       };
       let orphanResults = s.orphanResults;
       if (orphan) {
-        const { [call.id]: _used, ...restOrphans } = s.orphanResults!;
+        const { [owner.key]: _used, ...restOrphans } = s.orphanResults!;
         orphanResults = Object.keys(restOrphans).length > 0 ? restOrphans : undefined;
       }
       // External providers may emit a whole turn under one request start.
@@ -381,14 +422,38 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
       const callId = event.toolCallId as string | undefined;
       const delta = event.args as Record<string, unknown> | undefined;
       if (!callId || !delta) return s;
+      const owner = toolIdentity(event, callId);
       return {
         ...s,
         items: s.items.map((i) =>
-          i.kind === "tool" && i.id === callId
-            ? { ...i, args: { ...(i.args ?? {}), ...delta } }
-            : i,
+          owner.matches(i) ? { ...i, args: { ...(i.args ?? {}), ...delta } } : i,
         ),
       };
+    }
+
+    case "tool_execution_settled": {
+      const { toolCallId, outcome } = event;
+      if (
+        typeof toolCallId !== "string" ||
+        (outcome !== "completed" &&
+          outcome !== "failed" &&
+          outcome !== "denied" &&
+          outcome !== "skipped" &&
+          outcome !== "cancelled")
+      )
+        return s;
+      const owner = toolIdentity(event, toolCallId);
+      const index = s.items.findIndex((item) => owner.matches(item) && !item.done);
+      const item = s.items[index];
+      if (item?.kind !== "tool") return s;
+      const items = s.items.slice();
+      items[index] = {
+        ...item,
+        done: true,
+        error: outcome !== "completed",
+        executionOutcome: outcome,
+      };
+      return { ...s, items };
     }
 
     case "tool_result": {
@@ -396,8 +461,18 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
         | { id: string; result?: string; error?: string; isError?: boolean }
         | undefined;
       if (!result) return s;
-      const matched = s.items.some((i) => i.kind === "tool" && i.id === result.id);
-      if (!matched) {
+      const owner = toolIdentity(event, result.id);
+      const agentId = typeof event.agentId === "string" ? event.agentId : undefined;
+      let target = s.items.find(owner.matches);
+      if (!target && typeof event.runId === "string") {
+        // A projected legacy page may have an open card without a run stamp.
+        const candidates = s.items.filter(
+          (item) => item.kind === "tool" && item.id === result.id && item.agentId === agentId,
+        );
+        const legacy = candidates.length === 1 ? candidates[0] : undefined;
+        if (legacy?.kind === "tool" && !legacy.done && !legacy.sourceRunId) target = legacy;
+      }
+      if (!target) {
         // tool_result arrived before its tool_use_start (out-of-order) — buffer it
         // so tool_use_start can apply it, instead of silently dropping (which would
         // leave the card stuck done:false with no result).
@@ -405,20 +480,21 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
           ...s,
           orphanResults: {
             ...(s.orphanResults ?? {}),
-            [result.id]: {
+            [owner.key]: {
               result: stripSystemReminders(result.result ?? result.error ?? ""),
               error: Boolean(result.isError || result.error),
             },
           },
         };
       }
+      const tool = target;
       return {
         ...s,
         items: s.items.map((i) =>
-          i.kind === "tool" && i.id === result.id
+          i === tool
             ? {
-                ...i,
-                ...((i.name === "browser_act" || i.name === "browser_observe") &&
+                ...tool,
+                ...((tool.name === "browser_act" || tool.name === "browser_observe") &&
                 result.result?.startsWith("Browser handoff: ")
                   ? { browserTakeover: readBrowserTakeover(result.result) }
                   : {}),

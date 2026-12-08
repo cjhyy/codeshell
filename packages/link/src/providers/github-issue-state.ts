@@ -23,7 +23,7 @@ export function githubIssueIdentity(
   target: { owner: string; repo: string; issue_number: number },
 ): { id: number; state: "open" | "closed" } | undefined {
   const issue = asRecord(value);
-  const repositoryUrl = `https://api.github.com/repos/${target.owner}/${target.repo}`;
+  const repositoryUrl = `https://api.github.com/repos/${target.owner}/${target.repo}`.toLowerCase();
   if (
     !Number.isSafeInteger(issue?.id) ||
     (issue!.id as number) <= 0 ||

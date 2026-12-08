@@ -81,3 +81,46 @@ describe("OpenAI malformed tool arguments", () => {
     );
   }
 });
+
+for (const stream of [false, true]) {
+  test(`real SDK rejects an unrequested free-form tool call (stream=${stream})`, async () => {
+    const custom = {
+      id: "custom-1",
+      type: "custom",
+      custom: { name: "Lookup", input: "raw input" },
+    };
+    const client = new OpenAIClient(
+      { provider: "openai", model: "gpt-4o", baseUrl: "https://sdk.invalid/v1", apiKey: "fixture" },
+      {
+        retryMaxAttempts: 1,
+        fetch: async (input, init) => {
+          const request = new Request(input, init);
+          expect(request.url).toBe("https://sdk.invalid/v1/chat/completions");
+          expect((await request.json()).stream ?? false).toBe(stream);
+          if (!stream)
+            return Response.json({
+              choices: [{ message: { tool_calls: [custom] }, finish_reason: "tool_calls" }],
+            });
+          const chunk = {
+            choices: [
+              { delta: { tool_calls: [{ ...custom, index: 0 }] }, finish_reason: "tool_calls" },
+            ],
+          };
+          return new Response("data: " + JSON.stringify(chunk) + "\n\ndata: [DONE]\n\n", {
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        },
+      },
+    );
+    const chunks: string[] = [];
+    await expect(
+      client.createMessage({
+        systemPrompt: "fixture",
+        messages: [{ role: "user", content: "test" }],
+        stream,
+        onChunk: (chunk) => chunks.push(chunk.type),
+      }),
+    ).rejects.toThrow("free-form tool call");
+    expect(chunks).not.toContain("tool_use_start");
+  });
+}

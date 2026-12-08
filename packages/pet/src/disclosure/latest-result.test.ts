@@ -65,6 +65,28 @@ describe("readLatestAssistantText", () => {
     });
   });
 
+  test("finds a request pushed out of the default tail by long tool output", async () => {
+    const dir = makeSessionDir([{ role: "user", content: "Merge the fix into main" }]);
+    const bulky = "x".repeat(64 * 1024);
+    // ~1 MiB of output after the request, then an injected reminder and a result.
+    for (let index = 0; index < 16; index++)
+      appendFileSync(
+        join(dir, "transcript.jsonl"),
+        JSON.stringify({ type: "tool_result", data: { result: bulky } }) + "\n",
+      );
+    appendFileSync(
+      join(dir, "transcript.jsonl"),
+      [
+        JSON.stringify({ type: "message", data: { role: "user", content: "bg", injected: true } }),
+        JSON.stringify({ type: "message", data: { role: "assistant", content: "Merged." } }),
+      ].join("\n") + "\n",
+    );
+    expect(await readLatestWorkContext(dir, { maxChars: 100 })).toMatchObject({
+      latestRequest: { text: "Merge the fix into main" },
+      latestResult: { text: "Merged." },
+    });
+  });
+
   test("an older delegated request without displayText drops Mimi's brief", async () => {
     const brief = buildDelegationBrief({ origin: "im", channelLabel: "WeChat" });
     const dir = makeSessionDir([

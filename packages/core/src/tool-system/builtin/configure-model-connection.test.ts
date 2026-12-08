@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../../tests/helpers/test-home.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -85,22 +86,21 @@ test("text connection probe sends a small request through the real provider clie
 describe("ConfigureModelConnection tool", () => {
   let home: string;
   let cwd: string;
-  let previousHome: string | undefined;
+  let restoreHome: () => void;
   let notifications: string[];
   let testedConnections: string[];
 
   beforeEach(() => {
-    previousHome = process.env.HOME;
     home = mkdtempSync(join(tmpdir(), "cs-configure-model-home-"));
     cwd = join(home, "workspace");
     mkdirSync(cwd, { recursive: true });
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
     notifications = [];
     testedConnections = [];
   });
 
   afterEach(() => {
-    process.env.HOME = previousHome;
+    restoreHome();
     rmSync(home, { recursive: true, force: true });
   });
 

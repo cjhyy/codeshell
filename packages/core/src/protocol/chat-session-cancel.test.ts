@@ -76,3 +76,61 @@ describe("ChatSession.cancel resolves the in-flight turn cleanly", () => {
     expect(await secondSettled).toContain("rejected:cancelled");
   });
 });
+
+it("revises or withdraws only the captured queued input, preserving its Host brief and attachments", async () => {
+  const gate = Promise.withResolvers<void>();
+  const calls: Array<{ task: string; options: object }> = [];
+  const engine = createFakeEngine({
+    async run(task: string, options: object) {
+      calls.push({ task, options });
+      if (task === "active") await gate.promise;
+      return { reason: "completed", text: "done", sessionId: "s", turnCount: 1 };
+    },
+  });
+  const session = new ChatSession({ id: "s", engine });
+  const active = session.enqueueTurn("active", { clientMessageId: "active" });
+  const prefix = "immutable Host brief\n\n";
+  const suffix = "\n\n<verified attachments>";
+  const attachment = { id: "image", path: "image.png" } as import("./types.js").InputAttachmentMeta;
+  const input = session.enqueueTurn(
+    prefix + "old" + suffix,
+    {
+      clientMessageId: "edit",
+      displayText: "old",
+      attachments: [attachment],
+      permissionMode: "dontAsk",
+    },
+    { start: prefix.length, end: prefix.length + 3 },
+  );
+  const dropped = session
+    .enqueueTurn("withdraw", { clientMessageId: "drop" }, { start: 0, end: 8 })
+    .catch((error) => (error as Error).name);
+  const successor = session.enqueueTurn("successor", { clientMessageId: "next" });
+  try {
+    const revision = session.queuedInputRevision("edit")!;
+    expect(revision).toBeDefined();
+    expect(session.changeQueuedInput("drop", revision)).toBeUndefined();
+    expect(session.changeQueuedInput("edit", revision, "new")).toBe(1);
+    expect(session.changeQueuedInput("edit", revision, "stale")).toBeUndefined();
+    const latest = session.queuedInputRevision("edit")!;
+    expect(latest).not.toBe(revision);
+    expect(session.changeQueuedInput("edit", latest, "final 🌱")).toBe(2);
+    expect(session.changeQueuedInput("drop", session.queuedInputRevision("drop")!)).toBe(1);
+    expect(await dropped).toBe("AbortError");
+  } finally {
+    gate.resolve();
+  }
+  await Promise.all([active, input, successor]);
+  expect(calls.map((call) => call.task)).toEqual([
+    "active",
+    prefix + "final 🌱" + suffix,
+    "successor",
+  ]);
+  expect(calls[1]?.options).toMatchObject({
+    clientMessageId: "edit",
+    displayText: "final 🌱",
+    permissionMode: "dontAsk",
+    attachments: [attachment],
+  });
+  expect(session.queuedInputRevision("edit")).toBeUndefined();
+});

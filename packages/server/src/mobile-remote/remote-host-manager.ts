@@ -88,6 +88,7 @@ export interface RemoteHostStarted {
 }
 
 export interface RemoteHostManagerOptions {
+  describeHost?: () => Promise<{ environmentId: string; name: string }>;
   devices: TrustedDeviceStore;
   pushGateway?: MobilePushGateway;
   outputJournal?: boolean;
@@ -99,8 +100,11 @@ export interface RemoteHostManagerOptions {
   historyView?: boolean;
   /** The attached command Host resolves native text connections per authorized Session. */
   nativeModelSelection?: boolean;
+  fileAttachments?: boolean;
   /** The attached Host supports guarded, catalog-validated CLI room model changes. */
   ccRoomModelSelection?: boolean;
+  /** room.create echoes its requestId on room.opened / room.error. */
+  roomCreate?: boolean;
   /** The attached command Host owns a pending-turn FIFO (queue.* events, chat.queued). */
   turnQueue?: boolean;
   onClientEvent: (event: unknown, ws: WebSocket) => void | Promise<void>;
@@ -127,6 +131,7 @@ export interface RemoteHostManagerOptions {
 
 export class RemoteHostManager extends EventEmitter {
   private server?: Server;
+  private hostIdentity?: { environmentId: string; name: string };
   private wss?: WebSocketServer;
   private started?: RemoteHostStarted;
   private starting?: Promise<RemoteHostStarted>;
@@ -322,6 +327,7 @@ export class RemoteHostManager extends EventEmitter {
   }
 
   private async startOnce(options: RemoteHostStartOptions): Promise<RemoteHostStarted> {
+    this.hostIdentity = await this.opts.describeHost?.().catch(() => undefined);
     const relay = options.mode === "relay";
     const publicAccess = relay || options.mode === "tunnel";
     if (publicAccess && !options.passcode?.isSet() && !(relay && this.accountAccess.available)) {
@@ -841,8 +847,10 @@ export class RemoteHostManager extends EventEmitter {
         type: "pair.ok",
         device,
         ...(this.opts.outputJournal ||
+        this.opts.fileAttachments ||
         this.opts.nativeModelSelection ||
         this.opts.ccRoomModelSelection ||
+        this.opts.roomCreate ||
         this.turnQueueAdvertised ||
         this.goalControlsEnabled ||
         (this.push && !this.opts.devices.isEphemeralDevice(device.id))
@@ -856,8 +864,10 @@ export class RemoteHostManager extends EventEmitter {
                     }
                   : {}),
                 ...(this.opts.outputJournal ? { outputJournal: 1 as const } : {}),
+                ...(this.opts.fileAttachments ? { fileAttachments: 1 as const } : {}),
                 ...(this.opts.nativeModelSelection ? { nativeModelSelection: 1 as const } : {}),
                 ...(this.opts.ccRoomModelSelection ? { ccRoomModelSelection: 1 as const } : {}),
+                ...(this.opts.roomCreate ? { roomCreate: 1 as const } : {}),
                 ...(this.turnQueueAdvertised ? { turnQueue: 1 as const } : {}),
                 ...(this.goalControlsEnabled ? { goalControls: 1 as const } : {}),
                 ...(this.opts.outputJournal && this.opts.historyView
@@ -887,9 +897,12 @@ export class RemoteHostManager extends EventEmitter {
       return {
         type: "auth.ok",
         device,
+        ...(this.hostIdentity ? { host: this.hostIdentity } : {}),
         ...(this.opts.outputJournal ||
+        this.opts.fileAttachments ||
         this.opts.nativeModelSelection ||
         this.opts.ccRoomModelSelection ||
+        this.opts.roomCreate ||
         this.turnQueueAdvertised ||
         this.goalControlsEnabled ||
         (this.push && !this.opts.devices.isEphemeralDevice(device.id))
@@ -903,8 +916,10 @@ export class RemoteHostManager extends EventEmitter {
                     }
                   : {}),
                 ...(this.opts.outputJournal ? { outputJournal: 1 as const } : {}),
+                ...(this.opts.fileAttachments ? { fileAttachments: 1 as const } : {}),
                 ...(this.opts.nativeModelSelection ? { nativeModelSelection: 1 as const } : {}),
                 ...(this.opts.ccRoomModelSelection ? { ccRoomModelSelection: 1 as const } : {}),
+                ...(this.opts.roomCreate ? { roomCreate: 1 as const } : {}),
                 ...(this.turnQueueAdvertised ? { turnQueue: 1 as const } : {}),
                 ...(this.goalControlsEnabled ? { goalControls: 1 as const } : {}),
                 ...(this.opts.outputJournal && this.opts.historyView

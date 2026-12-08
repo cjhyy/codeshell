@@ -186,6 +186,7 @@ const liveWechatAdapters = new Map<string, { credentialKey: string; adapter: Wec
 /** Personal WeChat ClawBot adapter using Tencent's documented iLink Bot HTTP protocol. */
 export class WechatAdapter implements ChannelAdapter {
   readonly channel = "wechat";
+  readonly accountId: string;
   readonly capabilities = BUILTIN_CHANNEL_CAPABILITIES.wechat;
   readonly supportsOutgoingAttachments = true;
   private readonly fetchFn: typeof fetch;
@@ -227,6 +228,7 @@ export class WechatAdapter implements ChannelAdapter {
       config.allowUnsafeBaseUrl ?? false,
     );
     this.accountKey = wechatAccountKey(this.baseUrl, config.accountId);
+    this.accountId = createHash("sha256").update(this.accountKey).digest("hex");
     this.credentialKey = wechatCredentialKey(this.baseUrl, config.accountId, config.token);
     this.extraCdnDownloadHosts = validateExtraWechatCdnDownloadHosts(config.extraCdnDownloadHosts);
     this.protocolVersion = config.protocolVersion ?? WECHAT_PROTOCOL_VERSION;

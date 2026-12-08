@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,25 +19,19 @@ const baseLlm = { provider: "openai", model: "gpt-5", apiKey: "test-key" } as an
 describe("Engine shellEnv (localEnvironment.env wiring)", () => {
   let home: string;
   let proj: string;
-  let prevHome: string | undefined;
+  let restoreHome: () => void;
 
   beforeEach(() => {
-    // Isolate the user home so we never read the dev's real ~/.code-shell.
-    // SettingsManager.userHome() reads $HOME, so override that (not just
-    // CODE_SHELL_HOME, which only some subsystems honor) — otherwise the
-    // global-env tests would read the developer's real settings.
+    // Isolate both the OS home and the active CodeShell home so the
+    // global-env tests never read the developer's real settings.
     home = mkdtempSync(join(tmpdir(), "shellenv-home-"));
-    process.env.CODE_SHELL_HOME = home;
-    prevHome = process.env.HOME;
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
     proj = mkdtempSync(join(tmpdir(), "shellenv-proj-"));
   });
 
   afterEach(() => {
     setDefaultCredentialAccess(null);
-    delete process.env.CODE_SHELL_HOME;
-    if (prevHome === undefined) delete process.env.HOME;
-    else process.env.HOME = prevHome;
+    restoreHome();
     rmSync(home, { recursive: true, force: true });
     rmSync(proj, { recursive: true, force: true });
   });

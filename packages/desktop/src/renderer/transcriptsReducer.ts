@@ -86,6 +86,7 @@ export type TranscriptsAction =
       type: "ask_user";
       bucket: string;
       requestId: string;
+      toolCallId?: string;
       engineSessionId?: string;
       source?: "external-runtime";
       expiresAt?: number;
@@ -187,6 +188,7 @@ function reduceTranscriptAction(map: TranscriptsMap, action: TranscriptsAction):
     case "ask_user":
       next = appendAskUserMessage(current, {
         requestId: action.requestId,
+        ...(action.toolCallId ? { toolCallId: action.toolCallId } : {}),
         engineSessionId: action.engineSessionId,
         source: action.source,
         expiresAt: action.expiresAt,

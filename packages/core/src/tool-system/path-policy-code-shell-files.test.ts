@@ -68,6 +68,28 @@ describe("ordinary CodeShell files", () => {
     expect(write.reason).toContain("~/.code-shell");
   });
 
+  test("writes to the active profile inside an ordinary project require confirmation", () => {
+    const previous = process.env.CODE_SHELL_HOME;
+    const profile = join(workspace, "alternate-profile");
+    mkdirSync(profile);
+    try {
+      process.env.CODE_SHELL_HOME = profile;
+      expect(
+        classifyPath(join(profile, "settings.json"), {
+          workspaceRoot: workspace,
+          operation: "write",
+        }).decision,
+      ).toBe("ask");
+      expect(
+        classifyPath(join(workspace, "notes.txt"), { workspaceRoot: workspace, operation: "write" })
+          .decision,
+      ).toBe("allow");
+    } finally {
+      if (previous === undefined) delete process.env.CODE_SHELL_HOME;
+      else process.env.CODE_SHELL_HOME = previous;
+    }
+  });
+
   test("a symlink into ~/.code-shell is judged by its target on write", () => {
     const secret = file("browser-runtime/profiles/default/Default/Cookies");
     const link = join(workspace, "ordinary.txt");

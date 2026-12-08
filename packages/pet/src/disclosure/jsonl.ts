@@ -8,6 +8,12 @@ import { lstat, open } from "node:fs/promises";
 import { dirname } from "node:path";
 
 const TAIL_BYTES = 512 * 1024;
+/**
+ * Wider bound for a caller that must look further back than TAIL_BYTES, such
+ * as finding a long-running Session's last real request behind megabytes of
+ * tool output.
+ */
+export const WIDE_TAIL_BYTES = 8 * 1024 * 1024;
 
 export interface DiskTranscriptEvent {
   id?: string;
@@ -17,7 +23,11 @@ export interface DiskTranscriptEvent {
   data?: Record<string, unknown>;
 }
 
-export async function readTranscriptTail(transcriptPath: string): Promise<DiskTranscriptEvent[]> {
+export async function readTranscriptTail(
+  transcriptPath: string,
+  options: { maxBytes?: number } = {},
+): Promise<DiskTranscriptEvent[]> {
+  const maxBytes = options.maxBytes ?? TAIL_BYTES;
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   let start: number;
   let text: string;
@@ -41,7 +51,7 @@ export async function readTranscriptTail(transcriptPath: string): Promise<DiskTr
       directory.ino !== before.ino
     )
       return [];
-    start = Math.max(0, opened.size - TAIL_BYTES);
+    start = Math.max(0, opened.size - maxBytes);
     const buffer = Buffer.alloc(opened.size - start);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
     text = buffer.subarray(0, bytesRead).toString("utf-8");

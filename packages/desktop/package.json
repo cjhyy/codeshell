@@ -1,6 +1,6 @@
 {
   "name": "@cjhyy/code-shell-desktop",
-  "version": "0.12.0",
+  "version": "0.12.0-rc.7",
   "private": true,
   "license": "MIT",
   "description": "Electron desktop client for CodeShell — the full desktop agent app.",
@@ -43,6 +43,7 @@
     "test:e2e:profile-memory-promotion": "node ../../scripts/run-isolated-node-smoke.mjs scripts/e2e-profile-memory-promotion.mjs",
     "test:e2e:pet-runtime": "node ../../scripts/run-isolated-node-smoke.mjs --private-keyring scripts/e2e-pet-runtime.mjs",
     "test:e2e:cross-device-confirmation": "node ../../scripts/run-isolated-node-smoke.mjs --private-keyring scripts/e2e-cross-device-confirmation.mjs",
+    "test:e2e:mimi-report-priority": "node ../../scripts/run-isolated-node-smoke.mjs --private-keyring scripts/e2e-mimi-report-priority.mjs",
     "test:e2e:compaction-queue": "node ../../scripts/run-isolated-node-smoke.mjs --private-keyring scripts/e2e-compaction-queue.mjs",
     "test:e2e:companion-chat": "node ../../scripts/run-isolated-node-smoke.mjs --private-keyring scripts/e2e-mimi-companion-chat.mjs",
     "test:e2e:mimi-presence-restart": "node ../../scripts/run-isolated-node-smoke.mjs --private-keyring scripts/e2e-mimi-presence-restart.mjs",

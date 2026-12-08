@@ -44,7 +44,8 @@ async function action(run: () => unknown) {
   });
 }
 async function until(predicate: () => boolean) {
-  for (let index = 0; index < 200; index++) {
+  // Pages load on demand; the first test also pays the cold module import under a loaded shard.
+  for (const deadline = Date.now() + 10_000; Date.now() < deadline; ) {
     if (predicate()) return;
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 2));
@@ -280,13 +281,16 @@ test("account and root changes cannot mount a new project gate with the previous
 test("account settings share the website session and retain a real unsent conversation", async () => {
   const view = await fixture();
   const textarea = nodes(view.container).find((node) => node.tagName === "TEXTAREA");
-  await action(() => props(textarea).onChange({ target: { value: "保留这条未发送内容" } }));
+  const draft = "保留这条未发送内容";
+  // React delivers the textarea as both target and currentTarget; the composer reads the caret.
+  const input = { value: draft, selectionStart: draft.length, selectionEnd: draft.length };
+  await action(() => props(textarea).onChange({ target: input, currentTarget: input }));
   const settings = nodes(view.container).find(
     (node) => node.tagName === "BUTTON" && text(node) === "账号设置",
   );
   await action(() => props(settings).onClick({ currentTarget: settings }));
   expect(view.url.pathname).toBe("/settings/account/profile");
-  expect(text(view.container)).toContain("昵称用于显示");
+  await until(() => text(view.container).includes("昵称用于显示"));
   const back = nodes(view.container).find(
     (node) => node.tagName === "BUTTON" && text(node) === "← 返回工作台",
   );

@@ -48,6 +48,24 @@ export function PersonaFields({
   }, []);
   const [draft, setDraft] = useState<PetPersonaSettings>(initial.settings);
   const dirty = useRef(new Map<string, Edit>());
+  useEffect(() => {
+    setDraft((current) => {
+      if (!dirty.current.size) return initial.settings;
+      const overrides = { ...initial.settings.overrides };
+      let preset = initial.settings.preset;
+      for (const edit of dirty.current.values()) {
+        if ("preset" in edit) preset = current.preset;
+        else {
+          const local = current.overrides[edit.id]?.[edit.field];
+          const next = { ...overrides[edit.id] };
+          if (local === undefined) delete next[edit.field];
+          else next[edit.field] = local;
+          overrides[edit.id] = next;
+        }
+      }
+      return { preset, overrides };
+    });
+  }, [initial]);
   const presets = Object.values(initial.presets);
   const active =
     initial.presets[

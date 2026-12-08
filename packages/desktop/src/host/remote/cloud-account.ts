@@ -7,6 +7,7 @@ import {
   type CloudAccountLogin,
   type CloudAccountLinksRequest,
   type CloudAccountProfileRequest,
+  type NativeContextRequest,
 } from "@cjhyy/code-shell-server/account";
 import type { PrivateHostPeer } from "../native-peer.js";
 
@@ -20,7 +21,8 @@ export type CloudAction =
   | { op: "github"; input: CloudAccountGitHubLogin }
   | { op: "links"; input: CloudAccountLinksRequest }
   | { op: "profile"; input: CloudAccountProfileRequest }
-  | { op: "overview"; identity: AccountIdentity };
+  | { op: "overview"; identity: AccountIdentity }
+  | { op: "context"; input: NativeContextRequest };
 export interface NativeCloudRequest {
   flow: string;
   action: CloudAction;
@@ -35,23 +37,26 @@ export class HostedCloudAccount {
     grantFile: string,
     request?: ConstructorParameters<typeof CloudAccountManager>[0]["request"],
   ) {
-    const native = <T>(method: string, input?: unknown, signal?: AbortSignal) =>
-      peer().call<T>(
-        "cloud/" + method,
-        { flow: this.scopes.getStore()?.flow, input },
-        signal ?? this.lifetime.signal,
-      );
+    const native = <T>(method: string, input?: unknown, signal?: AbortSignal) => {
+      const flow = this.scopes.getStore()?.flow;
+      // A detached refresh can finish sealing on the private port after the
+      // account has cancelled all interactive work.
+      const lifetime = method === "seal" && !flow ? undefined : this.lifetime.signal;
+      return peer().call<T>("cloud/" + method, { flow, input }, signal ?? lifetime);
+    };
     const publish = () => {
       if (!this.lifetime.signal.aborted)
         void native("changed", this.manager.nativeAuthority()).catch(() => {});
     };
+    const store = CloudAccountStore.hosted(grantFile, {
+      readSaved: () => native("readSaved"),
+      seal: (grant) => native("seal", grant),
+      checkKeyring: () => native("checkKeyring"),
+    });
     this.manager = new CloudAccountManager({
       request,
-      store: CloudAccountStore.hosted(grantFile, {
-        readSaved: () => native("readSaved"),
-        seal: (grant) => native("seal", grant),
-        checkKeyring: () => native("checkKeyring"),
-      }),
+      store,
+      saveRefreshedGrant: (grant, current) => this.scopes.exit(() => store.save(grant, current)),
       changed: publish,
       authorityChanged: publish,
       openExternal: (url) => native("openLogin", url, this.scopes.getStore()?.signal),
@@ -113,6 +118,8 @@ export class HostedCloudAccount {
           return m.manageLinks(action.input, current);
         case "profile":
           return m.profile(action.input, current);
+        case "context":
+          return m.context(action.input, current, scoped);
         case "overview":
           return m.overview(action.identity, current, scoped);
         case "cancel":
@@ -125,7 +132,7 @@ export class HostedCloudAccount {
     });
   }
   close() {
-    this.lifetime.abort();
-    this.manager.dispose();
+    this.lifetime.abort(new Error("云账号服务已关闭。"));
+    return this.manager.dispose();
   }
 }

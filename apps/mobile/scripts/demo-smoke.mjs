@@ -15,6 +15,7 @@ const browser = await chromium.launch({ executablePath: process.env.CODESHELL_TE
 try {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
+    locale: "zh-CN",
     isMobile: true,
     hasTouch: true,
   });
@@ -68,7 +69,7 @@ try {
   await back();
   await text("新对话").click();
   await send("中止这次示例");
-  await text("停止").click();
+  await page.getByLabel("停止", { exact: true }).click();
   await text("本次演示任务已停止。").waitFor();
   await back();
   await text("中止这次示例").click();
@@ -88,6 +89,26 @@ try {
   assert.equal(await page.evaluate(() => JSON.stringify(localStorage)), before);
   assert.equal(await page.evaluate(() => window.cameraRequests), 0);
   assert.deepEqual(unexpected, []);
+  const englishContext = await browser.newContext({ locale: "en-US" });
+  const localized = await englishContext.newPage();
+  await localized.route("**/*", (route) =>
+    new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort(),
+  );
+  await localized.goto(url.href);
+  await localized.getByText("My computers", { exact: true }).waitFor();
+  await localized.getByRole("button", { name: "Phone settings" }).click();
+  await localized.getByRole("button", { name: "App language" }).click();
+  await localized.getByRole("radio", { name: "中文" }).click();
+  await localized.getByRole("button", { name: "关闭", exact: true }).click();
+  await localized.getByText("我的电脑", { exact: true }).waitFor();
+  await localized.reload();
+  await localized.getByText("我的电脑", { exact: true }).waitFor();
+  await localized.getByRole("button", { name: "手机设置" }).click();
+  await localized.getByRole("button", { name: "界面语言" }).click();
+  await localized.getByRole("radio", { name: "跟随系统" }).click();
+  await localized.getByRole("button", { name: "Close", exact: true }).click();
+  await localized.getByText("My computers", { exact: true }).waitFor();
+  await englishContext.close();
   console.log(
     "PASS: offline sessions, chat, stop, both approval decisions, reset and pairing isolation.",
   );

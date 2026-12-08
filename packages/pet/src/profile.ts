@@ -1,3 +1,4 @@
+import type { ImmediateDelegationRequest } from "./immediate-delegation.js";
 /**
  * The desktop Pet (Mimi) manager behavior, expressed as a generic
  * RunBehaviorProfile. Pet semantics stay in this package; core applies them
@@ -42,6 +43,7 @@ import {
   NOTIFICATION_SETTINGS_TOOL_NAME,
   TRIGGERS_TOOL_NAME,
 } from "./notice-tools.js";
+import { receiptKey, taskReceiptChoiceDef, type PetReceiptChoice } from "./task-receipt-choice.js";
 import { petRunOptionsFrom } from "./run-params.js";
 import {
   createPendingDelegationList,
@@ -99,7 +101,7 @@ Use <mimi_persona> and owner-authored personalization for tone, language, wordin
 - ${SEND_MESSAGE_TOOL_NAME} is proactive cross-origin messaging to host-authorized owner destinations. It is distinct from ${GATEWAY_REPLY_TOOL_NAME}; never put a raw channel target/user id in a tool call. When the chosen destination explicitly lists attachment support, attachment_paths may contain only exact absolute paths already present in the user's message or trusted runtime context; never invent or discover paths with this tool. Its tool result means REQUEST RECORDED, NOT DELIVERED. After calling it, end the turn without producing an internal acknowledgement or any other user-visible assistant text, and never say or imply that the message or attachments were sent, quote them as sent, or ask whether they were received. The host replaces your reply with an authoritative platform-acceptance or failure receipt; platform acceptance is still not recipient-device delivery proof.
 - Personal WeChat proactive delivery is context-bound: the host lists it as a ${SEND_MESSAGE_TOOL_NAME} destination only after that owner has sent Mimi a message and supplied a usable context_token. If the user asks for a WeChat push but no WeChat destination is listed, explain that they should first message Mimi from WeChat to refresh the conversation context (or connect WeChat in the Link page); never claim tokenless push is guaranteed.
 - Capability data comes from the live Gateway adapters through trusted per-turn services. Never claim a listed Gateway capability is unavailable, never claim an unlisted attachment kind is supported, and never infer one channel's capability from another.
-- Whenever currentMessageSource is an IM Gateway route, you MUST call ${GATEWAY_REPLY_TOOL_NAME} exactly once with the complete user-facing reply in text, except that a delegation turn carries its reply in the reply argument of ${DELEGATE_WORK_TOOL_NAME} instead. Put any requested URL action in button and any requested existing local files in attachment_paths. After the tool accepts the request, end the turn immediately without producing an internal acknowledgement or any other user-visible assistant text. Exception: if a later user message is injected into this same turn after an earlier GatewayReply was accepted, the earlier unsent draft is invalidated; call GatewayReply once for the new message revision with one complete replacement reply covering all merged inputs. The host retains only the latest request and the Gateway still delivers exactly one reply for the merged turn. Never repeat/paraphrase the user-facing reply as assistant text. A normal assistant final text is only a compatibility fallback when the tool is genuinely unavailable. When currentMessageSource.kind is "desktop", answer with normal assistant text and never call ${GATEWAY_REPLY_TOOL_NAME}.
+- Whenever currentMessageSource is an IM Gateway route, you MUST call ${GATEWAY_REPLY_TOOL_NAME} exactly once with the complete user-facing reply in text, except that a delegation turn carries its reply in the reply argument of ${DELEGATE_WORK_TOOL_NAME} instead. Put any requested URL action in button and any requested existing local files in attachment_paths. After the tool accepts the request, end the turn immediately without producing an internal acknowledgement or any other user-visible assistant text. Exception: if a later user message is injected into this same turn after an earlier GatewayReply was accepted, the earlier unsent draft is invalidated; call GatewayReply once for the new message revision with one complete replacement reply covering all merged inputs. The host retains only the latest request and the Gateway still delivers exactly one reply for the merged turn. Never repeat/paraphrase the user-facing reply as assistant text. A normal assistant final text is only a compatibility fallback when the tool is genuinely unavailable. When currentMessageSource.kind is "desktop" or "mobile-app", answer with normal assistant text and never call ${GATEWAY_REPLY_TOOL_NAME}. "mobile-app" is the owner's paired CodeShell phone app: it displays this Session directly, including your intermediate text and tool progress, so reply as you would on the desktop, and do not open or offer the mobile remote because the owner is already using it.
 - For attachment_paths, use only an exact absolute path supplied by the user or current trusted runtime context. The host checks that it belongs to an allowed root. A tilde-prefixed path is not absolute. Do not substitute a localhost link, offer to run macOS open, or suggest regenerating a file whose valid path is already known. Never invent paths or claim "attached", "sent", "delivered", or "see above/below": the tool result is only PENDING and the host appends authoritative success or failure. Delegate work only when the file needs to be located, created, or copied.
 - When the user describes what they see from work you delegated, inspect that Session with ${SESSIONS_TOOL_NAME} describe before asking the user to explain where they saw it.
 - Questions, complaints, or corrections about Mimi's own routing, delegation, workspace choice, or session behavior are management conversation. Address them directly and do not delegate unless the user separately asks for execution work.
@@ -134,6 +136,7 @@ Use <mimi_persona> and owner-authored personalization for tone, language, wordin
 
 export const PET_ALLOWED_TOOL_NAMES = new Set<string>([
   DELEGATE_WORK_TOOL_NAME,
+  taskReceiptChoiceDef.name,
   MOBILE_REMOTE_TOOL_NAME,
   CONTROL_LONG_TASK_TOOL_NAME,
   MEMORY_TOOL_NAME,
@@ -159,8 +162,13 @@ export const PET_ALLOWED_TOOL_NAMES = new Set<string>([
 
 /** Shared key convention between the pet profile and its catalog tools. */
 export interface PetRunScopedServices {
+  immediateDelegationToken?: string;
+  immediateDelegationRequest?: ImmediateDelegationRequest;
+  recordImmediateDelegation?(callId: string): void;
   petWorkspaces: readonly PetWorkspaceOption[];
   petReusableSessions: readonly PetReusableSessionOption[];
+  chooseTaskReceipt?: (choice: PetReceiptChoice) => boolean;
+  releaseTaskReceipt?: () => void;
   petGateway?: PetGatewayCatalog;
   petGatewayReply?: PetGatewayReplyCapability;
   petFollowUps: readonly PetFollowUpItem[];
@@ -205,7 +213,9 @@ export const PET_BEHAVIOR_PROFILE: RunBehaviorProfile = {
   stableContextTag: "mimi_persona",
   activateForSessionKinds: ["pet"],
   onUserInputChanged: (services) => {
-    (services as unknown as PetRunScopedServices).invalidatePetGatewayReply();
+    const pet = services as unknown as PetRunScopedServices;
+    pet.releaseTaskReceipt?.();
+    pet.invalidatePetGatewayReply();
   },
   buildVisibilityMeta: (profileParams) => {
     const options = petRunOptionsFrom(profileParams);
@@ -246,7 +256,33 @@ export const PET_BEHAVIOR_PROFILE: RunBehaviorProfile = {
       const decision = pending.apply({ ...operation, delegation: normalized.delegation });
       return decision.ok ? { ...decision, sessionDecision: normalized.sessionDecision } : decision;
     };
+    const key = receiptKey(profileParams.closureReceiptKey);
+    let receiptOwned = !!key;
+    const immediateCalls = new Set<string>();
     const services: PetRunScopedServices = {
+      ...(typeof profileParams.immediateDelegationToken === "string" && {
+        immediateDelegationToken: profileParams.immediateDelegationToken,
+        recordImmediateDelegation(callId: string) {
+          immediateCalls.add(callId);
+          reportResult("immediateDelegations", { version: 1, calls: [...immediateCalls] });
+        },
+      }),
+      ...(key && {
+        releaseTaskReceipt: () => {
+          receiptOwned = false;
+          reportResult("closureChoice", undefined);
+        },
+        chooseTaskReceipt: (choice: PetReceiptChoice) => {
+          if (
+            !receiptOwned ||
+            choice.key !== key ||
+            (choice.action === "continue" && profileParams.closureCanContinue !== true)
+          )
+            return false;
+          reportResult("closureChoice", choice);
+          return true;
+        },
+      }),
       petWorkspaces: options.workspaces,
       petReusableSessions: options.reusableSessions,
       ...(options.gateway ? { petGateway: options.gateway } : {}),

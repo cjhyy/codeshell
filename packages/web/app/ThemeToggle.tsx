@@ -1,4 +1,5 @@
 import React from "react";
+import { useWebsiteLanguage } from "./website-language.js";
 import {
   loadThemePreference,
   setThemePreference,
@@ -49,19 +50,21 @@ export function useThemePreference(): [ThemePreference, (next: ThemePreference) 
 /** Compact three-way appearance switch (system / light / dark), as in Desktop's Appearance settings. */
 export function ThemeToggle({ className }: { className?: string }) {
   const [preference, choose] = useThemePreference();
+  const en = useWebsiteLanguage() === "en";
+  const english = { system: "Use system setting", light: "Light", dark: "Dark" };
   return (
     <div
       className={`theme-toggle${className ? ` ${className}` : ""}`}
       role="group"
-      aria-label="外观"
+      aria-label={en ? "Appearance" : "外观"}
     >
       {OPTIONS.map((option) => (
         <button
           key={option.value}
           type="button"
           aria-pressed={preference === option.value}
-          aria-label={option.label}
-          title={option.label}
+          aria-label={en ? english[option.value] : option.label}
+          title={en ? english[option.value] : option.label}
           onClick={() => choose(option.value)}
         >
           <svg

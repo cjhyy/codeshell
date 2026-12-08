@@ -1,3 +1,4 @@
+import { onRemoteSettingsChange } from "../../settingsBus";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -53,15 +54,19 @@ export function MemorySection({
       ?.listJournal?.()
       .then((entries) => !disposed && setJournal(entries))
       .catch(() => !disposed && setJournal([]));
-    api
-      ?.getMemoryAutoExtract?.()
-      .then((value) => !disposed && setAutoExtract(value))
-      // Main treats an unreadable flag as on; show the same.
-      .catch(() => !disposed && setAutoExtract(true));
+    const refreshPreference = () =>
+      api
+        ?.getMemoryAutoExtract?.()
+        .then((value) => !disposed && setAutoExtract(value))
+        // Main treats an unreadable flag as on; show the same.
+        .catch(() => !disposed && setAutoExtract(true));
+    refreshPreference();
+    const offSettings = onRemoteSettingsChange(refreshPreference);
     const offMemories = api?.onMemoriesChanged?.((entries) => !disposed && setMemories(entries));
     const offJournal = api?.onJournalChanged?.((entries) => !disposed && setJournal(entries));
     return () => {
       disposed = true;
+      offSettings();
       offMemories?.();
       offJournal?.();
     };

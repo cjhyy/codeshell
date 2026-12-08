@@ -1,0 +1,170 @@
+# 固定源码 47f32cecaaeb402fda1ad37c4fe380685ea77b8b
+# 每个步骤为 ID | 动作 | 执行说明 | 源码别名 起止行（逗号分隔） | 目标=条件（逗号分隔）
+@main packages/desktop/src/renderer/main.tsx
+@app packages/desktop/src/renderer/App.tsx
+@chat packages/desktop/src/renderer/ChatView.tsx
+@run packages/desktop/src/renderer/app/useRunController.ts
+@follow packages/desktop/src/main/pet/pet-follow-up-service.ts
+@workin packages/desktop/src/main/pet/pet-work-inbox-store.ts
+@recordpaths packages/desktop/src/host/composition/mimi-records.ts
+@extui packages/desktop/src/renderer/externalRuntimeRun.ts
+@pre packages/desktop/src/preload/index.ts
+@ing packages/desktop/src/main/desktop-host/main-renderer-ingress.ts
+@server packages/core/src/protocol/server.ts
+@session packages/core/src/protocol/chat-session.ts
+@open packages/core/src/engine/run-session-open.ts
+@eng packages/core/src/engine/engine.ts
+@loop packages/core/src/engine/turn-loop.ts
+@end packages/core/src/engine/run-finalize.ts
+@trans packages/core/src/session/transcript.ts
+@hist packages/desktop/src/renderer/app/useTranscriptBuckets.ts
+@subs packages/desktop/src/renderer/app/useHostSubscriptions.ts
+@filehist packages/desktop/src/main/transcript-reader.ts
+@journal packages/core/src/session/output-journal.ts
+@hostui packages/desktop/src/renderer/pet/PetChatHost.tsx
+@petui packages/desktop/src/renderer/pet/PetStateProvider.tsx
+@widget packages/desktop/src/renderer/pet/PetDesktopWindow.tsx
+@pclass packages/desktop/src/renderer/pet/petChatSubmission.ts
+@papi packages/desktop/src/preload/pet-api.ts
+@pipc packages/desktop/src/main/pet/pet-ipc.ts
+@host packages/desktop/src/host/composition/mimi-dispatch.ts
+@dispatch packages/desktop/src/main/pet/pet-dispatch-service.ts
+@sched packages/desktop/src/main/pet/session-turn-scheduler.ts
+@helper packages/desktop/src/main/pet/pet-dispatch-helpers.ts
+@taskmodel packages/pet/src/long-task.ts
+@capctx packages/core/src/prompt/capability-context.ts
+@world packages/pet/src/world-ledger.ts
+@cl packages/core/src/context/context-ledger.ts
+@sync packages/core/src/engine/run-context-ledger.ts
+@ext packages/desktop/src/main/pet/pet-external-runtime.ts
+@handoff packages/desktop/src/main/external-runtime-handoff.ts
+@svc packages/desktop/src/main/external-runtime-service.ts
+@tool packages/pet/src/delegate-work.ts
+@pending packages/pet/src/pending-delegations.ts
+@profile packages/pet/src/profile.ts
+@tasks packages/desktop/src/host/composition/mimi-tasks.ts
+@coord packages/desktop/src/main/pet/pet-long-task-coordinator.ts
+@taskstore packages/desktop/src/main/pet/pet-long-task-store.ts
+@launcher packages/desktop/src/main/pet/pet-work-delegation-host.ts
+@reports packages/desktop/src/main/shell/mimi-reports.ts
+@workmem packages/desktop/src/main/pet/pet-work-memory-store.ts
+@memdir packages/desktop/src/host/composition/mimi-work-memory.ts
+@inbox packages/desktop/src/main/task-inbox/task-inbox-projector.ts
+@shell packages/desktop/src/main/shell/mimi-runtime.ts
+
+[desktop] 桌面打开与直接聊天 | 普通 Work 输入框直接选择业务会话。Mimi 工作台和桌宠气泡另有自己的接纳入口。
+windows | 按窗口角色挂载 | 入口从 URL 读取 popout。桌宠挂自己的 PetStateProvider，浏览器弹窗进入浏览器视图，主窗再挂 App 和主窗的 Provider。 | main 53-91 | compose=主窗普通 Chat,mimi=主窗 Mimi,bubble=桌宠窗口,quick=快捷聊天入口
+compose | 校验输入和特殊命令 | submit 检查压缩状态、插件命令、空输入、附件就绪和视觉模型能力。可识别的 /compact 等命令有各自的处理路径。 | chat 1292-1335 | pack=普通输入,localcommand=命令或输入不满足条件
+localcommand | 留在命令或提示分支 | 命令可以启动自己的处理器；不支持视觉输入或附件尚未就绪时，当前普通消息发送路径提前返回。 | chat 1294-1335 |
+pack | 编码附件、锚点和显示文本 | 分别生成给模型的 text、用户看到的 displayText 和结构化附件。输入区根据 busy 与 Goal 问答状态选择排队或发送。 | chat 1335-1387 | bucket=本轮发送,que=忙时普通追加
+bucket | 绑定窗口中的目标会话 | App 解析提交时的 bucket，sendTurn 取目标 Session；必要时创建活动会话。固定该次发送的模型、权限和 clientMessageId。 | app 2782-2798,run 381-425 | optimistic=接纳本次提交
+optimistic | 先在聊天区显示用户输入 | 用户消息带 clientMessageId 进入 reducer。引擎会话与界面的 bucket 建立关联，后续事件可以送回最初的标签页。 | run 525-565 | executor=启动本轮
+executor | 按模型选择执行器 | 原生路径使用 window.codeshell.run；codex/… 或 claude-code/… 进入外部运行时。两个分支共享提交者的收尾逻辑。 | run 686-751 | native=原生模型,externalwork=外部模型
+que | 排队或向运行中回合插话 | 普通 Work 的步间插话带队列 id 和 clientMessageId。引擎空闲或未消费时，控制器撤回旧插话并按新一轮发送。 | run 1018-1047,run 1053-1104 | bucket=需要独立新回合,model=运行中的回合消费
+externalwork | 发送到外部 Work 会话 | 按会话串行进入外部适配器；按需 start，再 send。保留业务 sessionId 与提供方恢复身份，两者用途不同。 | extui 188-220,extui 248-281 | provider=提供方执行
+
+quick | 单独启动 Quick Chat | 快捷聊天持有自己的会话引用、用户行和附件。它使用独立的发送逻辑，原生 run 仍可到同一 Core 协议入口。 | run 856-890,run 911-933 | native=原生快捷聊天
+
+[mimi] Mimi 收到一条消息 | 从工作台或桌宠气泡进入同一个宿主调度服务，再按会话和是否忙碌分流。
+mimi | 创建工作台发送意图 | 输入和附件形成一次 submission。保留草稿、路径和 clientMessageId，以便回执能找到原始用户消息。 | hostui 1033-1055 | submit=工作台提交,stop=活动时按停止
+submit | 登记待发送并插入聊天行 | Provider 用 clientMessageId 合并本窗口尚在进行的相同请求，添加乐观用户行，然后调用 pet.dispatch。 | petui 189-219 | ipc=跨进程发送,unknown=调用抛错
+bubble | 从桌宠气泡发送 | 小窗生成自己的 clientMessageId，清空输入框、插入用户行，并用同一 pet.dispatch 通道发送。小窗单独管理 pending 计数。 | widget 234-269 | ipc=跨进程发送
+ipc | 通过 pet:dispatch 进入主进程 | preload 调用 invoke，主进程登记 IPC 处理器，检查请求并转交 dispatcher。宿主 utility 中的管理器执行 dispatch。 | papi 500-506,pipc 439-461,host 287-301 | admit=宿主接纳
+admit | 合并同一条在途消息 | key 由路由和 clientMessageId 组成。相同 key 的在途请求共享同一个 Promise；结束时移除内存条目。 | dispatch 827-838 | route=新请求,dispatchreturn=共享在途结果
+route | 选择模型并取得本轮位置 | 先固定原生或外部执行器。无活动回合时成为主输入；同路由、同为原生且允许插话时尝试 steer。其他情况等待调度。 | dispatch 841-872,dispatch 903-915 | command=成为本轮主输入,steer=可加入活动原生轮,wait=须等待
+wait | 等当前回合释放后再接纳 | 遇到 wait 分支，等待活动轮 fullyDone，回到接纳循环，用相同消息身份重新判断。 | dispatch 903-912 | route=重新判断
+steer | 确认追加消息是否被消费 | 发 agent/steer。accepted 后等待原 runDone，再查注入事件或用 unsteer 核实。已消费返回 steered；未消费则等待后重新接纳。 | dispatch 921-951,sched 45-66,dispatch 979-995 | dispatchreturn=已消费,wait=未消费
+command | 识别 /clear 或普通聊天 | /clear 单独清上下文；带附件时拒绝，外部模型先重置外部上下文。普通消息继续准备当前工作环境。 | dispatch 1488-1536 | gather=普通消息,dispatchreturn=清理结果
+
+[ledger] 给模型看的世界与上下文账本 | 原生 Mimi 把世界清单拆成八段。任务状态从宿主读取，模型每轮看到的变化由 Core 计算。
+gather | 读取工作区和可复用会话 | 宿主建立 workspaceId 映射，依据投影排除运行中、已排队及正等待决定的会话，再构造本轮可以引用的候选。 | dispatch 1665-1712 | readtasks=补齐任务上下文
+readtasks | 取任务台账和任务收件箱 | 读取 longTasks 的当前上下文与 taskInbox。再把当前消息、工作区、候选会话、待决项和 followUps 等拼成本轮 world。 | dispatch 1822-1839,dispatch 1878-1912 | taskcontext=构造 Work 状态摘要,workinbox=用户处理已有跟进项
+taskcontext | 从任务文件提取 active 和 recent | longTasks.context() 从 Store 的 tasks 派生模型视图。按 updatedAt 从新到旧，最多取 20 条未终结任务、10 条最近终态任务；摘要保留 taskId、sessionId 和状态，并按字段截断长文。 | coord 277-282,taskmodel 1288-1306,taskmodel 1307-1330 | split=加入 longTasks 分段
+split | 分开持久清单和本轮事实 | splitPetWorld 分别编码 runtimeContext 与 ledgerContext。八个清单键为 workspaces、reusableSessions、outboundTargets、sessions、pending、followUps、longTasks、taskInbox。 | helper 293-310,world 17-27 | manager=随 manager 请求提交
+manager | 原生 RPC 或外部上下文 | 原生 worker 接收 agent/run 和 profileParams；外部模型先把清单合回本轮 world，再交给适配器。内部汇报轮可沿用上次的 ledgerContext。 | dispatch 1102-1133,helper 310-338 | native=原生 Mimi,extreplay=外部 Mimi
+sections | 给八个清单生成独立分段 | 仅对非子代理的 pet profile 运行提供器。列表项优先取 id、sessionId、taskId 等稳定身份；相同 ID 去重。缺整个 world 时使用 unchanged。 | world 68-110,world 115-125 | sectionshape=判断该段的数据形状
+sectionshape | 区分逐项更新与整段更新 | 工作区等数组可按条目 ID 对比。longTasks 实际是含 active、recent 的对象，因此生成为文本段 capability-mimi-long-tasks；该段变化时重发整段。八段不一定都有逐项差分。 | world 79-102,capctx 18-39,taskmodel 1257-1285,cl 381-416 | chain=核对已有上下文
+chain | 检查模型历史是否保留账本 | 找到最近快照及后续更新的身份；只有这些事件仍在模型历史中才能沿用旧状态。作用域变化时移除先前账本，再开始比较。 | sync 119-145 | snap=没有可用基线,diff=已有可用基线
+snap | 生成第一份快照 | 用当前有效分段生成 snapshot。没有可展示内容时可能没有正文；历史被压缩或清除后，下次同步可重新生成快照。 | cl 417-426,sync 135-145 | appendledger=有快照正文,assemble=无需正文
+diff | 比较分段和条目 | 相同摘要跳过；变化由 sectionUpdate 编码，已移除分段生成 context-section-removed。没有变化返回 none。 | cl 428-447 | appendledger=有增量,quiet=没有增量
+quiet | 沿用已有账本 | 普通 none 不追加正文，已有的快照或增量仍可能在本轮历史中。撤销旧作用域时即使正文为空也会持久化撤销标记。 | sync 141-153 | assemble=继续组装
+appendledger | 把账本消息追加到 transcript | 账本携带 kind、可序列化状态和事件 ID，也加入模型消息序列。Transcript 将 contextLedger 标为 injected；桌面历史阅读器会过滤它。 | sync 154-164,trans 570-584,filehist 432-440 | assemble=送入本轮模型上下文
+assemble | 合并本轮可变上下文 | 在组装模型消息时调用 ledger.sync，并处理本轮 runtime context、钩子提醒和用户内容。长期历史与本轮事实在这里汇合。 | sync 278-301 | model=模型推理
+
+[core] 原生 Work 与 Mimi 的模型回合 | 两种桌面入口共享 Core 会话与模型循环。工作区对话也有 Core 上下文，Mimi 的八段只出现在对应 profile。
+native | 将 agent/run 送入 worker | 普通窗口经 preload 发 RPC，桌面入口准备会话路由并转发；Mimi 由宿主直接 requestWorker。两者都到协议层的 handleRun。 | pre 649-653,ing 293-307,dispatch 1127-1134 | serverrun=处理协议请求
+serverrun | 恢复或建立 ChatSession | handleRun 检查输入、构造配置，按 sessionId getOrCreate，再为该会话装配交互回调与这次请求的事件处理。 | server 1669-1698,server 1763-1783,server 1825-1858 | fifo=进入会话队列
+fifo | 串行执行同一会话的回合 | enqueueTurn 入队，pump 取队首，绑定本轮选项后调用 ownerEngine.run。runAccepted 表示已接纳，最终 RPC 回包另外返回。 | session 211-229,session 515-546,session 611-623,server 1883-1902 | identity=打开运行上下文
+identity | 按 clientMessageId 核对历史 | 恢复已有会话时检查相同输入的已存回执；新输入写入用户消息。成功启动时把新 runId 登记到会话状态。 | open 137-163,open 177-193,open 270-282 | sections=原生 Mimi 的动态分段,assemble=普通 Work 的上下文,finishui=已有普通 Work 回执,dispatchreturn=已有 Mimi 回执,transcript=新消息写入会话,incomplete=已有输入却缺回执
+model | 调模型并处理流式输出 | 调用 callModelWithFallback。响应可能包含文本、工具请求或出错；满足恢复条件时尝试压缩并再次请求。 | loop 1334-1379,loop 2463-2490 | toolstep=正常工具请求,intent=模型选 DelegateWork,finalize=回合收尾,journal=原生输出持久化,usage=有用量回执
+toolstep | 处理工具调用并继续模型循环 | 工具调用经过本轮调度，向界面发出可见工具通知，工具结果进入后续推理；达到本轮工具上限会生成相应的工具结果。 | loop 1937-1965,loop 1983-2014 | model=下一步推理,live=显示工具事件,oprecord=受跟踪的操作,approval=需要用户答复
+finalize | 持久化最终结果并发出终态 | finalizeRunSuccess 收尾时检查转录写入，发出 turn_complete；随后 Engine 为有身份的提交追加 run_result。协议层以原请求 id 回包。 | end 385-405,end 445-463,eng 2160-2187,server 1885-1902 | finishui=普通 Work 收到终态,viewresult=Mimi 处理管理轮结果,observe=受跟踪的 Work 产生事件
+live | 将事件归到正确的聊天窗口 | 普通聊天订阅 onStreamEvent，依据会话和 bucket 路由。子代理终态不可清掉父回合；Mimi 用 petSessionId 筛选并折叠事件。 | subs 315-332,subs 419-438,petui 501-523 | finishui=普通聊天界面,renderpet=Mimi 聊天界面
+finishui | 显示普通 Work 的结果 | 控制器处理 resolve、错误或缺失终态时的兜底，只收起属于这次启动的 busy。重开会话可从持久历史重建消息。 | run 751-789,run 810-827 | restore=重开页面或切换会话
+restore | 重建会话并核对历史 | 读取规范历史页、折叠事件、与缓存和本地视图合并，再以 hydrate_history 更新正确的 bucket。隐藏的模型账本不会被显示成用户聊天。 | hist 621-659,hist 710-729,filehist 431-439 |
+
+[external] 外部 Codex 或 Claude Code | 区分普通 Work 的外部执行和 Mimi 的外部执行。Mimi 的消息身份、工具结果和回执会回到自己的会话。
+extreplay | 先查 Mimi 的已有回执 | 使用 clientMessageId 查找 run_result，核对输入指纹；已保存的提供方失败会原样返回，相同消息不会再发起推理。 | ext 72-95 | hand=首次处理,dispatchreturn=重放已存结果
+hand | 准备历史交接 | 从最近一次上下文重置处截取历史。若中间由原生模型处理过消息，停止旧线程并移除绑定。交接组装器跳过内部账本。 | ext 145-175,handoff 42-63 | ensure=检查提供方线程
+ensure | 复用或建立外部运行实例 | ensure 检查现有实例、工作区与请求配置。可复用时返回原实例，否则 startExclusive 建立新实例。 | svc 812-829,ext 175-186 | extinput=已取得外部实例
+extinput | 把合并后的 world 随任务发送 | 外部 Mimi 接收合并后的当轮世界上下文；它走 service.send。原生 Core 的八段增量算法仅适用于原生执行分支。 | helper 321-338,ext 192-214 | provider=提交给所选运行时
+provider | 外部适配器执行一轮 | 服务调用 entry.session.send 并接收 onEvent；运行时可以发送文本、工具等输出，录制器与服务负责投递。提供方内部推理是此图边界。 | svc 1778-1811,svc 1908-1923 | externalreceipt=外部 Mimi 回合结束,finishui=普通外部 Work 收尾,intent=Mimi 发起委派工具调用
+externalreceipt | 保存可跨重启重放的结果 | 将文本、结束原因、模型、输入指纹及成功时的 pet 工具结果写入 EngineResult；失败时保存 externalRuntimeFailure。有身份的输入先追加 run_result 再返回。 | ext 222-249 | viewresult=成功,dispatchreturn=提供方失败
+
+[delegate] Mimi 决定怎样派活 | 从一轮内可修改的工具意图，追到 Host 真正启动工作会话。可以直接回复，也可以产生多项委派。
+intent | 检查 DelegateWork 参数 | 工具核对本轮有哪些工作区和可复用会话，再把新增、替换或撤回意图交给运行中的 profile。此刻仍可以修改本轮清单。 | tool 244-269,tool 395-417 | edits=有效操作,model=原生工具反馈后继续
+edits | 新增、替换或撤回本轮意图 | 稳定序号只属于本轮。替换要求同一工作区和会话；重复项、同一会话重复派活及超过配置上限会被拒绝。 | pending 62-92,pending 95-131 | publishintent=清单变化
+publishintent | 发布本轮的派活结果 | profile 把有序清单写入 workDelegations，单条时也提供兼容的 workDelegation。Host 在回合结束后读取最终清单。 | profile 217-247 | finalize=原生管理轮结束,externalreceipt=外部管理轮结束,model=原生继续修改或回复
+viewresult | 判断回复、停止或委派 | 宿主处理 worker 的返回。失败向界面报告，确认停止走提前返回。正常结果提取 workDelegations，核验工作区及可复用会话。 | dispatch 1978-2010,dispatch 2011-2039 | preparelaunch=有有效委派,dispatchreturn=直接回复或终止
+preparelaunch | 给每项委派分配启动身份 | 从原请求 ID 与清单位置得到每项的身份，构造 objective、workspacePath、目标会话和附件。用 Promise.allSettled 收集每项启动结果。 | dispatch 2074-2114,dispatch 2119-2149 | dedupetask=对每一项申请启动,dispatchreturn=收集成功和部分失败回执
+dedupetask | 查已有任务或分配 Work 会话 | HostedMimiDispatch 把 startWorkSession 转为 startDelegation。协调器按 originClientMessageId 查已有任务；新任务复用指定 sessionId 或由委派 ID 派生。 | host 130-142,tasks 149-156,coord 316-334 | createtask=新委派,dispatchreturn=已有可用启动回执
+createtask | 先把意图写入任务台账 | 保存 taskId、原始消息 ID、目标、工作区、sessionId、Work 的 clientMessageId 与 verificationMode。初始状态为 queued，协调器等待 store.create 成功才启动执行器。 | coord 331-348,taskstore 163-184,taskmodel 440-456,tasks 29-37 | launch=已登记，开始启动,storewrite=任务文件写入
+launch | 验证工作目录并启动 Work | 继续旧会话时核对工作目录；准备附件、工作模型和权限，分流至外部提交器或原生接纳通道。Work 有自己的运行身份与记录。 | launcher 100-141,launcher 150-193 | started=启动获接纳,failedlaunch=启动被拒,serverrun=原生 Work 进入协议层,provider=外部 Work 路径
+started | 标记已接纳并返回启动回执 | launcher 成功后台账转换为 started，返回 taskId、sessionId 等给上游。Work 可继续运行，之后的会话事件决定任务何时完成。 | coord 345-361,taskmodel 605-618,dispatch 2324-2351 | dispatchreturn=Mimi 回复已派活,observe=Work 继续运行,storewrite=保存新状态,recover=宿主重启后
+failedlaunch | 登记启动失败 | launcher 抛错时写 failed、尝试通知关闭、再向上层抛错。相同意图的接纳前失败不会被重放成成功。 | coord 316-329,coord 354-363 | closecheck=任务关闭处理,dispatchreturn=返回失败
+
+[tracking] Work 台账、验收与回报 | 从任务文件到流事件，再到完成条件、Mimi 汇报、工作记忆和下轮读回。
+storewrite | 持久化 long-tasks.json | Store 串行处理 mutation 和 write。先完成快照持久化，再通知订阅者，以 revision 区分不同版本。任务记录包含尝试次数和运行关联。 | tasks 29-37,taskstore 260-280,taskstore 295-309 | tasksui=界面订阅,inboxrefresh=刷新任务收件箱
+observe | 把 Work 事件绑定到本次尝试 | 协调器按 session 排队消费事件。session_started 对齐 clientMessageId、runId、attempt；迟来的旧运行事件不会随意改写当前尝试。 | coord 488-513,coord 518-551 | progress=已绑定的进度或终态
+progress | 消费执行进度和终态 | 流开始、工具调用、工具结果、压缩及助手消息可以更新任务进度。goal_progress、turn_complete 和 error 有各自的任务状态转换。 | coord 586-630,coord 673-695,coord 733-760 | verdict=普通回合结束,goalverdict=Goal 事件,storewrite=进度落盘,awaitowner=出现待决事项
+verdict | 按普通回合结论验收 | turn 模式的普通成功产生 completed；模型失败或步数耗尽可标 failed；等待后台 worker、中断或未知结束原因各有自己的状态。 | coord 673-704,coord 706-747 | closecheck=进入终态,storewrite=等待或中断,taskretry=失败或中断后重试,progress=Goal 仍在继续
+goalverdict | 单独判断 Goal 的完成 | 对 Goal 进度、失败和完成事件应用对应转换。verificationMode 为 goal 时，一个正常 turn_complete 仍可能只表示这一轮走完。 | coord 622-663,coord 734-755 | closecheck=Goal 已有终态,storewrite=Goal 持续跟踪
+recover | 重启后对照投影恢复 | 启动时协调器读取任务、订阅投影并核对仍然活动的条目；为接纳到投影可见之间的时间差留出宽限。待补的收尾动作按记录重试。 | coord 237-271,coord 888-921 | observe=继续跟踪,closecheck=补收尾,storewrite=更新恢复后的状态
+closecheck | 等正确运行结束再触发汇报 | 即使 Goal 已出结论，也要等同一 run 离开 running 或 queued。以 task.id、attempt、status 组合标记同次收尾，合并在途通知。 | coord 1213-1247 | report=允许发出收尾,observe=仍在运行
+report | Mimi 生成工作结果并刷新窗口 | onTaskClosed 调 reportLongTaskClosure。管理轮结束后广播转录变更，其他窗口可重读最终回复；成功续派和普通通知走不同分支。 | reports 45-83,reports 84-115 | renderpet=窗口读取回报,memory=收尾成功后独立整理记忆
+memory | 归档到 work-memory.json | onTaskWorkMemory 提取目标及结果摘要。按 dedupeKey 防重写入工作记忆；成功后再标 workMemoryRecordedAt。失败可单独补记，无需重复投递收尾通知。 | reports 123-137,workmem 123-145,memdir 12-22,coord 1252-1282 | storewrite=更新记忆写入标记
+inboxrefresh | 重建 Task Inbox 投影 | 长任务存储变化触发 mimi-delegation 刷新。projector 从各来源读取记录，再 reconcile 到收件箱。它向任务中心和可用的 Mimi 上下文提供聚合视图。 | shell 188-196,inbox 61-103,dispatch 695-705 | readtasks=下一次 Mimi 读取
+tasksui | 将最新任务状态显示在桌面 | Provider 订阅 onLongTasksChanged 并请求初始快照；按 revision 避免迟来的旧快照覆盖新状态。工作台据此构造关联会话行。 | petui 791-821,hostui 250-293 | opencard=用户打开 Work,taskretry=对失败或中断任务点重试
+opencard | 从委派卡进入原 Work 会话 | 优先读取 updatedResult 或 delegation 的 sessionId，并携带当前投影版本生成打开请求。用户可回看该 Work 会话自己的完整聊天历史。 | hostui 888-920,hostui 1225-1233 | restore=打开并读取会话
+
+awaitowner | 待决事项让 Work 等待用户 | 协调器消费投影中的 pending 事件，关联 Work 会话与待决请求，并跟踪问题处理后的变化。桌面聊天订阅授权和提问事件，向正确会话显示决定。 | coord 764-792,subs 839-860,subs 1052-1063 | approval=用户给出决定,storewrite=保存任务状态
+taskretry | 在原 Work 会话发起下一次尝试 | 长任务的 retry 只接受 failed 或 interrupted。由原委派 ID 和下一次 attempt 生成新的 Work 输入身份，保留 targetSessionId，再调用 launcher。该动作与聊天行上的重新发送有不同语义。 | coord 451-466,coord 1116-1154 | launch=重新启动原 Work,storewrite=写入尝试状态
+approval | 把用户决定送回原会话 | 控制器按照请求身份和答复签名防止并行重复提交，调用 approve；订阅端处理对应的 resolved 事件。允许继续时，运行中的工具流程取得决定。 | run 1498-1549,run 1579-1590,subs 1097-1114 | toolstep=允许工具继续,progress=受跟踪的 Work 收到后续事件
+
+[receipts] 回复、重试与恢复 | 结果已知、结果未知和新用户意图的身份不同。这里展示当前实现，也标出界面仍存在的差异。
+dispatchreturn | 宿主把回执交回发起窗口 | 成功结果可带 result、authoritativeReply、delegation、delegations 或 delegationError。失败结果使用 ok:false。原生插话已消费时返回 steered。 | dispatch 815-825,dispatch 1978-1981,dispatch 2331-2351,pipc 456-475 | classify=工作台回执,bubbleend=桌宠回执
+classify | 工作台判断失败或成功 | ok:false 一律标为可重试。已收妥的 chat 回执会检查 delegationError 与 reason；异常终态保留错误和原草稿。steered 不会清掉别的活动回合。 | pclass 21-45,petui 218-260 | retry=可重试失败,newinput=恢复草稿,renderpet=正常显示
+retry | 重新发送沿用原 ID | 按钮再次提交原来的 failure 对象。通信结果未知时这样可以关联同一意图；外部 provider 的失败若已落盘，后端会直接重放该失败。 | hostui 749-766,hostui 1231-1237,ext 80-91 | submit=用原 ID 重试
+newinput | 恢复草稿后创建新意图 | 恢复操作把失败时保存的草稿和路径放回输入框。用户编辑或确认后再发送时，工作台创建新 clientMessageId。 | hostui 1238-1246,hostui 1038-1055 | mimi=再次按发送
+bubbleend | 小窗单独收尾 | 小窗只显式检查 ok:false 和 delegationError。像 prompt_too_long 这样的成功封包内失败可能缺少说明；本窗口 pending 清零也会清 busy。 | widget 250-269,widget 500-506 | renderpet=更新小窗
+renderpet | 显示用户行、文本和委派结果 | Provider 接收实时流，工作台将用户消息、委派和宿主回执按身份关联为聊天行。小窗只挑适合紧凑界面的行。 | petui 499-524,hostui 272-315,widget 57-77 | opencard=有可打开的委派卡
+stop | 按消息身份停止当前回复 | 完整页面从当前活动流或待处理消息中选定 clientMessageId，发 stop_chat。只对匹配的身份清理相关活动状态。 | petui 268-297 | dispatchreturn=收到停止回执
+
+unknown | 请求未拿到确定回执 | 工作台在 dispatch 抛错时记录 retryable:true，保留原意图。在途重发会共享接纳；若结果已保存，下游可据 ID 重放。 | petui 205-235,dispatch 827-837 | retry=用户点重新发送
+incomplete | 找到原输入但没有最终结果 | 原生引擎发现同身份的输入已被接纳、却没有持久化的 run_result 时，返回 replay_incomplete。用户可以先恢复输入、检查原任务，再决定是否创建新尝试。 | open 140-177,pclass 27-45 | classify=Mimi 工作台处理,finishui=普通 Work 收尾
+
+[records] 聊天记录、输出游标与操作回执 | 同一轮的聊天历史、可重放输出、操作记录与费用各回答不同问题。根据写入条件分别查看。
+@stream packages/core/src/engine/run-stream.ts
+@managerfile packages/core/src/session/session-manager.ts
+@storage packages/core/src/session/output-journal-storage.ts
+@operations packages/core/src/operations/ledger.ts
+@oph packages/desktop/src/host/composition/run-operation-storage.ts
+@cost packages/core/src/cost-ledger/store.ts
+@costdir packages/core/src/cost-ledger/receipt-files.ts
+transcript | 保存 Work 会话自己的对话 | SessionManager 为该 session 打开 transcript.jsonl，保存用户、助手、工具和 run_result 等事件；Mimi 管理会话和派出的 Work 有不同的 sessionId。 | managerfile 474-491,trans 540-583,end 85-94 | restore=重开普通工作会话,extreplay=外部 Mimi 同身份重试
+journal | 保存可按游标重放的输出 | 原生输出包装器为可持久化的事件分配 outputCursor。写入的日志锚文件为 output-journal.jsonl；重放时可据游标识别已接收的输出。 | stream 264-303,journal 1360-1388,storage 427-437 | live=向订阅者投递,historygap=写入或恢复出现问题
+historygap | 标出输出恢复不完整 | 日志失败会给会话标记 outputRecoveryIncomplete；终态或错误仍可携带 incomplete 提示。渲染侧需要核实规范历史，再允许恢复中的输入继续发送。 | stream 10-27,stream 237-257,run 387-412 | restore=重读转录
+oprecord | 记录受跟踪的工具操作 | 某些工具使用按 sessionId、runId 限定的操作账本。Core 准备意图，之后按允许的状态转换记录结果；桌面存储层按 run 路由该请求。 | oph 28-53,operations 709-741,operations 979-1017 | sealfinal=回合结束前封存
+sealfinal | 关账后决定可报告的终态 | 引擎在配置了操作控制器时调用 sealForFinalization。封存失败有独立路径，可能生成带解释的回执，不能直接把工具副作用报成已成功。 | eng 2161-2186,end 38-80 | finalize=完成终态处理
+usage | 按使用归属记录费用 | 有用量数据时由 UsageLedger 记账。已存在的会话可在自身 usage 目录持有回执，也支持独立回执目录；summary 按查询范围汇总。 | eng 3050-3080,cost 372-404,costdir 44-72,cost 462-478 |
+workinbox | 记录已处理的跟进项 | work-inbox.json 保存 dismissedIds。用户完成或忽略跟进项时，重新核对状态，再以 addIfAbsentDurably 持久化处理标记。Task Inbox 的跨来源投影、长任务的进度和这些已读标记各有写入点。 | recordpaths 27-35,follow 198-216,workin 163-201 | gather=后续回合重新读取跟进项

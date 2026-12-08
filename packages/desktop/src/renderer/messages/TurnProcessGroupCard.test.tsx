@@ -118,6 +118,31 @@ describe("TurnProcessGroupCard questions", () => {
     expect(html).toContain("对照审阅页");
   });
 
+  test("an answered question between tools stays visible while the card is collapsed", () => {
+    const messages: Message[] = [
+      { kind: "user", id: "first", text: "优化设计稿", clientMessageId: "client-first" },
+      tool("Read"),
+      {
+        kind: "ask_user",
+        id: "ask-1",
+        requestId: "r-1",
+        question: "奇怪样式在哪？",
+        multiSelect: false,
+        answer: "对照审阅页",
+      },
+      tool("Write"),
+      { kind: "assistant", id: "answer", text: "已改好。", done: true },
+    ];
+    const closed = buildStreamItems(messages).find(
+      (item) => item.kind === "turn_process_group",
+    ) as RenderedTurnProcessGroup;
+    const html = renderToStaticMarkup(<TurnProcessGroupCard group={closed} />);
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).not.toContain('data-message-kind="tool"');
+    expect(html.indexOf("奇怪样式在哪？")).toBeGreaterThan(-1);
+    expect(html.split("对照审阅页").length - 1).toBe(1);
+  });
+
   test("an open question is left to the pinned composer area", () => {
     const html = renderToStaticMarkup(<TurnProcessGroupCard group={questionGroup()} />);
     expect(html).not.toContain("奇怪样式在哪？");

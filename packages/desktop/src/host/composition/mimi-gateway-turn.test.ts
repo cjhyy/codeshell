@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { runMimiGatewayTurn } from "./mimi-gateway-turn.js";
+import { sendMobileMimiMessage } from "../../main/mobile-remote/mimi-entrance.js";
 import type { MimiGatewayInput } from "../../shared/mimi-gateway-turn.js";
 import type { PetDispatchCommand, PetDispatchResult } from "../../main/pet/pet-dispatch-service.js";
 import type { PetHostActionReceiptRecordInput } from "../../main/pet/pet-host-action-completion.js";
@@ -119,6 +120,20 @@ test("foreign staged files are refused before notifying; a steered input consume
   expect(receipts).toEqual([]);
 });
 
+test("keeps otherwise identical platform message ids separate across accounts and threads", async () => {
+  const { commands, deps } = fixture({ ok: true, type: "chat", result: {}, petSessionId: input.sessionId });
+  const ids: string[] = [];
+  for (const [accountId, threadId] of [["a", "one"], ["b", "one"], ["a", "two"], ["a", "one"]] as const) {
+    await runMimiGatewayTurn({ ...input, origin: { ...input.origin!, accountId, threadId } }, deps);
+    const command = commands.at(-1)!;
+    expect(command).toMatchObject({ type: "chat", source: { accountId, threadId } });
+    if (command.type !== "chat") throw new Error("missing manager input");
+    ids.push(command.clientMessageId!);
+  }
+  expect(ids[3]).toBe(ids[0]);
+  expect(new Set(ids).size).toBe(3);
+});
+
 test("passes the live reply handle only to the internal admission callback", async () => {
   const { commands, deps } = fixture({ ok: false, code: "invalid-command" });
   const admitted: string[] = [];
@@ -141,4 +156,112 @@ test("passes the live reply handle only to the internal admission callback", asy
   expect(JSON.stringify(command)).not.toContain(id);
   command.onAdmitted?.();
   expect(admitted).toEqual([id + ":" + input.origin!.target]);
+});
+
+test("a phone app turn is not an IM route: no source, its own id, and desktop-style receipts", async () => {
+  const { commands, receipts, effects, deps } = fixture({
+    ok: true,
+    type: "chat",
+    result: { text: "Mimi says hi" },
+    petSessionId: "pet-local",
+    hostActions: [{ kind: "memory", payload: {}, ok: true }],
+  });
+  const phone: MimiGatewayInput = {
+    message: " hello ",
+    sessionId: "pet-local",
+    attachments: [],
+    entrance: "mobile-app",
+    clientMessageId: "mobile-0123456789",
+  };
+  const reply = await runMimiGatewayTurn(phone, deps);
+  expect(reply).toEqual({ text: "Mimi says hi (enriched)", petSessionId: "pet-local" });
+  expect(commands).toEqual([
+    {
+      type: "chat",
+      message: " hello ",
+      clientMessageId: "mobile-0123456789",
+      entrance: "mobile-app",
+    },
+  ]);
+  expect(effects[0]).toBe("submitted:mobile-0123456789");
+  expect(receipts[0]).toMatchObject({ clientMessageId: "mobile-0123456789" });
+  expect(receipts[0]).not.toHaveProperty("deliveryChannel");
+  expect(receipts[0]).not.toHaveProperty("authoritativeMessage");
+
+  // A foreign-looking id is replaced; an IM origin or attachments are refused.
+  await runMimiGatewayTurn({ ...phone, clientMessageId: "im:wechat:forged" }, deps);
+  expect((commands[1] as { clientMessageId?: string }).clientMessageId).toMatch(/^mobile-/);
+  await expect(runMimiGatewayTurn({ ...phone, origin: input.origin }, deps)).rejects.toThrow();
+  expect(commands).toHaveLength(2);
+});
+
+test("a phone message merged into a running turn returns no reply of its own", async () => {
+  const { effects, deps } = fixture({
+    ok: true,
+    type: "chat",
+    result: { text: "", reason: "steered" },
+    petSessionId: "pet-local",
+    suppressReply: true,
+  });
+  const reply = await runMimiGatewayTurn(
+    { message: "also", sessionId: "pet-local", attachments: [], entrance: "mobile-app" },
+    deps,
+  );
+  expect(reply).toMatchObject({ text: "", suppressReply: true, reason: "steered" });
+  expect(effects.some((effect) => effect.startsWith("receipt:"))).toBe(false);
+});
+
+test("phone entrance: new phones get an early acknowledgement, old phones the full reply", async () => {
+  const calls: Array<{ message: string; clientMessageId?: string }> = [];
+  let finish!: (reply: { text: string; suppressReply?: boolean }) => void;
+  const chat = (message: string, app?: { clientMessageId?: string; accepted?(): void }) => {
+    calls.push({ message, ...(app?.clientMessageId && { clientMessageId: app.clientMessageId }) });
+    app?.accepted?.();
+    return new Promise<{ text: string; suppressReply?: boolean }>((resolve) => {
+      finish = resolve;
+    });
+  };
+  const deps = { chat, mimiSessionId: async () => "pet-local" };
+  expect(
+    await sendMobileMimiMessage(
+      { message: "hi", ack: "accepted", clientMessageId: "mobile-0123456789" },
+      deps,
+    ),
+  ).toEqual({ text: "", queued: false, accepted: true, sessionId: "pet-local" });
+  expect(calls[0]).toEqual({ message: "hi", clientMessageId: "mobile-0123456789" });
+  finish({ text: "late" });
+
+  // An older phone (no ack) still waits for the turn's own text.
+  const legacy = sendMobileMimiMessage({ message: "hi" }, deps);
+  finish({ text: "Mimi reply" });
+  expect(await legacy).toEqual({ text: "Mimi reply", queued: false });
+});
+
+test("phone entrance: a failure before acceptance is reported, a later one is not", async () => {
+  const late: unknown[] = [];
+  await expect(
+    sendMobileMimiMessage(
+      { message: "hi", ack: "accepted" },
+      {
+        chat: async () => {
+          throw new Error("Mimi Pet 尚未就绪");
+        },
+        mimiSessionId: async () => undefined,
+      },
+    ),
+  ).rejects.toThrow("尚未就绪");
+  const reply = await sendMobileMimiMessage(
+    { message: "hi", ack: "accepted" },
+    {
+      chat: (_message, app) => {
+        app?.accepted?.();
+        return Promise.reject(new Error("worker lost"));
+      },
+      mimiSessionId: async () => undefined,
+      onLateFailure: (error) => late.push(error),
+    },
+  );
+  expect(reply).toEqual({ text: "", queued: false, accepted: true });
+  await Promise.resolve();
+  expect(late).toHaveLength(1);
 });

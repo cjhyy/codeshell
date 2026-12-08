@@ -3,11 +3,12 @@
   "compilerOptions": {
     "strict": true,
     "paths": {
+      "@codeshell/account-ui/*": ["../../packages/web/app/*"],
       "@codeshell/web/*": ["../../packages/web/src/*"],
       "@cjhyy/code-shell-core": ["../../packages/core/dist/index.d.ts"],
       "@cjhyy/code-shell-core/internal": ["../../packages/core/dist/index.internal.d.ts"]
     }
   },
   "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["node_modules", "scripts"]
+  "exclude": ["node_modules", "scripts", "tests"]
 }

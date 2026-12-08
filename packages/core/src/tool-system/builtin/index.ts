@@ -31,7 +31,12 @@ import { grepToolDef, grepTool } from "./grep.js";
 import { bashToolDef, bashTool } from "./bash.js";
 import { webSearchToolDef, webSearchTool, isWebSearchAvailable } from "./web-search.js";
 import { webFetchToolDef, webFetchTool } from "./web-fetch.js";
-import { askUserToolDef, askUserTool, askUserAsyncToolDef, askUserAsyncTool } from "./ask-user.js";
+import {
+  askUserToolDef,
+  askUserToolRecorded,
+  askUserAsyncToolDef,
+  askUserAsyncToolRecorded,
+} from "./ask-user.js";
 import {
   agentToolDef,
   agentTool,
@@ -156,6 +161,7 @@ export interface ToolSuccess {
   sensitive?: boolean;
   displayResult?: string;
   transcriptResult?: string;
+  question?: import("../../types.js").AskUserQuestionOutcome;
 }
 
 export interface ToolFailure {
@@ -632,7 +638,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       timeoutMs: 0, // 纯等待用户操作 — 不设超时，由用户 Esc/取消
       bookkeeping: true,
     },
-    execute: askUserTool,
+    execute: askUserToolRecorded,
     exposure: expose(HARNESS_TAGS, { defaultPermissionRules: allow(askUserToolDef.name) }),
   },
   {
@@ -644,7 +650,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       isConcurrencySafe: true,
       bookkeeping: true,
     },
-    execute: askUserAsyncTool,
+    execute: askUserAsyncToolRecorded,
     exposure: expose(HARNESS_TAGS, { defaultPermissionRules: allow(askUserAsyncToolDef.name) }),
   },
   {

@@ -83,6 +83,37 @@ describe("desktop capability service", () => {
     ).toBe(false);
   });
 
+  test("work presets expose the worker's reporting tools and keep disabled rows editable", () => {
+    const ids = () => new Map(listCapabilities(cwd).map((capability) => [capability.id, capability]));
+    const initial = ids();
+    for (const name of ["ReportToMimi", "NotifyMe", "RequestMimiDelivery"]) {
+      expect(initial.get("builtin:" + name)?.enabled).toBe(true);
+    }
+    expect(initial.has("builtin:DelegateWork")).toBe(false);
+    setCapabilityOverride(cwd, "builtin:ReportToMimi", "off");
+    expect(ids().get("builtin:ReportToMimi")?.enabled).toBe(false);
+    setCapabilityOverride(cwd, "builtin:ReportToMimi", "inherit");
+    expect(ids().get("builtin:ReportToMimi")?.enabled).toBe(true);
+  });
+
+  test("uses the profile preset fallback and folds installed opt-ins and local overrides", () => {
+    const project = join(cwd, ".code-shell");
+    writeFileSync(join(project, "settings.json"), JSON.stringify({
+      profile: { active: "assistant", preset: "mimi" },
+      agent: { enabledBuiltinTools: ["MemoryList", "NoLongerInstalled"] },
+    }));
+    writeFileSync(join(project, "settings.local.json"), JSON.stringify({
+      capabilityOverrides: { builtin: { MemoryRead: "on" } },
+    }));
+    const caps = listCapabilities(cwd);
+    const builtin = (name: string) => caps.find((cap) => cap.id === "builtin:" + name);
+    expect(builtin("DelegateWork")?.enabled).toBe(true);
+    expect(builtin("MemoryList")?.enabled).toBe(true);
+    expect(builtin("MemoryRead")?.enabled).toBe(true);
+    expect(builtin("NoLongerInstalled")).toBeUndefined();
+    expect(builtin("Edit")).toBeUndefined();
+  });
+
   test("desktop builtin surface shows SwitchSessionWorkspace and hides legacy worktree tools", () => {
     const ids = new Set(listCapabilities(cwd).map((capability) => capability.id));
 

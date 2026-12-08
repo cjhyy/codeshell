@@ -335,6 +335,10 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
     prepareWorktree: canIsolate
       ? (agentId, signal) => worktreeCapability.create(deps.cwd, agentId, signal)
       : undefined,
+    discardUnusedWorktree:
+      canIsolate && worktreeCapability.discardUnused
+        ? (worktree) => worktreeCapability.discardUnused!(deps.cwd, worktree)
+        : undefined,
     spawn: async (request) => {
       const worktree = request.continuation?.worktree;
       if (
@@ -342,6 +346,10 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
         (!canIsolate || !(await worktreeCapability.validate(deps.cwd, worktree, request.signal)))
       ) {
         throw new Error(`Sub-agent worktree is unavailable or no longer matches: ${worktree.root}`);
+      }
+      if (request.signal.aborted && worktree && !request.resumeSessionId) {
+        // Stopped before the child existed: nothing will ever resume this checkout.
+        await worktreeCapability?.discardUnused?.(deps.cwd, worktree).catch(() => false);
       }
       request.signal.throwIfAborted();
       if (!request.resumeSessionId) {

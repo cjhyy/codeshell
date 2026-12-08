@@ -1,3 +1,13 @@
+import {
+  parseAccountContext,
+  parsePreferenceModule,
+  PREFERENCE_PATH,
+  readAccountContextJson,
+  validContextRevision,
+  type AccountContextSubject,
+  type PreferenceModule,
+  type PreferencePatch,
+} from "../src/account/context.js";
 import { withAccountCookieLock } from "./account-cookie-lock.js";
 import { parseAccountFeatures, type AccountFeatureMap } from "../src/account/features.js";
 export const ACCOUNT_WEB_PREFIX = "/api/v1/account/web";
@@ -100,6 +110,10 @@ const messages: Record<string, string> = {
   chat_changed: "对话已在其他页面更新，请重新打开后再发送。",
   chat_limit: "已达到对话容量，请新建对话或清理旧对话。",
   invalid_chat_message: "消息为空或超出长度限制，请缩短后再发送。",
+  computer_passcode_incorrect: "电脑口令不正确，请重新输入。",
+  computer_passcode_wait: "口令验证次数过多或正在验证，请稍后重试。",
+  computer_passcode_off: "这台电脑还没有开启口令。请在电脑「设置 → 账号」开启电脑口令后重试。",
+  invalid_computer_passcode: "请输入 6 至 128 个字符的电脑口令。",
   relay_unavailable: "电脑连接服务暂时不可用，请稍后重试。",
 };
 
@@ -277,15 +291,21 @@ export class AccountWebClient {
   private csrfToken = "";
   private requests = new Set<AbortController>();
   private rootId?: string;
+  private accountId?: string;
   onSessionLost?: () => void;
-  constructor(private readonly fetcher: typeof fetch = globalThis.fetch.bind(globalThis)) {}
+  constructor(
+    private readonly fetcher: typeof fetch = globalThis.fetch.bind(globalThis),
+    private readonly lockCookies: typeof withAccountCookieLock = withAccountCookieLock,
+  ) {}
   setCsrf(value: string): void {
     this.csrfToken = value;
   }
   setSession(value: AccountWebSession): void {
-    if (this.rootId !== value.session?.id) this.invalidate();
+    if (this.rootId !== value.session?.id || this.accountId !== value.account?.id)
+      this.invalidate();
     this.csrfToken = value.csrfToken ?? "";
     this.rootId = value.session?.id;
+    this.accountId = value.account?.id;
   }
 
   /** A root grant exists only in the current native login operation, then is rotated into HttpOnly cookies. */
@@ -348,7 +368,7 @@ export class AccountWebClient {
       value.accessTokenExpiresAt <= Date.now()
     )
       throw new AccountWebError("登录授权结果无效，请重新发起。");
-    return withAccountCookieLock(async () => {
+    return this.lockCookies(async () => {
       if (!live()) {
         await this.revokeTransient(value);
         throw new AccountWebError("账号状态已改变。");
@@ -411,7 +431,7 @@ export class AccountWebClient {
     });
   }
   async restoreSession(renewWindowMs = 5000): Promise<AccountWebSession> {
-    return withAccountCookieLock(async () => {
+    return this.lockCookies(async () => {
       let next = parseAccountSession(await this.request("/session"));
       if (
         next.refreshRequired ||
@@ -426,7 +446,7 @@ export class AccountWebClient {
   }
   async logoutSession(): Promise<AccountWebSession> {
     const expectedRoot = this.rootId;
-    return withAccountCookieLock(async () => {
+    return this.lockCookies(async () => {
       let next = parseAccountSession(await this.request("/session"));
       if (next.refreshRequired) {
         if (next.csrfToken !== this.csrfToken)
@@ -474,7 +494,57 @@ export class AccountWebClient {
     for (const controller of this.requests) controller.abort();
     this.requests.clear();
   }
-  async request<T>(
+  async readContext(subject: AccountContextSubject, signal?: AbortSignal) {
+    if (!this.rootId || subject.accountId !== this.accountId)
+      throw new AccountWebError("账号状态已改变。");
+    const raw = await this.performRequest<unknown>(
+      "/context",
+      "GET",
+      undefined,
+      signal,
+      undefined,
+      0,
+      {},
+    );
+    return parseAccountContext(raw, subject);
+  }
+
+  async patchPreferences(
+    subject: AccountContextSubject,
+    root: string,
+    revision: string,
+    mutationId: string,
+    patch: PreferencePatch,
+    signal?: AbortSignal,
+  ): Promise<{ conflict: boolean; module: PreferenceModule }> {
+    if (
+      !validContextRevision(revision) ||
+      root !== this.rootId ||
+      subject.accountId !== this.accountId
+    )
+      throw new AccountWebError("账号状态已改变。");
+    const input = {
+      expectedAccountId: subject.accountId,
+      expectedRootSessionId: root,
+      mutationId,
+      patch,
+    };
+    const reply = await this.performRequest<{ module?: unknown; error?: string }>(
+      PREFERENCE_PATH,
+      "PATCH",
+      input,
+      signal,
+      undefined,
+      0,
+      { revision },
+    );
+    const module = parsePreferenceModule(reply?.module);
+    if (!module || module.status === "unavailable")
+      throw new AccountWebError("账号返回的偏好无效。");
+    return { conflict: reply.error === "context_revision_mismatch", module };
+  }
+
+  request<T>(
     path: string,
     method = "GET",
     body?: unknown,
@@ -482,9 +552,22 @@ export class AccountWebClient {
     beforeFence?: (value: T) => void,
     attempt = 0,
   ): Promise<T> {
+    return this.performRequest(path, method, body, signal, beforeFence, attempt);
+  }
+
+  private async performRequest<T>(
+    path: string,
+    method: string,
+    body: unknown,
+    signal: AbortSignal | undefined,
+    beforeFence: ((value: T) => void) | undefined,
+    attempt: number,
+    context?: { revision?: string },
+  ): Promise<T> {
     if (
       path.length > 4096 ||
-      !/^\/[A-Za-z0-9/_-]+(?:\?[A-Za-z0-9%+.*~=&_-]*)?$/.test(path) ||
+      (!(context && path === PREFERENCE_PATH) &&
+        !/^\/[A-Za-z0-9/_-]+(?:\?[A-Za-z0-9%+.*~=&_-]*)?$/.test(path)) ||
       path.startsWith("//") ||
       /%(?![0-9a-f]{2})/i.test(path)
     )
@@ -493,7 +576,7 @@ export class AccountWebClient {
       throw new AccountWebError("页面验证尚未完成，请刷新后重试。");
     if (method === "DELETE" && /^\/sessions\/[0-9a-f-]{36}$/.test(path)) {
       const expectedRoot = this.rootId;
-      return withAccountCookieLock(async () => {
+      return this.lockCookies(async () => {
         const next = parseAccountSession(await this.request("/session"));
         if (!next.authenticated || next.session?.id !== expectedRoot)
           throw new AccountWebError("账号状态已改变，请刷新后重试。");
@@ -505,7 +588,9 @@ export class AccountWebClient {
     const requestRoot = this.rootId;
     const controller = new AbortController();
     this.requests.add(controller);
-    const timeout = AbortSignal.timeout(path === "/github/poll" ? 20000 : 10000);
+    // A cloud model turn can take up to 45 seconds on the account server.
+    const chatTurn = method === "POST" && /^\/chat\/(?:dialogs|tasks)\/[0-9a-f-]{36}$/.test(path);
+    const timeout = AbortSignal.timeout(chatTurn ? 60000 : path === "/github/poll" ? 20000 : 10000);
     try {
       const response = await this.fetcher(ACCOUNT_WEB_PREFIX + path, {
         method,
@@ -516,14 +601,21 @@ export class AccountWebClient {
         headers: {
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
           ...(this.csrfToken ? { "X-CodeShell-CSRF": this.csrfToken } : {}),
+          ...(context?.revision ? { "If-Match": `"${context.revision}"` } : {}),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
-      const value = await response.json();
+      const value = context ? await readAccountContextJson(response) : await response.json();
       beforeFence?.(value);
       if (epoch !== this.epoch || signal?.aborted) throw new AccountWebError("账号状态已改变。");
       if (value?.accessToken !== undefined || value?.refreshToken !== undefined)
         throw new AccountWebError("账号服务返回了不支持的授权结果。");
+      if (
+        context?.revision &&
+        response.status === 412 &&
+        value?.error === "context_revision_mismatch"
+      )
+        return value as T;
       if (!response.ok) {
         const passkeyRequest = path === "/passkeys" || path.startsWith("/passkeys/");
         const passkeyBusinessFailure =
@@ -538,7 +630,11 @@ export class AccountWebClient {
         const remoteAccessBusinessFailure =
           /^\/remote-access\/(?:request(?:\?|$)|approve$|deny$)/.test(path) &&
           value?.error === "remote_access_expired";
-        const businessFailure = passkeyBusinessFailure || remoteAccessBusinessFailure;
+        const wrongComputerPasscode =
+          /^\/remote-hosts\/[a-f0-9-]{36}\/passcode-access$/.test(path) &&
+          value?.error === "computer_passcode_incorrect";
+        const businessFailure =
+          passkeyBusinessFailure || remoteAccessBusinessFailure || wrongComputerPasscode;
         let sessionLost = response.status === 401 && !businessFailure;
         let retry = false;
         if (
@@ -570,7 +666,8 @@ export class AccountWebClient {
               sessionLost = false;
           }
         }
-        if (retry) return this.request<T>(path, method, body, signal, beforeFence, 1);
+        if (retry)
+          return this.performRequest<T>(path, method, body, signal, beforeFence, 1, context);
         if (epoch !== this.epoch || requestRoot !== this.rootId)
           throw new AccountWebError("账号状态已改变。");
         if (

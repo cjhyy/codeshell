@@ -120,6 +120,46 @@ export function applyToolUseArgsDelta(
   };
 }
 
+export function applyToolExecutionSettled(
+  state: MessagesReducerState,
+  event: Extract<StreamEvent, { type: "tool_execution_settled" }>,
+): MessagesReducerState {
+  const status = {
+    completed: "succeeded",
+    failed: "failed",
+    denied: "denied",
+    skipped: "cancelled",
+    cancelled: "cancelled",
+  } as const;
+  const patch = (tool: ToolMessage): ToolMessage => ({
+    ...tool,
+    status: status[event.outcome],
+    endedAt: event.settledAt,
+    durationMs: event.elapsedMs,
+  });
+  const pending = (tool: ToolMessage) =>
+    tool.id === event.toolCallId && (tool.status === "running" || tool.status === "queued");
+  const { messages } = state;
+  if (event.agentId) {
+    const index = state.agentMessageIndex[event.agentId];
+    if (index === undefined) return state;
+    const message = messages[index];
+    if (!message || message.kind !== "agent") return state;
+    const call = message.toolCalls.findIndex(pending);
+    if (call < 0) return state;
+    const toolCalls = message.toolCalls.slice();
+    toolCalls[call] = patch(toolCalls[call]!);
+    const updated = messages.slice();
+    updated[index] = { ...message, toolCalls };
+    return { ...state, messages: updated };
+  }
+  const index = messages.findIndex((message) => message.kind === "tool" && pending(message));
+  if (index < 0) return state;
+  const updated = messages.slice();
+  updated[index] = patch(messages[index] as ToolMessage);
+  return { ...state, messages: updated };
+}
+
 export function applyToolResult(
   state: MessagesReducerState,
   event: Extract<StreamEvent, { type: "tool_result" }>,
@@ -140,7 +180,7 @@ export function applyToolResult(
     .map((b) => ({ mediaType: b.source.media_type, data: b.source.data }));
   const patch = (t: ToolMessage): ToolMessage => {
     const failed = event.result.error !== undefined || event.result.isError === true;
-    const end = endedAt ?? t.startedAt;
+    const end = t.endedAt ?? endedAt ?? t.startedAt;
     return {
       ...t,
       result: event.result.result,
@@ -148,9 +188,10 @@ export function applyToolResult(
       error: event.result.error,
       sandbox: event.result.sandbox,
       uiVisibility: event.result.uiVisibility ?? t.uiVisibility,
+      ...(event.result.question ? { question: event.result.question } : {}),
       status: failed ? "failed" : "succeeded",
       endedAt: end,
-      durationMs: toolDurationMs(t.startedAt, end),
+      durationMs: t.durationMs ?? toolDurationMs(t.startedAt, end),
     };
   };
   if (event.agentId) {

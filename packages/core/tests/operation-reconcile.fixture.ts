@@ -15,6 +15,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setTestHome } from "../../../tests/helpers/test-home.js";
 
 // Install confinement before loading Core. Only this synthetic HTTP origin can
 // receive requests; no operator HOME, token, account, model or provider is used.
@@ -618,21 +619,20 @@ test("legacy missing scope cannot borrow a global-only credential", async () => 
 test("Host global deny remains effective when original credential scope is project", async () => {
   const f = fixture();
   await f.original("set_starred");
-  const oldHome = process.env.HOME;
   const home = join(f.root, "host-home");
   mkdirSync(join(home, ".code-shell"), { recursive: true });
   writeFileSync(
     join(home, ".code-shell/settings.json"),
     JSON.stringify({ permissions: { rules: [{ tool: "LinkAction", decision: "deny" }] } }),
   );
-  process.env.HOME = home;
+  const restoreHome = setTestHome(home);
   try {
     const count = calls.length;
     expect((await f.reconcile()).result).toBe("permission_denied");
     expect(calls.length).toBe(count);
     expect(f.data.scopes.at(-1)).toBe("project");
   } finally {
-    process.env.HOME = oldHome;
+    restoreHome();
   }
 });
 
@@ -654,7 +654,6 @@ test("enabled configured settings and plugin hooks fail closed without executing
   );
   expect(() => createGithubOperationReader(options)).toThrow("Operation read unavailable");
   writeFileSync(settings, "{}");
-  const oldHome = process.env.HOME;
   const home = join(f.root, "hook-home");
   const installPath = join(home, "plugin");
   mkdirSync(join(installPath, "hooks"), { recursive: true });
@@ -695,7 +694,7 @@ test("enabled configured settings and plugin hooks fail closed without executing
       }),
     );
   writeInstall({});
-  process.env.HOME = home;
+  const restoreHome = setTestHome(home);
   try {
     // A hook the user has not approved never runs, so it does not close the read.
     createGithubOperationReader(options);
@@ -706,7 +705,7 @@ test("enabled configured settings and plugin hooks fail closed without executing
     await reader.read("get_repository", f.credential.id, { owner: "acme", repo: "repo" });
     expect(calls.map((call) => call.action)).toEqual(["get_repository"]);
   } finally {
-    process.env.HOME = oldHome;
+    restoreHome();
   }
 });
 
@@ -1058,13 +1057,12 @@ test("post Hook prose cannot replace the bound raw provider observation", async 
 
 test("global builtin disable, project/Profile overrides and explicit deny retain Engine precedence", async () => {
   const f = fixture();
-  const oldHome = process.env.HOME;
   const privateHome = join(f.root, "builtin-host-home");
   mkdirSync(join(privateHome, ".code-shell"), { recursive: true });
   mkdirSync(join(f.root, ".code-shell"), { recursive: true });
   const userFile = join(privateHome, ".code-shell/settings.json");
   const projectFile = join(f.root, ".code-shell/settings.json");
-  process.env.HOME = privateHome;
+  const restoreHome = setTestHome(privateHome);
   try {
     for (const [user, project, permitted] of [
       [{ agent: { disabledBuiltinTools: ["LinkAction"] } }, {}, false],
@@ -1119,7 +1117,7 @@ test("global builtin disable, project/Profile overrides and explicit deny retain
       }
     }
   } finally {
-    process.env.HOME = oldHome;
+    restoreHome();
   }
 });
 

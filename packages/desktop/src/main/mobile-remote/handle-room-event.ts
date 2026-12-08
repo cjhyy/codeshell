@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { roomInputReceipt, submitRoomInputOnce } from "./room-input-receipts.js";
 import { markAttachmentsSent } from "@cjhyy/code-shell-server/storage";
 import {
@@ -104,6 +105,7 @@ export async function handleRoomEvent(
         type: "room.opened",
         roomId: room.id,
         status: opened.status,
+        ...(event.requestId ? { requestId: event.requestId } : {}),
       });
       return;
     }
@@ -166,7 +168,7 @@ export async function handleRoomEvent(
     if (event.type === "room.send") {
       const clientMessageId =
         event.clientMessageId?.trim() ||
-        `room:${event.roomId}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 10)}`;
+        `room:${event.roomId}:${Date.now().toString(36)}:${randomUUID().slice(0, 8)}`;
       if (clientMessageId.length > 200) {
         reply({
           type: "room.error",
@@ -270,7 +272,9 @@ export async function handleRoomEvent(
     reply({
       type: "room.error",
       ...("roomId" in event ? { roomId: event.roomId } : {}),
-      ...(event.type === "room.history" && event.requestId ? { requestId: event.requestId } : {}),
+      ...((event.type === "room.history" || event.type === "room.create") && event.requestId
+        ? { requestId: event.requestId }
+        : {}),
       message: err instanceof Error ? err.message : String(err),
       ...("clientMessageId" in event && typeof event.clientMessageId === "string"
         ? { clientMessageId: event.clientMessageId }

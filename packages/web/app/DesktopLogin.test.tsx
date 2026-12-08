@@ -231,7 +231,7 @@ test("restoring a browser account never approves a computer until explicitly con
   });
   expect(new Headers(approved[0].init?.headers).get("X-CodeShell-CSRF")).toBe("C".repeat(43));
   expect(view.navigations).toEqual(["/app"]);
-  expect(text(view.container)).toContain("选择云端工作区或账号下的电脑");
+  expect(text(view.container)).toContain("在网页版聊天");
   const workbench = nodes(view.container).find(
     (node) => node.tagName === "A" && text(node) === "进入远程工作台",
   );

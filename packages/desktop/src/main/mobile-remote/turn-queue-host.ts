@@ -461,9 +461,7 @@ export class MobileTurnQueueHost {
       if (uploadIds.length && !this.deps.remote.hasAuthenticatedViewer(viewerId, deviceId))
         throw Error("设备连接已结束");
     } catch (error) {
-      reject(
-        `图片附件已失效，无法加入队列：${error instanceof Error ? error.message : String(error)}`,
-      );
+      reject(`附件已失效，无法加入队列：${error instanceof Error ? error.message : String(error)}`);
       return true;
     }
     const permissionMode = event.type === "chat.send" ? event.permissionMode : roomMode;
@@ -525,6 +523,12 @@ export class MobileTurnQueueHost {
     const { viewerId, deviceId, target } = control;
     if (!viewerId || !deviceId || !this.deps.remote.hasAuthenticatedViewer(viewerId, deviceId))
       return true;
+    // A background read can race selection or arrive after navigation. sendState
+    // checks the current authority; selection publishes a snapshot when ready.
+    if (control.type === "queue.sync") {
+      this.sendState(viewerId, deviceId, target);
+      return true;
+    }
     if (!this.authorized(viewerId, deviceId, target)) {
       this.deps.remote.sendToViewer(viewerId, {
         type: "queue.error",
@@ -535,9 +539,6 @@ export class MobileTurnQueueHost {
     }
     let outcome: { ok: true } | { ok: false; message: string } = { ok: true };
     switch (control.type) {
-      case "queue.sync":
-        this.sendState(viewerId, deviceId, target);
-        return true;
       case "queue.cancel":
         outcome = this.queue.cancel(target, control.entryId);
         break;

@@ -25,6 +25,7 @@ import {
   decodeCursor,
   isListDirectory,
   projectDiskSessionState,
+  type DiskSessionMeta,
   type DiskSessionListOptions,
   type ListDiskSessionsResult,
 } from "./disk-session-list.js";
@@ -200,11 +201,39 @@ export async function listDiskSessions(
 ): Promise<ListDiskSessionsResult> {
   checkListIds(opts);
   baseDir = path.resolve(baseDir);
-  const dirs = (await scanSessionDirectories(baseDir, opts.sessionId))
-    .filter(({ id }) => isListDirectory(id))
-    .sort(comparePositions);
-  const cursor = decodeCursor(opts.cursor);
+  const cursor = decodeCursor(opts.cursor, opts.orderBy);
   if (cursor === null) return { sessions: [], nextCursor: null };
+  const dirs = (await scanSessionDirectories(baseDir, opts.sessionId)).filter(({ id }) =>
+    isListDirectory(id),
+  );
+  async function readRow({ id, mtime }: { id: string; mtime: number }) {
+    try {
+      const state = JSON.parse(await readSessionListState(baseDir, id, MAX_HISTORY_STATE_BYTES));
+      return projectDiskSessionState(id, mtime, state, opts.orderBy);
+    } catch (error) {
+      if (error instanceof SessionFileError && error.code === "too_large") {
+        process.emitWarning(
+          `Session ${id}: state.json exceeds the 2 MiB catalog metadata limit; entry omitted.`,
+          { code: "SESSION_LIST_STATE_TOO_LARGE" },
+        );
+      }
+      return null;
+    }
+  }
+  const activityRows = new Map<string, DiskSessionMeta | null>();
+  if (opts.orderBy === "activity") {
+    // The JSON fallback has no time index. Bound concurrent reads and project state once.
+    for (let offset = 0; offset < dirs.length; offset += 32) {
+      await Promise.all(
+        dirs.slice(offset, offset + 32).map(async (dir) => {
+          const row = await readRow(dir);
+          activityRows.set(dir.id, row);
+          dir.mtime = row?.updatedAt ?? 0;
+        }),
+      );
+    }
+  }
+  dirs.sort(comparePositions);
   const start =
     typeof cursor === "number"
       ? cursor
@@ -213,20 +242,7 @@ export async function listDiskSessions(
   return collectDiskSessionPage(
     opts,
     dirs.slice(start),
-    async ({ id, mtime }) => {
-      try {
-        const state = JSON.parse(await readSessionListState(baseDir, id, MAX_HISTORY_STATE_BYTES));
-        return projectDiskSessionState(id, mtime, state);
-      } catch (error) {
-        if (error instanceof SessionFileError && error.code === "too_large") {
-          process.emitWarning(
-            `Session ${id}: state.json exceeds the 2 MiB catalog metadata limit; entry omitted.`,
-            { code: "SESSION_LIST_STATE_TOO_LARGE" },
-          );
-        }
-        return null;
-      }
-    },
+    opts.orderBy === "activity" ? ({ id }) => activityRows.get(id) ?? null : readRow,
     dirs[start - 1],
   );
 }

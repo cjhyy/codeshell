@@ -123,6 +123,55 @@ function cancelledResult(id: string) {
 }
 
 describe("Hub workspace configuration", () => {
+  test("plugin switches are project-local and preserve the individual Skill override", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hub-plugin-home-"));
+    directories.push(home);
+    const previousHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const plugins = join(home, ".code-shell", "plugins");
+      const installPath = join(plugins, "fixture");
+      const skillDir = join(installPath, "skills", "review");
+      mkdirSync(skillDir, { recursive: true });
+      writeFileSync(join(skillDir, "SKILL.md"), "---\ndescription: Fixture review\n---\nReview.");
+      const installed = {
+        scope: "user",
+        installPath,
+        version: "1",
+        installedAt: "now",
+        lastUpdated: "now",
+      };
+      const registry = JSON.stringify({ version: 2, plugins: { "fixture@local": [installed] } });
+      writeFileSync(join(plugins, "installed_plugins.json"), registry);
+      const { api, localFile } = await fixture();
+      const other = await fixture();
+      const name = "fixture:review";
+      expect((await (await api()).json()).plugins).toEqual([{ name: "fixture", enabled: true }]);
+      expect((await api("/skills", { name, enabled: false })).status).toBe(200);
+      const disabled = await (await api("/plugins", { name: "fixture", enabled: false })).json();
+      expect(disabled.plugins).toEqual([{ name: "fixture", enabled: false }]);
+      expect(disabled.skills.find((s: { name: string }) => s.name === name)).toMatchObject({
+        enabled: false,
+        disabledReason: expect.any(String),
+      });
+      expect((await api("/skills", { name, enabled: true })).status).toBe(400);
+      expect((await (await other.api()).json()).plugins[0].enabled).toBe(true);
+      const enabled = await (await api("/plugins", { name: "fixture", enabled: true })).json();
+      expect(enabled.skills.find((s: { name: string }) => s.name === name).enabled).toBe(false);
+      expect(JSON.parse(readFileSync(localFile, "utf8")).capabilityOverrides).toMatchObject({
+        plugins: { fixture: "on" },
+        skills: { [name]: "off" },
+      });
+      expect((await api("/plugins", { name: "missing", enabled: true })).status).toBe(404);
+      expect((await api("/plugins", { name: "constructor", enabled: true })).status).toBe(400);
+      expect((await api("/plugins", { name: "fixture", enabled: "yes" })).status).toBe(400);
+      expect(readFileSync(join(plugins, "installed_plugins.json"), "utf8")).toBe(registry);
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+    }
+  });
+
   test("model parameter metadata excludes secrets, arbitrary wire paths and ambiguous declarations", () => {
     const preset = {
       value: "synthetic",

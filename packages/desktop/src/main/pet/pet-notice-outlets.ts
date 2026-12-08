@@ -190,12 +190,13 @@ export function createNoticeOutlets(deps: PetNoticeOutletDeps): PetNoticeOutletS
   ): Promise<NoticeImSendResult> {
     const media = parseNoticeMedia(payload.media);
     try {
-      let destination: { channel: string; target: string };
+      let destination: { channel: string; target: string; accountId?: string; threadId?: string };
       let files = media?.attachments ?? [];
       let owner: ImNoticeOwner | undefined;
       let maxAttempts: number | undefined;
       if (target.kind === "route") {
-        destination = { channel: target.route.channel, target: target.route.target };
+        const { channel, target: recipient, accountId, threadId } = target.route;
+        destination = { channel, target: recipient, ...(accountId && { accountId }), ...(threadId && { threadId }) };
       } else {
         const live = await deps.gateway.liveOwnerChannel?.(channel);
         const targetId =

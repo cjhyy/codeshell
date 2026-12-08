@@ -80,6 +80,7 @@ export function createDesktopShutdownHandler(deps: {
   ownsInstance(): boolean;
   flushRenderers(): Promise<unknown>;
   disposeOperationResolution(): Promise<unknown>;
+  settleAccountRefresh?(): Promise<unknown>;
   cleanup(): Promise<unknown>;
   /** Close the persistence worker only after every remaining service cleanup was attempted. */
   finalize?(): Promise<unknown>;
@@ -97,6 +98,7 @@ export function createDesktopShutdownHandler(deps: {
   const steps = [
     ["session.quit_save_failed", deps.flushRenderers],
     ["operation_review.shutdown_unproven", deps.disposeOperationResolution],
+    ["account.shutdown_failed", () => deps.settleAccountRefresh?.()],
     ["desktop.shutdown_failed", deps.cleanup],
     ["session.quit_close_failed", () => deps.finalize?.()],
   ] as const;

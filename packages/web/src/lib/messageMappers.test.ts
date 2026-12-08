@@ -130,6 +130,33 @@ test("一回合多条 text → 多个独立气泡,与工具穿插", () => {
 
 // Same untrusted-payload guard as roomHistoryToEvents: a non-array (or junk
 // entries) must yield an empty/clean replay, never throw.
+test("ccHistoryToEvents 用真实工具 id,已有结果的历史工具直接收口", () => {
+  const ask = { questions: [{ question: "Ship it?", options: [{ label: "Yes" }] }] };
+  const events = ccHistoryToEvents([
+    {
+      role: "assistant",
+      text: "",
+      tools: [
+        { id: "t-done", name: "AskUserQuestion", summary: "Ship it?", args: ask, result: "Yes" },
+        { id: "t-open", name: "AskUserQuestion", summary: "Ship it?", args: ask },
+      ],
+    },
+  ]);
+  let state = events.reduce(reduceStream, initialChatState());
+  const tool = (id: string) =>
+    state.items.find((i) => i.kind === "tool" && i.id === id) as
+      | { done: boolean; result?: string }
+      | undefined;
+  expect(tool("t-done")).toMatchObject({ done: true, result: "Yes" });
+  expect(tool("t-open")?.done).toBe(false);
+  // A live room result appended after the snapshot seals the replayed card.
+  state = reduceStream(
+    state,
+    roomMsgToEvent({ from: "agent", type: "tool_result", summary: "No", toolId: "t-open" }),
+  );
+  expect(tool("t-open")).toMatchObject({ done: true, result: "No" });
+});
+
 test("ccHistoryToEvents 守卫非数组 / 脏条目(不抛)", () => {
   expect(ccHistoryToEvents(undefined)).toEqual([]);
   expect(ccHistoryToEvents(null)).toEqual([]);

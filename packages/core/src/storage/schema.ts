@@ -53,6 +53,7 @@ const migrations = [
    CREATE TABLE usage_dirs (dir TEXT PRIMARY KEY, mtime_ns TEXT NOT NULL);`,
   `ALTER TABLE sessions ADD COLUMN hub_activity_at REAL;
    ALTER TABLE sessions ADD COLUMN hub_has_transcript INTEGER;`,
+  `CREATE INDEX sessions_activity_order ON sessions(COALESCE(last_activity_at, 0) DESC, id);`,
 ];
 
 export class UnrecognizedStorageSchema extends Error {}

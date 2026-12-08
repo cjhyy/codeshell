@@ -4,6 +4,8 @@ import { useAccountSession } from "./AccountSessionProvider.js";
 import { validProjectId } from "./api-context.js";
 import { browserId } from "./auth.js";
 import { SessionDrafts } from "./drafts.js";
+import type { CloudProjectTool } from "./CloudWorkbenchPage.js";
+import { websitePlainChatSelected } from "./website-routes.js";
 import { Workbench } from "./Workbench.js";
 import type { WorkbenchNavigation } from "./workbench-types.js";
 
@@ -49,6 +51,7 @@ export function CloudChat({
   onChat,
   onComputers,
   onProjects,
+  onAccountSettings,
   renderAccountControl,
 }: {
   identity: string;
@@ -57,7 +60,8 @@ export function CloudChat({
   onTasks: () => void;
   onChat: () => void;
   onComputers: () => void;
-  onProjects?: () => void;
+  onProjects?: (tool?: CloudProjectTool) => void;
+  onAccountSettings: () => void;
   renderAccountControl: (navigation: WorkbenchNavigation) => React.ReactNode;
 }) {
   const { request, workspaceActive } = useAccountSession();
@@ -182,7 +186,8 @@ export function CloudChat({
       const url = new URL(window.location.href);
       if (url.pathname !== "/app" && url.pathname !== "/app/") return;
       const target = url.searchParams.get("target");
-      if (taskMode ? target !== "tasks" : target !== null) return;
+      if (taskMode ? target !== "tasks" : target === "tasks" || !websitePlainChatSelected(url))
+        return;
       let dialog = url.searchParams.get(taskMode ? "task" : "chat");
       if (
         !dialog &&
@@ -349,6 +354,7 @@ export function CloudChat({
         onChat={onChat}
         onComputers={onComputers}
         onBackToProjects={onProjects}
+        onAccountSettings={onAccountSettings}
         renderAccountControl={renderAccountControl}
         controller={{
           host: "cloud-chat",
@@ -400,11 +406,11 @@ export function CloudChat({
           ) : undefined,
           composerControls: (
             <button
-              className="model-button"
+              className="model-button cloud-model-button"
               ref={modelButton}
               onClick={() => modelDialog.current?.showModal()}
             >
-              {model?.model ?? "连接模型"}
+              <span>{model?.model ?? "连接模型"}</span>
             </button>
           ),
           error,

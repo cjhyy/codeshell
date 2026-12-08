@@ -7,7 +7,7 @@
 
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { userHome } from "./utils/paths.js";
+import { codeShellHome } from "./utils/paths.js";
 import { findOpenRouterModel, getOpenRouterModels } from "./data/openrouter-models.js";
 import {
   KNOWN_MAX_OUTPUT,
@@ -193,7 +193,7 @@ export function hasApiKey(): boolean {
   // legacy model.apiKey / models[] / providers[] locations were removed.
   // Reads ~/.code-shell/ only — ~/.claude/ compat was dropped because Claude
   // Code's settings schema diverges and merging broke boot.
-  const p = join(userHome(), ".code-shell", "settings.json");
+  const p = join(codeShellHome(), "settings.json");
   // This is only a boot-time hint. A slightly stale read can show onboarding
   // once; all mutations below still re-read under the shared file lock.
   if (existsSync(p)) {
@@ -360,7 +360,7 @@ export function appendOnboardingResult(opts: {
   tag?: "text" | "image" | "video"; // 默认 "text"
 }): void {
   const tag = opts.tag ?? "text";
-  const dir = join(userHome(), ".code-shell");
+  const dir = codeShellHome();
   const file = join(dir, "settings.json");
   mutateJsonFile<Record<string, unknown>>(file, {
     parse: (raw) => {

@@ -114,3 +114,83 @@ describe("prepareMobileAttachments", () => {
     ).rejects.toThrow(/format/i);
   });
 });
+
+test("native image retries with a fresh ticket and uploads bytes rather than a device path", async () => {
+  const size = MOBILE_INLINE_IMAGE_BYTES + 1;
+  const payload = new Uint8Array(size).fill(17).buffer;
+  let tickets = 0;
+  const input = [
+    {
+      clientId: "native-fixture",
+      file: {
+        kind: "native-image" as const,
+        name: "手机照片.png",
+        type: "image/png" as const,
+        size,
+        arrayBuffer: async () => payload,
+      },
+    },
+  ];
+  const prepare = () =>
+    prepareMobileAttachments(input, {
+      beginUpload: async ({ clientId }) => {
+        const uploadId = "ticket-" + ++tickets;
+        return { clientId, uploadId, putUrl: "/api/mobile/uploads/" + uploadId, expiresAt: 0 };
+      },
+      fetch: async (url, init) => {
+        expect(String(url)).toBe("/api/mobile/uploads/ticket-" + tickets);
+        expect(init?.body).toBe(payload);
+        return new Response(null, { status: tickets === 1 ? 401 : 201 });
+      },
+    });
+  await expect(prepare()).rejects.toThrow("Image upload failed (401)");
+  expect(await prepare()).toEqual([
+    {
+      clientId: "native-fixture",
+      name: "手机照片.png",
+      mime: "image/png",
+      size,
+      transport: "upload",
+      uploadId: "ticket-2",
+    },
+  ]);
+});
+
+test("a native file keeps its bytes across retries and can share a turn with a photo", async () => {
+  const payload = new Uint8Array([0, 255, 13, 10]).buffer;
+  const files = [
+    {
+      clientId: "doc",
+      kind: "file" as const,
+      file: {
+        kind: "native-file" as const,
+        name: "原始.data",
+        type: "",
+        size: payload.byteLength,
+        arrayBuffer: async () => payload,
+      },
+    },
+    { clientId: "photo", file: new File(["png"], "a.png", { type: "image/png" }) },
+  ];
+  let tickets = 0;
+  const prepare = () =>
+    prepareMobileAttachments(files, {
+      beginUpload: async ({ clientId, mime }) => {
+        expect(mime).toBe("application/octet-stream");
+        return { clientId, uploadId: "file-" + ++tickets, putUrl: "/upload", expiresAt: 1 };
+      },
+      fetch: async (_, init) => {
+        expect(init?.body).toBe(payload);
+        return new Response(null, { status: tickets === 1 ? 503 : 201 });
+      },
+    });
+  await expect(prepare()).rejects.toThrow("File upload failed (503)");
+  const [doc, photo] = await prepare();
+  expect(doc).toMatchObject({
+    transport: "upload",
+    uploadId: "file-2",
+    name: "原始.data",
+    size: 4,
+  });
+  expect(photo).toMatchObject({ transport: "inline", name: "a.png" });
+});

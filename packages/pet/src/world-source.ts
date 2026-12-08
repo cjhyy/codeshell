@@ -17,7 +17,7 @@ const sourceFields = [
 const omittedFromTurn = new Set<string>([...sourceFields, "generation", "observedAt", "version"]);
 
 const abnormalWorkers = new Set(["disconnected", "reclaimed", "reconciling", "unknown"]);
-const sourceTypes = new Set(["desktop", "im-gateway", "gateway", "follow-up-wake"]);
+const sourceTypes = new Set(["desktop", "mobile-app", "im-gateway", "gateway", "follow-up-wake"]);
 
 function asObject(value: unknown): Readonly<Record<string, unknown>> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)

@@ -199,36 +199,30 @@ export async function stageImageBytes(input: StageImageBytesInput): Promise<Inpu
   if ((input.bytes === undefined) === (input.sourceFile === undefined)) {
     throw new Error("exactly one of bytes or sourceFile is required");
   }
-  let buffer: Buffer;
-  if (input.sourceFile !== undefined) {
-    if (
-      typeof input.sourceFile !== "string" ||
-      !input.sourceFile ||
-      input.sourceFile.length > 32_768 ||
-      input.sourceFile.includes("\0")
-    ) {
-      throw new Error("image source path is invalid");
-    }
-    const handle = await open(
-      input.sourceFile,
-      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0),
-    );
-    try {
-      const source = await handle.stat();
-      if (!source.isFile()) throw new Error("image source must be a regular file");
-      if (source.size > MAX_STAGED_IMAGE_BYTES) {
-        throw new Error(
-          `image attachment exceeds size limit (${formatBytes(MAX_STAGED_IMAGE_BYTES)})`,
-        );
-      }
-      buffer = await handle.readFile();
-    } finally {
-      await handle.close();
-    }
-  } else {
-    buffer = Buffer.from(input.bytes!);
-  }
+  const buffer =
+    input.sourceFile !== undefined
+      ? await readAttachmentSpool(input.sourceFile, MAX_STAGED_IMAGE_BYTES)
+      : Buffer.from(input.bytes!);
   return stageImageBuffer(input, mime, buffer);
+}
+
+async function readAttachmentSpool(sourceFile: string, limit: number): Promise<Buffer> {
+  if (
+    typeof sourceFile !== "string" ||
+    !sourceFile ||
+    sourceFile.length > 32_768 ||
+    sourceFile.includes("\0")
+  )
+    throw new Error("attachment source path is invalid");
+  const handle = await open(sourceFile, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw new Error("attachment source must be a regular file");
+    if (info.size > limit) throw new Error(`attachment exceeds size limit (${formatBytes(limit)})`);
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
 }
 
 async function stageImageBuffer(
@@ -298,6 +292,15 @@ async function stageImageBuffer(
   };
   await appendManifest(sessionDir, { event: "staged", status: "draft", ...meta });
   return meta;
+}
+
+/** Only the host upload service supplies the claimed spool path. */
+export async function stageFileFromSpool(
+  input: Omit<StageFileBytesInput, "bytes">,
+  sourceFile: string,
+): Promise<InputAttachmentMeta> {
+  const bytes = await readAttachmentSpool(sourceFile, MAX_STAGED_FILE_BYTES);
+  return stageFileBytes({ ...input, bytes });
 }
 
 /** Stage an untrusted non-image file inside the canonical attachment root. */

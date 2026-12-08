@@ -3,15 +3,65 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { encodeCwd } from "./claude-session-paths.js";
 
+/** One tool call in a history message. `summary` is a lossy one-field preview;
+ * `args` is the full tool_use input (e.g. a sub-agent's `prompt`) so a replayed
+ * tool card can show the real parameters, not just the whitelisted field.
+ * `id` is the transcript's tool_use id, so a live result appended after the
+ * snapshot seals the replayed card; `result`/`isError` are present once the
+ * transcript holds the matching tool_result (absent = still waiting). */
+export interface HistoryTool {
+  id?: string;
+  name: string;
+  summary: string;
+  args?: Record<string, unknown>;
+  result?: string;
+  isError?: boolean;
+}
+
 /** Normalized external coding-agent history message. */
 export interface HistoryMessage {
   role: "user" | "assistant";
   text: string;
-  /** `summary` is a lossy one-field preview; `args` is the full tool_use input
-   *  (e.g. a sub-agent's `prompt`) so a replayed tool card can show the real
-   *  parameters, not just the whitelisted field. */
-  tools?: { name: string; summary: string; args?: Record<string, unknown> }[];
+  tools?: HistoryTool[];
   ts?: number;
+}
+
+/** Bound on a tool result in a live tail event. */
+const TAIL_TOOL_RESULT_MAX = 4000;
+/** Bound for the one kind of result a history snapshot carries as text. */
+const HISTORY_TOOL_RESULT_MAX = 1000;
+/** Tools whose result the phone shows (the user's answer to a question).
+ * Every other history tool only carries completion: its output (Bash, Read,
+ * …) is not shown in a replayed card, so it is not shipped in the snapshot. */
+const HISTORY_RESULT_TOOLS = new Set(["AskUserQuestion"]);
+
+/** The result text a history snapshot keeps for this tool ("" = done, no body). */
+function historyResultText(toolName: string, result: string): string {
+  return HISTORY_RESULT_TOOLS.has(toolName) ? result.slice(0, HISTORY_TOOL_RESULT_MAX) : "";
+}
+
+/** Seal the newest history tool matching a tool_result. Copy-on-write, so a
+ * previously served snapshot array is never mutated. Returns false when the
+ * tool is not in `messages` (e.g. already evicted from a bounded ring). */
+export function applyHistoryToolResult(
+  messages: HistoryMessage[],
+  event: Extract<SessionTailEvent, { type: "tool_result" }>,
+): boolean {
+  if (!event.id) return false;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const tools = messages[index].tools;
+    const at = tools?.findIndex((tool) => tool.id === event.id) ?? -1;
+    if (!tools || at < 0) continue;
+    const next = tools.slice();
+    next[at] = {
+      ...tools[at],
+      result: historyResultText(tools[at].name, event.result),
+      isError: event.isError,
+    };
+    messages[index] = { ...messages[index], tools: next };
+    return true;
+  }
+  return false;
 }
 
 /** One render-relevant event parsed from an appended external-CLI transcript
@@ -37,20 +87,40 @@ function textOf(content: unknown): string {
     return content.map((p: any) => (typeof p?.text === "string" ? p.text : "")).join("");
   return "";
 }
-function toolsOf(
-  content: unknown,
-): { name: string; summary: string; args?: Record<string, unknown> }[] {
+const TOOL_SUMMARY_MAX = 120;
+
+/** Claude Code's AskUserQuestion input is `{ questions: [{ question, ... }] }`:
+ * preview the first question, with a count when several are asked at once. */
+function askUserQuestionSummary(inp: any): string | undefined {
+  const questions = Array.isArray(inp?.questions) ? inp.questions : [];
+  const first = questions.find(
+    (q: any) => typeof q?.question === "string" && q.question.trim(),
+  )?.question;
+  if (typeof first !== "string") return undefined;
+  // Keep the count visible when the caller's 120-char preview cut applies.
+  const suffix = questions.length > 1 ? ` (+${questions.length - 1})` : "";
+  return first.trim().slice(0, TOOL_SUMMARY_MAX - suffix.length) + suffix;
+}
+function toolsOf(content: unknown): HistoryTool[] {
   if (!Array.isArray(content)) return [];
-  const out: { name: string; summary: string; args?: Record<string, unknown> }[] = [];
+  const out: HistoryTool[] = [];
   for (const p of content as any[]) {
     if (p?.type === "tool_use") {
       const inp = p.input ?? {};
       const summary =
-        inp.command ?? inp.file_path ?? inp.path ?? inp.url ?? inp.pattern ?? inp.query ?? "";
+        inp.command ??
+        inp.file_path ??
+        inp.path ??
+        inp.url ??
+        inp.pattern ??
+        inp.query ??
+        askUserQuestionSummary(inp) ??
+        "";
       const args = inp && typeof inp === "object" && Object.keys(inp).length > 0 ? inp : undefined;
       out.push({
+        ...(typeof p.id === "string" ? { id: p.id } : {}),
         name: typeof p.name === "string" ? p.name : "tool",
-        summary: String(summary).slice(0, 120),
+        summary: String(summary).slice(0, TOOL_SUMMARY_MAX),
         args,
       });
     }
@@ -66,6 +136,21 @@ function toolResultText(content: unknown): string {
       typeof part === "string" ? part : typeof part?.text === "string" ? part.text : "",
     )
     .join("");
+}
+
+function toolResultsOf(content: unknown): Extract<SessionTailEvent, { type: "tool_result" }>[] {
+  if (!Array.isArray(content)) return [];
+  const out: Extract<SessionTailEvent, { type: "tool_result" }>[] = [];
+  for (const part of content) {
+    if (part?.type !== "tool_result") continue;
+    out.push({
+      type: "tool_result",
+      id: typeof part.tool_use_id === "string" ? part.tool_use_id : undefined,
+      result: toolResultText(part.content).slice(0, TAIL_TOOL_RESULT_MAX),
+      isError: Boolean(part.is_error),
+    });
+  }
+  return out;
 }
 
 /** Parse a bounded/raw Claude Code transcript snapshot. Exported so a live
@@ -96,6 +181,7 @@ export function parseRecentHistory(
   before?: number,
 ): ReturnType<typeof historyWindow> {
   const all: HistoryMessage[] = [];
+  const pending = new Map<string, HistoryTool>();
   for (const line of raw.split("\n")) {
     if (!line.trim()) continue;
     let d: any;
@@ -107,12 +193,20 @@ export function parseRecentHistory(
     // A valid JSON scalar (e.g. `null`) is not a record; skip it like noise.
     if (!d || typeof d !== "object") continue;
     if (d.type === "user") {
+      for (const result of toolResultsOf(d.message?.content)) {
+        const tool = result.id ? pending.get(result.id) : undefined;
+        if (!tool) continue;
+        tool.result = historyResultText(tool.name, result.result);
+        tool.isError = result.isError;
+        pending.delete(result.id!);
+      }
       const t = textOf(d.message?.content).trim();
       if (!t || NOISE.some((n) => t.startsWith(n))) continue;
       all.push({ role: "user", text: t });
     } else if (d.type === "assistant") {
       const t = textOf(d.message?.content).trim();
       const tools = toolsOf(d.message?.content);
+      for (const tool of tools) if (tool.id) pending.set(tool.id, tool);
       if (!t && tools.length === 0) continue;
       all.push({ role: "assistant", text: t, tools: tools.length ? tools : undefined });
     }
@@ -133,17 +227,7 @@ export function parseClaudeTranscriptLine(line: string): SessionTailEvent[] {
   const out: SessionTailEvent[] = [];
   if (d.type === "user") {
     const content = d.message?.content;
-    if (Array.isArray(content)) {
-      for (const part of content) {
-        if (part?.type !== "tool_result") continue;
-        out.push({
-          type: "tool_result",
-          id: typeof part.tool_use_id === "string" ? part.tool_use_id : undefined,
-          result: toolResultText(part.content).slice(0, 4000),
-          isError: Boolean(part.is_error),
-        });
-      }
-    }
+    out.push(...toolResultsOf(content));
     const text = textOf(content).trim();
     if (text && !NOISE.some((noise) => text.startsWith(noise))) {
       out.unshift({ type: "user", text });

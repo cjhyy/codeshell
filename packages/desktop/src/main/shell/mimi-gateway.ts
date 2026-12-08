@@ -21,10 +21,20 @@ interface MimiGatewayShellOptions {
   notices(): PetNoticeWiring | null;
   windows(): BrowserWindow[];
 }
+/** Main-only entrance for the paired phone app; IM control requests never carry it. */
+export interface MobileAppPetChatEntrance {
+  clientMessageId?: string;
+  /** The message reached Mimi's queue (published to the desktop Mimi window). */
+  accepted?(): void;
+}
+
 export async function dispatchGatewayPetChat(
   options: MimiGatewayShellOptions,
   request: PetChatControlRequest,
+  mobileApp?: MobileAppPetChatEntrance,
 ): Promise<PetChatControlResult> {
+  if (mobileApp && (request.origin || request.attachments?.length))
+    throw new Error("Invalid phone Mimi message");
   const dispatcher = options.dispatcher();
   if (!dispatcher) throw new Error("Mimi Pet 尚未就绪，请稍后重试");
   const sessionId = await dispatcher.getSessionId();
@@ -51,11 +61,21 @@ export async function dispatchGatewayPetChat(
           message: request.message,
           origin: request.origin,
           ...(request.typingRequestId && { typingRequestId: request.typingRequestId }),
+          ...(mobileApp && {
+            entrance: "mobile-app" as const,
+            ...(mobileApp.clientMessageId && { clientMessageId: mobileApp.clientMessageId }),
+          }),
           handoff: decisionReply?.handoff,
+          ...(decisionReply?.referencedTaskId && {
+            referencedTaskId: decisionReply.referencedTaskId,
+          }),
           attachments,
         },
         {
-          submitted: publish,
+          submitted: (event) => {
+            publish(event);
+            mobileApp?.accepted?.();
+          },
           completed: publish,
           dispatched: () => {
             replay?.finish();

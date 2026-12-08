@@ -235,7 +235,7 @@ export function PetDesktopWindow({ variant = "docked" }: { variant?: PetDesktopW
   const sendChat = async (): Promise<void> => {
     const message = draft.trim();
     if (!message || !petSessionId) return;
-    const clientMessageId = `pet-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const clientMessageId = `pet-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
     const queued = chatBusy || pendingDispatchesRef.current > 0;
     pendingDispatchesRef.current += 1;
     setDraft("");

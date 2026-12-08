@@ -2,58 +2,18 @@ import { OneShotTaskPanel } from "./OneShotTaskPanel.js";
 import { EnvironmentMenu } from "./EnvironmentMenu.js";
 import React from "react";
 import { api, ApiError } from "./auth.js";
-import { setApiProject, setApiWorkspace, validProjectId } from "./api-context.js";
+import { setApiProject, setApiWorkspace } from "./api-context.js";
 import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import { WebsiteSetupSteps } from "./WebsiteSetupSteps.js";
 import "./projects.css";
 
-export interface RuntimeProject {
-  id: string;
-  name: string;
-  status: "stopped" | "starting" | "running" | "stopping" | "error";
-  generation: number;
-  createdAt: number;
-  error?: string;
-}
-
-interface ProjectSnapshot {
-  runtime: "docker";
-  projects: RuntimeProject[];
-  available: boolean;
-  oneShotTasks?: boolean;
-  error?: string;
-}
-
-function validProject(value: unknown): value is RuntimeProject {
-  if (!value || typeof value !== "object") return false;
-  const item = value as RuntimeProject;
-  return (
-    validProjectId(item.id) &&
-    typeof item.name === "string" &&
-    item.name.length > 0 &&
-    ["stopped", "starting", "running", "stopping", "error"].includes(item.status) &&
-    Number.isSafeInteger(item.generation) &&
-    item.generation >= 0 &&
-    Number.isSafeInteger(item.createdAt) &&
-    item.createdAt >= 0 &&
-    (item.error === undefined || typeof item.error === "string")
-  );
-}
-
-function parseSnapshot(value: unknown): ProjectSnapshot {
-  const snapshot = value as ProjectSnapshot | undefined;
-  if (
-    !snapshot ||
-    snapshot.runtime !== "docker" ||
-    typeof snapshot.available !== "boolean" ||
-    !Array.isArray(snapshot.projects) ||
-    !snapshot.projects.every(validProject) ||
-    new Set(snapshot.projects.map((item) => item.id)).size !== snapshot.projects.length ||
-    (snapshot.error !== undefined && typeof snapshot.error !== "string")
-  )
-    throw new Error("服务端返回了无效的项目列表，请重试。");
-  return snapshot;
-}
+import {
+  parseSnapshot,
+  validProject,
+  type RuntimeProject,
+  type ProjectSnapshot,
+} from "./project-snapshot.js";
+export type { RuntimeProject } from "./project-snapshot.js";
 
 function selectedProject(): string | null {
   return new URL(window.location.href).searchParams.get("project");
@@ -410,7 +370,7 @@ export function ProjectsGate({
         <h1>
           {firstWorkspace
             ? onSkipSetup
-              ? "按需使用云端"
+              ? "云端项目"
               : "为第一个想法，建一个工作区"
             : accountControl
               ? "云端项目"
@@ -419,7 +379,7 @@ export function ProjectsGate({
         <p>
           {firstWorkspace
             ? onSkipSetup
-              ? "创建云端项目是可选的，需要云端运行环境时再创建。你可以先连接电脑已有的项目，或管理账号与安全设置。"
+              ? "需要在云端保存项目文件或使用终端时，可以在这里创建项目。"
               : "账号已就绪。给工作区起个名字，我们会为你准备好独立的文件、对话和运行环境。"
             : "每个项目有独立的运行环境、文件、会话和配置。打开后继续你的工作。"}
         </p>
@@ -432,9 +392,8 @@ export function ProjectsGate({
                 disabled={!!busy}
                 onClick={onSkipSetup}
               >
-                暂不创建
+                直接聊天
               </button>
-              <span>返回云端或电脑选择</span>
             </div>
           ) : (
             <WebsiteSetupSteps current={2} />
@@ -481,7 +440,7 @@ export function ProjectsGate({
                   ＋
                 </span>
                 <div>
-                  <h2>{onSkipSetup ? "需要时，再创建云端项目" : "从一个小目标开始"}</h2>
+                  <h2>{onSkipSetup ? "创建云端项目" : "从一个小目标开始"}</h2>
                   <p>例如整理学习资料、规划一个产品，或完成一项日常任务。</p>
                 </div>
               </div>
@@ -520,7 +479,9 @@ export function ProjectsGate({
             </form>
             {firstWorkspace ? (
               <p className="project-first-next">
-                下一步：连接你选择的模型，然后开始第一段对话。模型服务和 API Key 由你自行提供。
+                {onSkipSetup
+                  ? "项目文件和模型配置保存在这个项目里。"
+                  : "下一步：连接你选择的模型，然后开始第一段对话。模型服务和 API Key 由你自行提供。"}
               </p>
             ) : null}
           </section>

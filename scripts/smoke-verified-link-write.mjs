@@ -1,3 +1,4 @@
+import { runOperationReplay } from "./run-operation-replay.mjs";
 import assert from "node:assert/strict";
 import { linkProviderModuleUrl } from "./fixtures/link-provider-module.mjs";
 import { spawn } from "node:child_process";
@@ -306,6 +307,32 @@ if (process.argv[2] === "--worker") {
   } finally {
     await restarted.dispose();
   }
+  if (process.argv.includes("--long-replay")) {
+    const phases = Array.from({ length: 3 }, (_, phase) =>
+      Array.from({ length: 8 }, (_, step) => ({
+        name: `resume phase ${phase + 1}, step ${step + 1}`,
+        input: `fixture unknown; resume phase ${phase + 1} step ${step + 1}`,
+        options: {
+          sessionId: "unknown-session",
+          clientMessageId: `unknown-replay-${phase}-${step}`,
+          behaviorMode: "verification-fixture",
+        },
+        expectReason: "unverified_write",
+      })),
+    );
+    const report = await runOperationReplay({
+      phases,
+      createEngine,
+      onResult(name, result) {
+        assert.match(
+          result.text,
+          /尚未通过独立回读验证/,
+          name + " reports the verified write state",
+        );
+      },
+    });
+    process.stdout.write(JSON.stringify({ type: "operation-replay", ...report }) + "\n");
+  }
   const repeating = createEngine(7);
   try {
     const mismatch = await repeating.run("fixture mismatch", {
@@ -339,10 +366,19 @@ if (process.argv[2] === "--worker") {
       request.socket.destroy();
       return;
     }
+    const repository = `https://api.github.com/repos/${input.params.owner}/${input.params.repo}`;
     const data =
       input.action === "list_issues"
         ? { issues: [] }
-        : { number: 7, title: "Synthetic issue", body: "Synthetic body", state: "open" };
+        : {
+            id: 1007,
+            number: 7,
+            title: "Synthetic issue",
+            body: "Synthetic body",
+            state: "open",
+            repository_url: repository,
+            url: `${repository}/issues/7`,
+          };
     if (input.action === "get_issue" && input.params.repo === "mismatch")
       data.title = "Different observed title";
     response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(data));
@@ -358,7 +394,7 @@ if (process.argv[2] === "--worker") {
     [
       fileURLToPath(import.meta.url),
       "--worker",
-      ...(process.argv.includes("--retention") ? ["--retention"] : []),
+      ...process.argv.slice(2).filter((flag) => ["--retention", "--long-replay"].includes(flag)),
     ],
     {
       cwd: root,
@@ -386,7 +422,10 @@ if (process.argv[2] === "--worker") {
   child.stderr.on("data", (data) => {
     output += String(data);
   });
-  const timeout = setTimeout(() => child.kill("SIGKILL"), 30_000);
+  const timeout = setTimeout(
+    () => child.kill("SIGKILL"),
+    process.argv.includes("--long-replay") ? 90_000 : 30_000,
+  );
   try {
     for (let i = 0; i < 100 && !existsSync(receipts); i++)
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -412,6 +451,27 @@ if (process.argv[2] === "--worker") {
       calls.filter((call) => call.params.repo === "mismatch").map((call) => call.action),
       ["list_issues", "create_issue", "get_issue", "get_issue"],
     );
+    if (process.argv.includes("--long-replay")) {
+      const line = output
+        .split("\n")
+        .find((entry) => entry.startsWith('{"type":"operation-replay",'));
+      assert.ok(line, "The guarded worker produced a replay report");
+      const report = JSON.parse(line);
+      assert.deepEqual(report, {
+        type: "operation-replay",
+        phases: 3,
+        turns: 24,
+        reasons: { unverified_write: 24 },
+      });
+      assert.equal(
+        calls.filter((call) => call.action === "create_issue" && call.params.repo === "unknown")
+          .length,
+        1,
+      );
+      process.stdout.write(
+        JSON.stringify({ ...report, uncertainWritesSent: 1, uncertainWritesReplayed: 0 }) + "\n",
+      );
+    }
     assert.ok(output.includes("compiled SDK Engine verified-write lifecycle passed"));
     process.stdout.write(
       "Verified Link write smoke passed: actual Node SDK Engine, bounded independent readbacks, durable correction, restart without duplicate send; guarded worker confirmed.\n",

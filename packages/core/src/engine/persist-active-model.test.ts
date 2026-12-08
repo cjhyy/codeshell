@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { describe, it, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import {
   chmodSync,
@@ -18,11 +19,10 @@ import { persistActiveModel } from "./persist-active-model.js";
 // NOT the deleted legacy activeKey/model.* mirror.
 describe("switchModel persists defaults.text", () => {
   let home: string;
-  let prevHome: string | undefined;
+  let restoreHome: () => void;
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), "cs-persist-"));
-    prevHome = process.env.HOME;
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
     // seed a settings.json with two text connections so the pool has keys to switch between
     mkdirSync(join(home, ".code-shell"), { recursive: true });
     writeFileSync(
@@ -61,8 +61,7 @@ describe("switchModel persists defaults.text", () => {
     );
   });
   afterEach(() => {
-    if (prevHome === undefined) delete process.env.HOME;
-    else process.env.HOME = prevHome;
+    restoreHome();
     rmSync(home, { recursive: true, force: true });
   });
 

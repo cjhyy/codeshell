@@ -8,6 +8,7 @@ import {
   isCliUsage,
   hasRecordedTokenUsage,
   readUsageOverview,
+  recordedUsageMetrics,
   type UsageOverview,
   type UsageRange,
 } from "./usageOverview";
@@ -47,22 +48,16 @@ export function UsagePage() {
 
   const format = (value: number) =>
     new Intl.NumberFormat(lang === "zh" ? "zh-CN" : "en-US").format(value);
-  const apiRequests =
-    overview?.models
-      .filter((row) => !isCliUsage(row))
-      .reduce((sum, row) => sum + row.requests - (row.notSentRequests ?? 0), 0) ?? 0;
-  const cliTurns =
-    overview?.models.filter(isCliUsage).reduce((sum, row) => sum + row.requests, 0) ?? 0;
   const totals = overview?.totals;
-  const knownTokens = !!totals && hasRecordedTokenUsage(totals);
-  const metrics: Array<readonly [string, number | null]> = totals
+  const recorded = overview && recordedUsageMetrics(overview);
+  const metrics: Array<readonly [string, number | null]> = recorded
     ? [
-        [t("usagePage.total"), knownTokens ? totals.totalTokens : null],
-        [t("usagePage.input"), knownTokens ? totals.promptTokens : null],
-        [t("usagePage.output"), knownTokens ? totals.completionTokens : null],
-        [t("usagePage.cached"), knownTokens ? totals.cacheReadTokens : null],
-        [t("usagePage.requests"), apiRequests],
-        [t("usagePage.turns"), cliTurns],
+        [t("usagePage.total"), recorded.totalTokens],
+        [t("usagePage.input"), recorded.promptTokens],
+        [t("usagePage.output"), recorded.completionTokens],
+        [t("usagePage.cached"), recorded.cacheReadTokens],
+        [t("usagePage.requests"), recorded.apiRequests],
+        [t("usagePage.turns"), recorded.cliTurns],
       ]
     : [];
 

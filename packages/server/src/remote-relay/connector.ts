@@ -34,11 +34,16 @@ export interface DeviceRelayConnectorOptions {
   credential?: string;
   /** Main-owned rotating credentials, resolved before each control connection. */
   getCredential?: (signal: AbortSignal) => Promise<string>;
+  /**
+   * Account mode only: the owner's saved continuity proof. Reusing it after an
+   * app restart keeps phones bound to this computer; omitted, each start mints one.
+   */
+  continuity?: string;
   /** Target is always 127.0.0.1; stopping its Host revokes this capability. */
   localHost: RelayLocalTarget;
   /** Additional trusted CA for private installations; TLS verification stays enabled. */
   ca?: ConnectionOptions["ca"];
-  onState?: (state: DeviceRelayState) => void;
+  onState?: (state: DeviceRelayState, leaseId?: string) => void;
   /**
    * Opt-in: lets the directory mint a one-time phone pairing token for its
    * owner. Omitted, the feature is neither advertised nor accepted.
@@ -63,6 +68,8 @@ export function createDeviceRelayConnector(
     !isRelayHostId(options.hostId) ||
     (!options.getCredential && !isRelayToken(options.credential)) ||
     (options.getCredential !== undefined && typeof options.getCredential !== "function") ||
+    (options.continuity !== undefined &&
+      (!options.getCredential || !isRelayToken(options.continuity))) ||
     (options.issuePairing !== undefined && typeof options.issuePairing !== "function") ||
     !options.localHost ||
     !Number.isInteger(options.localHost.port) ||
@@ -81,8 +88,8 @@ export function createDeviceRelayConnector(
     },
   };
   // Only the main-owned account credential path opts into resumable authority.
-  // Keep this proof across control retries/credential rotation, never persist or
-  // send it on data streams. Explicit close retires it, unlike a socket retry.
+  // Keep this proof across control retries/credential rotation and never send it
+  // on data streams. Only the owner's encrypted registration may persist it.
   let continuity: string | undefined;
   let generation = 0;
   let running = false;
@@ -93,9 +100,9 @@ export function createDeviceRelayConnector(
   let credentialAttempt: AbortController | undefined;
   const pending = new Set<Promise<void>>();
   const streams = new Set<RelayLocalStream>();
-  const state = (value: DeviceRelayState) => {
+  const state = (value: DeviceRelayState, leaseId?: string) => {
     try {
-      config.onState?.(value);
+      config.onState?.(value, leaseId);
     } catch {
       /* Observers cannot retain live transports. */
     }
@@ -237,7 +244,7 @@ export function createDeviceRelayConnector(
         clearTimeout(deadline);
         ws.send(JSON.stringify({ type: "ready", v: 1, leaseId }));
         failures = 0;
-        state("ready");
+        state("ready", leaseId);
         return;
       }
       if (message.type === "pair") {
@@ -289,7 +296,9 @@ export function createDeviceRelayConnector(
       config.localHost.signal.throwIfAborted();
       if (running) return;
       if (closing) throw new Error("Device relay connector is closing");
-      continuity = config.getCredential ? randomBytes(32).toString("base64url") : undefined;
+      continuity = config.getCredential
+        ? (config.continuity ?? randomBytes(32).toString("base64url"))
+        : undefined;
       config.localHost.signal.addEventListener("abort", revoke, { once: true });
       running = true;
       failures = 0;

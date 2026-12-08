@@ -37,9 +37,12 @@ describe("PendingMobileApprovals", () => {
       generation: 2,
       expiresAt: 2_000,
     });
+    expect(pending.pendingSessions(["s2"])).toEqual([]);
+    expect(pending.pendingSessions(["s2", "s1"])).toEqual(["s1"]);
     now = 1_999;
     expect(pending.replayLines("s1")).toEqual([line]);
     now = 2_000;
+    expect(pending.pendingSessions(["s1"])).toEqual([]);
     expect(pending.find("s1", "ask-1")).toBeUndefined();
     expect(pending.replayLines("s1")).toEqual([]);
     expect(pending.replayAllLines()).toEqual([]);

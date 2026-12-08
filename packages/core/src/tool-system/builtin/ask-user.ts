@@ -12,8 +12,9 @@
  * handler undefined; asynchronous questions never fall back to blocking.
  */
 
-import type { ToolDefinition } from "../../types.js";
+import type { AskUserQuestionOutcome, ToolDefinition } from "../../types.js";
 import type { ToolContext, AskUserOptions } from "../context.js";
+import type { ToolSuccess } from "./index.js";
 
 // Re-export AskUserFn from its canonical home in tool-system/context.ts so
 // existing imports of `AskUserFn` from this module keep working. Type-only.
@@ -102,12 +103,21 @@ export const askUserAsyncToolDef: ToolDefinition = {
 };
 
 /**
- * Tool execution. Forwards to ToolContext.askUser.
+ * Tool execution. Forwards to ToolContext.askUser and resolves to the
+ * model-facing text.
  */
 export async function askUserTool(
   args: Record<string, unknown>,
   ctx?: ToolContext,
 ): Promise<string> {
+  return modelText(await askUserToolRecorded(args, ctx));
+}
+
+/** Registry executor: the model text plus how the question ended, for clients. */
+export async function askUserToolRecorded(
+  args: Record<string, unknown>,
+  ctx?: ToolContext,
+): Promise<string | ToolSuccess> {
   const question = args.question as string;
   if (!question) return "Error: question is required";
 
@@ -115,11 +125,21 @@ export async function askUserTool(
     return "Error: AskUserQuestion is not available in headless mode. Make a reasonable assumption and proceed.";
   }
 
-  const opts: AskUserOptions = { ...parseOptions(args), autoResolveMs: ASK_USER_AUTO_RESOLVE_MS };
+  let outcome: AskUserQuestionOutcome | undefined;
+  const opts: AskUserOptions = {
+    ...parseOptions(args),
+    autoResolveMs: ASK_USER_AUTO_RESOLVE_MS,
+    ...(ctx.toolCallId ? { toolCallId: ctx.toolCallId } : {}),
+    onOutcome: (value) => {
+      outcome = value;
+    },
+  };
 
   try {
     const answer = await ctx.askUser(question, opts);
-    return answer || "(user provided empty response)";
+    const result = answer || "(user provided empty response)";
+    // Clients redraw the answered card from this record, not from the text.
+    return outcome ? { ok: true, result, question: outcome } : result;
   } catch (err) {
     return `Error asking user: ${(err as Error).message}`;
   }
@@ -130,6 +150,14 @@ export async function askUserAsyncTool(
   args: Record<string, unknown>,
   ctx?: ToolContext,
 ): Promise<string> {
+  return modelText(await askUserAsyncToolRecorded(args, ctx));
+}
+
+/** Registry executor: the receipt plus the request id clients pair the answer with. */
+export async function askUserAsyncToolRecorded(
+  args: Record<string, unknown>,
+  ctx?: ToolContext,
+): Promise<string | ToolSuccess> {
   const question = args.question;
   if (typeof question !== "string" || !question.trim()) return "Error: question is required";
 
@@ -137,12 +165,27 @@ export async function askUserAsyncTool(
     return "Error: AskUserQuestionAsync is not available in this host. No question was displayed. Continue independent work, or use AskUserQuestion if you need to wait for an answer.";
   }
 
+  let outcome: AskUserQuestionOutcome | undefined;
+  const opts = parseOptions(args);
   try {
-    const receipt = await ctx.askUserAsync(question, parseOptions(args));
-    return receipt || "Question displayed. The user may answer later; no answer has been received.";
+    const receipt = await ctx.askUserAsync(question, {
+      ...opts,
+      ...(ctx.toolCallId ? { toolCallId: ctx.toolCallId } : {}),
+      onOutcome: (value) => {
+        outcome = value;
+      },
+    });
+    const result =
+      receipt || "Question displayed. The user may answer later; no answer has been received.";
+    // Clients pair the later answer message with this call by its request id.
+    return outcome ? { ok: true, result, question: outcome } : result;
   } catch (err) {
     return `Error displaying question: ${(err as Error).message}`;
   }
+}
+
+function modelText(out: string | ToolSuccess): string {
+  return typeof out === "string" ? out : (out.result ?? "");
 }
 
 function parseOptions(args: Record<string, unknown>): AskUserOptions | undefined {

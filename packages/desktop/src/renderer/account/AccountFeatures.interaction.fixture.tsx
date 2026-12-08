@@ -99,6 +99,11 @@ const cloudActions: string[] = [];
 const cloudOrigins: string[] = [];
 const retryOrder: string[] = [];
 const remoteCalls: string[] = [];
+const trustedCalls: string[] = [];
+let trustedPhones = [
+  { id: "phone-a", name: "Alice phone", client: "native-app", lastUsedAt: 2 },
+  { id: "phone-b", client: "browser", lastUsedAt: 1 },
+];
 let remoteListener: ((next: any) => void) | undefined;
 let remoteStatus = {
   state: "stopped",
@@ -106,6 +111,7 @@ let remoteStatus = {
   accountId: "account",
   relayOrigin: "https://account.example",
   remoteAccessEnabled: false,
+  computerPasscodeEnabled: false,
 };
 let cloudResolve!: (result: unknown) => void;
 const cloudLate = new Promise((resolve) => {
@@ -157,8 +163,22 @@ window.codeshell = {
       remoteListener?.(remoteStatus);
     },
     relay: {
-      ...(scenario === "remote-access"
+      ...(scenario.startsWith("remote-access")
         ? {
+            trustedPhones: async (request: { revoke?: string; revokeAll?: true } = {}) => {
+              trustedCalls.push(JSON.stringify(request));
+              if (scenario === "remote-access-old-relay") return { supported: false };
+              if (request.revoke)
+                trustedPhones = trustedPhones.filter((phone) => phone.id !== request.revoke);
+              if (request.revokeAll) trustedPhones = [];
+              return { supported: true, phones: trustedPhones };
+            },
+            configureComputerPasscode: async (value: string | null) => {
+              assert.equal(remoteStatus.state, "ready");
+              remoteCalls.push(value === null ? "disable-passcode" : "save-passcode");
+              remoteStatus = { ...remoteStatus, computerPasscodeEnabled: value !== null };
+              remoteListener?.(remoteStatus);
+            },
             status: async () => remoteStatus,
             onStatus: (listener: (next: any) => void) => {
               remoteListener = listener;
@@ -235,7 +255,7 @@ const render = async () =>
       <I18nProvider>
         {scenario.startsWith("late-") || scenario === "unmount" ? (
           <FeatureLifecycleProbe />
-        ) : scenario === "remote-access" ? (
+        ) : scenario.startsWith("remote-access") ? (
           <AccountRemoteAccessSettings
             identity={{ origin: "https://account.example", accountId: "account" }}
           />
@@ -333,8 +353,60 @@ try {
     await update(() => props(control()).onClick());
     assert.equal(props(control())["aria-checked"], false);
     assert.deepEqual(remoteCalls, ["start", "stop"]);
+    const input = () =>
+      nodes(container).find((n) => n.tagName === "INPUT" && props(n).type === "password");
+    const form = () => nodes(container).find((n) => n.tagName === "FORM");
+    assert.equal(props(button("开启电脑口令")).disabled, true);
+    // A new passcode needs at least 10 characters.
+    await update(() => props(input()).onChange({ target: { value: "short-123" } }));
+    assert.equal(props(button("开启电脑口令")).disabled, true);
+    assert.ok(text(container).includes("电脑口令至少 10 个字符。"));
+    await update(() => props(form()).onSubmit({ preventDefault() {} }));
+    assert.equal(props(input()).value, "short-123");
+    await update(() => props(input()).onChange({ target: { value: "fixture-001" } }));
+    await update(() => props(form()).onSubmit({ preventDefault() {} }));
+    assert.equal(props(control())["aria-checked"], true);
+    assert.equal(props(input()).value, "");
+    assert.ok(button("更换电脑口令"));
+    await update(() => props(input()).onChange({ target: { value: "fixture-002" } }));
+    await update(() => props(form()).onSubmit({ preventDefault() {} }));
+    await update(() => props(button("关闭电脑口令")).onClick());
+    assert.ok(button("开启电脑口令"));
+    assert.deepEqual(remoteCalls, [
+      "start",
+      "stop",
+      "start",
+      "save-passcode",
+      "save-passcode",
+      "disable-passcode",
+    ]);
     assert.equal(enrolled, 0);
     assert.equal(resumed, 0);
+    // Trusted phones reload after every passcode change, then revoke one and all.
+    assert.ok(trustedCalls.length >= 3);
+    assert.ok(text(container).includes("Alice phone"));
+    assert.ok(text(container).includes("手机浏览器"));
+    await update(() => props(button("撤销受信手机 Alice phone")).onClick());
+    assert.equal(button("撤销受信手机 Alice phone"), undefined);
+    assert.equal(button("全部撤销"), undefined);
+    trustedPhones = [...trustedPhones, { id: "phone-c", client: "native-app", lastUsedAt: 3 }];
+    await update(() => props(input()).onChange({ target: { value: "fixture-003" } }));
+    await update(() => props(form()).onSubmit({ preventDefault() {} }));
+    assert.ok(button("全部撤销"));
+    await update(() => props(button("全部撤销")).onClick());
+    await update(() => {});
+    assert.ok(text(container).includes("暂无受信手机。"));
+    assert.deepEqual(
+      trustedCalls.filter((call) => call !== "{}"),
+      ['{"revoke":"phone-a"}', '{"revokeAll":true}'],
+    );
+  } else if (scenario === "remote-access-old-relay") {
+    assert.ok(text(container).includes("当前中继不支持受信手机管理。"));
+    assert.equal(
+      nodes(container).find((n) => props(n).role === "alert"),
+      undefined,
+    );
+    assert.deepEqual(trustedCalls, ["{}"]);
   } else if (scenario.startsWith("late-")) {
     assert.equal(button("测试账号功能"), undefined);
     await update(() => subscribed!(featureSnapshot("sign-in")));
@@ -450,18 +522,23 @@ try {
       if (pendingReason === "relay_connecting") assert.ok(text(gated).includes("正在连接"));
       if (scenario === "phone") {
         assert.equal(button("通过当前账号登记电脑"), undefined);
-        assert.equal(props(button("重试连接")).disabled, false);
-        assert.equal(enrolled, 0, "Account binding is automatic, not a form submission");
-        retryOrder.length = 0;
-        await update(() => props(button("重试连接")).onClick());
-        assert.equal(resumed, 1);
-        assert.deepEqual(retryOrder, ["resume"]);
+        await update(() => props(button("在账号设置中管理远程访问")).onClick());
+        assert.equal(signIns, 1);
+        assert.equal(enrolled, 0);
       }
     } else if (scenario === "remote")
       assert.ok(nodes(container).some((n) => props(n)["data-link-runtime"] === "server"));
     else if (scenario === "phone") {
-      assert.ok(nodes(container).some((n) => n.tagName === "IMG"));
-      assert.deepEqual(qrValues, ["https://account.example/devices"]);
+      assert.ok(
+        nodes(container).some(
+          (node) => node.tagName === "P" && text(node) === "https://account.example/devices",
+        ),
+      );
+      assert.equal(
+        nodes(container).some((n) => n.tagName === "IMG"),
+        false,
+      );
+      assert.deepEqual(qrValues, []);
     } else {
       assert.ok(button(label));
       assert.equal(props(button(label)).disabled, false);

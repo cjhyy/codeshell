@@ -70,8 +70,12 @@ export interface MobileExternalRuntimeCommandsDeps {
   authority: (sessionId: string) => Promise<Authority>;
   owner: (sessionId: string) => number | undefined;
   ownerRevision?: (sessionId: string) => unknown;
-  control: () => Pick<ExternalRuntimeControl, "epoch" | "isEnabled" | "send" | "interrupt"> | null;
-  mirror: Pick<ExternalRuntimeMirror, "runtimeEpoch" | "getCwd" | "captureActiveRun">;
+  control: () =>
+    | (Pick<ExternalRuntimeControl, "epoch" | "isEnabled" | "send" | "interrupt"> &
+        Partial<Pick<ExternalRuntimeControl, "stop">>)
+    | null;
+  mirror: Pick<ExternalRuntimeMirror, "runtimeEpoch" | "getCwd" | "captureActiveRun"> &
+    Partial<Pick<ExternalRuntimeMirror, "isSessionRunning">>;
   isExternal: (sessionId: string) => boolean;
   exists: (sessionId: string) => boolean;
   attachmentPath: (path: string, cwd: string) => Promise<string>;
@@ -255,6 +259,46 @@ export class MobileExternalRuntimeCommands {
     }
   }
 
+  /**
+   * Desktop parity (`switchActiveModel`): the selected Codex / Claude Code Session
+   * continues on a native model under the same ID. The CLI is stopped first, then
+   * `persist` records the native model so every reader classifies it as native.
+   */
+  async leaveExternal(
+    viewer: string | undefined,
+    device: string | undefined,
+    sessionId: string,
+    persist: (cwd: string, assertCurrent: () => void) => void,
+  ): Promise<void> {
+    const selection = viewer ? this.selections.get(viewer) : undefined;
+    if (
+      !viewer ||
+      !device ||
+      !selection?.authority ||
+      !selection.external ||
+      selection.sessionId !== sessionId ||
+      selection.deviceId !== device
+    )
+      throw new Error("请重新打开这个会话后再切换模型。");
+    const assertCurrent = () => this.assertSelection(viewer, device, selection);
+    assertCurrent();
+    const control = this.deps.control();
+    if (!control?.stop) throw new Error("外部运行时尚未就绪，未切换到原生模型。");
+    if (this.preparing.has(sessionId) || this.deps.mirror.isSessionRunning?.(sessionId))
+      throw new Error("当前外部会话仍在运行，请等待本轮结束后再切换模型。");
+    await control.stop(sessionId);
+    assertCurrent();
+    if (this.deps.control()?.epoch !== control.epoch)
+      throw new Error("会话运行环境已改变，请重试。");
+    persist(selection.authority.cwd, assertCurrent);
+    selection.external = false;
+    // Other tabs still hold an external route to this Session; they re-select.
+    for (const [other, routed] of this.externalRoutes)
+      if (routed === sessionId) this.externalRoutes.delete(other);
+    for (const [other, held] of this.selections)
+      if (other !== viewer && held.sessionId === sessionId) this.revoke(other);
+  }
+
   revoke(viewer: string, releaseRoute = false): void {
     this.selections.delete(viewer);
     if (releaseRoute) this.externalRoutes.delete(viewer);
@@ -288,7 +332,13 @@ export class MobileExternalRuntimeCommands {
         throw new Error("Session selection authority changed");
     };
     assertCurrent();
-    return { key: selection.token, stamp: authority.stamp, owner, assertCurrent };
+    return {
+      key: selection.token,
+      stamp: authority.stamp,
+      cwd: authority.cwd,
+      owner,
+      assertCurrent,
+    };
   }
   isExternal(sessionId: string, viewer?: string, newlyMintedNative = false): boolean {
     const selection = viewer ? this.selections.get(viewer) : undefined;
@@ -385,8 +435,7 @@ export class MobileExternalRuntimeCommands {
     // Initial classification uses persisted producer identity. The command
     // routing guard above separately requires a current accepted selection.
     const external =
-      this.deps.isExternal(event.sessionId) ||
-      this.externalRoutes.get(viewer) === event.sessionId;
+      this.deps.isExternal(event.sessionId) || this.externalRoutes.get(viewer) === event.sessionId;
     // A native worker can acknowledge the first turn before its state is on disk.
     // Leave an unknown selection unbound until a later select can identify it.
     if (!external && !this.deps.exists(event.sessionId)) return;

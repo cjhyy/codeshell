@@ -26,6 +26,8 @@ import { admitGoalControl, type ClaimGoalControl } from "./goal-control-admissio
 import {
   handleCancelRequest,
   handleSteerRequest,
+  handleQueueFollowUpRequest,
+  handleQueuedInputRequest,
   runAcceptance,
   runOptions,
 } from "./server-run-controls.js";
@@ -102,8 +104,8 @@ import {
 } from "./output-history-quiescence.js";
 import { logger } from "../logging/logger.js";
 import { nanoid } from "nanoid";
-import { UserDecisionLifecycle } from "./user-decision-lifecycle.js";
-import { withRunTrigger, type ChatSession } from "./chat-session.js";
+import { clientQuestionOptions, UserDecisionLifecycle } from "./user-decision-lifecycle.js";
+import { withRunTrigger, type ChatSession, type TurnOpts } from "./chat-session.js";
 import type { ChatSessionManager, EngineConfigSlice } from "./chat-session-manager.js";
 import { wakeSessionForBackgroundResults } from "./background-result-wakeup.js";
 import { BackgroundParkHost } from "./background-park.js";
@@ -667,6 +669,21 @@ export class AgentServer {
         [Methods.Query]: (req) => this.handleQuery(req),
         [Methods.Inject]: (req) => this.handleInject(req),
         [Methods.Steer]: (req) => this.handleSteer(req),
+        [Methods.QueuedInput]: (req) =>
+          handleQueuedInputRequest(req, {
+            transport: this.transport,
+            chatManager: this.chatManager,
+          }),
+        [Methods.QueueFollowUp]: (req) =>
+          handleQueueFollowUpRequest(req, {
+            transport: this.transport,
+            chatManager: this.chatManager,
+            stream: (sessionId, event) => {
+              this.observeSessionStream(sessionId, event);
+              this.notify(Methods.StreamEvent, { sessionId, event });
+            },
+            boundary: (sessionId, state) => this.observeRunBoundary(sessionId, state),
+          }),
         [Methods.Unsteer]: (req) => this.handleUnsteer(req),
         [Methods.CloseSession]: (req) => this.handleCloseSession(req),
         [Methods.ReleaseWorkspace]: (req) => this.sessionWorkspaceRpc.release(req),
@@ -1916,7 +1933,7 @@ export class AgentServer {
         }
         start.signal.throwIfAborted();
         const leaderId = params.clientMessageId;
-        const run = session.enqueueTurn(params.task, {
+        const options: TurnOpts = {
           ...runOptions(params, () => session.getGoal()),
           registeredRunTools: clientTools?.(approvalRegistration.target),
           ...(this.backgroundPark &&
@@ -1983,7 +2000,8 @@ export class AgentServer {
           kind: params.kind,
           approvalRouter: this.approvalRouter,
           assertCanStart: requireUnarchived,
-        });
+        };
+        const run = session.enqueueTurn(params.task, options, params.editableQueuedInput);
         // ChatSession now owns cancellation, including turns queued behind an
         // active run. Do not let a later cancel affect a newer preparation.
         releaseStart();
@@ -3623,7 +3641,7 @@ export class AgentServer {
         });
       },
     );
-    const { signal: _s, throwOnFailure: _t, autoResolveMs: _a, ...questionOptions } = opts ?? {};
+    const questionOptions = clientQuestionOptions(opts);
     try {
       this.notify(Methods.ApprovalRequest, {
         ...routeEnvelope,
@@ -3638,6 +3656,7 @@ export class AgentServer {
       this.retireSessionApproval(session, requestId, "cancelled");
       return Promise.reject(error);
     }
+    opts?.onOutcome?.({ status: "asked", requestId });
     return Promise.resolve(
       `Question displayed (requestId: ${requestId}). No answer has been received. ` +
         "Continue work that does not depend on the answer. The user's reply will arrive as a later user message; silence is not consent.",

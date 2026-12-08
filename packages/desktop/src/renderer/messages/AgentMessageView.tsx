@@ -5,6 +5,7 @@ import { StreamingMarkdown } from "./StreamingMarkdown";
 import { useT } from "../i18n/I18nProvider";
 import { useSubagentNavigation } from "../subagents/SubagentNavigation";
 import { Bot, ChevronDown, ChevronRight, ArrowUpRight } from "lucide-react";
+import { TaskDeliveryReview } from "./TaskDeliveryReview";
 
 function AgentMessageViewImpl({ message }: { message: AgentMessage }) {
   const { t } = useT();
@@ -92,6 +93,13 @@ function AgentMessageViewImpl({ message }: { message: AgentMessage }) {
               {t("msg.agent.transcript")}
               <ArrowUpRight size={13} aria-hidden="true" />
             </button>
+          )}
+          {navigation?.sessionId && message.delivery && (
+            <TaskDeliveryReview
+              key={message.delivery.id}
+              parentSessionId={navigation.sessionId}
+              delivery={message.delivery}
+            />
           )}
         </div>
         {isExpanded && (

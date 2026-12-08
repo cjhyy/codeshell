@@ -105,6 +105,7 @@ export class ExternalRuntimeSessionRecorder {
   /** The native run envelope (trigger, run identity, outcome) on this Session's output. */
   envelope: ExternalRunEnvelope | undefined;
   /** The run this submission's `runId` replaced, and the submission's own id (`session_started`). */
+  private runClientMessageId?: string;
   private runOrigin: { previousRunId?: string; clientMessageId?: string } = {};
   private runClosed = true;
   private runTiming: ReturnType<typeof createRunTiming> | undefined;
@@ -276,6 +277,7 @@ export class ExternalRuntimeSessionRecorder {
     if (!continueRun) {
       const state = this.manager.readSessionState(this.sessionId);
       if (!state) throw new Error("Session no longer exists");
+      this.runClientMessageId = input.clientMessageId;
       this.runOrigin = {
         ...(state.runId ? { previousRunId: state.runId } : {}),
         // Only an announced message has a bubble its run can be folded under.
@@ -367,6 +369,9 @@ export class ExternalRuntimeSessionRecorder {
 
   get outputFailed(): boolean {
     return this.persistenceFailed;
+  }
+  get outputClientMessageId(): string | undefined {
+    return this.runClientMessageId;
   }
   get outputRunId(): string | undefined {
     return this.runId;

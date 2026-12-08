@@ -39,6 +39,7 @@ export function bindRemoteServices(
     (method, input, signal) => {
       if (method.startsWith("rooms/") && roomSources)
         return roomService().run(method, input, signal);
+      if (method === "cloud/shutdown") return account.close();
       if (method === "cloud/account") return account.run(input, signal);
       if (method.startsWith("devices/")) return devices.run(method, input, signal);
       if (method.startsWith("projects/")) return projects.run(method, input, signal);
@@ -47,7 +48,7 @@ export function bindRemoteServices(
     () => {
       closeRooms();
       devices.close();
-      account.close();
+      void account.close();
       void Promise.allSettled([mobile.close(), projects.close()]);
     },
     (method, raw) => {
@@ -67,7 +68,7 @@ export function bindRemoteServices(
       closeRooms();
       devices.close();
       try {
-        await Promise.allSettled([projects.close(), mobile.close()]);
+        await Promise.allSettled([account.close(), projects.close(), mobile.close()]);
       } finally {
         peer.close();
       }

@@ -52,7 +52,8 @@ const http = createServer(async (req, res) => {
 });
 await new Promise((resolveListen) => http.listen(0, "127.0.0.1", resolveListen));
 const endpoint = `http://127.0.0.1:${http.address().port}/v1`;
-// Host settings resolve HOME/.code-shell. CODE_SHELL_HOME is not a settings override.
+// Host settings resolve from CODE_SHELL_HOME, which the confined worker env
+// points at <child home>/.code-shell.
 // The child-only home never changes this process or the user's settings.
 const fixtureUserHome = join(root, "isolated-user-home");
 const origin = new URL(endpoint).origin;

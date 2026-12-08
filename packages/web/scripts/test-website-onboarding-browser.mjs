@@ -379,6 +379,13 @@ try {
     await visibility.click();
     await shot(page, `${prefix}-02-register`);
     await page.getByRole("button", { name: "创建账号", exact: true }).click();
+    await page.getByLabel("任务内容", { exact: true }).waitFor();
+    const modelLabel = page.getByRole("button", { name: "连接模型", exact: true }).locator("span");
+    assert.ok(
+      await modelLabel.evaluate((node) => node.clientWidth >= node.scrollWidth),
+      "the model connection label fits on one line",
+    );
+    await shot(page, `${prefix}-workspace-free`);
     await page.getByLabel("任务内容", { exact: true }).fill("先问一个普通问题");
     assert.equal(new URL(page.url()).searchParams.has("target"), false);
     await page.getByRole("button", { name: "发送", exact: true }).click();
@@ -395,6 +402,39 @@ try {
       !calls.some(
         (call) => call.path.endsWith("/cloud-tickets") || call.path.startsWith("/api/v1/projects"),
       ),
+    );
+    const rail = page.getByRole("navigation", { name: "主要功能" });
+    async function openFromRail(label) {
+      if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
+      await rail.getByRole("button", { name: label, exact: true }).click();
+    }
+    await page.getByLabel("任务内容", { exact: true }).fill("保留在聊天里的草稿");
+    for (const label of ["文件", "Skills", "面板"]) {
+      await openFromRail(label);
+      await page.getByRole("heading", { name: label, exact: true }).waitFor();
+      await page.getByRole("button", { name: "打开云端项目", exact: true }).waitFor();
+    }
+    await openFromRail("设置");
+    await page.getByRole("dialog").getByLabel("昵称", { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("heading", { name: "面板", exact: true }).waitFor();
+    await openFromRail("历史对话");
+    const savedHistory = page.getByRole("region", { name: "历史对话", exact: true });
+    await savedHistory.getByRole("button", { name: "先问一个普通问题", exact: true }).click();
+    await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
+    const input = page.getByLabel("任务内容", { exact: true });
+    assert.equal(await input.inputValue(), "保留在聊天里的草稿");
+    await input.fill("");
+    const projectRequests = calls.filter(
+      ({ path }) =>
+        path.endsWith("/cloud-tickets") ||
+        path.startsWith("/api/v1/projects") ||
+        path.startsWith("/p/"),
+    );
+    assert.deepEqual(
+      projectRequests,
+      [],
+      "chat, saved history, settings and tool navigation require no running project",
     );
     await shot(page, `${prefix}-chat`);
     const originalChat = page.url();
@@ -440,8 +480,8 @@ try {
     );
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
     await page.getByRole("button", { name: "云端项目", exact: true }).click();
-    await page.getByRole("heading", { name: "为第一个想法，建一个工作区" }).waitFor();
-    assert.equal(new URL(page.url()).searchParams.get("target"), "cloud");
+    await page.getByRole("heading", { name: "云端项目", exact: true }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("target"), "projects");
     await page.getByLabel("工作区名称", { exact: true }).fill("我的第一个工作区");
     await shot(page, `${prefix}-03-project`);
     await page.getByRole("button", { name: "创建并打开", exact: true }).click();
@@ -500,7 +540,7 @@ try {
     await page
       .getByRole("navigation", { name: "官网导航" })
       .locator("..")
-      .getByRole("link", { name: "进入工作台", exact: true })
+      .getByRole("link", { name: "进入聊天", exact: true })
       .waitFor();
     assert.ok(
       !calls
@@ -510,7 +550,7 @@ try {
     await page
       .getByRole("navigation", { name: "官网导航" })
       .locator("..")
-      .getByRole("link", { name: "进入工作台", exact: true })
+      .getByRole("link", { name: "进入聊天", exact: true })
       .click();
     await page.getByLabel("任务内容", { exact: true }).waitFor();
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();

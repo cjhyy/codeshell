@@ -1,0 +1,200 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "桌面 Mimi 消息分发",
+    "locale": "zh-CN",
+    "quality_profile": "standard",
+    "repository": {
+      "url": "https://github.com/cjhyy/codeshell",
+      "revision": "0687094c6da8b6c4c181c6c8b99afee015d0e610"
+    }
+  },
+  "components": [
+    {
+      "id": "widget",
+      "type": "frontend",
+      "label": "悬浮聊天",
+      "sublabel": "PetDesktopWindow",
+      "pos": [
+        24,
+        70
+      ],
+      "size": [
+        137,
+        64
+      ],
+      "sources": [
+        {
+          "path": "packages/desktop/src/renderer/pet/PetDesktopWindow.tsx",
+          "line": 252,
+          "label": "查看实现"
+        }
+      ]
+    },
+    {
+      "id": "page",
+      "type": "frontend",
+      "label": "工作台聊天",
+      "sublabel": "PetStateProvider",
+      "pos": [
+        24,
+        285
+      ],
+      "size": [
+        137,
+        64
+      ],
+      "sources": [
+        {
+          "path": "packages/desktop/src/renderer/pet/PetStateProvider.tsx",
+          "line": 209,
+          "label": "查看实现"
+        }
+      ]
+    },
+    {
+      "id": "bridge",
+      "type": "messagebus",
+      "label": "窗口桥接",
+      "sublabel": "pet:dispatch",
+      "pos": [
+        235,
+        177
+      ],
+      "size": [
+        137,
+        64
+      ],
+      "sources": [
+        {
+          "path": "packages/desktop/src/preload/pet-api.ts",
+          "line": 491,
+          "label": "查看实现"
+        }
+      ]
+    },
+    {
+      "id": "main",
+      "type": "backend",
+      "label": "Electron 主进程",
+      "sublabel": "registerPetIpc",
+      "pos": [
+        445,
+        177
+      ],
+      "size": [
+        137,
+        64
+      ],
+      "sources": [
+        {
+          "path": "packages/desktop/src/main/pet/pet-ipc.ts",
+          "line": 439,
+          "label": "查看实现"
+        }
+      ]
+    },
+    {
+      "id": "host",
+      "type": "backend",
+      "label": "桌面 Host",
+      "sublabel": "PetDispatchService",
+      "pos": [
+        655,
+        177
+      ],
+      "size": [
+        137,
+        64
+      ],
+      "sources": [
+        {
+          "path": "packages/desktop/src/host/composition/mimi-dispatch.ts",
+          "line": 105,
+          "label": "查看实现"
+        }
+      ]
+    },
+    {
+      "id": "worker",
+      "type": "backend",
+      "label": "原生 worker",
+      "sublabel": "agent/run",
+      "pos": [
+        865,
+        70
+      ],
+      "size": [
+        137,
+        64
+      ],
+      "sources": [
+        {
+          "path": "packages/desktop/src/main/pet/pet-dispatch-service.ts",
+          "line": 1127,
+          "label": "查看实现"
+        }
+      ]
+    },
+    {
+      "id": "external",
+      "type": "backend",
+      "label": "外部运行时",
+      "sublabel": "externalRuntime.run",
+      "pos": [
+        865,
+        285
+      ],
+      "size": [
+        137,
+        64
+      ],
+      "sources": [
+        {
+          "path": "packages/desktop/src/main/pet/pet-dispatch-service.ts",
+          "line": 1119,
+          "label": "查看实现"
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "widget-bridge",
+      "from": "widget",
+      "to": "bridge",
+      "label": "发送"
+    },
+    {
+      "id": "page-bridge",
+      "from": "page",
+      "to": "bridge",
+      "label": "提交"
+    },
+    {
+      "id": "bridge-main",
+      "from": "bridge",
+      "to": "main",
+      "label": "IPC"
+    },
+    {
+      "id": "main-host",
+      "from": "main",
+      "to": "host",
+      "label": "私有端口"
+    },
+    {
+      "id": "host-worker",
+      "from": "host",
+      "to": "worker",
+      "label": "原生模型"
+    },
+    {
+      "id": "host-external",
+      "from": "host",
+      "to": "external",
+      "label": "外部模型"
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "node:http";
+import { validOptionalRouteField } from "./im-gateway-event-validation.js";
 import type {
   PetChatControlAttachment,
   PetChatControlAttachmentKind,
@@ -105,6 +106,8 @@ function parseOrigin(value: unknown): PetChatControlRequest["origin"] | undefine
         key !== "target" &&
         key !== "senderId" &&
         key !== "isDirectMessage" &&
+        key !== "accountId" &&
+        key !== "threadId" &&
         key !== "messageId" &&
         key !== "capabilities" &&
         key !== "channels",
@@ -113,6 +116,8 @@ function parseOrigin(value: unknown): PetChatControlRequest["origin"] | undefine
     !/^[a-z0-9][a-z0-9_-]{0,31}$/u.test(record.channel) ||
     typeof record.target !== "string" ||
     typeof record.senderId !== "string" ||
+    !validOptionalRouteField(record.accountId, 128) ||
+    !validOptionalRouteField(record.threadId, 256) ||
     (record.isDirectMessage !== undefined && typeof record.isDirectMessage !== "boolean") ||
     (record.messageId !== undefined && typeof record.messageId !== "string") ||
     (record.channels !== undefined && !Array.isArray(record.channels)) ||
@@ -126,6 +131,8 @@ function parseOrigin(value: unknown): PetChatControlRequest["origin"] | undefine
     channel: record.channel,
     target: record.target,
     senderId: record.senderId,
+    ...(record.accountId && { accountId: record.accountId }),
+    ...(record.threadId && { threadId: record.threadId }),
     ...(typeof record.isDirectMessage === "boolean"
       ? { isDirectMessage: record.isDirectMessage }
       : {}),

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { observeRunStopFrame, onRunStopRequested } from "./run-stop-signals";
 import { WorkerSteerReadiness } from "./worker-steer-readiness";
 import { WorkerRunOwnership } from "./worker-run-ownership";
 import { SessionSnapshotStore } from "./SessionSnapshotStore";
@@ -171,4 +172,48 @@ test("steer readiness only wakes the matching live run and consumes duplicate an
   ).rejects.toThrow("failed");
   readiness.consume({ ...receipt, params: { ...run, requestId: "failed" } });
   expect(observed).toEqual(["ready"]);
+});
+
+test("scoped stop receipts belong to the observed run while another admission is pending", () => {
+  const owner = new WorkerRunOwnership();
+  const first = { type: "session_started", clientMessageId: "old", runId: "one" };
+  const next = { type: "session_started", clientMessageId: "new", runId: "two" };
+  owner.observeWorker("session", first);
+  owner.beginRun("session", "new");
+  expect(owner.matches("session", "old", "one")).toBe(true);
+  expect(owner.matches("session", "new")).toBe(false);
+  owner.observeWorker("session", next);
+  owner.observeWorker("session", { ...first, type: "turn_complete" });
+  expect(owner.matches("session", "old", "one")).toBe(false);
+  expect(owner.matches("session", "new", "two")).toBe(true);
+  owner.observeExternal("session", { type: "session_started" });
+  expect(owner.matches("session", "new", "two")).toBe(false);
+});
+
+test("a scoped stop only interrupts the observed input and preserves queued mobile turns", () => {
+  const ownership = new WorkerRunOwnership();
+  const stopped: string[] = [];
+  const interrupted: string[] = [];
+  const unsubscribe = onRunStopRequested((session) => stopped.push(session));
+  const params = { sessionId: "work", clientMessageId: "input", runId: "run" };
+  const receipt = { method: "host/scopedRunStopped", params };
+  const accept = (session: string) => interrupted.push(session);
+  try {
+    ownership.observeWorker("work", { type: "session_started", ...params });
+    observeRunStopFrame({
+      method: "agent/cancel",
+      params: { sessionId: "work", expectedClientMessageId: "input" },
+    });
+    expect(ownership.consumeScopedStop({ ...receipt, id: 7 }, accept)).toBe(true);
+    expect(
+      ownership.consumeScopedStop({ ...receipt, params: { ...params, runId: "old" } }, accept),
+    ).toBe(true);
+    expect(ownership.consumeScopedStop(receipt, accept)).toBe(true);
+    ownership.observeExternal("work", { type: "session_started", clientMessageId: "replacement" });
+    expect(ownership.consumeScopedStop(receipt, accept)).toBe(true);
+    expect(interrupted).toEqual(["work"]);
+    expect(stopped).toEqual([]);
+  } finally {
+    unsubscribe();
+  }
 });

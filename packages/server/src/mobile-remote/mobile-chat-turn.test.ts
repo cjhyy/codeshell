@@ -25,12 +25,17 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-async function uploadedFixture(service: MobileUploadService) {
+async function uploadedFixture(
+  service: MobileUploadService,
+  bytes = PNG,
+  name = "phone.png",
+  mime = "image/png",
+) {
   const ticket = service.begin("device-1", {
     clientId: "image-1",
-    name: "phone.png",
-    mime: "image/png",
-    size: PNG.length,
+    name,
+    mime,
+    size: bytes.length,
   });
   const server = createServer(
     (request, response) => void service.acceptPut(ticket.uploadId, request, response),
@@ -43,8 +48,8 @@ async function uploadedFixture(service: MobileUploadService) {
   const response = await fetch(`${origin}${ticket.putUrl}`, {
     redirect: "error",
     method: "PUT",
-    headers: { "content-type": "image/png" },
-    body: PNG,
+    headers: { "content-type": mime },
+    body: bytes,
   });
   await new Promise<void>((resolve) => server.close(() => resolve()));
   expect(response.status).toBe(201);
@@ -154,6 +159,57 @@ describe("dispatchMobileChatTurn", () => {
     expect(relative(worktree, meta.absPath)).toStartWith(".code-shell/attachments/safe-session/");
     expect(order).toEqual(["resolve-worktree", "claim", "agent-run", "mark-sent", "finalize"]);
     expect(() => service.claim("device-1", ticket.uploadId)).toThrow(/upload/i);
+  });
+
+  test("delivers original binary bytes and filenames to the bound workspace with no prompt", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "mobile-file-turn-"));
+    roots.push(cwd);
+    const service = new MobileUploadService({ rootDir: join(cwd, "spool"), cleanupIntervalMs: 0 });
+    services.push(service);
+    const bytes = Buffer.from([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]);
+    const ticket = await uploadedFixture(service, bytes, "资料.zip", "application/zip");
+    const result = await dispatchMobileChatTurn({
+      fallbackCwd: cwd,
+      deviceId: "device-1",
+      sessionId: "file-session",
+      text: "",
+      runId: "file-run",
+      resolveWorkspace: async () => cwd,
+      uploads: service,
+      bridge: {
+        injectWorkerMessage() {
+          throw new Error("unused");
+        },
+        subscribeOutbound: () => () => {},
+      },
+      meta: { origin: "mobile", producer: "mobile-chat" },
+      attachments: [
+        {
+          transport: "upload",
+          uploadId: ticket.uploadId,
+          clientId: "image-1",
+          name: "资料.zip",
+          mime: "application/zip",
+          size: bytes.length,
+        },
+      ],
+      submit: async (request) => {
+        const [file] = request.params.attachments as [
+          import("../attachment-service.js").InputAttachmentMeta,
+        ];
+        expect(file).toMatchObject({
+          kind: "file",
+          originalName: "资料.zip",
+          mime: "application/zip",
+          origin: "mobile",
+        });
+        expect(file.absPath).toContain(".code-shell/attachments/file-session/");
+        expect(readFileSync(file.absPath)).toEqual(bytes);
+        return { ok: true };
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect(() => service.claim("device-1", ticket.uploadId)).toThrow();
   });
 
   test("releases the claim when the worker rejects the run", async () => {

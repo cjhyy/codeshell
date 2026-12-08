@@ -14,7 +14,7 @@ import { AgentGroupCard } from "./AgentGroupCard";
 import { isSystemReminderText } from "../contextSelection";
 import { SystemReminderTask } from "./SystemReminderTask";
 import type { MarkdownRootStatus } from "../Markdown";
-import type { UserMessage } from "../types";
+import type { AskUserMessage, UserMessage } from "../types";
 import { useT } from "../i18n/I18nProvider";
 import { useAnchoredLayoutChange } from "../chat/TranscriptScrollContext";
 
@@ -106,7 +106,8 @@ function TurnProcessGroupCardImpl({
   // belong to the queue until consumed.
   type Part =
     | { kind: "activity"; id: string; items: RenderedTurnProcessGroup["items"] }
-    | { kind: "user"; message: UserMessage };
+    | { kind: "user"; message: UserMessage }
+    | { kind: "question"; message: AskUserMessage };
   let activity: Extract<Part, { kind: "activity" }> = {
     kind: "activity",
     id: "leading",
@@ -116,6 +117,15 @@ function TurnProcessGroupCardImpl({
   for (const item of dedupeById(group.items)) {
     if (item.kind === "user" && item.text !== "" && !isSystemReminderText(item.text)) {
       parts.push({ kind: "user", message: item });
+      activity = { kind: "activity", id: `after:${item.id}`, items: [] };
+      parts.push(activity);
+    } else if (
+      item.kind === "ask_user" &&
+      item.answer !== undefined &&
+      !questionAnswers?.hiddenAskIds.has(item.id)
+    ) {
+      // An answered question stays visible between activity, like a steer.
+      parts.push({ kind: "question", message: item });
       activity = { kind: "activity", id: `after:${item.id}`, items: [] };
       parts.push(activity);
     } else {
@@ -226,6 +236,15 @@ function TurnProcessGroupCardImpl({
       data-tool-names={toolNames.join(" ")}
     >
       {parts.map((part, index) => {
+        if (part.kind === "question") {
+          return (
+            <AskUserMessageView
+              key={`question:${part.message.id}`}
+              message={part.message}
+              onAnswer={NOOP_ANSWER}
+            />
+          );
+        }
         if (part.kind === "user") {
           if (part.message.pending) return null;
           const answer = questionAnswers?.answersByUserId.get(part.message.id);

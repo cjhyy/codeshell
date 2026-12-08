@@ -1,3 +1,4 @@
+import { startDesktopPreferences, startPopoutPreferences } from "./account/desktop-preferences.js";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
@@ -51,6 +52,8 @@ function PopoutBrowser({ initialUrl }: { initialUrl?: string }) {
 }
 
 const params = new URLSearchParams(window.location.search);
+if (["pet", "browser"].includes(params.get("popout") ?? ""))
+  startPopoutPreferences(window.codeshell.accountPreferences);
 if (params.get("popout") === "pet") {
   document.documentElement.classList.add("pet-widget-window");
   root.render(
@@ -72,6 +75,7 @@ if (params.get("popout") === "pet") {
     </React.StrictMode>,
   );
 } else {
+  startDesktopPreferences(window.codeshell.accountPreferences);
   installQuickChatPanelApp();
   root.render(
     <React.StrictMode>

@@ -75,13 +75,15 @@ test("remote composition scopes IPC and reads the computer directory without loc
     // main-frame-owned account computer operations, fixed browser registration,
     // public feature snapshot and refresh.
     // Includes the two main-window account routes for browser sign-in and fixed management pages.
-    expect(handlers.size).toBe(31);
+    expect(handlers.size).toBe(32);
+    expect(handlers.has("mobileRemote:computerPasscode")).toBe(true);
     expect(handlers.has("cloudAccount:browser")).toBe(true);
     expect(handlers.has("cloudAccount:openManagement")).toBe(true);
     expect(handlers.has("cloudAccount:resume")).toBe(true);
     expect(handlers.has("cloudAccount:capabilities")).toBe(true);
     expect(handlers.has("cloudAccount:profile")).toBe(true);
     const event = { sender, senderFrame: sender.mainFrame };
+    expect(() => handlers.get("mobileRemote:computerPasscode")!(event, {})).toThrow();
     const first = handlers.get("cloudAccount:status")!(event);
     const second = handlers.get("cloudAccount:status")!(event);
     let answered = false;
@@ -170,6 +172,12 @@ test("remote composition scopes IPC and reads the computer directory without loc
     );
     expect(dispatch).toContain("尚未准备好");
     expect(directoryReads).toBe(1);
+    await remote.settleAccountRefresh();
+    const resumeError = await services.cloudAccountManager.resume().then(
+      () => undefined,
+      (error: Error) => error.message,
+    );
+    expect(resumeError).toContain("已关闭");
     expect(starts).toBe(0);
   } finally {
     hostReady.resolve();

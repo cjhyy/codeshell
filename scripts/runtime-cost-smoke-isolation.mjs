@@ -3,6 +3,7 @@ import https from "node:https";
 import { syncBuiltinESMExports } from "node:module";
 import { appendFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 
 const marker = Symbol.for("codeshell.cost-smoke.network-guard");
 
@@ -73,6 +74,9 @@ export function confinedWorkerEnvironment(base, fixtureUserHome, origin, preload
     ...environment,
     HOME: fixtureUserHome,
     USERPROFILE: fixtureUserHome,
+    // User settings resolve from the active CodeShell home, so the child gets
+    // its own instead of inheriting the parent's isolated one.
+    CODE_SHELL_HOME: join(fixtureUserHome, ".code-shell"),
     NODE_OPTIONS: `--import ${preloadUrl}`,
     NODE_USE_ENV_PROXY: "0",
     CODESHELL_COST_SMOKE_ORIGIN: origin,

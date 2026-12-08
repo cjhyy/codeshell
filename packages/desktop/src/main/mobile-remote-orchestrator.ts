@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { OwnedOutputHint } from "../shared/output-audiences.js";
 import type { MobileApprovalAccess } from "../shared/pending-approvals.js";
 import { readMobileSnapshot } from "./mobile-remote/read-snapshot.js";
@@ -605,7 +606,7 @@ export class MobileRemoteOrchestrator {
    */
   private ensureMobileSessionId(st: MobileDeviceState): string {
     if (!st.sessionId) {
-      st.sessionId = `mobile-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      st.sessionId = `mobile-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
     }
     return st.sessionId;
   }

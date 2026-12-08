@@ -493,6 +493,16 @@ describe("Host turn queue over the real native submit path", () => {
     expect(latest("tablet-tab")?.entries.map((entry) => entry.ownDevice)).toEqual([false]);
     expect(latest("other-tab")).toBeUndefined();
 
+    await h.deliver({
+      type: "queue.sync",
+      target: sessionTarget,
+      viewerId: "other-tab",
+      deviceId: "laptop",
+    });
+    expect(h.sockets.of("queue.error")).toHaveLength(0);
+    expect(
+      h.sockets.of("queue.state").filter((item) => item.to === "viewer:other-tab"),
+    ).toHaveLength(0);
     const entryId = h.host.queue.snapshot(sessionTarget).entries[0]!.id;
     await h.deliver({
       type: "queue.cancel",

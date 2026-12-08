@@ -6,7 +6,8 @@ import { ModelFacade } from "../../engine/model-facade.js";
 import { logger } from "../../logging/logger.js";
 import { Transcript } from "../../session/transcript.js";
 import { OpenAIClient } from "./openai.js";
-import { ModelAttemptBudget } from "../model-attempt-budget.js";
+import { ModelAttemptBudget, ModelAttemptBudgetError } from "../model-attempt-budget.js";
+import { isAbortError } from "../client-base.js";
 
 function send(
   res: ServerResponse,
@@ -521,6 +522,49 @@ test("still retries transient stream errors before the first visible delta", asy
     ]);
     expect(events.filter((event) => event.type === "text_delta")).toHaveLength(1);
     expect(assistantBlocks(transcript)).toHaveLength(1);
+  } finally {
+    await server.close();
+  }
+});
+
+for (const method of ["call", "callWithoutStreaming"] as const)
+  test(`${method}: an expired step budget is a model failure, not a caller Stop`, async () => {
+    const server = await fixture(() => {
+      // Accept the request and never answer: a wedged provider.
+    });
+    try {
+      const facade = new ModelFacade(
+        server.client("openai", 3),
+        Transcript.inMemory("budget-stop"),
+      );
+      const attemptBudget = new ModelAttemptBudget(3, 150);
+      const caller = new AbortController();
+      const error = await (
+        method === "call"
+          ? facade.call("fixture", [], [], () => {}, caller.signal, { attemptBudget })
+          : facade.callWithoutStreaming("fixture", [], [], caller.signal, { attemptBudget })
+      ).catch((failure: unknown) => failure);
+      expect(caller.signal.aborted).toBe(false);
+      expect(error).toBeInstanceOf(ModelAttemptBudgetError);
+      expect(isAbortError(error)).toBe(false);
+    } finally {
+      await server.close();
+    }
+  });
+
+test("a caller Stop during a budgeted request remains a cancellation", async () => {
+  const server = await fixture(() => {});
+  try {
+    const facade = new ModelFacade(server.client("openai", 3), Transcript.inMemory("caller-stop"));
+    const attemptBudget = new ModelAttemptBudget(3, 60_000);
+    const caller = new AbortController();
+    setTimeout(() => caller.abort(), 50);
+    const error = await facade
+      .call("fixture", [], [], () => {}, caller.signal, { attemptBudget })
+      .catch((failure: unknown) => failure);
+    // The SDK may wrap the abort; the run's own signal is what turn-loop checks.
+    expect(caller.signal.aborted).toBe(true);
+    expect(error).not.toBeInstanceOf(ModelAttemptBudgetError);
   } finally {
     await server.close();
   }

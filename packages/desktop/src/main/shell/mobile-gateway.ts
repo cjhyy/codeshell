@@ -1,4 +1,11 @@
 import { app, BrowserWindow, ipcMain, powerSaveBlocker, safeStorage, shell } from "electron";
+import { createDefaultUsageProviderService } from "../usage-provider-host.js";
+import { readUsageOverview, recordedUsageMetrics } from "../../shared/usageOverview.js";
+import { mobileWorkbench } from "../mobile-remote/workbench.js";
+import { listDiskSessions } from "@cjhyy/code-shell-server/storage";
+import { hostname } from "node:os";
+import { environmentIdentity } from "@cjhyy/code-shell-server/remote-relay";
+import { codeShellHome } from "@cjhyy/code-shell-core";
 import { resolve } from "node:path";
 import {
   AccessPasscode,
@@ -53,10 +60,23 @@ type MobileShellOptions = Required<
 > & {
   host: Pick<
     ReturnType<typeof createDesktopHost>,
-    "remote" | "im" | "callBusiness" | "documentSignal" | "workbenchDocumentSignal" | "setRemoteTerminals"
+    | "remote"
+    | "im"
+    | "callBusiness"
+    | "documentSignal"
+    | "workbenchDocumentSignal"
+    | "setRemoteTerminals"
   >;
+  mimi?: WebService["mimi"];
+  mimiChat: (
+    message: string,
+    mobileApp?: { clientMessageId?: string; accepted?(): void },
+  ) => Promise<{ text: string; suppressReply?: boolean }>;
+  /** Mimi's own Session, which the phone opens read-only. */
+  mimiSessionId?: () => Promise<string | undefined>;
   mainDirectory: string;
   mainWindows: Set<BrowserWindow>;
+  displayWindows: () => BrowserWindow[];
   panel: Pick<PanelAppBridge, "sharedToolJobs" | "authorizePanelDirectory">;
   automations: WebService["automations"];
   resolveProjectScope: WebService["resolveProjectScope"];
@@ -70,6 +90,7 @@ type MobileShellOptions = Required<
 export function createMobileGatewayShell(options: MobileShellOptions) {
   const { host: desktopHost, mainWindows, getBridge } = options;
   const data = app.getPath("userData");
+  const quota = createDefaultUsageProviderService();
   const broadcastToWindows = (channel: string, payload: unknown) => {
     for (const window of BrowserWindow.getAllWindows())
       if (!window.isDestroyed()) window.webContents.send(channel, payload);
@@ -79,9 +100,15 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     rootDir: resolve(data, "mobile-remote", "uploads"),
   });
   const mobileRemote = new RemoteHostManager({
+    describeHost: async () => ({
+      environmentId: await environmentIdentity(resolve(codeShellHome(), "desktop")),
+      name: hostname(),
+    }),
     accountRelayRecoveryPage,
     nativeModelSelection: true,
+    fileAttachments: true,
     ccRoomModelSelection: true,
+    roomCreate: true,
     outputJournal: true,
     legacyBasePages: true,
     outputJournalPageFrames: 2048,
@@ -89,6 +116,34 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     devices: mobileDevices,
     uploads: mobileUploads,
     webApi: createDesktopWebService({
+      mimi: options.mimi,
+      usage: {
+        listProviders: () => quota.service.listProviders(),
+        async query(id) {
+          const { provider, windows, planType, errorCode, error } = await quota.service.query(id);
+          return {
+            provider,
+            windows,
+            planType,
+            errorCode: errorCode ?? (error ? "request-failed" : undefined),
+          };
+        },
+        async history(range, cancelled) {
+          const overview = await readUsageOverview(
+            (query) => desktopHost.callBusiness("activity/usage", { query }),
+            range,
+            cancelled,
+          );
+          return overview && recordedUsageMetrics(overview);
+        },
+      },
+      workbench: mobileWorkbench({
+        windows: mainWindows,
+        list: options.listDiskSessions ?? listDiskSessions,
+        recentSessions: () => desktopHost.callBusiness("mimi/recentSessions", { sinceDays: 1 }),
+        chat: options.mimiChat,
+        ...(options.mimiSessionId && { mimiSessionId: options.mimiSessionId }),
+      }),
       devices: mobileDevices,
       automations: options.automations,
       sharedToolJobs: options.panel.sharedToolJobs(),
@@ -150,6 +205,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
         }),
       safeStorage,
       windows: () => mainWindows,
+      displayWindows: options.displayWindows,
       openExternal: (url) => shell.openExternal(url),
       prepareGitHubLink: options.prepareGitHubLink,
       host: mobileRemote,
@@ -219,7 +275,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
   });
   desktopHost.setRemoteTerminals(remoteTerminals);
   const mobileOrchestrator: MobileRemoteOrchestrator = new MobileRemoteOrchestrator({
-    readColdGoal: (sessionId) => desktopHost.callBusiness("goals/read", {sessionId}),
+    readColdGoal: (sessionId) => desktopHost.callBusiness("goals/read", { sessionId }),
     readCcRoom: desktopHost.callBusiness,
     readMobileInput: (input) => desktopHost.callBusiness("transcripts/mobileInput", input),
     roomHistory,
@@ -260,6 +316,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     captureLinkAccount,
     registerIpc() {
       registerRoomsIpc({
+        quota,
         readCcRoom: desktopHost.callBusiness,
         mainWindows,
         mobileOrchestrator,

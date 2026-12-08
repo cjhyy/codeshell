@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  applyHistoryToolResult,
   parseClaudeTranscriptLine,
   parseRecentHistory,
   readRecentHistory,
@@ -74,6 +75,72 @@ describe("readRecentHistory", () => {
     // summary is empty (prompt isn't a whitelist key) but the full args survive.
     expect(a?.tools?.[0].summary).toBe("");
     expect(a?.tools?.[0].args).toEqual(input);
+  });
+  it("pairs tool results onto history tools by id and leaves unanswered calls open", () => {
+    const questions = [{ question: "Ship it?", options: [{ label: "Yes" }, { label: "No" }] }];
+    const raw = [
+      {
+        type: "assistant",
+        message: {
+          content: [
+            { type: "tool_use", id: "t-done", name: "AskUserQuestion", input: { questions } },
+          ],
+        },
+      },
+      {
+        type: "user",
+        message: {
+          content: [{ type: "tool_result", tool_use_id: "t-done", content: "answer: Yes" }],
+        },
+      },
+      {
+        type: "assistant",
+        message: {
+          content: [
+            { type: "tool_use", id: "t-open", name: "AskUserQuestion", input: { questions } },
+          ],
+        },
+      },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n");
+    const tools = parseRecentHistory(raw, 10).messages.flatMap((m) => m.tools ?? []);
+    expect(tools.map((t) => [t.id, t.summary, t.result, t.isError])).toEqual([
+      ["t-done", "Ship it?", "answer: Yes", false],
+      ["t-open", "Ship it?", undefined, undefined],
+    ]);
+  });
+  it("seals ring tools copy-on-write; only question answers keep their text", () => {
+    const original = [
+      {
+        role: "assistant" as const,
+        text: "",
+        tools: [
+          { id: "t1", name: "Bash", summary: "ls" },
+          { id: "t2", name: "AskUserQuestion", summary: "Ship it?" },
+        ],
+      },
+    ];
+    const ring = original.slice();
+    const long = "r".repeat(5000);
+    expect(
+      applyHistoryToolResult(ring, { type: "tool_result", id: "t1", result: long, isError: true }),
+    ).toBe(true);
+    // Bash output is not shipped in snapshots: the card only needs "done/failed".
+    expect(ring[0].tools?.[0]).toMatchObject({ result: "", isError: true });
+    expect(
+      applyHistoryToolResult(ring, { type: "tool_result", id: "t2", result: long, isError: false }),
+    ).toBe(true);
+    expect(ring[0].tools?.[1]).toMatchObject({ result: "r".repeat(1000), isError: false });
+    expect(original[0].tools[0]).toEqual({ id: "t1", name: "Bash", summary: "ls" });
+    expect(
+      applyHistoryToolResult(ring, {
+        type: "tool_result",
+        id: "gone",
+        result: "x",
+        isError: false,
+      }),
+    ).toBe(false);
   });
   it("skips caveat noise; returns empty when session absent", () => {
     expect(
@@ -149,5 +216,30 @@ describe("parseClaudeTranscriptLine", () => {
         }),
       ),
     ).toEqual([{ type: "tool_result", id: "tool-1", result: "done", isError: false }]);
+  });
+
+  it("previews AskUserQuestion by its first question, keeping the count under the cut", () => {
+    const ask = (questions: unknown[]) =>
+      parseClaudeTranscriptLine(
+        JSON.stringify({
+          type: "assistant",
+          message: {
+            content: [
+              { type: "tool_use", id: "q1", name: "AskUserQuestion", input: { questions } },
+            ],
+          },
+        }),
+      )[0];
+    const option = { label: "A", description: "first" };
+    expect(ask([{ question: "Which database?", options: [option] }])).toMatchObject({
+      name: "AskUserQuestion",
+      summary: "Which database?",
+    });
+    const long = "x".repeat(300);
+    const summary = (ask([{ question: long }, { question: "b" }, { question: "c" }]) as any)
+      .summary as string;
+    expect(summary.length).toBe(120);
+    expect(summary.endsWith(" (+2)")).toBe(true);
+    expect((ask([]) as any).summary).toBe("");
   });
 });

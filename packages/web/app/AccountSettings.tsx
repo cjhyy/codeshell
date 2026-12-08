@@ -1,3 +1,5 @@
+import { useWebsiteLanguage } from "./website-language.js";
+import { AccountPreferencesSettings } from "./AccountPreferencesSettings.js";
 import React from "react";
 import { useAccountSession } from "./AccountSessionProvider.js";
 import {
@@ -67,6 +69,7 @@ export function AccountSettings({
   go: (route: WebsiteRoute) => void;
 }) {
   const account = useAccountSession();
+  const en = useWebsiteLanguage() === "en";
   const data = useAccountData<unknown>("/overview");
   let overview: AccountOverview | undefined,
     validation = "";
@@ -80,10 +83,12 @@ export function AccountSettings({
   return (
     <section className="website-settings-content">
       <Notice error={data.error || validation} />
-      {data.loading ? <p role="status">正在读取账号设置…</p> : null}
+      {data.loading ? (
+        <p role="status">{en ? "Loading account settings…" : "正在读取账号设置…"}</p>
+      ) : null}
       {data.error || validation ? (
         <button className="website-button" onClick={data.reload}>
-          重试读取
+          {en ? "Try again" : "重试读取"}
         </button>
       ) : null}
       {overview && route.kind === "account" ? (
@@ -98,29 +103,31 @@ export function AccountSettings({
                   <div className="account-profile-initial" aria-hidden="true">
                     {Array.from(overview.account.displayName)[0]}
                   </div>
-                  <h2>登录与设备</h2>
+                  <h2>{en ? "Sign-in and devices" : "登录与设备"}</h2>
                   <p>
-                    登录方式 ·{" "}
+                    {en ? "Sign-in methods · " : "登录方式 · "}
                     {[
-                      overview.security.hasPassword && "密码",
+                      overview.security.hasPassword && (en ? "Password" : "密码"),
                       overview.security.githubLinked && "GitHub",
                     ]
                       .filter(Boolean)
-                      .join("、") || "暂无"}
+                      .join(en ? ", " : "、") || (en ? "None" : "暂无")}
                   </p>
                   <div className="website-account-links">
                     <button
                       className="website-button"
                       onClick={() => go({ kind: "account", section: "security" })}
                     >
-                      管理密码与 Passkey
+                      {en ? "Manage passwords and passkeys" : "管理密码与 Passkey"}
                     </button>
                     {overview.capabilities.sessions && (
                       <button
                         className="website-button"
                         onClick={() => go({ kind: "account", section: "sessions" })}
                       >
-                        查看有效会话（{overview.stats.activeSessions}）
+                        {en
+                          ? `View active sessions (${overview.stats.activeSessions})`
+                          : `查看有效会话（${overview.stats.activeSessions}）`}
                       </button>
                     )}
                   </div>
@@ -128,6 +135,7 @@ export function AccountSettings({
               </div>
             </>
           ) : null}
+          {route.section === "profile" && <AccountPreferencesSettings />}
           {route.section === "security" ? <SecuritySettings overview={overview} /> : null}
           {route.section === "sessions" ? (
             <SessionSettings enabled={overview.capabilities.sessions} />
@@ -142,6 +150,7 @@ export function AccountSettings({
 }
 
 function ProfileSettings({ profile }: { profile: WebsiteAccount }) {
+  const en = useWebsiteLanguage() === "en";
   const account = useAccountSession();
   const [displayName, setDisplayName] = React.useState(profile.displayName);
   const [username, setUsername] = React.useState(profile.username);
@@ -167,11 +176,19 @@ function ProfileSettings({ profile }: { profile: WebsiteAccount }) {
       [...nickname].length > 64 ||
       /[\p{Cc}\p{Cs}\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/u.test(nickname)
     ) {
-      setError("昵称须为 1–64 个字符，且不能包含控制字符。");
+      setError(
+        en
+          ? "Enter a display name of 1–64 characters without control characters."
+          : "昵称须为 1–64 个字符，且不能包含控制字符。",
+      );
       return;
     }
     if (!/^[a-z0-9][a-z0-9._-]{2,63}$/i.test(name)) {
-      setError("用户名须为 3–64 位字母、数字、点、下划线或连字符。");
+      setError(
+        en
+          ? "Use 3–64 letters, numbers, periods, underscores or hyphens for your username."
+          : "用户名须为 3–64 位字母、数字、点、下划线或连字符。",
+      );
       return;
     }
     const patch = {
@@ -186,7 +203,11 @@ function ProfileSettings({ profile }: { profile: WebsiteAccount }) {
       const value = await account.request<{ account: WebsiteProfile }>("/profile", "PATCH", patch);
       if (!live.current) return;
       if (!validWebsiteProfile(value?.account) || value.account.id !== profile.id)
-        throw new AccountWebError("账号资料结果无效，请刷新后重试。");
+        throw new AccountWebError(
+          en
+            ? "The profile response was invalid. Refresh and try again."
+            : "账号资料结果无效，请刷新后重试。",
+        );
       // Profile responses contain display fields only; role remains owned by
       // the authoritative session and overview returned during restore.
       const { id, username, displayName } = value.account;
@@ -194,7 +215,7 @@ function ProfileSettings({ profile }: { profile: WebsiteAccount }) {
       setDisplayName(value.account.displayName);
       setUsername(value.account.username);
       await account.restore();
-      if (live.current) setStatus("账号资料已保存。");
+      if (live.current) setStatus(en ? "Profile saved." : "账号资料已保存。");
     } catch (cause) {
       if (live.current) setError((cause as Error).message);
     } finally {
@@ -204,12 +225,16 @@ function ProfileSettings({ profile }: { profile: WebsiteAccount }) {
   return (
     <>
       <SettingsHeading
-        title="账号资料"
-        description="昵称用于显示，用户名用于密码登录，分别修改。"
+        title={en ? "Account profile" : "账号资料"}
+        description={
+          en
+            ? "Your display name appears in the interface. Use your username to sign in with a password."
+            : "昵称用于显示，用户名用于密码登录，分别修改。"
+        }
       />
       <form className="website-settings-card" onSubmit={(event) => void save(event)}>
         <label>
-          昵称
+          {en ? "Display name" : "昵称"}
           <input
             autoComplete="nickname"
             value={displayName}
@@ -219,7 +244,7 @@ function ProfileSettings({ profile }: { profile: WebsiteAccount }) {
           />
         </label>
         <label>
-          登录用户名
+          {en ? "Sign-in username" : "登录用户名"}
           <input
             autoComplete="username"
             value={username}
@@ -227,10 +252,14 @@ function ProfileSettings({ profile }: { profile: WebsiteAccount }) {
             disabled={busy}
             onChange={(event) => setUsername(event.target.value)}
           />
-          <small>修改用户名后，请使用新的用户名登录。昵称不会自动变化。</small>
+          <small>
+            {en
+              ? "After changing your username, use the new name to sign in. Your display name stays the same."
+              : "修改用户名后，请使用新的用户名登录。昵称不会自动变化。"}
+          </small>
         </label>
         <button className="website-button primary" type="submit" disabled={busy}>
-          {busy ? "保存中…" : "保存修改"}
+          {en ? (busy ? "Saving…" : "Save changes") : busy ? "保存中…" : "保存修改"}
         </button>
         <Notice error={error} status={status} />
       </form>
@@ -239,9 +268,10 @@ function ProfileSettings({ profile }: { profile: WebsiteAccount }) {
 }
 
 function SettingsHeading({ title, description }: { title: string; description: string }) {
+  const en = useWebsiteLanguage() === "en";
   return (
     <header className="website-settings-heading">
-      <p className="website-eyebrow">设置</p>
+      <p className="website-eyebrow">{en ? "Settings" : "设置"}</p>
       <h1>{title}</h1>
       <p className="website-muted">{description}</p>
     </header>

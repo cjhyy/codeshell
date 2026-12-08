@@ -20,6 +20,8 @@ import type {
 const workerControls = new Set([
   "agent/run",
   "agent/steer",
+  "agent/queueFollowUp",
+  "agent/queuedInput",
   "agent/unsteer",
   "agent/cancel",
   "agent/goalGet",
@@ -211,6 +213,11 @@ export class NativeMimiDispatch implements MimiDispatchService {
       this.gateway.delete(token);
       this.notices.delete(token);
     }
+  }
+  requestImmediateDelegation(
+    ...args: Parameters<MimiDispatchService["requestImmediateDelegation"]>
+  ) {
+    return this.invoke("requestImmediateDelegation", args);
   }
   getSessionId() {
     return this.invoke("getSessionId", []);

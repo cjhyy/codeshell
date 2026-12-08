@@ -59,7 +59,16 @@ export interface CcDiscoveredSession {
 export interface CcHistoryMessage {
   role: "user" | "assistant";
   text: string;
-  tools?: { name: string; summary: string; args?: Record<string, unknown> }[];
+  tools?: {
+    /** Transcript tool_use id, so a live result after the snapshot seals the card. */
+    id?: string;
+    name: string;
+    summary: string;
+    args?: Record<string, unknown>;
+    /** Present once the transcript holds the matching tool_result. */
+    result?: string;
+    isError?: boolean;
+  }[];
   ts?: number;
 }
 
@@ -106,7 +115,14 @@ export type MobileImageAttachment =
   | (MobileImageBase & { transport: "inline"; dataUrl: string })
   | (MobileImageBase & { transport: "upload"; uploadId: string });
 
-export type MobileAttachmentSummary = MobileImageBase;
+export interface MobileAttachmentSummary extends Omit<MobileImageBase, "mime"> {
+  mime: string;
+}
+
+/** Inline payloads are legacy raster images. Other files use device-bound upload tickets. */
+export type MobileAttachment =
+  | (MobileImageBase & { transport: "inline"; dataUrl: string })
+  | (MobileAttachmentSummary & { transport: "upload"; uploadId: string });
 
 export interface BrowserActivityPage {
   title: string;
@@ -137,7 +153,7 @@ export type MobileClientEvent =
       text: string;
       sessionId?: string;
       clientMessageId?: string;
-      attachments?: MobileImageAttachment[];
+      attachments?: MobileAttachment[];
       /** turnQueue capability: admit behind the current turn in the Host FIFO. */
       queue?: true;
     }
@@ -307,6 +323,9 @@ export type MobileClientEvent =
       cwd: string;
       kind?: "claude-code" | "codex";
       permissionMode?: "default" | "acceptEdits" | "bypassPermissions";
+      /** Client correlation id (roomCreate capability), echoed on this
+       * create's room.opened / room.error. Never an authorization input. */
+      requestId?: string;
     }
   | { type: "room.open"; roomId: string }
   | { type: "room.close"; roomId: string }
@@ -315,7 +334,7 @@ export type MobileClientEvent =
       roomId: string;
       text: string;
       clientMessageId?: string;
-      attachments?: MobileImageAttachment[];
+      attachments?: MobileAttachment[];
       /** turnQueue capability: admit behind the current turn in the Host FIFO. */
       queue?: true;
     }
@@ -484,8 +503,10 @@ export type MobileServerEvent =
     }
   | {
       type: "auth.ok";
+      host?: { environmentId: string; name: string };
       device: TrustedDevicePublic;
       capabilities?: {
+        fileAttachments?: 1;
         nativeModelSelection?: 1;
         ccRoomModelSelection?: 1;
         mobilePush?: { enabled: boolean };
@@ -496,6 +517,8 @@ export type MobileServerEvent =
         browserActivity?: 1;
         turnQueue?: 1;
         goalControls?: 1;
+        /** room.create echoes requestId on its room.opened / room.error. */
+        roomCreate?: 1;
       };
     }
   | { type: "auth.failed"; message: string }
@@ -519,6 +542,7 @@ export type MobileServerEvent =
       type: "pair.ok";
       device: TrustedDevicePublic;
       capabilities?: {
+        fileAttachments?: 1;
         nativeModelSelection?: 1;
         ccRoomModelSelection?: 1;
         mobilePush?: { enabled: boolean };
@@ -529,6 +553,8 @@ export type MobileServerEvent =
         browserActivity?: 1;
         turnQueue?: 1;
         goalControls?: 1;
+        /** room.create echoes requestId on its room.opened / room.error. */
+        roomCreate?: 1;
       };
     }
   | { type: "pair.failed"; message: string }
@@ -722,7 +748,13 @@ export type MobileServerEvent =
   // ── Rooms ─────────────────────────────────────────────────────────────
   | { type: "room.list.ok"; rooms: RoomPublic[] }
   | { type: "room.projects.ok"; projects: MobileProjectMeta[] }
-  | { type: "room.opened"; roomId: string; status: "running" | "missing" | "observing" }
+  | {
+      type: "room.opened";
+      roomId: string;
+      status: "running" | "missing" | "observing";
+      /** The room.create requestId this room answers (roomCreate capability). */
+      requestId?: string;
+    }
   | { type: "room.message"; roomId: string; msg: unknown }
   | {
       type: "room.history.ok";
@@ -907,6 +939,11 @@ export interface RoomPublic {
 
 /** A desktop session the phone can see + drive (from listDiskSessions). */
 export interface MobileSessionMeta {
+  /** The full approval is replayed by the Host on session selection. */
+  awaitingApproval?: boolean;
+  /** Durable activity clock. Legacy sessions can supply only their creation time. */
+  lastActivityAt?: number;
+  createdAt?: number;
   id: string;
   title: string;
   cwd: string;

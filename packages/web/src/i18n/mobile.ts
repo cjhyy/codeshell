@@ -2,6 +2,18 @@
 export const mobile = {
   zh: {
     mobile: {
+      cliControls: {
+        connect: "连接电脑后可调整。",
+        loadingSettings: "正在读取会话设置…",
+        observe: "只读查看中；接管后才能调整模型和权限。",
+        recoverHistory: "恢复会话记录后可调整。",
+        switchingModel: "正在切换模型，等待电脑确认…",
+        switchingPermission: "正在切换权限，等待电脑确认…",
+        loadingHistory: "正在读取会话记录…",
+        pendingApprovals: "先处理待确认的操作，再调整模型或权限。",
+        activeTask: "任务完成或停止后可调整模型和权限。",
+        queued: "有 {queued} 条排队消息，执行完或取消后可调整。",
+      },
       historyRecovery: {
         loadingProgress: "正在核对会话记录… {percent}%",
         detailUnavailable: "记录已更新或暂时不可用，请重新载入当前会话。",
@@ -136,7 +148,12 @@ export const mobile = {
         goalExtendFailed: "延长目标失败",
         ccRoomOpenFailed: "cc 会话无法打开",
         ccRoomObserving: "此 CC 会话当前为只读查看，消息未发送",
-        attachmentSendFailed: "图片发送失败：{error}",
+        ccRoomCreateUnsupported: "请更新电脑端 CodeShell 后再从手机新建 Claude Code / Codex 会话。",
+        ccRoomCreateFailed: "电脑未能新建会话",
+        ccRoomCreateTimeout: "电脑未确认新会话，请在会话列表中查看是否已创建。",
+        ccRoomCreatedElsewhere: "新会话已在电脑上创建，可在 CLI 会话中打开。",
+        fileAttachmentsUnsupported: "请更新电脑端 CodeShell 后再发送文件。附件已保留在草稿中。",
+        attachmentSendFailed: "附件发送失败：{error}",
         createOffline: "连接已断开，重新连接后才能新建任务。",
         approvalSendFailed: "审批未送达，请检查连接后重试",
       },
@@ -212,6 +229,19 @@ export const mobile = {
   },
   en: {
     mobile: {
+      cliControls: {
+        connect: "Connect to the computer to change settings.",
+        loadingSettings: "Loading session settings…",
+        observe: "Take over the session to change its model or permissions.",
+        recoverHistory: "Recover session history to change settings.",
+        switchingModel: "Waiting for the computer to confirm the model change…",
+        switchingPermission: "Waiting for the computer to confirm the permission change…",
+        loadingHistory: "Loading session history…",
+        pendingApprovals: "Handle pending approvals to change the model or permissions.",
+        activeTask: "Complete or stop the task to change the model or permissions.",
+        queued:
+          "Wait for queued messages to finish or cancel them to change settings. Queued messages: {queued}.",
+      },
       historyRecovery: {
         loadingProgress: "Verifying conversation history… {percent}%",
         detailUnavailable:
@@ -360,7 +390,16 @@ export const mobile = {
         goalExtendFailed: "Failed to extend goal",
         ccRoomOpenFailed: "Could not open cc session",
         ccRoomObserving: "This CC session is read-only; the message was not sent",
-        attachmentSendFailed: "Could not send images: {error}",
+        ccRoomCreateUnsupported:
+          "Update CodeShell on your computer to start Claude Code / Codex sessions from your phone.",
+        ccRoomCreateFailed: "Your computer could not start the session",
+        ccRoomCreateTimeout:
+          "Your computer did not confirm the new session. Check the session list to see whether it started.",
+        ccRoomCreatedElsewhere:
+          "The new session started on your computer. Open it from CLI sessions.",
+        fileAttachmentsUnsupported:
+          "Update CodeShell on your computer to send files. Your attachments are saved in the draft.",
+        attachmentSendFailed: "Could not send attachments: {error}",
         createOffline: "Disconnected. Reconnect before starting a new task.",
         approvalSendFailed: "The approval was not delivered. Check the connection and try again.",
       },

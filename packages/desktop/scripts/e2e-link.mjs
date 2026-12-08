@@ -247,6 +247,7 @@ require("node:module").syncBuiltinESMExports();
     "todoist",
     "airtable",
     "figma",
+    "feishu",
   ];
   assert(
     JSON.stringify([...providerIds].sort()) === JSON.stringify([...expectedProviders].sort()),

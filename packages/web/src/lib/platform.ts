@@ -38,7 +38,19 @@ export interface RemotePlatform {
     load(signal: AbortSignal, renew: boolean): Promise<AccountRelayBootstrapResult>;
     logout(): Promise<void>;
   };
+  /**
+   * Native shells only: obtain a fresh account relay grant without user
+   * interaction (for example with a computer passcode the user chose to keep in
+   * the OS keychain) after the current one ended. Resolve true once the grant
+   * is in place; false or a rejection shows the re-verification screen. The
+   * browser build leaves this unset.
+   */
+  recoverAccountRelay?: (signal: AbortSignal) => Promise<boolean>;
+  /** Optional diagnostics sink for connection lifecycle transitions. */
+  logConnection?: (event: string, detail?: Record<string, unknown>) => void;
   openWebSocket?: (url: string) => WebSocket;
+  /** A selected account computer must never enter durable pairing. */
+  requireAccountRelay?: boolean;
   storage(): RemoteKeyValueStore | undefined;
   isHidden(): boolean;
   subscribeLifecycle(handlers: RemoteLifecycleHandlers): () => void;

@@ -77,7 +77,7 @@ export function WebsiteHome() {
           </a>
         </nav>
         <a className="public-nav-action" href={signedIn ? "/app" : "/login"}>
-          {signedIn ? "进入工作台" : "登录"}
+          {signedIn ? "进入聊天" : "登录"}
           <span aria-hidden="true">↗</span>
         </a>
       </header>
@@ -99,7 +99,7 @@ export function WebsiteHome() {
             </p>
             <div className="public-actions">
               <a className="public-button primary" href={signedIn ? "/app" : "/signup"}>
-                {signedIn ? "进入工作台" : "使用邀请码注册"}
+                {signedIn ? "进入聊天" : "使用邀请码注册"}
                 <span aria-hidden="true">→</span>
               </a>
               <a
@@ -147,12 +147,12 @@ export function WebsiteHome() {
           <div className="public-surface-list">
             <article>
               <span>Web</span>
-              <h3>随时打开的云端工作区</h3>
+              <h3>在浏览器里聊天</h3>
               <p>
-                登录网站后创建项目，在云端独立运行环境中管理对话、文件和配置。适合从浏览器开始。
+                登录后直接输入消息。普通聊天使用账号的个人模型，需要处理项目文件时再打开云端项目。
               </p>
               <a href={signedIn ? "/app" : "/signup"}>
-                {signedIn ? "进入工作台" : "持邀请码注册"} <span aria-hidden="true">→</span>
+                {signedIn ? "进入聊天" : "持邀请码注册"} <span aria-hidden="true">→</span>
               </a>
             </article>
             <article>
@@ -368,7 +368,7 @@ export function WebsiteHome() {
               请向管理员领取邀请码。模型服务与 API Key 由你自行提供，使用费用按所选服务商规则计算。
             </p>
             <a className="public-button primary" href={signedIn ? "/app" : "/signup"}>
-              {signedIn ? "进入工作台" : "使用邀请码注册"} <span aria-hidden="true">→</span>
+              {signedIn ? "进入聊天" : "使用邀请码注册"} <span aria-hidden="true">→</span>
             </a>
           </div>
           <ol>
@@ -382,15 +382,15 @@ export function WebsiteHome() {
             <li>
               <span>2</span>
               <div>
-                <h3>建立第一个工作区</h3>
-                <p>给项目起个名字，准备独立的对话、文件和运行环境。</p>
+                <h3>连接个人模型</h3>
+                <p>在聊天输入框旁点「连接模型」，填写服务商、模型名称和 API Key。</p>
               </div>
             </li>
             <li>
               <span>3</span>
               <div>
-                <h3>连接模型，开始对话</h3>
-                <p>添加模型连接并选择默认模型，再描述你想完成的任务。</p>
+                <h3>发送第一条消息</h3>
+                <p>直接描述你的问题，需要计算时可切换到「云端任务」。</p>
               </div>
             </li>
           </ol>
@@ -409,8 +409,8 @@ export function WebsiteHome() {
             <details>
               <summary>需要自己准备模型吗？</summary>
               <p>
-                需要。网页版创建工作区后，你可以填写模型服务商、模型名称和 API
-                Key，再选择默认对话模型。模型调用费用由你选择的服务商收取。
+                需要。在聊天输入框旁点「连接模型」，填写服务商、模型名称和 API
+                Key。配置保存在你的账号下，费用由所选服务商收取。
               </p>
             </details>
             <details>
@@ -447,10 +447,10 @@ export function WebsiteHome() {
           <a className="public-brand" href="/">
             <WebsiteWordmark />
           </a>
-          <p>云端工作区与个人电脑远程连接。</p>
+          <p>网页聊天、云端任务与个人电脑远程连接。</p>
         </div>
         <nav aria-label="页脚导航">
-          <a href={signedIn ? "/app" : "/login"}>{signedIn ? "进入工作台" : "登录"}</a>
+          <a href={signedIn ? "/app" : "/login"}>{signedIn ? "进入聊天" : "登录"}</a>
           <a href={`${repository}/releases`} target="_blank" rel="noreferrer">
             下载
           </a>

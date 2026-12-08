@@ -2,7 +2,7 @@
  * Read/write code-shell settings.json files.
  *
  * Scopes:
- *   - user:    ~/.code-shell/settings.json
+ *   - user:    settings.json under the active CodeShell home
  *   - project: <projectPath>/.code-shell/settings.json (when a project path is given)
  *
  * Returns null when the file doesn't exist; updateSettings creates
@@ -12,9 +12,9 @@
 import * as fs from "node:fs/promises";
 import * as syncFs from "node:fs";
 import * as path from "node:path";
-import * as os from "node:os";
 import { randomUUID } from "node:crypto";
 import { PetNotificationSettingsSchema } from "@cjhyy/code-shell-pet/settings";
+import { codeShellHome } from "@cjhyy/code-shell-core";
 import { acquireFileLock } from "@cjhyy/code-shell-core/internal";
 import { normalizeWorktreeBranchPrefix } from "@cjhyy/code-shell-capability-coding";
 
@@ -28,7 +28,7 @@ export interface SettingsLocation {
 const FORBIDDEN_SETTING_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 
 export function resolveSettingsPath(scope: SettingsScope, projectPath?: string): string {
-  if (scope === "user") return path.join(os.homedir(), ".code-shell", "settings.json");
+  if (scope === "user") return path.join(codeShellHome(), "settings.json");
   if (!projectPath) throw new Error("project scope requires cwd");
   return path.join(projectPath, ".code-shell", "settings.json");
 }

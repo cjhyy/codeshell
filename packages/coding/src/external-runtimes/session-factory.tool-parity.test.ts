@@ -9,6 +9,7 @@
  *  - Hooks: a user's configured pre_tool_use hook must bind these calls as it
  *    binds the Native Engine, and an untrusted project's own hooks must not.
  */
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,14 +18,14 @@ import { ToolRegistry } from "@cjhyy/code-shell-core";
 import { startExternalRuntimeSession, type ExternalRuntimeSession } from "./session-factory.js";
 
 const PIXELS = Buffer.from("fake screenshot bytes").toString("base64");
-const originalHome = process.env.HOME;
+let restoreHome: (() => void) | undefined;
 const dirs: string[] = [];
 let session: ExternalRuntimeSession | undefined;
 afterEach(async () => {
   await session?.close();
   session = undefined;
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  restoreHome?.();
+  restoreHome = undefined;
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -118,7 +119,7 @@ async function runBrowserObserve(options: {
 
 describe("external runtime tool parity", () => {
   test("browser_observe(vision) reaches the runtime as MCP image content", async () => {
-    process.env.HOME = tempDir("cs-parity-home-");
+    restoreHome = setTestHome(tempDir("cs-parity-home-"));
     const cwd = tempDir("cs-parity-vision-");
 
     const { response, screenshots } = await runBrowserObserve({ cwd, projectTrusted: true });
@@ -132,7 +133,7 @@ describe("external runtime tool parity", () => {
   });
 
   test("a host that declares a text-only model still skips the pixels", async () => {
-    process.env.HOME = tempDir("cs-parity-home-");
+    restoreHome = setTestHome(tempDir("cs-parity-home-"));
     const cwd = tempDir("cs-parity-textonly-");
 
     const { response, screenshots } = await runBrowserObserve({
@@ -152,7 +153,7 @@ describe("external runtime tool parity", () => {
   ] as const)(
     "%s project's own pre_tool_use hook binds the call only when trusted",
     async (_label, projectTrusted) => {
-      process.env.HOME = tempDir("cs-parity-home-");
+      restoreHome = setTestHome(tempDir("cs-parity-home-"));
       const cwd = tempDir("cs-parity-hooks-");
       mkdirSync(join(cwd, ".code-shell"), { recursive: true });
       writeFileSync(
@@ -186,7 +187,7 @@ describe("external runtime tool parity", () => {
 
   test("the user's own hook binds the runtime even in an untrusted project", async () => {
     const home = tempDir("cs-parity-home-");
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
     mkdirSync(join(home, ".code-shell"), { recursive: true });
     writeFileSync(
       join(home, ".code-shell", "settings.json"),

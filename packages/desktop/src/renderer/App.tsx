@@ -872,8 +872,9 @@ function App() {
   }, [permissionOverrides]);
 
   useEffect(() => {
-    const refreshSettings = (): void => {
+    const refreshSettings = (event: Event): void => {
       setSettingsRevision((n) => n + 1);
+      if (event instanceof CustomEvent && event.detail?.workerReloaded) return;
       // The worker holds its own SettingsManager; without an explicit
       // reload it keeps the bootstrap-time snapshot and ignores any
       // edits the user makes via the settings page. Fire-and-forget;
@@ -1363,6 +1364,9 @@ function App() {
 
   const [handleAddProject, newProjectDialog] = useNewProjectDialog(handleAddLocalProject, {
     cloudBindings: projectRuntime.bindings,
+    sandboxSource: !cloudSelected && activeEngineSessionId
+      ? { sessionId: activeEngineSessionId, messages: state.messages }
+      : undefined,
     onOpenCloudProject: async (binding) => {
       await projectRuntime.select(binding.id);
       setViewMode("chat");

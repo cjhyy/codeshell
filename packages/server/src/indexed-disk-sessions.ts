@@ -29,10 +29,11 @@ export async function listIndexedDiskSessions(
   opts: DiskSessionListOptions,
 ): Promise<ListDiskSessionsResult | null> {
   checkListIds(opts);
-  const cursor = decodeCursor(opts.cursor);
+  const cursor = decodeCursor(opts.cursor, opts.orderBy);
   const empty = { sessions: [], nextCursor: null };
   if (cursor === null || (opts.sessionId !== undefined && !isListDirectory(opts.sessionId)))
     return empty;
+  const clock = opts.orderBy === "activity" ? "COALESCE(last_activity_at, 0)" : "dir_mtime";
   const where =
     opts.sessionId === undefined
       ? "WHERE id NOT GLOB 'qchat-*' AND id NOT GLOB 'panel-task-*'"
@@ -55,13 +56,15 @@ export async function listIndexedDiskSessions(
   ): T[] {
     const filter = visible ? " AND " + filters.join(" AND ") : "";
     // Without statistics SQLite may choose the archived_at index and sort every live row.
-    // Both indexes below supply exactly the requested directory order.
+    // Select the index that supplies the requested order.
     const index =
       !visible || opts.sessionId !== undefined
         ? ""
-        : opts.parentSessionId !== undefined
-          ? " INDEXED BY sessions_parent"
-          : " INDEXED BY sessions_directory_order";
+        : opts.orderBy === "activity"
+          ? " INDEXED BY sessions_activity_order"
+          : opts.parentSessionId !== undefined
+            ? " INDEXED BY sessions_parent"
+            : " INDEXED BY sessions_directory_order";
     const rows = storage.read<T>(
       `SELECT ${select} FROM sessions${index} ${where}${filter} ${tail}`,
       [...params, ...(visible ? visibleParams : []), ...args],
@@ -70,30 +73,27 @@ export async function listIndexedDiskSessions(
     return rows;
   }
   function tie(mtime: number, visible = false) {
-    return read<IndexPosition>(
-      "id, dir_mtime AS mtime",
-      "AND dir_mtime = ?",
-      [mtime],
-      visible,
-    ).sort(comparePositions);
+    return read<IndexPosition>(`id, ${clock} AS mtime`, `AND ${clock} = ?`, [mtime], visible).sort(
+      comparePositions,
+    );
   }
   // Numeric offsets count raw directories, including rows with invalid/archived state.
   function precedingOffset(offset: number): DiskSessionPosition | undefined {
     const at = read<{ mtime: number }>(
-      "dir_mtime AS mtime",
-      "ORDER BY dir_mtime DESC, id LIMIT 1 OFFSET ?",
+      `${clock} AS mtime`,
+      `ORDER BY ${clock} DESC, id LIMIT 1 OFFSET ?`,
       [offset - 1],
     )[0];
     if (!at) return undefined;
-    const [newer] = read<{ n: number }>("COUNT(*) AS n", "AND dir_mtime > ?", [at.mtime]);
+    const [newer] = read<{ n: number }>("COUNT(*) AS n", `AND ${clock} > ?`, [at.mtime]);
     return tie(at.mtime)[offset - 1 - newer!.n];
   }
   function precedingCursor(cursor: DiskSessionPosition): DiskSessionPosition | undefined {
     const same = tie(cursor.mtime).filter((p) => comparePositions(p, cursor) <= 0);
     if (same.length) return same.at(-1);
     const prior = read<{ mtime: number }>(
-      "dir_mtime AS mtime",
-      "AND dir_mtime > ? ORDER BY dir_mtime ASC LIMIT 1",
+      `${clock} AS mtime`,
+      `AND ${clock} > ? ORDER BY ${clock} ASC LIMIT 1`,
       [cursor.mtime],
     )[0];
     return prior && tie(prior.mtime).at(-1);
@@ -106,10 +106,10 @@ export async function listIndexedDiskSessions(
     let inclusive = true;
     for (;;) {
       const range =
-        ceiling === undefined ? "" : inclusive ? "AND dir_mtime <= ?" : "AND dir_mtime < ?";
+        ceiling === undefined ? "" : inclusive ? `AND ${clock} <= ?` : `AND ${clock} < ?`;
       const fetched = read<IndexPosition>(
-        "id, dir_mtime AS mtime, metadata_json AS metadata",
-        `${range} ORDER BY dir_mtime DESC, id LIMIT ?`,
+        `id, ${clock} AS mtime, metadata_json AS metadata`,
+        `${range} ORDER BY ${clock} DESC, id LIMIT ?`,
         [...(ceiling === undefined ? [] : [ceiling]), batchSize + 1],
         visible,
       );
@@ -138,7 +138,7 @@ export async function listIndexedDiskSessions(
       row.metadata === undefined
         ? read<{ metadata: string | null }>(
             "metadata_json AS metadata",
-            "AND id = ? AND dir_mtime = ?",
+            `AND id = ? AND ${clock} = ?`,
             [row.id, row.mtime],
           )[0]?.metadata
         : row.metadata;
@@ -159,8 +159,7 @@ export async function listIndexedDiskSessions(
       typeof data.cwd !== "string"
     )
       throw new IndexUnavailable();
-    // Reproject only display fields. The directory position remains authoritative if
-    // its mtime changed independently of state.json.
+    // The selected index supplies the current ordering timestamp.
     const projected = projectDiskSessionState(row.id, row.mtime, {
       ...data,
       parentSessionId: data.parentSessionId ?? null,
@@ -194,9 +193,9 @@ export async function listIndexedDiskSessions(
     // still returns a cursor in that case, so the next page can be empty.
     if (last && result.nextCursor === null && result.sessions.length >= opts.limit) {
       const position = { id: last.id, mtime: last.updatedAt };
-      const older = read("1", "AND dir_mtime < ? LIMIT 1", [position.mtime]).length > 0;
+      const older = read("1", `AND ${clock} < ? LIMIT 1`, [position.mtime]).length > 0;
       if (older || tie(position.mtime).some((p) => comparePositions(p, position) > 0))
-        result.nextCursor = `v1:${position.mtime}:${position.id}`;
+        result.nextCursor = `${opts.orderBy ?? "v1"}:${position.mtime}:${position.id}`;
     }
     return result;
   } catch (error) {

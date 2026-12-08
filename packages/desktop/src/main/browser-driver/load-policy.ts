@@ -17,27 +17,27 @@ import {
   openSync,
   readFileSync,
 } from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
+import { codeShellHome } from "@cjhyy/code-shell-core";
 import { DEFAULT_POLICY, DENY_ALL_POLICY, type BrowserAutomationPolicy } from "./policy.js";
 
-let cached: { value: BrowserAutomationPolicy; at: number } | null = null;
+let cached: { path: string; value: BrowserAutomationPolicy; at: number } | null = null;
 const TTL_MS = 5_000;
 const MAX_SETTINGS_BYTES = 4 * 1024 * 1024;
 const MAX_ALLOWED_DOMAINS = 1_000;
 let settingsPathOverride: string | null = null;
 
 function settingsPath(): string {
-  return settingsPathOverride ?? path.join(os.homedir(), ".code-shell", "settings.json");
+  return settingsPathOverride ?? path.join(codeShellHome(), "settings.json");
 }
 
 export function loadBrowserAutomationPolicy(): BrowserAutomationPolicy {
   const now = Date.now();
-  if (cached && now - cached.at < TTL_MS) return cached.value;
+  const target = settingsPath();
+  if (cached?.path === target && now - cached.at < TTL_MS) return cached.value;
   let value: BrowserAutomationPolicy = DEFAULT_POLICY;
   let fd: number | undefined;
   try {
-    const target = settingsPath();
     const entry = lstatSync(target);
     if (entry.isSymbolicLink() || !entry.isFile() || entry.size > MAX_SETTINGS_BYTES) {
       throw new Error("settings file is unsafe");
@@ -61,7 +61,7 @@ export function loadBrowserAutomationPolicy(): BrowserAutomationPolicy {
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
-  cached = { value, at: now };
+  cached = { path: target, value, at: now };
   return value;
 }
 

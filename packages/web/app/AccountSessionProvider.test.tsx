@@ -681,6 +681,25 @@ test("focus rereads operator login options and leaves the active account intact"
   expect(view.calls.some((call) => call.path.endsWith("/logout"))).toBe(false);
 });
 
+test("a focus refresh keeps account preferences bound instead of reverting to device defaults", async () => {
+  const view = await fixture({
+    featureResponse: { "sync.preferences": { version: 1, enabled: true } },
+  });
+  view.overrides.set("GET /api/v1/account/web/context", () =>
+    Response.json({ error: "fixture" }, { status: 503 }),
+  );
+  expect(view.context.preferences.available).toBe(true);
+  const held = deferred<Response>();
+  view.overrides.set("GET /api/v1/account/web/session", () => held.promise);
+  await action(() => window.dispatchEvent({ type: "focus" } as Event));
+  await until(() => view.context.busy);
+  // Unbinding here would apply no account theme or language until the restore settles.
+  expect(view.context.preferences.available).toBe(true);
+  held.resolve(Response.json(view.snapshot()));
+  await until(() => !view.context.busy);
+  expect(view.context.preferences.available).toBe(true);
+});
+
 test("closing registration returns to login without obsolete registration errors", async () => {
   const view = await fixture({ signedIn: false, renderLogin: true });
   await action(() =>

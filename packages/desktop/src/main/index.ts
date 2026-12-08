@@ -5,6 +5,7 @@ import { dispatchGatewayPetChat } from "./shell/mimi-gateway.js";
 import { trustedMimiWindows } from "./shell/mimi-windows.js";
 import { assertQuickChatClaim, registerSessionLifecycle } from "./shell/session-lifecycle.js";
 import { createDesktopTaskInbox } from "./shell/task-inbox.js";
+import { createMobileMimiSettings } from "./mobile-mimi-settings.js";
 import { createMimiPresenceShell } from "./shell/mimi-presence.js";
 import { createPanelCookieAdapter, registerPanelWindowShell } from "./shell/panel-app.js";
 import { registerPluginLibraryIpc } from "./plugin-library-ipc.js";
@@ -428,7 +429,40 @@ desktopHost.onPluginJobsChanged((jobs) => {
 let prepareAccountGitHubLink:
   | ReturnType<typeof registerRemoteLinkIpc>["prepareGitHubLink"]
   | undefined = undefined;
+const mobileMimiChat = (
+  request: Parameters<typeof dispatchGatewayPetChat>[1],
+  mobileApp?: Parameters<typeof dispatchGatewayPetChat>[2],
+) => dispatchGatewayPetChat(
+            {
+              host: desktopHost.mimiDispatch,
+              dispatcher: () => mimiRuntime.dispatcher,
+              decisions: () => mimiRuntime.decisions,
+              notices: () => mimiRuntime.notices,
+              windows: mimiEventWindows,
+            },
+            request,
+            mobileApp,
+          );
 const mobileShell = createMobileGatewayShell({
+  mimi: createMobileMimiSettings({
+    presence: mimiShell.owner,
+    controls: () => mimiRuntime.noticeControls,
+    gateway: imGatewayService,
+    async changed(field) {
+      mimiRuntime.notices?.settingsChanged();
+      if (field === "showExternalCodexSessions" || field === "showExternalClaudeSessions")
+        await mimiRuntime.reconcileSources();
+    },
+  }),
+  // The paired phone app is its own Mimi entrance, not an IM route.
+  mimiChat: (message, mobileApp) => mobileMimiChat({ message }, mobileApp ?? {}),
+  mimiSessionId: async () => mimiRuntime.dispatcher?.getSessionId(),
+  displayWindows: () => [
+    ...mimiShell.windows(),
+    ...BrowserWindow.getAllWindows().filter(
+      (win) => !win.isDestroyed() && browserWindows.isBrowserPopout(win.webContents),
+    ),
+  ],
   host: desktopHost,
   mainDirectory: __dirname,
   mainWindows,
@@ -735,17 +769,7 @@ const nativeStartup = registerNativeStartup({
         close: () => stopMobileRemote(),
         status: () => getMobileRemoteGatewayStatus(),
         pairingUrl: () => createMobileRemotePairingUrl(),
-        petChat: (request) =>
-          dispatchGatewayPetChat(
-            {
-              host: desktopHost.mimiDispatch,
-              dispatcher: () => mimiRuntime.dispatcher,
-              decisions: () => mimiRuntime.decisions,
-              notices: () => mimiRuntime.notices,
-              windows: mimiEventWindows,
-            },
-            request,
-          ),
+        petChat: (request) => mobileMimiChat(request),
         isPetChatReady: () => mimiRuntime.ready,
         isSessionRouteReady: () => mimiRuntime.ready && mimiRuntime.sessions !== undefined,
         routeSession: sessionRouteHandler({

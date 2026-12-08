@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { composeRunSystemPrompt } from "@cjhyy/code-shell-core/internal";
-import { PET_BEHAVIOR_PROFILE } from "@cjhyy/code-shell-pet";
+import type { ImmediateDelegationRequest } from "@cjhyy/code-shell-pet/protocol";
+import { GATEWAY_REPLY_TOOL_NAME, PET_BEHAVIOR_PROFILE } from "@cjhyy/code-shell-pet";
 import { PET_MANAGER_TOOL_CATALOG } from "@cjhyy/code-shell-pet/capability";
 import type { ExternalRuntimeToolProfile } from "./external-runtime-tool-profile.js";
 
@@ -44,6 +45,7 @@ interface RunState {
 /** Per-session run services for presets; one run spans an `ensure` and its `send`. */
 export class ExternalRuntimeToolPresets {
   private readonly runs = new Map<string, RunState>();
+  constructor(private readonly delegate?: ImmediateDelegationRequest) {}
 
   /** Fresh run services for the next turn; earlier results are discarded. */
   beginRun(sessionId: string, preset: ExternalRuntimeToolPreset | undefined): void {
@@ -63,6 +65,15 @@ export class ExternalRuntimeToolPresets {
         if (state.reporting) state.result[key] = value;
       },
     });
+    if (this.delegate && typeof state.params.immediateDelegationToken === "string") {
+      const delegate = this.delegate;
+      const request: ImmediateDelegationRequest = async (id, args) => {
+        if (id !== sessionId || this.runs.get(id) !== state || !state.reporting)
+          throw Error("External manager invocation expired");
+        return delegate(id, args);
+      };
+      state.services.immediateDelegationRequest = request;
+    }
     this.runs.set(sessionId, state);
   }
 
@@ -116,6 +127,7 @@ export class ExternalRuntimeToolPresets {
       disableMemory: true,
       sessionKind: "pet",
       maxToolCalls: PET_BEHAVIOR_PROFILE.maxTurns ?? 6,
+      finalReplyToolNames: [GATEWAY_REPLY_TOOL_NAME],
     };
   }
 }

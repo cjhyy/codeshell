@@ -1041,7 +1041,7 @@ export function PetChatHost({
       t("pet.chat.localFilePaths"),
     );
     if (!message || !petSessionId) return;
-    const clientMessageId = `pet-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const clientMessageId = `pet-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
     const submission = {
       clientMessageId,
       message,

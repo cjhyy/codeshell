@@ -5,6 +5,7 @@ import { ChatSessionManager } from "./chat-session-manager.js";
 import { ErrorCodes, Methods } from "./types.js";
 import { HookRegistry } from "../hooks/registry.js";
 import type { EngineResult, EngineRunOptions } from "../engine/engine.js";
+import type { AskUserOptions } from "../tool-system/context.js";
 
 function deferred() {
   let resolve!: () => void;
@@ -27,7 +28,10 @@ function makeAskingEngine(sessionId: string, hold = false, consumeSteers = false
   const gate = deferred();
   if (!hold) gate.resolve();
   const state = {
-    askUserAsync: undefined as ((question: string) => Promise<unknown>) | undefined,
+    askUserAsync: undefined as
+      | ((question: string, opts?: AskUserOptions) => Promise<unknown>)
+      | undefined,
+    outcomes: [] as unknown[],
     receipt: undefined as unknown,
     continued: false,
     active: false,
@@ -53,7 +57,7 @@ function makeAskingEngine(sessionId: string, hold = false, consumeSteers = false
     prepareSessionCloseFinalization: undefined,
 
     getHookRegistry: () => hooks,
-    setAskUserAsync(fn: (question: string) => Promise<unknown>) {
+    setAskUserAsync(fn: (question: string, opts?: AskUserOptions) => Promise<unknown>) {
       state.askUserAsync = fn;
     },
     isHeadless: () => false,
@@ -84,7 +88,10 @@ function makeAskingEngine(sessionId: string, hold = false, consumeSteers = false
         if (runGate) await runGate;
         if (state.runs.length > 1 && state.followUpError) throw state.followUpError;
         if (state.runs.length === 1) {
-          state.receipt = await state.askUserAsync!(`question for ${sessionId}`);
+          state.receipt = await state.askUserAsync!(`question for ${sessionId}`, {
+            toolCallId: "call-async",
+            onOutcome: (outcome) => state.outcomes.push(outcome),
+          });
           state.continued = true;
           opts.signal?.addEventListener("abort", gate.resolve, { once: true });
           if (opts.signal?.aborted) gate.resolve();
@@ -219,6 +226,12 @@ describe("AgentServer asynchronous user questions", () => {
       "run should complete without an answer",
     );
     expect(question.params.request.args.asynchronous).toBe(true);
+    expect(question.params.request.args.toolCallId).toBe("call-async");
+    expect(JSON.stringify(question)).not.toContain("onOutcome");
+    // The call records which request a later answer message belongs to.
+    expect(f.asking.state.outcomes).toEqual([
+      { status: "asked", requestId: question.params.requestId },
+    ]);
     expect(f.manager.get(f.sid)!.isBusy()).toBe(false);
     expect(
       f.manager.get(f.sid)!.pendingApprovals.get(question.params.requestId)?.metadata,

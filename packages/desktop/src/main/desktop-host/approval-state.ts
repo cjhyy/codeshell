@@ -43,6 +43,7 @@ export class HostApprovalState {
   /** A paired device, Mimi and the legacy desktop IPC read the same live queue
    * observed by the generation-bound worker port. These are private Main calls. */
   readonly native = {
+    "approvals/pendingSessions": ({ sessionIds }) => this.pending.pendingSessions(sessionIds),
     "approvals/find": ({ sessionId, requestId }) => this.pending.find(sessionId, requestId),
     "approvals/replay": (input) => {
       if (input.scope === "session") return this.pending.replayLines(input.sessionId);

@@ -13,7 +13,7 @@
  *   4. If the user has NO permission, UI shows the manual command instead.
  *
  * Concurrency: multiple `code-shell` processes can run at once. A file lock
- * at `~/.code-shell/.update.lock` prevents both from launching `npm i -g`
+ * at `.update.lock` in the active CodeShell home prevents both from launching `npm i -g`
  * simultaneously (which corrupts the install).
  *
  * Headless safety: `checkForUpdate()` and `scheduleAutoInstallOnExit()` are
@@ -35,6 +35,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { resolveShellInvocation } from "./runtime/spawn-common.js";
+import { codeShellHome } from "./utils/paths.js";
 import { gt } from "./utils/semver.js";
 
 const execFileAsync = promisify(execFile);
@@ -224,20 +225,12 @@ async function checkGlobalInstallPermissions(): Promise<{
 
 // ─── Lock + install ────────────────────────────────────────────────────
 
-function userHome(): string {
-  return process.env.HOME ?? homedir();
-}
-
-function configDir(): string {
-  return join(userHome(), ".code-shell");
-}
-
 function getLockFilePath(): string {
-  return join(configDir(), LOCK_FILE);
+  return join(codeShellHome(), LOCK_FILE);
 }
 
 function getUpdateLogPath(): string {
-  return join(configDir(), "update.log");
+  return join(codeShellHome(), "update.log");
 }
 
 /**
@@ -272,7 +265,7 @@ async function acquireLock(): Promise<boolean> {
     if (code === "EEXIST") return false;
     if (code === "ENOENT") {
       try {
-        await mkdir(configDir(), { recursive: true });
+        await mkdir(codeShellHome(), { recursive: true });
         await writeFile(lockPath, String(process.pid), { encoding: "utf8", flag: "wx" });
         return true;
       } catch {
@@ -308,7 +301,7 @@ function launchDetachedInstall(version: string): void {
     // Avoid `mkdirSync recursive` failures if dir exists.
     try {
       const fs = createRequire(import.meta.url ?? __filename)("node:fs") as typeof import("node:fs");
-      fs.mkdirSync(configDir(), { recursive: true });
+      fs.mkdirSync(codeShellHome(), { recursive: true });
       fs.writeFileSync(lockPath, String(process.pid), { encoding: "utf8", flag: "wx" });
     } catch (err) {
       if (errnoCode(err) === "EEXIST") {
@@ -397,13 +390,12 @@ function isAutoUpdaterDisabled(): string | null {
 /**
  * Read `autoUpdates` from the user settings file. Returns undefined if the
  * file is missing/unreadable or the key isn't set (caller treats undefined as
- * "default on"). Checks ~/.code-shell first, then ~/.claude as a fallback —
- * matches what SettingsManager loads at user scope.
+ * "default on"). Uses the same user layer as SettingsManager.
  */
 function readAutoUpdatesFlagFromDisk(): boolean | undefined {
   // ~/.code-shell/ only — Claude Code compat path was dropped from settings
   // loading (their `model` field is a string, ours is an object).
-  const path = join(userHome(), ".code-shell", "settings.json");
+  const path = join(codeShellHome(), "settings.json");
   try {
     const raw = readFileSync(path, "utf8");
     const parsed = JSON.parse(raw) as Record<string, unknown>;

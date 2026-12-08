@@ -65,6 +65,7 @@ interface Props {
   diffStyle?: DiffStyle;
   /** Bounds of the scroll container, which Pierre virtualizes. */
   scrollClassName?: string;
+  viewOnly?: boolean;
 }
 
 interface LoadedDiffFile {
@@ -133,6 +134,7 @@ export function UnifiedDiffViewer({
   mode,
   diffStyle = "unified",
   scrollClassName,
+  viewOnly = false,
 }: Props) {
   const { t } = useT();
   const localActions = useLocalRuntimeActions();
@@ -242,6 +244,7 @@ export function UnifiedDiffViewer({
       ))}
       {visible.map((loaded, index) => (
         <DiffFileBlock
+          viewOnly={viewOnly}
           key={loaded.key}
           headerId={`${id}-file-${index}`}
           collapsed={collapsed.has(loaded.key)}
@@ -375,6 +378,7 @@ function DiffFileBlock({
   onToggle,
   showRepository,
   diffStyle,
+  viewOnly,
 }: {
   loaded: LoadedDiffFile;
   wrap: boolean;
@@ -383,6 +387,7 @@ function DiffFileBlock({
   onToggle(): void;
   showRepository: boolean;
   diffStyle: DiffStyle;
+  viewOnly: boolean;
 }) {
   const { t } = useT();
   const localActions = useLocalRuntimeActions();
@@ -456,7 +461,7 @@ function DiffFileBlock({
             <span className="text-status-err">−{removed}</span>
           </span>
         </Button>
-        {localActions && (
+        {localActions && !viewOnly && (
           <Button
             type="button"
             variant="ghost"
@@ -479,7 +484,7 @@ function DiffFileBlock({
           title={title}
           repoRoot={repoRoot}
           showRepository={showRepository}
-          commentable={Boolean(localActions)}
+          commentable={Boolean(localActions) && !viewOnly}
           diffStyle={diffStyle}
         />
       )}

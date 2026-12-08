@@ -5,7 +5,12 @@ import type {
 } from "../main/pet/pet-dispatch-service.js";
 export type MimiDispatchService = Pick<
   PetDispatchService,
-  "getSessionId" | "dispatch" | "reportSessionMessage" | "reportLongTaskClosure" | "wakeFollowUp"
+  | "requestImmediateDelegation"
+  | "getSessionId"
+  | "dispatch"
+  | "reportSessionMessage"
+  | "reportLongTaskClosure"
+  | "wakeFollowUp"
 >;
 export type NativeMimiServices = Required<
   Pick<

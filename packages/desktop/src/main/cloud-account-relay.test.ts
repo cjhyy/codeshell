@@ -169,7 +169,11 @@ for (const unreadable of [false, true]) {
             ],
       );
       for (let attempt = 0; attempt < 3; attempt++)
-        expect(controller.relayStatus()).toEqual({ state: "unregistered", registered: false });
+        expect(controller.relayStatus()).toEqual({
+          state: "unregistered",
+          registered: false,
+          computerPasscodeEnabled: false,
+        });
       expect(loads).toBe(1);
       await controller.dispose();
     },
@@ -415,6 +419,8 @@ test("Desktop login binds automatically after network recovery but requires sepa
   let starts = 0;
   let configured: any;
   let connectorOptions: any;
+  let configuredVersion: string | undefined;
+  const configuredBodies: any[] = [];
   let connectorStarts = 0;
   let connectorCloses = 0;
   let capabilityRequests = 0;
@@ -480,6 +486,20 @@ test("Desktop login binds automatically after network recovery but requires sepa
     account,
     accountRequest: async (input) => {
       expect(input.origin).toBe(identity.origin);
+      if (input.path === "/api/v1/remote-hosts/computer-passcode") {
+        const body = input.body as { version: string; resumeOnReconnect: boolean };
+        expect(body.resumeOnReconnect).toBe(true);
+        configuredVersion = body.version;
+        configuredBodies.push(body);
+        return { ok: true };
+      }
+      if (input.path === "/api/v1/remote-hosts/computer-passcode/status") {
+        return {
+          enabled:
+            connectorStarts === 1 &&
+            (input.body as { version: string }).version === configuredVersion,
+        };
+      }
       if (input.path === "/api/v1/account/refresh")
         return {
           kind: "device",
@@ -512,7 +532,7 @@ test("Desktop login binds automatically after network recovery but requires sepa
       return {
         start: () => {
           connectorStarts++;
-          options.onState?.("ready");
+          options.onState?.("ready", "initial-lease");
         },
         close: async () => {
           connectorCloses++;
@@ -556,6 +576,25 @@ test("Desktop login binds automatically after network recovery but requires sepa
     expect(await configured.listProjects()).toEqual([
       { id: "actual-project", name: "My project", path: "/target/project" },
     ]);
+    const continuity = connectorOptions.continuity;
+    expect(continuity).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(saved!.relayContinuity).toBe(continuity);
+    const version = await controller.configureComputerPasscode("fixture passcode");
+    expect(version).toBe(configuredVersion);
+    // Only the verifier the relay already holds is saved, never the passcode.
+    const {
+      leaseId: _lease,
+      enabled: _on,
+      resumeOnReconnect: _resume,
+      ...sent
+    } = configuredBodies[0];
+    expect(saved!.computerPasscode).toEqual(sent);
+    expect(JSON.stringify(saved)).not.toContain("fixture passcode");
+    connectorOptions.onState("disconnected");
+    expect(configured.acceptsComputerPasscode(version)).toBe(false);
+    connectorOptions.onState("ready", "replacement-lease");
+    expect(controller.relayStatus().computerPasscodeEnabled).toBe(true);
+    expect(configured.acceptsComputerPasscode(version)).toBe(true);
     const provider = configured;
     const capabilityCount = capabilityRequests;
     const oldCredential = saved!.credential;
@@ -581,11 +620,24 @@ test("Desktop login binds automatically after network recovery but requires sepa
     // authority. Real Host shutdown revokes its target before this recovery.
     active = undefined;
     await controller.activateAccountRelay(identity, () => true);
+    // The new connector keeps the saved continuity; the relay lost its verifier
+    // (status false), so the computer re-registers the saved one for its phones.
+    expect(connectorOptions.continuity).toBe(continuity);
+    const restoreDeadline = Date.now() + 2_000;
+    while (configuredBodies.length < 2) {
+      if (Date.now() > restoreDeadline) throw new Error("saved passcode was not re-registered");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(configuredBodies[1]).toEqual({ ...configuredBodies[0], leaseId: "initial-lease" });
+    expect(controller.relayStatus().computerPasscodeEnabled).toBe(true);
     expect(starts).toBe(2);
     expect(connectorStarts).toBe(2);
     expect(connectorCloses).toBeGreaterThan(0);
     expect(configured).not.toBe(provider);
     await controller.stop();
+    // Turning remote access off retires the continuity and the passcode choice.
+    expect(saved!.relayContinuity).toBeUndefined();
+    expect(saved!.computerPasscode).toBeUndefined();
     await controller.activateAccountRelay(identity, () => true);
     expect(enrollments).toBe(1);
     expect(starts).toBe(2);
@@ -594,6 +646,8 @@ test("Desktop login binds automatically after network recovery but requires sepa
       remoteAccessEnabled: false,
     });
     await controller.start({ mode: "relay" });
+    expect(connectorOptions.continuity).not.toBe(continuity);
+    expect(controller.relayStatus().computerPasscodeEnabled).toBe(false);
     expect(starts).toBe(3);
     expect(connectorStarts).toBe(3);
     expect(connectorCloses).toBeGreaterThan(0);
@@ -611,6 +665,228 @@ test("Desktop login binds automatically after network recovery but requires sepa
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test.each(["lost", "kept", "refused"] as const)(
+  "an app restart reuses the saved continuity and re-registers a passcode the relay %s",
+  async (relayState) => {
+    const verifier = {
+      version: randomBytes(16).toString("hex"),
+      salt: randomBytes(16).toString("hex"),
+      hash: randomBytes(32).toString("hex"),
+    };
+    const identity = { origin: "https://account.example", accountId: randomUUID() };
+    const saved: RelayRegistration = {
+      relayOrigin: identity.origin,
+      publicOrigin: "https://device.example",
+      hostId: randomUUID(),
+      environmentId: randomUUID(),
+      accountId: identity.accountId,
+      name: "Computer",
+      protocolVersion: 1,
+      credentialEpoch: 1,
+      credential: token(),
+      refreshToken: token(),
+      credentialExpiresAt: Date.now() + 600_000,
+      remoteAccessEnabled: true,
+      relayContinuity: token(),
+      computerPasscode: verifier,
+    };
+    let connectorOptions: any;
+    let provider: any;
+    let active: any;
+    const requests: Array<{ path: string; body: any }> = [];
+    const controller = new MobileRemoteController({
+      host: {
+        status: () => active,
+        start: async (input: any) =>
+          (active = { mode: input.mode, url: "http://127.0.0.1:1", port: 1 }),
+        stop: async () => {
+          active = undefined;
+        },
+        createPairingUrl: () => ({
+          url: "https://device.example/mobile",
+          expiresAt: Date.now() + 30_000,
+        }),
+        setAccountRelayAccess: (value: any) => {
+          provider = value;
+        },
+        relayTarget: () => ({
+          port: 1,
+          signal: new AbortController().signal,
+          setPublicBaseUrl: () => {},
+        }),
+        onlineDeviceIds: () => [],
+      } as any,
+      tunnel: { stop: async () => {}, isRunning: () => false, isConnected: () => false } as any,
+      binary: {} as any,
+      passcode: { isSet: () => false } as any,
+      store: {
+        load: () => saved,
+        save: () => {},
+        forget: () => {},
+        preflight: () => {},
+      } as any,
+      environmentDir: "/unused",
+      account: {
+        status: () => ({
+          state: "signed-in",
+          origin: identity.origin,
+          account: { id: identity.accountId },
+        }),
+      } as any,
+      accountRequest: async (input) => {
+        requests.push({ path: input.path, body: input.body });
+        if (input.path.endsWith("/status")) return { enabled: relayState === "kept" };
+        if (relayState === "refused") throw new CloudAccountHttpError(409);
+        return { ok: true };
+      },
+      connectorFactory: (options) => {
+        connectorOptions = options;
+        return {
+          start: () => options.onState?.("ready", "lease-after-restart"),
+          close: async () => {},
+        };
+      },
+      changed: () => {},
+    });
+    try {
+      await controller.start({ mode: "relay" });
+      expect(connectorOptions.continuity).toBe(saved.relayContinuity);
+      const deadline = Date.now() + 2_000;
+      const expected = relayState === "lost" || relayState === "refused" ? 2 : 1;
+      while (requests.length < expected) {
+        if (Date.now() > deadline) throw new Error("passcode check did not run");
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(requests[0]).toEqual({
+        path: "/api/v1/remote-hosts/computer-passcode/status",
+        body: { leaseId: "lease-after-restart", version: verifier.version },
+      });
+      if (relayState !== "kept")
+        expect(requests[1]).toEqual({
+          path: "/api/v1/remote-hosts/computer-passcode",
+          body: {
+            leaseId: "lease-after-restart",
+            enabled: true,
+            resumeOnReconnect: true,
+            ...verifier,
+          },
+        });
+      expect(requests).toHaveLength(expected);
+      const enabled = relayState !== "refused";
+      expect(controller.relayStatus().computerPasscodeEnabled).toBe(enabled);
+      expect(provider.acceptsComputerPasscode(verifier.version)).toBe(enabled);
+    } finally {
+      await controller.dispose();
+    }
+  },
+);
+
+test.each(["current", "old-404", "old-401"] as const)(
+  "trusted phones are listed and revoked with the device credential on a %s relay",
+  async (relay) => {
+    const identity = { origin: "https://account.example", accountId: randomUUID() };
+    const saved: RelayRegistration = {
+      relayOrigin: identity.origin,
+      publicOrigin: "https://device.example",
+      hostId: randomUUID(),
+      environmentId: randomUUID(),
+      accountId: identity.accountId,
+      name: "Computer",
+      protocolVersion: 1,
+      credentialEpoch: 1,
+      credential: token(),
+      refreshToken: token(),
+      credentialExpiresAt: Date.now() + 600_000,
+      remoteAccessEnabled: true,
+    };
+    let phones = [
+      { id: "phone-a", name: "Alice phone", client: "native-app", lastUsedAt: 2, createdAt: 1 },
+      { id: "phone-b", client: "browser", lastUsedAt: 1, createdAt: 1, expiresAt: 9 },
+      { id: 7, client: "browser" },
+    ];
+    const requests: Array<{ method?: string; body?: unknown; token?: string }> = [];
+    let rejectDevice = false;
+    const controller = new MobileRemoteController({
+      host: { status: () => undefined, stop: async () => {} } as any,
+      tunnel: { stop: async () => {}, isRunning: () => false, isConnected: () => false } as any,
+      binary: {} as any,
+      passcode: { isSet: () => false } as any,
+      store: {
+        load: () => saved,
+        save: () => {},
+        forget: () => {},
+        preflight: () => {},
+      } as any,
+      environmentDir: "/unused",
+      account: {
+        status: () => ({
+          state: "signed-in",
+          origin: identity.origin,
+          account: { id: identity.accountId },
+        }),
+      } as any,
+      accountRequest: async (input) => {
+        expect(input.origin).toBe(identity.origin);
+        expect(input.path).toBe("/api/v1/remote-hosts/trusted-phones");
+        requests.push({ method: input.method, body: input.body, token: input.token });
+        if (relay === "old-404")
+          throw new CloudAccountHttpError(404, input.path, "endpoint_not_found");
+        if (relay === "old-401")
+          throw new CloudAccountHttpError(401, input.path, "account_login_required");
+        if (rejectDevice)
+          throw new CloudAccountHttpError(401, input.path, "invalid_account_device_token");
+        if (input.method === "GET") return { phones };
+        const id = (input.body as { revoke: string }).revoke;
+        const before = phones.length;
+        phones = phones.filter((phone) => phone.id !== id);
+        return { revoked: phones.length < before };
+      },
+      changed: () => {},
+    });
+    try {
+      if (relay !== "current") {
+        expect(await controller.trustedPhones()).toEqual({ supported: false });
+        expect(await controller.trustedPhones({ revoke: "phone-a" })).toEqual({ supported: false });
+        expect(requests.map((request) => request.method)).toEqual(["GET", "POST"]);
+        return;
+      }
+      expect(await controller.trustedPhones()).toEqual({
+        supported: true,
+        phones: [
+          { id: "phone-a", name: "Alice phone", client: "native-app", lastUsedAt: 2 },
+          { id: "phone-b", client: "browser", lastUsedAt: 1 },
+        ],
+      });
+      expect(requests[0]).toEqual({ method: "GET", body: undefined, token: saved.credential });
+      expect(await controller.trustedPhones({ revoke: "phone-a" })).toMatchObject({
+        phones: [{ id: "phone-b" }],
+      });
+      expect(requests.slice(1).map((request) => request.body)).toEqual([
+        { revoke: "phone-a" },
+        undefined,
+      ]);
+      phones.push({ id: "phone-c", client: "browser", lastUsedAt: 3, createdAt: 3 });
+      // Revoke all ends every listed phone; malformed relay entries are never shown.
+      expect(await controller.trustedPhones({ revokeAll: true })).toEqual({
+        supported: true,
+        phones: [],
+      });
+      expect(requests.slice(3).map((request) => request.body)).toEqual([
+        undefined,
+        { revoke: "phone-b" },
+        { revoke: "phone-c" },
+        undefined,
+      ]);
+      // A rejected device credential is still reported, not hidden as an old relay.
+      rejectDevice = true;
+      await expect(controller.trustedPhones()).rejects.toBeInstanceOf(CloudAccountHttpError);
+    } finally {
+      await controller.dispose();
+    }
+  },
+);
 
 test("turning remote access off still stops and retires stale saved permission if secure storage fails", async () => {
   let saved: RelayRegistration | undefined = {

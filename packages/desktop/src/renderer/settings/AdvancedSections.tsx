@@ -1584,7 +1584,9 @@ export function MobileRemoteSection() {
     tunnelConnected?: boolean;
   }>({ running: false });
   const [pairingUrl, setPairingUrl] = useState<string | undefined>();
-  const [qrDataUrl, setQrDataUrl] = useState<string | undefined>();
+  const [qrImage, setQrImage] = useState<{ url: string; data: string }>();
+  const pairingRequest = useRef(0);
+  const generatingPair = useRef(false);
   const [devices, setDevices] = useState<MobileDevice[]>([]);
   const [busy, setBusy] = useState(false);
   // ── Public tunnel mode ──
@@ -1604,7 +1606,7 @@ export function MobileRemoteSection() {
   // token is a secret and must never leave the machine).
   useEffect(() => {
     if (!pairingUrl) {
-      setQrDataUrl(undefined);
+      setQrImage(undefined);
       return;
     }
     let cancelled = false;
@@ -1613,10 +1615,10 @@ export function MobileRemoteSection() {
     void import("qrcode")
       .then(({ default: QRCode }) => QRCode.toDataURL(pairingUrl, { width: 220, margin: 1 }))
       .then((url) => {
-        if (!cancelled) setQrDataUrl(url);
+        if (!cancelled) setQrImage({ url: pairingUrl, data: url });
       })
       .catch(() => {
-        if (!cancelled) setQrDataUrl(undefined);
+        if (!cancelled) setQrImage(undefined);
       });
     return () => {
       cancelled = true;
@@ -1643,29 +1645,36 @@ export function MobileRemoteSection() {
     return next;
   }, [setMode]);
 
-  // Regenerate the QR on the already-running host. pairingUrl is renderer-local
-  // state lost on a settings-page remount, so after navigating back the host is
-  // still running but the QR is gone — this re-mints one without a restart.
-  const regenPairing = useCallback(async () => {
-    try {
-      const res = await window.codeshell.mobileRemote.pairingUrl();
-      setPairingUrl(res.pairingUrl);
-    } catch (err) {
-      toast({
-        message: err instanceof Error ? err.message : t("settingsX.adv.genQrFailed"),
-        variant: "error",
-      });
-    }
-  }, [toast, t]);
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
 
   useEffect(() => {
-    void (async () => {
-      const st = await refresh();
-      // Host still running after a remount but the QR is renderer-local state
-      // and was lost → re-mint one so the page isn't stuck with no way back.
-      if (st?.running && st.url) void regenPairing();
-    })();
-  }, [refresh, regenPairing]);
+    setPairingUrl(undefined);
+    return () => {
+      pairingRequest.current++;
+    };
+  }, [status.url, status.mode]);
+
+  async function regenPairing() {
+    if (generatingPair.current || !status.url) return;
+    const request = ++pairingRequest.current;
+    generatingPair.current = true;
+    setBusy(true);
+    try {
+      const res = await window.codeshell.mobileRemote.pairingUrl();
+      if (pairingRequest.current === request) setPairingUrl(res.pairingUrl);
+    } catch (err) {
+      if (pairingRequest.current === request)
+        toast({
+          message: err instanceof Error ? err.message : t("settingsX.adv.genQrFailed"),
+          variant: "error",
+        });
+    } finally {
+      generatingPair.current = false;
+      setBusy(false);
+    }
+  }
 
   // Live download progress + tunnel status pushed from main.
   useEffect(() => {
@@ -1676,9 +1685,9 @@ export function MobileRemoteSection() {
       if (s === "connected") {
         setTunnelState("connected");
         void refresh();
-        if (!pairingUrl) void regenPairing();
       } else if (s === "disconnected") {
         // Address invalidated: clear the QR and prompt a re-open.
+        pairingRequest.current++;
         setTunnelState("disconnected");
         setPairingUrl(undefined);
         toast({ message: t("settingsX.adv.tunnelDisconnectedToast"), variant: "error" });
@@ -1687,9 +1696,11 @@ export function MobileRemoteSection() {
     });
     const offRelay = window.codeshell.mobileRemote.relay.onStatus((next) => {
       setRelay(next);
-      if (next.state !== "ready") setPairingUrl(undefined);
+      if (next.state !== "ready" && status.mode === "relay") {
+        pairingRequest.current++;
+        setPairingUrl(undefined);
+      }
       void refresh();
-      if (next.state === "ready" && !pairingUrl) void regenPairing();
     });
     const offOnline = window.codeshell.mobileRemote.onOnlineChange((ids) => setOnlineIds(ids));
     return () => {
@@ -1698,14 +1709,13 @@ export function MobileRemoteSection() {
       offOnline();
       offRelay();
     };
-  }, [pairingUrl, refresh, regenPairing, toast, t]);
+  }, [status.mode, refresh, toast, t]);
 
   async function start() {
     setBusy(true);
     setTunnelState(null);
     try {
-      const res = await window.codeshell.mobileRemote.start({ mode });
-      setPairingUrl(res.pairingUrl);
+      await window.codeshell.mobileRemote.start({ mode });
       if (mode === "tunnel") setTunnelState("connected");
       await refresh();
     } catch (err) {
@@ -1842,7 +1852,7 @@ export function MobileRemoteSection() {
       {mode === "relay" ? (
         <DeviceRelaySettings status={relay} busy={busy || status.running} refresh={refresh} />
       ) : null}
-      {mode !== "lan" ? (
+      {mode === "tunnel" || (mode === "relay" && !relay.accountId) ? (
         <div className="mt-3 space-y-3 rounded-md border border-border p-3">
           {mode === "tunnel" ? (
             <p className="text-xs text-muted-foreground">{t("settingsX.adv.tunnelDesc")}</p>
@@ -1917,7 +1927,7 @@ export function MobileRemoteSection() {
           disabled={
             busy ||
             status.running ||
-            (mode !== "lan" && !passcodeSet) ||
+            (mode !== "lan" && !(mode === "relay" && relay.accountId) && !passcodeSet) ||
             (mode === "relay" && !relay.registered)
           }
         >
@@ -1950,7 +1960,13 @@ export function MobileRemoteSection() {
       ) : null}
       {status.running && status.url && !pairingUrl ? (
         <div className="mt-2">
-          <Button type="button" variant="outline" size="sm" onClick={() => void regenPairing()}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={() => void regenPairing()}
+          >
             {t("settingsX.adv.regenQr")}
           </Button>
           <p className="text-xs text-muted-foreground mt-1">{t("settingsX.adv.regenQrHint")}</p>
@@ -1960,13 +1976,19 @@ export function MobileRemoteSection() {
         <div className="mt-2">
           <div className="flex items-center justify-between">
             <p className="text-sm font-medium">{t("settingsX.adv.pairingQrLabel")}</p>
-            <Button type="button" variant="ghost" size="sm" onClick={() => void regenPairing()}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() => void regenPairing()}
+            >
               {t("settingsX.adv.refresh")}
             </Button>
           </div>
-          {qrDataUrl ? (
+          {qrImage?.url === pairingUrl ? (
             <img
-              src={qrDataUrl}
+              src={qrImage.data}
               alt={t("settingsX.adv.pairingQrAlt")}
               className="mt-2 rounded-md bg-white p-2"
               width={220}

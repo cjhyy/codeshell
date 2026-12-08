@@ -1,3 +1,4 @@
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,21 +24,19 @@ function seedSettings(root: string, data: unknown): void {
 describe("skills-service listSkills", () => {
   let home: string;
   let cwd: string;
-  let prevHome: string | undefined;
+  let restoreHome: () => void;
 
   beforeEach(() => {
-    prevHome = process.env.HOME;
     home = mkdtempSync(join(tmpdir(), "cs-desktop-skills-home-"));
     cwd = mkdtempSync(join(tmpdir(), "cs-desktop-skills-cwd-"));
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
     invalidateSkillCache();
     writeSkill(cwd, "alpha");
     writeSkill(cwd, "beta");
   });
 
   afterEach(() => {
-    if (prevHome === undefined) delete process.env.HOME;
-    else process.env.HOME = prevHome;
+    restoreHome();
     invalidateSkillCache();
     rmSync(home, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });

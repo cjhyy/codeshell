@@ -191,7 +191,18 @@ try {
   await win.getByRole("button", { name: "设置口令", exact: true }).click();
   await win.getByRole("button", { name: "连接中继", exact: true }).click();
   await win.getByText("电脑在线", { exact: true }).waitFor();
-  await win.locator('img[alt*="二维码"]').waitFor();
+  const pairingQr = win.getByRole("img", { name: "配对二维码", exact: true });
+  const showQr = win.getByRole("button", { name: "显示配对二维码" });
+  await showQr.waitFor();
+  assert((await pairingQr.count()) === 0, "Starting a relay opened a pairing QR");
+  await showQr.click();
+  await pairingQr.waitFor();
+  assert((await win.locator('img[alt*="二维码"]').count()) === 1, "Expected a single pairing QR");
+  await win.getByRole("button", { name: /^(外观|Appearance)$/ }).click();
+  await pairingQr.waitFor({ state: "hidden" });
+  await openSettings(win);
+  await showQr.waitFor();
+  assert((await pairingQr.count()) === 0, "Reopening settings displayed a pairing QR");
   if (process.env.CODESHELL_RELAY_SCREENSHOT)
     await win.screenshot({ path: process.env.CODESHELL_RELAY_SCREENSHOT, animations: "disabled" });
   await win.getByRole("button", { name: "关闭", exact: true }).click();

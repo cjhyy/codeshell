@@ -343,6 +343,24 @@ test("an expired OAuth receipt cannot invalidate an otherwise valid browser acco
   expect(lost).toBe(false);
 });
 
+test("a wrong computer passcode leaves the phone signed in and consumes only one attempt", async () => {
+  let requests = 0;
+  const client = new AccountWebClient((async () => {
+    requests++;
+    return Response.json({ error: "computer_passcode_incorrect" }, { status: 401 });
+  }) as typeof fetch);
+  client.setCsrf("C".repeat(43));
+  client.onSessionLost = () => {
+    throw Error("Wrong computer passcode signed the account out");
+  };
+  await expect(
+    client.request("/remote-hosts/00000000-0000-4000-8000-000000000001/passcode-access", "POST", {
+      passcode: "example",
+    }),
+  ).rejects.toThrow("电脑口令不正确");
+  expect(requests).toBe(1);
+});
+
 test("Passkey business 401s preserve the account and never replay one-use requests", async () => {
   for (const [path, code] of [
     ["/passkeys/registration/options", "passkey_bootstrap_required"],

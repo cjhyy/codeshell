@@ -386,7 +386,14 @@ describe("architecture growth budgets", () => {
         "packages/desktop/src/main/quota-ipc.ts": /handle\("quota:/g,
         "packages/desktop/src/main/cloud-account-ipc.ts": /handle\("cloudAccount:/g,
       }),
-    ).toBeLessThanOrEqual(424);
+    ).toBeLessThanOrEqual(425);
+    // The account page has one owner-window IPC for setting, rotating or clearing its computer passcode.
+    expect(
+      matches(
+        "packages/desktop/src/main/device-relay-ipc.ts",
+        /ipcMain\.handle\("mobileRemote:computerPasscode"/g,
+      ),
+    ).toBe(1);
     // The three shared-terminal fallback channels are included in the total.
     expect(
       matches(
@@ -404,6 +411,12 @@ describe("architecture growth budgets", () => {
         "packages/desktop/src/preload/account-device-api.ts": /\binvoke(?:Raw)?\("/g,
       }),
     ).toBeLessThanOrEqual(429);
+    expect(
+      matches(
+        "packages/desktop/src/preload/device-relay-api.ts",
+        /ipcRenderer\.invoke\("mobileRemote:computerPasscode"/g,
+      ),
+    ).toBe(1);
     expect(matches("packages/desktop/src/preload/quota-api.ts", /ipc\.invoke\(/g)).toBe(3);
     expect(
       matches("packages/desktop/src/preload/account-device-api.ts", /\binvoke(?:Raw)?\("/g),
@@ -527,7 +540,9 @@ describe("architecture growth budgets", () => {
       // One read-only installed hook diagnostic surface for CLI and Desktop install results.
       // Native and external Mimi turns share the Host-only system-prompt composer.
       // One host-only verified runtime package descriptor and review digest for Server.
-      "packages/core/src/index.internal.ts": 140,
+      // +1 the worker's preset tool resolver, so Desktop settings list exactly the
+      // built-in tools the worker composes (FE-5/D20). Read-only; no execution authority.
+      "packages/core/src/index.internal.ts": 141,
       "packages/coding/src/index.ts": 12,
       // +1 for conversation-session.ts, which re-exports the four modules
       // behind entering a Work Session from a chat (route record, IM list,
@@ -562,10 +577,14 @@ describe("architecture growth budgets", () => {
       // Both are pure projections; credentials and transport remain in the Host.
       // +1 bounded receipt parser shared by Desktop and Web. It carries display data only.
       // +2 browser activity projections and preview loader shared with Desktop.
-      "packages/web/src/index.ts": 29,
+      // +1 read-only execution lifecycle list shared by Desktop and Web (FE-15);
+      // it receives the trace API callbacks only, scope checks stay on the Host.
+      // +1 pure composer mention detection shared by the Desktop and Web composers.
+      "packages/web/src/index.ts": 31,
       // Optional pure-Node account entry shared by Desktop, TUI and serve.
       // Existing Desktop implementations moved here; no Core SDK authority added.
-      "packages/server/src/index.account.ts": 11,
+      // Native preferences expose a fixed read/patch projection bound to the current account.
+      "packages/server/src/index.account.ts": 12,
     };
     for (const [path, budget] of Object.entries(exportBudgets)) {
       expect(matches(path, /^export /gm), path).toBeLessThanOrEqual(budget);

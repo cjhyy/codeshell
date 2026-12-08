@@ -1,0 +1,237 @@
+# 每个节点给出前驱序号（0 是独立入口）、标题、源码文件、定位原文和说明。服务仓路径加 services/。
+@ mimi | 桌面 Mimi 如何聊天 | 桌面 | 从点击桌宠、输入消息，追到 Host 选模型，以及两个窗口怎样收到回执和流事件。
+0 | 点击桌宠 | packages/desktop/src/renderer/pet/live2d/useCompanionGesture.ts | void window.mimiCompanion.openChat() | 点击手势请求打开聊天；拖拽和点击在手势层分开。
+1 | 专属 preload | packages/desktop/src/preload/mimi-companion.ts | openChat: () => ipcRenderer.invoke | 悬浮角色窗口调用 mimiCompanion:chat。
+2 | 打开聊天气泡 | packages/desktop/src/main/shell/mimi-presence.ts | mimiBubble?.open("chat" | 主进程把角色所在位置传给气泡窗口，可以附带草稿及明确的发送标记。
+3 | 气泡发送 | packages/desktop/src/renderer/pet/PetDesktopWindow.tsx | await api.dispatch({ type: "chat" | 发送文本时带 clientMessageId；输入框有草稿并已取得 petSessionId 才能发送。
+0 | 工作台发送 | packages/desktop/src/renderer/pet/PetChatHost.tsx | await submitChat(submission) | 主界面组装另一种输入，提交文本与附件。
+5 | 工作台提交状态 | packages/desktop/src/renderer/pet/PetStateProvider.tsx | const result = await api.dispatch({ | 以客户端消息 ID 管理在途、失败与重试，再调用共享 API。
+4,6 | 同一条 IPC | packages/desktop/src/preload/pet-api.ts | ipcRenderer.invoke("pet:dispatch", command) | 两个界面在这里汇合，命令穿过 preload 进入主进程。
+7 | 广播用户输入 | packages/desktop/src/main/pet/pet-ipc.ts | const result = await options.dispatcher!.dispatch(command, signal) | 校验命令，补齐 ID，向已打开窗口广播 user-submitted，然后等待调度结果。
+8 | 原生端口适配 | packages/desktop/src/main/shell/mimi-dispatch-adapters.ts | return desktopHost.mimiDispatch.configure({ | 注入 worker、外部运行时、上下文清理及宿主动作。
+9 | Host 接收命令 | packages/desktop/src/host/composition/mimi-dispatch.ts | case "dispatch": | Host 经私有端口接收命令，把请求交给已配置的 PetDispatchService。
+10 | 建立本轮上下文 | packages/desktop/src/main/pet/pet-dispatch-service.ts | const response = await this.requestChatRun(command | 以 petSessionId、mimi preset、附件和工作区范围构造运行参数。
+10 | /clear 分支 | packages/desktop/src/main/pet/pet-dispatch-service.ts | if (command.message.trim().toLowerCase() === "/clear") | 清理上下文及附件范围，必要时重置外部模型上下文，回传明确结果。
+11 | 原生 worker | packages/desktop/src/main/pet/pet-dispatch-service.ts | return this.options.worker.requestWorker("agent/run" | 原生模型走 worker RPC，复用 CodeShell 的会话队列和引擎。
+11 | 外部运行时 | packages/desktop/src/main/pet/pet-dispatch-service.ts | return await this.options.externalRuntime.run | 外部模型由外部运行时适配器处理，接收合并后的 Mimi 上下文。
+13 | 会话排队 | packages/core/src/protocol/server.ts | const run = session.enqueueTurn(params.task | 多会话模式为 sessionId 取得会话，将本轮输入与选项放入队列。
+15 | 增量更新 | packages/desktop/src/renderer/pet/PetStateProvider.tsx | shell?.onStreamEvent?.(receiveStream) | 工作台订阅流事件和生命周期，并可通过订阅会话与回放恢复画面。
+8 | 跨窗口回执 | packages/desktop/src/renderer/pet/PetStateProvider.tsx | return api.onChatEvent((event) | 处理 Host 广播的用户消息、委派和动作回执；与模型流有各自的订阅入口。
+16,17 | 生成聊天行 | packages/desktop/src/renderer/pet/PetChatHost.tsx | export function selectPetChatRows | 将会话消息及相关回执转换为用户可以看到的聊天行。
+@ desktop | Electron 启动与窗口加载 | 桌面 | 从主进程装配到 app.whenReady，区分等待完成的初始化和后台启动。
+0 | 创建桌面 Host | packages/desktop/src/main/index.ts | const desktopHost = createDesktopHost( | 主入口组装桌面 Host，并将它提供给后续服务。
+1 | 创建 Mimi 运行时 | packages/desktop/src/main/index.ts | const mimiRuntime = createMimiRuntimeShell(desktopHost) | Mimi 的服务生命周期与原生窗口分别装配。
+1 | 绑定启动依赖 | packages/desktop/src/main/index.ts | const nativeStartup = registerNativeStartup({ | 将 Mimi、网关、自动化和工作台等启动函数注入启动编排。
+3 | 实例归属就绪 | packages/desktop/src/main/shell/startup.ts | options.desktopHost.start(prepareDesktopRuntimePath()) | 在 app 就绪且此实例拥有桌面时确定运行路径，启动 Host 并清理遗留快捷会话。
+3 | 主题与预览协议 | packages/desktop/src/main/shell/startup.ts | installThemeAssetProtocol(); | 在共享 Electron session 注册主题、媒体与 HTML 预览协议。
+5 | 先启动 Mimi | packages/desktop/src/main/shell/startup.ts | await options.startMimi() | 等待浏览器扩展桥启动尝试后，启动 Mimi。
+6 | 后台启动 IM | packages/desktop/src/main/shell/startup.ts | void options.startGateway() | 启动 IM 网关；打开普通工作台无需等待网关完成。
+6 | 恢复工作台 | packages/desktop/src/main/shell/startup.ts | const initialWindowReady = restoreMainWindow() | 恢复窗口，把就绪 Promise 提供给后续启动流程。
+8 | 选择渲染表面 | packages/desktop/src/renderer/main.tsx | const root = createRoot | renderer 入口依据 URL 与窗口角色挂载相应 React 根。
+8 | 暴露桌面 API | packages/desktop/src/preload/index.ts | contextBridge.exposeInMainWorld("codeshell" | preload 在隔离世界中提供页面可以调用的窗口 API。
+@ capability | Worker 能力、预设与工具怎样加载 | 加载 | 同一套 Core 承载不同 Host 的能力清单。按代码验证桌面、Headless 与可选模块的分歧。
+0 | 桌面构造 spawn 环境 | packages/desktop/src/main/agent-bridge.ts | ...composeWorkerModuleEnv( | 每次启动桌面 worker 时重新构造模块清单和用户级开关。
+1 | 桌面能力清单 | packages/desktop/src/main/capability-modules-env.ts | const entries = [ | 默认包含 Coding、Pet；有 Link URL 时加入 Link，optimization_lab 启用时才解析实验室入口。
+0 | Headless 清单 | packages/server/src/serve/cli.ts | export function resolveWorkerCapabilityModules | serve CLI 为独立 worker 选择 Coding 与 Link。
+2,3 | 动态导入 | packages/core/src/cli/agent-server-stdio.ts | const loaded = (await import(moduleId)) | 按 specifier#exportName 导入并验证工厂，未指定导出名时取 createModule。
+4 | 编程模块 | packages/coding/src/index.capability.ts | export function createCodingModule | 提供编程与终端预设及其工具。
+4 | Mimi 模块 | packages/pet/src/capability.ts | export function createPetModule | 汇总预设、工具、行为配置、协议查询与观察器。
+4 | 实验室模块 | packages/optimization-lab/src/module.ts | export function createOptimizationLabModule | 可选模块向协议层提供实验查询。
+4 | 原生插件准备 | packages/core/src/cli/agent-server-stdio.ts | const nativePlugins = nativePluginsRequested() | Host 请求原生插件时先启动插件，再把贡献加入同一份组合。
+5,6,7,8 | 编译组合 | packages/core/src/cli/agent-server-stdio.ts | const composition = compileComposition({ | seed engine、会话引擎和 AgentServer 使用这一份编译结果。
+9 | 激活引擎模块 | packages/core/src/engine/engine.ts | .then(() => activateEngineModules( | 引擎生命周期使用编译产生的激活器与私有服务。
+9 | 接入协议贡献 | packages/core/src/composition/protocol-attach.ts | export function attachProtocolContributions | Host 可从组合接入协议查询与观察器。
+@ engine | 一次原生对话如何进入模型 | Core | 从 agent/run 到会话队列、Engine 与按需载入的模型客户端。
+0 | RPC 方法表 | packages/core/src/protocol/server.ts | [Methods.Run]: (req) => this.handleRun(req) | 请求依据 Methods.Run 进入 handleRun，由当前服务器模式选择处理路径。
+1 | 取得会话 | packages/core/src/protocol/server.ts | session = await cm.getOrCreate(params.sessionId | 多会话路径依据 sessionId 与本轮设置恢复或建立会话实例。
+2 | 入队运行 | packages/core/src/protocol/server.ts | const run = session.enqueueTurn(params.task | 将任务及运行选项排入对应会话，并等待结果。
+3 | 会话接纳 | packages/core/src/protocol/chat-session.ts | enqueueTurn(task: string | 会话负责输入队列、取消与并发轮次的生命周期。
+4 | 引擎运行 | packages/core/src/engine/engine.ts | async run(task: string | Engine 协调本轮上下文、工具、模型与最终结果。
+5 | 创建模型客户端 | packages/core/src/engine/engine.ts | const llmClientPromise = createLLMClient | 依据本次引擎配置构造 LLM 客户端。
+6 | Provider 工厂 | packages/core/src/llm/client-factory.ts | export async function createLLMClient | 从注册表选择实现；内置客户端在首次需要时导入。
+7 | Anthropic 实现 | packages/core/src/llm/client-factory.ts | const { AnthropicClient } = await import | 按需注册 AnthropicClient。
+7 | OpenAI 实现 | packages/core/src/llm/client-factory.ts | const { OpenAIClient } = await import | 按需注册 OpenAIClient。
+@ server | Serve、Hub 与项目运行时 | Server | 同一个命令如何选择本地 worker 或 Docker 项目控制服务，HTTP 与 WebSocket 分别在哪里接入。
+0 | 命令入口 | packages/server/src/bin/code-shell-serve.ts | runServeCli().catch | 独立 Node 命令把启动与错误处理交给服务 CLI。
+1 | 解析启动模式 | packages/server/src/serve/cli.ts | const parsed = parseServeArgs(argv) | 根据参数与环境得到监听、认证、静态根目录和运行模式。
+2 | 定位 Web 构建 | packages/server/src/serve/cli.ts | const staticRootDir = parsed.staticRootDir | 显式目录优先，否则尝试定位 Web 包中的 dist-app。
+3 | 本地运行时 | packages/server/src/serve/cli.ts | : await startHeadlessServer({ | 将工作目录、数据目录、worker 入口、能力模块和认证选项传给 Headless。
+4 | worker 桥 | packages/server/src/serve/headless-server.ts | const bridge = new WorkerBridgeCore({ | 桥接 worker 请求、响应及输出，服务在关闭阶段等待 worker 退出。
+4 | HTTP 入口 | packages/server/src/serve/headless-server.ts | const server: Server = createServer((req, res) | 按请求路径与认证模式分发静态资源和各类 API。所有路径字面量可在通信索引中定位。
+4 | WebSocket 升级 | packages/server/src/serve/headless-server.ts | server.on("upgrade" | 升级请求有独立处理入口，连接被纳入服务器清理流程。
+4 | Hub 自动化 | packages/server/src/serve/headless-server.ts | panelAutomations = createHubPanelAutomationHost | 在对应 Hub 分支装配面板自动化。
+3 | Docker 模式 | packages/server/src/serve/cli.ts | ? await startProjectControlServer({ | CLI 将项目运行时镜像和控制面设置交给项目控制服务。
+9 | 项目路由 | packages/server/src/project-runtime/control-server.ts | if (await transport.handle(request, response)) | 控制服务先处理认证与传输，再依据请求处理其他项目操作。
+9 | 项目 WebSocket | packages/server/src/project-runtime/control-server.ts | .handleUpgrade(request, socket, head) | 项目控制服务将升级请求转给传输层。
+4 | 回收资源 | packages/server/src/serve/headless-server.ts | await clean(() => bridge.stopAndWait()) | 停止接纳后清理定时器、连接、服务与 worker，并汇总关闭错误。
+@ cloud | 独立服务仓如何接入 | 云服务 | 账号、Link、中继和云项目控制各有进程入口。云控制消费锁定版本的发布包，两仓源码快照可分别查证。
+0 | Account CLI | services/apps/account-server/cli.mjs | const server = await startAccountServer | 从账号服务 CLI 启动 HTTP 服务。
+1 | 账号 HTTP | services/apps/account-server/http.mjs | export async function startAccountServer | 组合账号应用并监听 HTTP；路由、会话、通行密钥和存储由同包模块提供。
+0 | Link CLI | services/apps/link-server/cli.mjs | const server = await startLinkServer(options) | 从配置构造 Link 服务。
+3 | Link 存储 | services/apps/link-server/http.mjs | const store = new LinkStore( | 为连接、授权与资源操作建立存储。
+4 | OAuth 服务 | services/apps/link-server/http.mjs | const oauth = createOAuthServer(store) | 在 Link 请求处理链中组合 OAuth 服务。
+0 | Relay CLI | services/apps/device-relay/cli.mjs | const server = await startDeviceRelay(config) | 设备中继独立监听 HTTP 和 WebSocket。
+6 | 中继 HTTP | services/apps/device-relay/server.mjs | async function handleRequest(request, response) | 根据目的地处理设备或账户请求，符合条件时代理 HTTP。
+6 | 中继 WebSocket | services/apps/device-relay/server.mjs | server.on("upgrade", relay.upgrade) | 在升级入口处理隧道与代理连接。
+0 | Cloud Control CLI | services/apps/cloud-control/cli.mjs | const server = await startCloudControl(config) | 独立云控制入口读取配置并启动控制服务。
+9 | 载入发布包 | services/apps/cloud-control/server.mjs | const server = await startProjectControlServer({ | 云控制使用锁定版本的共享 Server 与 Web 构建，并可注入账号管理权限。
+10 | 主仓实现位置 | packages/server/src/project-runtime/control-server.ts | export async function startProjectControlServer | 这里能对照主仓同名入口；独立服务实际使用的版本由其依赖清单锁定。
+@ mobile | Web、手机 App 与桌面远控 | 客户端 | Web SPA、Expo App 和 Desktop 远控 Host 分别有自己的入口。
+0 | Web SPA 入口 | packages/web/app/main.tsx | createRoot(document.getElementById("root")!) | 读取授权回调与 setup token，选择回调页或网站入口。
+1 | 选择网站页面 | packages/web/app/WebsiteShell.tsx | export function WebsiteEntry | 按当前位置、账号状态及服务能力选择页面。
+2 | 工作台控制器 | packages/web/app/App.tsx | controller={useHubController(props)} | 已进入工作台时，向视图提供 Hub 控制器。
+0 | 注册原生 App | apps/mobile/index.ts | registerRootComponent(App); | Expo 注册 React Native 根组件。
+4 | 选择连接页面 | apps/mobile/App.tsx | <ConnectScreen initialError= | 根组件按连接状态切换连接页和远程工作区。
+5 | 手机提交消息 | apps/mobile/src/RemoteScreen.tsx | const ok = await app.sendChat({ | 从输入框读取消息并通过应用控制器发送。
+0 | Web 远程套接字 | packages/web/src/hooks/useRemoteSocket.ts | const ws = new WebSocket(hostWebSocketUrl()) | 共享远控客户端在选定主机上建立 WebSocket。
+7 | 接收消息 | packages/web/src/hooks/useRemoteSocket.ts | ws.onmessage = (e) => | 套接字把远端帧分发给客户端处理函数。
+0 | 桌面远控 Host | packages/server/src/mobile-remote/remote-host-manager.ts | async start(options: RemoteHostStartOptions) | 单独的远控 Host 装配 HTTP、连接校验及房间功能。
+9 | 接收远控连接 | packages/server/src/mobile-remote/remote-host-manager.ts | this.wss.on("connection" | 服务为已建立的 WebSocket 安装连接生命周期。
+@ extensions | Panel、Skill 与原生插件 | 扩展 | 三种扩展的发现和激活入口，各自可以展开到清单、实现、调用者和测试。
+0 | 面板清单 | packages/core/src/panel-apps/manifest.ts | export const PanelAppManifest = | 约束面板身份、权限、入口及 Agent 贡献。
+0 | 已安装面板 | packages/core/src/panel-apps/registry.ts | export async function readInstalledPanelAppsRegistry | 读取已安装面板登记信息，安装和更新走同模块的写入接口。
+0 | 宿主窗口绑定 | packages/desktop/src/main/shell/panel-app.ts | ipcMain.handle("panel-apps:open-window" | Electron 端注册面板打开入口。
+3 | 打开面板窗口 | packages/desktop/src/main/panel-app-windows.ts | async open(sender: WebContents | 窗口管理器解析目标并维护实际视图。
+0 | Skill 发现 | packages/core/src/skills/scanner.ts | export function scanSkills( | 合并来源、处理缓存和策略，得到可见技能定义。
+0 | 插件命令钩子 | packages/core/src/plugins/loadPluginHooks.ts | export function loadPluginHooks( | 遍历可用插件钩子，将获准的处理函数注册到 HookRegistry。
+0 | 原生插件开关 | packages/core/src/cli/agent-server-stdio.ts | const nativePlugins = nativePluginsRequested() | 桌面 worker 在宿主要求时启动原生插件集成。
+7 | 原生插件生命周期 | packages/core/src/plugin-runtime/worker-integration.ts | await runtime.start(); | 运行时启动获准插件，贡献的模块参与组合编译。
+@ channels | 聊天网关与平台适配器 | IM | 配置决定加载哪个平台 SDK，命令行启动时组装投递队列和路由。
+0 | 读取网关配置 | packages/chat/src/cli.ts | const config = loadGatewayConfig({ configPath }); | 读取配置并取得当前实例锁。
+1 | 各频道独立装配 | packages/chat/src/cli.ts | config.channels.map((channel) | 逐个构造已配置的频道适配器。
+2 | 载入目标模块 | packages/chat/src/adapter-factory.ts | const loaded = await loadChannelAdapterModule | 根据频道选择模块，再按配置实例化。
+3 | 频道分支 | packages/chat/src/adapter-factory.ts | switch (channel) | 每个 case 都可追踪到对应实现和依赖。
+2 | 建立 ChatGateway | packages/chat/src/cli.ts | const gateway = new ChatGateway({ | 将适配器、webhook、投递限制和重启策略交给网关。
+5 | 消息中间件 | packages/chat/src/cli.ts | createAllowlistMiddleware( | 在后续消息分发前组合中间件与平台允许列表。
+@ tooling | Link、浏览器诊断与 Host | 能力包 | 从跨包消费者或公开出口进入能复用的能力实现。
+0 | Link 公共契约 | packages/link/src/index.ts | export { LINK_PROVIDER_MANIFESTS | Provider 清单、操作合同及授权提示由 Link 包导出。
+0 | Server 组合目录 | packages/server/src/links/catalog.ts | export function composeLinkProviderCatalog | 服务端将 provider 信息组合为可用目录。
+0 | 浏览器适配器 | packages/desktop/src/browser-library/browser-inspector.ts | export const createPuppeteerInspector | 桌面把具体页面适配给无宿主依赖的诊断包；同文件也提供 Playwright 适配器。
+3 | 诊断收集器 | packages/browser-devtools/src/inspector.ts | export function createBrowserInspector | 使用传入的页面抽象组织浏览器诊断。
+0 | Host 生命周期 | packages/host/src/runtime.ts | export class HostRuntime | HostRuntime 管理适配器、宿主服务和启动关闭。
+0 | TUI 命令注册 | packages/tui/src/cli/main.ts | program.addCommand(createRunsCommand()) | Ink 客户端的命令行入口同时注册 runs、plugin、link 等命令。
+@ phone-turn | 手机发送消息与附件确认 | 远控 | 一条手机消息从输入框出发，经共享客户端抵达桌面远控 Host，追踪附件何时落盘、何时确认或释放。
+0 | 共享客户端 | apps/mobile/src/RemoteScreen.tsx | const app = useRemoteApp() | 原生远控界面复用 Web 包的应用状态和消息入口。
+1 | 提交输入 | apps/mobile/src/RemoteScreen.tsx | const ok = await app.sendChat({ | 将草稿提交给当前房间，界面等待发送结果。
+2 | 桌面处理客户端事件 | packages/desktop/src/main/mobile-remote/handle-client-event.ts | const dispatched = await dispatchMobileChatTurn({ | 桌面远控事件处理器准备工作区、附件与 worker 接口。
+3 | 解析会话工作区 | packages/server/src/mobile-remote/mobile-chat-turn.ts | cwd = await input.resolveWorkspace( | 确认消息所属工作区；解析失败时立即返回错误。
+4 | 准备附件 | packages/server/src/mobile-remote/mobile-chat-turn.ts | materialized = await materializeMobileAttachments({ | 用设备、会话及工作区标识将上传附件转为本轮可用文件。
+5 | 请求运行 | packages/server/src/mobile-remote/mobile-chat-turn.ts | : await injectMobileRunAndAwaitAcceptance( | 允许宿主注入 submit；默认走 agent/run 并等待请求对应的确认。
+6 | 关联响应 | packages/server/src/mobile-remote/mobile-run-dispatch.ts | const unsubscribe = bridge.subscribeOutbound( | 以请求标识匹配返回帧，清理监听与确认超时。
+6 | 确认成功 | packages/server/src/mobile-remote/mobile-chat-turn.ts | materialized.claims, "finalize") | 已确认的请求完成上传占用，保留已发送附件元信息。
+6 | 失败或不确定 | packages/server/src/mobile-remote/mobile-chat-turn.ts | if (!acceptance.ok) | 无法确认时保留可能已进入运行的文件，并释放临时占用以便重试。
+@ delegate | Mimi 委派另一条工作会话 | Mimi | 区分模型提出委派、Host 接纳工作、以及聊天窗口收到委派卡片的时刻。
+0 | Pet 模块提供工具 | packages/pet/src/capability.ts | export function createPetModule | 模块贡献 Mimi 预设、工具目录及宿主协议观察器。
+1 | 本轮委派合同 | packages/pet/src/capability.ts | DelegateWork: | 工具记录选择的工作区与可复用会话，由 Host 执行实际启动。
+2 | Host 接收委派参数 | packages/desktop/src/main/pet/pet-dispatch-service.ts | return this.options.startWorkSession!(request); | 调度器将受理的工作请求交给宿主注入的工作会话启动函数。
+3 | Host 合并重复请求 | packages/desktop/src/main/pet/pet-work-delegation-host.ts | const existing = this.launches.get( | 使用客户端消息 ID 识别同一次委派，并共享已在进行的启动。
+4 | 计算工作会话 | packages/desktop/src/main/pet/pet-work-delegation-host.ts | private async startOnce( | 为工作会话准备身份、模型、任务与启动参数。
+5 | 外部模型接纳 | packages/desktop/src/main/pet/pet-work-delegation-host.ts | acceptance = await submit(params) | 使用该外部运行时提供的提交入口。
+5 | 原生 worker 接纳 | packages/desktop/src/main/pet/pet-work-delegation-host.ts | acceptance = await injectMobileRunAndAwaitAcceptance( | 注入原生运行请求并等待确认，未接纳时返回错误。
+6,7 | 向窗口广播 | packages/desktop/src/main/pet/pet-ipc.ts | kind: "delegation-started" as const | 上层 chat 调度成功返回委派结果后，向窗口发送带原始消息 ID 的事件。
+8 | 委派卡片 | packages/desktop/src/renderer/pet/PetChatHost.tsx | export function PetDelegationCard( | 卡片展示工作会话的状态和入口。
+@ project | 云项目如何进入自己的运行时 | Server | 从项目注册表到容器 Provider，再到转发与关闭。
+0 | 创建项目注册表 | packages/server/src/project-runtime/control-server.ts | const registry = new ProjectRegistry( | 控制服务用 dataDir 初始化项目注册表。
+1 | 运行时管理器 | packages/server/src/project-runtime/control-server.ts | manager = new ProjectManager({ | 为控制面组装注册表、运行时 Provider 与访问约束。
+2 | 请求运行环境 | packages/server/src/project-runtime/manager.ts | const target = await this.options.provider.ensure(record | 按持久化项目记录与公开 origin 取得实际目标。
+3 | Docker Provider | packages/server/src/project-runtime/docker-provider.ts | ensure(project, { publicOrigin }) | 对同一项目的启动进行协调，准备或复用 Docker 运行时。
+4 | 执行启动 | packages/server/src/project-runtime/docker-provider.ts | const promise = start(snapshot, publicOrigin, signal) | 记录本次启动 Promise，并在结束时清理。
+2 | HTTP 路由 | packages/server/src/project-runtime/control-server.ts | if (await transport.handle(request, response)) | 已匹配的传输请求在这一层处理。
+2 | 升级连接 | packages/server/src/project-runtime/control-server.ts | .handleUpgrade(request, socket, head) | 升级请求委托给项目传输层，未处理的连接关闭。
+@ terminal | 终端命令与交互 REPL | TUI | 单次执行与持续终端聊天共享 CLI 参数入口，各自初始化运行界面。
+0 | 解析命令 | packages/tui/src/cli/main.ts | await program.parseAsync() | Commander 在注册各子命令后解析命令行。
+1 | 单次任务 | packages/tui/src/cli/commands/run.ts | export async function runCommand( | 组装单次执行配置和会话客户端。
+2 | 发起运行 | packages/tui/src/cli/commands/run.ts | const result = await client.run(options.task | 单次命令等待任务运行结果后输出。
+1 | 交互模式 | packages/tui/src/cli/commands/repl.ts | export async function replCommand( | 构建交互会话依赖。
+4 | 挂载 Ink | packages/tui/src/cli/commands/repl.ts | await startInkRepl({ | 将会话、引擎与配置传给终端组件。
+@ loop | 模型轮次、工具和持久化输出 | Core | 深入 Engine 拉起的 TurnLoop，并定位输出游标和历史读取。
+0 | 组装循环 | packages/core/src/engine/engine.ts | const turnLoop = new TurnLoop( | 引擎将本轮依赖、工具、模型和配置交给 TurnLoop。
+1 | 开始轮次 | packages/core/src/engine/engine.ts | let result = await turnLoop.run(messages) | 在已有消息上下文上驱动循环。
+2 | 执行循环 | packages/core/src/engine/turn-loop.ts | async run(initialMessages: Message[]) | 循环内部处理模型响应、工具调用、停止条件和补充输入。
+3 | 吸收中途输入 | packages/core/src/engine/turn-loop.ts | await this.consumeQueuedSteer(messages, "normal_step") | 在正常轮次边界消费排队的用户 steer。
+3 | 工具可见范围 | packages/core/src/engine/turn-loop.ts | this.deps.runToolSurface?.requestSnapshot() | 为当前模型请求取得可见工具快照。
+0 | 持久化事件 | packages/core/src/session/output-publisher.ts | outputCursor: writer.append(stamped) | 独立输出事件追加成功后，发布携带游标的事件。
+6 | 读取历史 | packages/core/src/session/output-journal.ts | export function readOutputJournal( | 按日志边界和游标分页读取输出历史。
+@ long | 长任务、恢复与 Goal 等待 | Core | RunManager 的执行生命周期和 Goal 的持久化控制状态各自有入口。
+0 | 开始 Run | packages/core/src/run/RunManager.ts | async start(runId: string) | 接纳指定 runId 的启动请求。
+1 | 执行 Run | packages/core/src/run/RunManager.ts | private async executeRun(runId: string) | 管理运行状态、执行器与存储生命周期。
+2 | 引擎执行器 | packages/core/src/run/EngineRunner.ts | export class EngineRunner implements RunExecutor | 为 Run 层提供引擎执行实现。
+0 | 重新接入已有 Run | packages/core/src/run/RunManager.ts | async resume(runId: string | 接收恢复输入，协调与既有运行的关系。
+0 | 进程恢复 | packages/core/src/run/RunManager.ts | async recover(): Promise<string[]> | 扫描持久化运行并回收或恢复可处理项。
+0 | Goal 初始状态 | packages/core/src/goal/lifecycle.ts | export function createGoalLifecycle( | 创建可持久化的 Goal 生命周期对象。
+6 | 等待 | packages/core/src/goal/lifecycle.ts | export function waitGoalLifecycle( | 将目标转换为带原因的等待状态。
+6 | 终止 | packages/core/src/goal/lifecycle.ts | export function terminateGoalLifecycle( | 记录生命周期终态。
+@ inbox | 任务收件箱与后台事件 | 桌面 | 从 Host 投影到 renderer 发出的列表查询和用户操作。
+0 | 组装收件箱 | packages/desktop/src/main/shell/task-inbox.ts | export function createDesktopTaskInbox( | 将执行器、会话目录和任务来源接入持久化 Host 投影。
+1 | 注册 IPC | packages/desktop/src/main/task-inbox/task-inbox-ipc.ts | export function registerTaskInboxIpc( | 为窗口注册查询和动作入口，绑定调用方作用域。
+2 | 列表查询 | packages/desktop/src/main/task-inbox/task-inbox-ipc.ts | handle("taskInbox:list" | 接收列表查询并交给注入的任务服务。
+2 | 获取单项 | packages/desktop/src/main/task-inbox/task-inbox-ipc.ts | handle("taskInbox:get" | 根据输入定位目标任务。
+2 | 执行动作 | packages/desktop/src/main/task-inbox/task-inbox-ipc.ts | handle("taskInbox:act" | 将用户动作交给服务处理。
+@ build | Hub 构建、容器入口与发行校验 | 工程 | 追踪仓库如何描述可执行产物、服务默认参数与发布检查。
+0 | 工作区构建脚本 | package.json | "build:server": | 根脚本声明服务端构建顺序与工作区依赖。
+1 | 镜像构建 | Dockerfile | RUN bun run build:server | 多阶段镜像在构建层生成 Server 与浏览器资源。
+2 | 容器进程 | Dockerfile | ENTRYPOINT ["node", "/opt/codeshell/packages/server/dist/bin/code-shell-serve.js"] | 运行镜像明确指向已编译的 Serve 命令。
+3 | 默认运行参数 | Dockerfile | CMD ["--auth", "hub" | 指定 Hub 认证、监听和容器中的工作区与数据路径。
+0 | Compose 配置 | compose.yaml | image: codeshell-hub:local | 定义服务、端口、工作区与数据卷，可沿文件查阅环境变量和挂载。
+0 | 发布版本检查 | .github/workflows/release.yml | verify-version: | 发行工作流中先验证版本与发布前提。
+6 | 包发行冒烟检查 | .github/workflows/release.yml | package-release-smoke: | 工作流定义包含包发布冒烟验证；此图呈现配置中的流程。
+@ hub | Hub 模式会装配哪些服务 | Server | 同一 Headless 入口在 Hub 认证模式下注入项目配置、Link、面板、技能、MCP、会话与文件服务。
+0 | Hub 认证 | packages/server/src/serve/headless-server.ts | ? await createHubAuth({ | CLI 的 authMode 决定是否建立 Hub 认证上下文。
+1 | 配置读写 | packages/server/src/serve/headless-server.ts | configuration = hubAuth ? createHubConfiguration | 配置服务接收工作区路径、请求授权和变更协调方法。
+1 | Link HTTP | packages/server/src/serve/headless-server.ts | ? createLinkHttp({ | 为 Hub 请求接入 Link 权限与变更通知。
+1 | 面板 HTTP | packages/server/src/serve/headless-server.ts | ? createPanelHttp({ | 注入面板项目绑定、数据目录和 Hub 宿主标识。
+1 | 技能管理 | packages/server/src/serve/headless-server.ts | ? createHubSkills({ | 为项目装配技能查询和变更操作。
+1 | MCP 配置 | packages/server/src/hub/mcp-configuration.ts | export function createHubMcpConfiguration( | 管理 Hub 项目的 MCP 配置和探测。
+1 | 会话管理 | packages/server/src/serve/headless-server.ts | ? createHubSessions({ | 组合会话存储、投影和请求作用域。
+1 | 工作区文件 | packages/server/src/serve/headless-server.ts | ? createHubFiles({ cwd: workspaceCwd | 在工作区与授权边界内提供文件操作。
+@ accounts | 云账号请求如何到达存储 | 云服务 | 从账号服务进程到路由分派，追踪账户状态、资料、会话和持久化入口。
+0 | 构造账号应用 | services/apps/account-server/http.mjs | const service = await createAccountApplication(config) | 独立 HTTP 启动函数取得可处理请求的应用。
+1 | 服务依赖 | services/apps/account-server/http.mjs | const service = await createAccountService({ | 应用组装账号服务及相关配置。
+2 | 账号存储 | services/apps/account-server/http.mjs | const store = await openAccountStore({ | 服务打开持久化存储并注入其他账号功能。
+3 | 数据库装配 | services/apps/account-server/store.mjs | export async function openAccountStore(options) | 查看账号存储的打开、初始化和关闭行为。
+2 | 路由入口 | services/apps/account-server/http.mjs | async function route(request, response) | 解析路径并选择账号、网页、回调与内部服务入口。
+5 | 状态查询 | services/apps/account-server/http.mjs | path === `${PREFIX}/status` && request.method === "GET" | GET 请求进入账户服务状态分支。
+5 | 个人资料 | services/apps/account-server/http.mjs | if (path === `${PREFIX}/profile`) | 区分资料查询和更新方法。
+5 | 会话查询 | services/apps/account-server/http.mjs | path === `${PREFIX}/session` && request.method === "GET" | 账号会话读取在此分支处理。
+@ links | Link 请求与资源执行 | 云服务 | 从独立 Link 进程的启动追到授权、资源查询和具体动作调用。
+0 | 启动 Link | services/apps/link-server/http.mjs | export async function startLinkServer(options) | 初始化 Link 服务运行所需的存储、Provider 与 HTTP 分派。
+1 | 持久化连接 | services/apps/link-server/http.mjs | const store = new LinkStore | 存储是 OAuth 服务与执行器的共同依赖。
+2 | OAuth 层 | services/apps/link-server/http.mjs | const oauth = createOAuthServer(store) | 建立 OAuth 授权入口。
+2 | Provider 执行器 | services/apps/link-server/http.mjs | const executor = new ConnectionExecutor(store, providers) | 在共享执行器绑定连接存储与可用 Provider。
+4 | 授权动作 | services/apps/link-server/executor.mjs | authorize(providerId, url, state | 在执行器中处理 Provider 的授权操作。
+4 | 资源查询 | services/apps/link-server/executor.mjs | async resources(connectionId, input) | 由连接标识取得可访问资源。
+4 | 动作执行 | services/apps/link-server/executor.mjs | async execute(grantId, connectionId, action, input) | 根据授权、连接、操作和输入执行资源动作。
+@ panel-window | 面板如何成为独立窗口 | 桌面 | 从打开请求、宿主准备面板、绑定 guest 到加载资源入口。
+0 | 窗口打开请求 | packages/desktop/src/main/shell/panel-app.ts | ipcMain.handle("panel-apps:open-window" | 在窗口宿主登记打开请求。
+1 | 验证源标签 | packages/desktop/src/main/panel-app-windows.ts | const source = this.options.bridge.getWindowSource(sender, target) | 依据 sender 与目标取得当前源视图，已打开时可以复用。
+2 | 准备入口 | packages/desktop/src/main/panel-app-windows.ts | const prepared = await this.options.prepare( | 准备实际面板资源与入口地址。
+3 | 登记 guest | packages/desktop/src/main/panel-app-windows.ts | this.options.bridge.registerGuest( | 将新建 WebContents 与面板桥接上下文关联。
+4 | 绑定窗口来源 | packages/desktop/src/main/panel-app-windows.ts | await this.options.bridge.bindWindowGuest(view.webContents.id, source.guestId) | 独立窗口保留与源标签及已授权生命周期的关系。
+5 | 加载前端 | packages/desktop/src/main/panel-app-windows.ts | await view.webContents.loadURL(prepared.src) | 让 guest 加载具体资源入口。
+6 | 处理 Agent 工具请求 | packages/desktop/src/preload/panel-app.ts | async function executeToolRequest(request: AgentToolRequest) | 面板 preload 处理来自宿主桥的工具请求。
+@ external-mimi | Mimi 选用 Codex 或 Claude Code 时怎样聊天 | Mimi | 沿同一条消息查找串行队列、历史交接、外部进程输入和本地回执。
+0 | 同会话串行 | packages/desktop/src/main/pet/pet-external-runtime.ts | .then(() => runExclusive(params, generation)) | 相同 sessionId 的运行依次进入 runExclusive。
+1 | 查询既有回执 | packages/desktop/src/main/pet/pet-external-runtime.ts | const prior = bundle.transcript.findRunResultByClientMessageId(clientMessageId) | 有客户端消息 ID 时先查会话历史，处理重复投递。
+2 | 筛选管理工具 | packages/desktop/src/main/pet/pet-external-runtime.ts | ? PET_MANAGER_TOOL_CATALOG.filter | 按模型当前的工具允许列表筛选 Mimi 管理工具。
+3 | 交接历史 | packages/desktop/src/main/pet/pet-external-runtime.ts | const initialContext = buildExternalRuntimeHandoffFromEvents(visibleEvents) | 根据可见历史生成外部线程所需的初始上下文。
+4 | 确保会话就绪 | packages/desktop/src/main/pet/pet-external-runtime.ts | await service.ensure({ | 把外部模型、工具配置和初始上下文交给服务。
+5 | 创建运行时 | packages/desktop/src/main/external-runtime-service.ts | session = await (this.deps.startSession ?? startExternalRuntimeSession)({ | 需要建立运行时时调用注入或默认的会话工厂。
+6 | 组装工具宿主 | packages/coding/src/external-runtimes/session-factory.ts | host = createSessionToolHost({ | 注册表、工作目录和审批接口组成该会话的工具执行环境。
+7 | Codex 适配器 | packages/coding/src/external-runtimes/session-factory.ts | ((opts, hooks) => new CodexRuntime(opts, hooks)) | Codex 分支构造 app-server 协议适配器。
+7 | Claude Code 适配器 | packages/coding/src/external-runtimes/session-factory.ts | ((opts, hooks) => new ClaudeCodeRuntime(opts, hooks)) | Claude Code 分支构造 CLI 流适配器。
+5 | 提交聊天输入 | packages/desktop/src/main/pet/pet-external-runtime.ts | .send(sessionId, { | 发送任务与 pet-world 上下文，并传入原消息 ID。
+8,10 | Codex 开始轮次 | packages/coding/src/external-runtimes/codex/runtime.ts | "turn/start", | Codex 适配器通过 app-server 请求开启本轮。
+9,10 | Claude 接收消息 | packages/coding/src/external-runtimes/claude-code/runtime.ts | child.stdin.end(message.line) | Claude Code 适配器向子进程标准输入写入编码后的消息。
+11,12 | 保存回复回执 | packages/desktop/src/main/pet/pet-external-runtime.ts | transcript.appendRunResult(clientMessageId, result) | 有客户端消息 ID 时将运行结果落入会话记录，再向上层返回。
+@ signup | 网站注册与账号服务的邀请码 | Web / 云服务 | 从服务端注册策略、前端表单、密码注册请求追到事务与网站会话。GitHub 登录有自己的入口。
+0 | 服务读取注册模式 | services/apps/account-server/config.mjs | ...registrationPolicy(env), | 进程配置将环境中指定的注册模式转换为服务选项。
+1 | 邀请模式 | services/apps/account-server/registration-policy.mjs | ...(mode === "invite" ? { requireInvitation: true } : {}) | 选择邀请模式时设置对应选项。
+2 | 对外公布能力 | services/apps/account-server/http.mjs | ...(config.requireInvitation ? { invitationRequired: true } : {}) | 账号状态响应把邀请要求发给客户端。
+3 | 表单决定是否显示邀请码 | packages/web/app/WebsiteLogin.tsx | const inviteNeeded = register && account.invitationRequired | 网站根据注册状态及服务能力决定表单字段。
+4 | 密码注册 | packages/web/app/WebsiteLogin.tsx | await account.signIn(register ? "register" : "login", { | 表单提交用户名、密码与适用的邀请码。
+5 | 发送账号请求 | packages/web/app/AccountSessionProvider.tsx | const grant = await api.nativeRequest<any>("/" + mode, { | 会话 Provider 将表单值和设备名称交给账号客户端。
+6 | 账号服务分派 | services/apps/account-server/http.mjs | ? await store.register(body) | HTTP 路由在注册请求中调用存储对象。
+7 | 注册事务 | services/apps/account-server/store.mjs | this.consumeInvitation(invitation); | 在创建账户的同一事务中消费邀请码。
+8 | 建立账号会话 | services/apps/account-server/store.mjs | return this.createAccountSession(id, label); | 账号记录写入后创建本次会话并返回授权结果。
+9 | 网站会话就绪 | packages/web/app/AccountSessionProvider.tsx | return await establishWebsiteSession(grant, () => active(epoch)) | 网站完成会话建立，同时校验当前请求仍有效。
+4 | GitHub 登录入口 | packages/web/app/WebsiteLogin.tsx | void account.github("login", inviteNeeded ? inviteCode.trim() : undefined) | 选用 GitHub 时将邀请码带入独立的登录流程。

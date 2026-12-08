@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { MobileApprovalAccess } from "../../shared/pending-approvals.js";
 import { readMobileSnapshot } from "./read-snapshot.js";
 import {
@@ -45,7 +46,11 @@ import {
   type MobileOutputHistoryService,
 } from "./output-history-commands.js";
 import { captureMobileHistoryWrite, submitMobileHistoryWrite } from "./output-history-chat.js";
-import { answerMobileModelCatalog, prepareMobileNativeModel } from "./native-model.js";
+import {
+  answerMobileModelCatalog,
+  persistMobileNativeModel,
+  prepareMobileNativeModel,
+} from "./native-model.js";
 import type { MobileNativeSubmissions } from "./native-submissions.js";
 import { captureMobileRunAdmission, cancelMobileRunAdmissions } from "./run-admission.js";
 
@@ -86,6 +91,8 @@ export interface MobileDeviceState {
 
 /** Narrow facade over the orchestrator state used by the three domain handlers. */
 export interface OrchestratorCtx {
+  /** Mimi's own Session: the phone may view it but never run, stop or reconfigure it. */
+  isMimiSession?(sessionId: string): boolean;
   readColdGoal?(
     sessionId: string,
   ): Promise<
@@ -97,6 +104,7 @@ export interface OrchestratorCtx {
   externalCommands?: MobileExternalRuntimeCommands;
   nativeSubmissions?: MobileNativeSubmissions;
   prepareNativeModel?: typeof prepareMobileNativeModel;
+  persistNativeModel?: typeof persistMobileNativeModel;
   externalRuntimeModels?: () => Promise<ExternalRuntimeModelEntry[]>;
   outputHistoryRecovery?: MobileOutputHistoryService;
   newSessionAuthority?: typeof mobileNewSessionAuthority;
@@ -105,7 +113,7 @@ export interface OrchestratorCtx {
   roomManager?: RoomManager;
   roomHistory?: import("../../shared/room-history.js").RoomHistoryAccess;
   approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;
-  pendingApprovals: Pick<MobileApprovalAccess, "find">;
+  pendingApprovals: Pick<MobileApprovalAccess, "find" | "pendingSessions">;
   transcriptSubscriptions?: TranscriptSubscriptionManager;
   getBridge: () => AgentBridge | null;
   mobileSessionCwds: Map<string, string | null>;
@@ -221,7 +229,12 @@ export function injectAndAwaitResult(
     assertGoalAuthority && typeof params.sessionId === "string"
       ? openGoalControlAdmission(
           b,
-          { requestId: id, method, sessionId: params.sessionId, assertCurrent: assertGoalAuthority },
+          {
+            requestId: id,
+            method,
+            sessionId: params.sessionId,
+            assertCurrent: assertGoalAuthority,
+          },
           timeoutMs,
         )
       : undefined;
@@ -324,6 +337,14 @@ export async function resolveMobileSessionCreateTarget(
   if (event.rootId !== undefined) throw new Error("session rootId requires projectId");
   const cwd = await resolveMobileSessionCreateCwd(event.cwd, deps.isLegacyCwdAllowed);
   return { cwd };
+}
+
+function isPersistedMimiSession(sessionId: string): boolean {
+  try {
+    return new SessionManager().readSessionState(sessionId)?.kind === "pet";
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -511,6 +532,26 @@ export async function handleClientEvent(
   }
   const resolveSessionId = (explicit?: string): string =>
     explicit ?? st.selectedSessionId ?? implicitSessionId ?? ctx.ensureMobileSessionId(st);
+  // Mimi's Session is display-only here; her entrance is the Mimi page
+  // (/api/v1/mobile-workbench/mimi). Goal and subagent commands already need
+  // a command authority, which refuses her Session.
+  if (
+    event.type === "chat.send" ||
+    event.type === "run.stop" ||
+    event.type === "permission.setMode"
+  ) {
+    const target = explicitSessionId ?? st.selectedSessionId ?? implicitSessionId;
+    if (target && (ctx.isMimiSession ?? isPersistedMimiSession)(target)) {
+      reply({
+        type: "error",
+        message: "Mimi 的会话只能查看，请在 Mimi 页给她发消息。",
+        ...(event.type === "chat.send" && event.clientMessageId
+          ? { clientMessageId: event.clientMessageId }
+          : {}),
+      });
+      return;
+    }
+  }
   if (event.type === "session.select") {
     await commandSelection;
     st.selectionRevision = (st.selectionRevision ?? 0) + 1;
@@ -539,7 +580,7 @@ export async function handleClientEvent(
         resolveProjectRoot: ctx.resolveMobileProjectRoot,
         isLegacyCwdAllowed: ctx.validateMobileSessionCwd,
       });
-      const sessionId = `mobile-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      const sessionId = `mobile-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
       nextState = {
         ...st,
         permissionMode: event.permissionMode ?? st.permissionMode ?? "default",
@@ -632,10 +673,36 @@ export async function handleClientEvent(
         ctx.mobilePermissionModes.get(sessionId) ??
         st.permissionMode ??
         "default";
-      const external =
+      let external =
         !!requestedRuntime ||
         (ctx.externalCommands?.isExternal(sessionId, event.viewerId, sessionId === st.sessionId) ??
           false);
+      if (external && event.nativeConnectionId && !requestedRuntime && ctx.externalCommands) {
+        // Same as Desktop: leaving Codex / Claude Code keeps the Session.
+        const connectionId = event.nativeConnectionId;
+        try {
+          await ctx.externalCommands.leaveExternal(
+            event.viewerId,
+            deviceId,
+            sessionId,
+            (cwd, assertCurrent) =>
+              (ctx.persistNativeModel ?? persistMobileNativeModel)(
+                sessionId,
+                connectionId,
+                cwd,
+                assertCurrent,
+              ),
+          );
+          external = false;
+        } catch (error) {
+          reply({
+            type: "error",
+            message: error instanceof Error ? error.message : "未能切换到原生模型。",
+            clientMessageId: event.clientMessageId,
+          });
+          return;
+        }
+      }
       let nativeSubmission: Awaited<ReturnType<MobileNativeSubmissions["begin"]>> | undefined;
       let nativeTarget: ReturnType<typeof prepareMobileNativeModel> | undefined;
       if (
@@ -717,7 +784,7 @@ export async function handleClientEvent(
       ctx.mobilePermissionModes.set(sessionId, permissionMode);
       ctx.broadcastDesktopSessionSettings({ sessionId, permissionMode });
       const text = typeof event.text === "string" ? event.text.trim() : "";
-      const runId = `mobile-run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      const runId = `mobile-run-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
       const dispatched = await dispatchMobileChatTurn({
         deviceId: deviceId ?? "",
         sessionId,
@@ -806,7 +873,14 @@ export async function handleClientEvent(
       const acceptedModelKey = externalTarget?.modelKey ?? nativeTarget?.nativeConnectionId;
       if (acceptedModelKey)
         ctx.broadcastDesktopSessionSettings({ sessionId, modelKey: acceptedModelKey });
-      const title = text || `图片 ${dispatched.metas.length} 张`;
+      const title =
+        text ||
+        dispatched.metas
+          .map((item) => item.originalName)
+          .filter(Boolean)
+          .join("、")
+          .slice(0, 160) ||
+        "附件";
       ctx.broadcastMobileSession({
         sessionId,
         cwd: dispatched.cwd,
@@ -1013,9 +1087,13 @@ export async function handleClientEvent(
     // Filter before paging so busy projects cannot hide another project's history.
     const { sessions, nextCursor } = await (ctx.listDiskSessions ?? listDiskSessions)({
       limit: 100,
+      orderBy: "activity",
       cursor: event.cursor,
       cwds: event.cwds,
     });
+    const awaitingApproval = new Set(
+      await ctx.pendingApprovals?.pendingSessions?.(sessions.map((s) => s.id)),
+    );
     for (const s of sessions) ctx.mobileSessionCwds.set(s.id, s.cwd || null);
     const activeSessionId = st.selectedSessionId ?? implicitSessionId;
     const replyPage = (page: MobileServerEvent) =>
@@ -1033,7 +1111,10 @@ export async function handleClientEvent(
                 title: s.title,
                 cwd: s.cwd,
                 updatedAt: s.updatedAt,
+                lastActivityAt: s.updatedAt,
+                createdAt: s.createdAt,
                 origin: s.origin,
+                ...(awaitingApproval.has(s.id) ? { awaitingApproval: true } : {}),
                 ...(s.model ? { model: s.model } : {}),
                 ...(s.provider ? { provider: s.provider } : {}),
               },

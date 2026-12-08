@@ -1,3 +1,10 @@
+import {
+  currentWorkbenchText,
+  useWorkbenchLanguage,
+  type WorkbenchMessage,
+} from "./workbench-i18n.js";
+import { englishLinkAuthorizationLabels } from "./link-authorization-labels.js";
+import { websiteLocale } from "./website-language.js";
 import { rememberRemoteLink } from "./remote-link-authorization.js";
 import React from "react";
 import { flushSync } from "react-dom";
@@ -5,6 +12,7 @@ import type {
   LinkAuthMode,
   LinkAuthorization,
   LinkConnectionInput,
+  LinkLocalizedText,
   LinkProviderView,
   LinkSnapshot,
   MaskedLinkConnection,
@@ -28,12 +36,15 @@ import { accountLinkMethods } from "./account-link-methods.js";
 import { useOptionalAccountFeature, accountFeatureMessage } from "./useAccountFeature.js";
 
 const ROOT = "/api/v1/links";
-const statuses: Record<MaskedLinkConnection["status"], string> = {
-  connected: "已连接",
-  expired: "授权已过期",
-  invalid: "需要重新连接",
-  unavailable: "凭据不可用",
-};
+// Link text in the interface language. Inline: the browser bundle keeps
+// workspace packages type-only.
+const localizeLinkText = (value: LinkLocalizedText, locale: "zh" | "en") => value[locale];
+const statuses = {
+  connected: "connected",
+  expired: "linkExpired",
+  invalid: "linkNeedsReconnect",
+  unavailable: "linkCredentialUnavailable",
+} as const satisfies Record<MaskedLinkConnection["status"], WorkbenchMessage>;
 interface Editor {
   provider: LinkProviderView;
   methodId: string;
@@ -135,14 +146,16 @@ function useLinkEditorFocus(editor: React.RefObject<HTMLElement | null>) {
 export function HubLinks({
   onAuthLost,
   onDirtyChange,
-  hostLabel = "服务端",
+  host = "server",
   configurationVersion = 0,
 }: {
   onAuthLost: () => void;
   onDirtyChange?: (dirty: boolean) => void;
-  hostLabel?: string;
+  host?: "desktop" | "server";
   configurationVersion?: number;
 }) {
+  const { language, translate } = useWorkbenchLanguage();
+  const hostLabel = translate(host);
   const remoteFeature = useOptionalAccountFeature("links.remote");
   const [snapshot, setSnapshot] = React.useState<LinkSnapshot>();
   const [editor, setEditor] = React.useState<Editor>();
@@ -175,7 +188,9 @@ export function HubLinks({
                   method.id === connectionInput.methodId && method.executionRuntime === "server",
               )
           )
-            throw new Error(accountFeatureMessage(gate.feature) || "此账号暂不可使用远程 Link。");
+            throw new Error(
+              accountFeatureMessage(gate.feature) || currentWorkbenchText("linkRemoteUnavailable"),
+            );
           const scope = captureApiScope();
           const { workspace, projectId } = scope;
           const value = await api<LinkAuthorization>(
@@ -266,7 +281,8 @@ export function HubLinks({
 
   const report = React.useCallback((cause: unknown) => {
     if (cause instanceof ApiError && cause.status === 401) callbacks.current.onAuthLost();
-    else setError(cause instanceof Error ? cause.message : "连接操作失败，请重试。");
+    else
+      setError(cause instanceof Error ? cause.message : currentWorkbenchText("linkOperationRetry"));
   }, []);
 
   const captureEditorOperation = () => {
@@ -290,7 +306,7 @@ export function HubLinks({
       scope &&
       scope === editorElement.current
     ) {
-      setEditorError(cause instanceof Error ? cause.message : "连接操作失败，请重试。");
+      setEditorError(cause instanceof Error ? cause.message : translate("linkOperationRetry"));
       setErrorFocus(lease);
     } else {
       editorFocus.discard(lease);
@@ -407,7 +423,7 @@ export function HubLinks({
     }
     if (flow.authorization?.state === "connected" && flow.authorization.connection) {
       setEditor(undefined);
-      setNotice("授权完成，连接已保存。");
+      setNotice(currentWorkbenchText("linkAuthorized"));
       setReload((value) => value + 1);
     }
   }, [generic, flow.authorization, flow.error, report]);
@@ -432,12 +448,14 @@ export function HubLinks({
         if (next.state === "connected") {
           authUrl.current = undefined;
           setEditor(undefined);
-          setNotice("授权完成，连接已保存。");
+          setNotice(currentWorkbenchText("linkAuthorized"));
           setReload((value) => value + 1);
         } else if (next.state !== "pending") {
           authUrl.current = undefined;
           setError(
-            next.state === "cancelled" ? "授权已取消。" : "授权未完成或已过期，请重新开始。",
+            next.state === "cancelled"
+              ? currentWorkbenchText("linkCancelled")
+              : currentWorkbenchText("linkIncomplete"),
           );
         } else timer = setTimeout(() => void poll(), 2_000);
       } catch (cause) {
@@ -518,7 +536,7 @@ export function HubLinks({
   function saved() {
     setEditor(undefined);
     setCli(undefined);
-    setNotice("连接已保存。");
+    setNotice(translate("linkSaved"));
     setReload((value) => value + 1);
   }
   function openEditor(
@@ -536,12 +554,12 @@ export function HubLinks({
           )))
     ) {
       if (remoteFeature.state === "sign-in") window.location.assign("/");
-      else setNotice(accountFeatureMessage(remoteFeature) || "此账号暂不可使用远程 Link。");
+      else setNotice(accountFeatureMessage(remoteFeature) || translate("linkRemoteUnavailable"));
       return;
     }
     provider = accountLinkMethods(provider, remoteFeature);
     if (busy || flow.busy || genericPending || authorization?.state === "pending") return;
-    if (dirty && !window.confirm("放弃当前未保存的连接修改？")) return;
+    if (dirty && !window.confirm(translate("linkDiscardCurrent"))) return;
     controller.reset();
     // A new connection follows the provider default across all methods. Managing
     // an existing connection keeps its explicit credential/runtime method.
@@ -555,7 +573,7 @@ export function HubLinks({
           (item) => item.executionRuntime === "local" && item.availability === "available",
         ));
     if (!method) {
-      setError("当前环境未提供此连接的授权方式，请检查服务器连接设置。");
+      setError(translate("linkAuthMethodUnavailable"));
       return;
     }
     editorFocus.discard(initialFocus.current);
@@ -639,7 +657,7 @@ export function HubLinks({
           launch.searchParams.size !== 1 ||
           !/^[A-Za-z0-9_-]{43}$/.test(launch.searchParams.get("ticket") ?? "")
         )
-          throw new Error("授权浏览器入口无效，请重新连接。");
+          throw new Error(translate("linkInvalidBrowserEntry"));
         if (
           controller.getSnapshot().authorization?.id === value.id &&
           controller.getSnapshot().authorization?.state === "pending"
@@ -648,7 +666,7 @@ export function HubLinks({
         return;
       }
       const issuer = snapshot?.remoteServer?.issuer;
-      if (!issuer) throw new Error("当前 Host 尚未配置授权服务。");
+      if (!issuer) throw new Error(translate("linkAuthorizationServiceMissing"));
       const url = rememberRemoteLink(value, issuer, scope);
       handoffs.current.add(value.id);
       flushSync(() => {
@@ -665,7 +683,8 @@ export function HubLinks({
     if (genericPending) {
       captureEditorOperation();
       await controller.cancel();
-      if (controller.getSnapshot().authorization?.state === "cancelled") setNotice("授权已取消。");
+      if (controller.getSnapshot().authorization?.state === "cancelled")
+        setNotice(translate("linkCancelled"));
       return;
     }
     if (!authUrl.current) return;
@@ -676,7 +695,7 @@ export function HubLinks({
       () => {
         authUrl.current = undefined;
         setAuthorization(undefined);
-        setNotice("授权已取消。");
+        setNotice(translate("linkCancelled"));
       },
     );
   }
@@ -686,7 +705,7 @@ export function HubLinks({
       void controller.cancel().then(() => {
         if (controller.getSnapshot().authorization?.state !== "pending") setEditor(undefined);
       });
-    } else if (!unavailable && (!dirty || window.confirm("放弃未保存的连接修改？")))
+    } else if (!unavailable && (!dirty || window.confirm(translate("linkDiscardChanges"))))
       setEditor(undefined);
   }
   function disconnect(connection: MaskedLinkConnection, scope = captureApiScope()) {
@@ -730,7 +749,7 @@ export function HubLinks({
         if (editor?.original?.id === connection.id) setEditor(undefined);
         setDeleting(undefined);
         setReload((value) => value + 1);
-        setNotice("连接已断开。");
+        setNotice(translate("linkDisconnected"));
       },
     );
   }
@@ -749,7 +768,9 @@ export function HubLinks({
           (remoteFeature?.state === "sign-in" &&
             provider.connectionMethods.some((method) => method.executionRuntime === "server")) ||
           provider.authModes?.some((mode) => mode.available)) &&
-        `${provider.displayName} ${provider.description.zh}`.toLowerCase().includes(needle),
+        `${provider.displayName} ${provider.description.zh} ${provider.description.en}`
+          .toLowerCase()
+          .includes(needle),
     );
   // The Host assigns new connection IDs. A legacy provider/method ID in the
   // list is another account, not the revision target of a create-only request.
@@ -774,7 +795,7 @@ export function HubLinks({
       <header className="links-heading">
         <div>
           <h1>Link</h1>
-          <p>连接你的工具与账号，让任务访问已授权的服务。</p>
+          <p>{translate("linkPurpose")}</p>
         </div>
         <button
           onClick={() => {
@@ -783,18 +804,15 @@ export function HubLinks({
           }}
           disabled={busy || loading}
         >
-          刷新
+          {translate("manageRefresh")}
         </button>
       </header>
       {!!snapshot?.remoteCleanupPending && (
         <p role="status" className="links-muted">
-          有 {snapshot.remoteCleanupPending} 项遗留授权等待撤销。项目所在环境
-          会自动重试，重启后仍会继续；也可在 Link 服务中撤销。
+          {translate("linkCleanupPending", { count: snapshot.remoteCleanupPending })}
         </p>
       )}
-      <p className="links-host">
-        连接由当前项目所属的{hostLabel}管理，授权后只访问你允许的服务与资源。
-      </p>
+      <p className="links-host">{translate("linkHostExplanation", { host: hostLabel })}</p>
       {error && (
         <p className="form-error" role="alert">
           {error}
@@ -805,10 +823,10 @@ export function HubLinks({
           {notice}
         </p>
       )}
-      {loading && !snapshot && <p role="status">正在加载连接…</p>}
-      <h2>已连接</h2>
+      {loading && !snapshot && <p role="status">{translate("linkLoading")}</p>}
+      <h2>{translate("connected")}</h2>
       {snapshot && snapshot.connections.length === 0 && (
-        <p className="links-muted">还没有连接。选择下面的服务开始。</p>
+        <p className="links-muted">{translate("linkEmpty")}</p>
       )}
       <div className="links-connections">
         {snapshot?.connections.map((connection) => {
@@ -819,21 +837,25 @@ export function HubLinks({
                 <strong>{connection.label}</strong>
                 <p>
                   {provider?.displayName ?? connection.providerId} ·{" "}
-                  {connection.account?.label ?? connection.account?.id ?? "已授权账号"}
+                  {connection.account?.label ??
+                    connection.account?.id ??
+                    translate("linkAuthorizedAccount")}
                 </p>
                 <span className={`links-state ${connection.status === "connected" ? "ready" : ""}`}>
-                  {statuses[connection.status]}
+                  {translate(statuses[connection.status])}
                 </span>
                 <small>
                   {connection.authSource === "remote-link"
-                    ? "独立 Link 授权"
+                    ? translate("linkIndependentAuthorization")
                     : connection.authSource === "cli-session"
-                      ? "CLI 登录"
+                      ? translate("linkCliLogin")
                       : connection.authSource === "browser-oauth"
-                        ? "浏览器授权"
+                        ? translate("linkBrowserAuthorization")
                         : "Token"}
                   {connection.expiresAt
-                    ? ` · 到期 ${new Date(connection.expiresAt).toLocaleString()}`
+                    ? translate("linkExpires", {
+                        0: new Date(connection.expiresAt).toLocaleString(websiteLocale()),
+                      })
                     : ""}
                 </small>
                 {connection.account?.resources.length ? (
@@ -863,14 +885,14 @@ export function HubLinks({
                         provider && openEditor(provider, connection, event.currentTarget)
                       }
                     >
-                      管理连接
+                      {translate("linkManageConnection")}
                     </button>
                     <button disabled={busy} onClick={() => setDeleting(connection)}>
-                      断开
+                      {translate("linkDisconnect")}
                     </button>
                   </>
                 ) : (
-                  <small>项目配置管理</small>
+                  <small>{translate("linkProjectSettings")}</small>
                 )}
               </div>
             </article>
@@ -878,13 +900,17 @@ export function HubLinks({
         })}
       </div>
       {deleting && (
-        <div className="links-confirm" role="alertdialog" aria-label="断开连接">
-          <p>断开「{deleting.label}」后，后续任务将无法使用这个连接，正在执行的请求会尝试停止。</p>
+        <div
+          className="links-confirm"
+          role="alertdialog"
+          aria-label={translate("linkDisconnectTitle")}
+        >
+          <p>{translate("linkDisconnectQuestion", { name: deleting.label })}</p>
           <button disabled={busy} onClick={() => disconnect(deleting)}>
-            确认断开
+            {translate("linkConfirmDisconnect")}
           </button>
           <button disabled={busy} onClick={() => setDeleting(undefined)}>
-            取消
+            {translate("cancel")}
           </button>
         </div>
       )}
@@ -923,14 +949,17 @@ export function HubLinks({
             }}
             role="dialog"
             aria-modal="true"
-            aria-label={`${editor.provider.displayName} 连接设置`}
+            aria-label={translate("linkProviderSettings", { 0: editor.provider.displayName })}
           >
             <div className="links-heading">
               <h2>
-                {editor.provider.displayName} · {editor.original ? "管理连接" : "添加连接"}
+                {editor.provider.displayName} ·{" "}
+                {editor.original
+                  ? translate("linkManageConnection")
+                  : translate("manageAddConnection")}
               </h2>
               <button disabled={!generic && unavailable} onClick={closeEditor}>
-                关闭
+                {translate("manageOff")}
               </button>
             </div>
             {editorError && (
@@ -939,13 +968,13 @@ export function HubLinks({
                 className="form-error links-editor-error"
                 role="alert"
                 tabIndex={0}
-                aria-label="连接操作失败"
+                aria-label={translate("linkOperationFailed")}
               >
                 {editorError}
               </p>
             )}
             <label>
-              连接名称
+              {translate("manageConnectionName")}
               <input
                 maxLength={100}
                 value={editor.label}
@@ -955,12 +984,12 @@ export function HubLinks({
             </label>
             {conflict && (
               <div className="links-conflict" role="alert">
-                <p>这个连接已在其他设备创建、修改或删除。你的输入仍然保留，请先载入最新版本。</p>
+                <p>{translate("linkUpdatedElsewhere")}</p>
                 <button
                   disabled={unavailable}
                   onClick={() => setEditor({ ...editor, original: latest || undefined })}
                 >
-                  载入最新版本，保留输入
+                  {translate("linkReloadKeepInput")}
                 </button>
               </div>
             )}
@@ -968,12 +997,13 @@ export function HubLinks({
               <div className="links-authorization">
                 <p className="links-muted">
                   {method.executionRuntime === "server"
-                    ? "由 Link 服务保存授权并访问已选择的资源。"
-                    : `连接保存到当前项目所属的${hostLabel}。`}
+                    ? translate("linkServerKeepsAuthorization")
+                    : translate("linkSavedOnHost", { 0: hostLabel })}
                 </p>
                 {flow.authorization ? (
                   <LinkAuthorizationStepView
                     authorization={flow.authorization}
+                    labels={language === "en" ? englishLinkAuthorizationLabels : undefined}
                     busy={
                       flow.busy ||
                       !!conflict ||
@@ -1011,13 +1041,17 @@ export function HubLinks({
                       if (selected) void beginGeneric(editor, selected);
                     }}
                   >
-                    {flow.busy ? "正在连接…" : editor.original ? "重新连接" : "开始连接"}
+                    {flow.busy
+                      ? translate("linkConnecting")
+                      : editor.original
+                        ? translate("linkReconnect")
+                        : translate("linkStartConnection")}
                   </button>
                 )}
                 <div className="links-actions">
                   {genericPending && (
                     <button disabled={flow.busy} onClick={() => void cancelAuthorization()}>
-                      取消授权
+                      {translate("linkCancelAuthorization")}
                     </button>
                   )}
                   {flow.authorization && flow.authorization.state !== "pending" && (
@@ -1030,12 +1064,12 @@ export function HubLinks({
                         if (selected) void beginGeneric(editor, selected);
                       }}
                     >
-                      重新连接
+                      {translate("linkReconnect")}
                     </button>
                   )}
                 </div>
                 <details className="links-other-methods">
-                  <summary>其他连接方式</summary>
+                  <summary>{translate("linkOtherMethods")}</summary>
                   <div className="links-methods">
                     {editor.provider.authModes?.map((mode) => (
                       <button
@@ -1047,7 +1081,7 @@ export function HubLinks({
                         onClick={() => void beginGeneric(editor, mode)}
                       >
                         {mode.label}
-                        {mode.id === authModeId ? " · 当前" : ""}
+                        {mode.id === authModeId ? translate("linkCurrentMethod") : ""}
                       </button>
                     ))}
                   </div>
@@ -1071,7 +1105,7 @@ export function HubLinks({
                       )
                     }
                   >
-                    保存名称
+                    {translate("linkSaveName")}
                   </button>
                 )}
               </div>
@@ -1079,7 +1113,7 @@ export function HubLinks({
               <>
                 {method.browserAuth && (
                   <div className="links-auth-option">
-                    <h3>浏览器授权</h3>
+                    <h3>{translate("linkBrowserAuthorization")}</h3>
                     {editor.provider.deviceAuth?.configured ? (
                       <button
                         disabled={unavailable || !editor.label.trim() || !!conflict}
@@ -1107,16 +1141,16 @@ export function HubLinks({
                           );
                         }}
                       >
-                        开始授权
+                        {translate("linkStartAuthorization")}
                       </button>
                     ) : (
                       <p className="links-muted">
-                        这台{hostLabel}尚未配置此服务的浏览器授权，可使用下面的连接方式。
+                        {translate("linkBrowserUnavailable", { host: hostLabel })}
                       </p>
                     )}
                     {pending && authorization.prompt && (
                       <div className="links-device-code" role="status">
-                        <p>在服务商页面输入验证码：</p>
+                        <p>{translate("linkCodeInstruction")}</p>
                         <strong>{authorization.prompt.userCode}</strong>
                         <p>
                           {safeLinkUrl(
@@ -1131,16 +1165,19 @@ export function HubLinks({
                               target="_blank"
                               rel="noreferrer"
                             >
-                              打开授权页面 ↗
+                              {translate("linkOpenProviderPage")}
                             </a>
                           )}
                         </p>
                         <p>
-                          完成后会自动保存。有效期至{" "}
-                          {new Date(authorization.prompt.expiresAt).toLocaleTimeString()}。
+                          {translate("linkAutoSaveExpiry", {
+                            time: new Date(authorization.prompt.expiresAt).toLocaleTimeString(
+                              websiteLocale(),
+                            ),
+                          })}
                         </p>
                         <button disabled={busy} onClick={() => void cancelAuthorization()}>
-                          取消授权
+                          {translate("linkCancelAuthorization")}
                         </button>
                       </div>
                     )}
@@ -1148,9 +1185,12 @@ export function HubLinks({
                 )}
                 {method.quickAuth && (
                   <div className="links-auth-option">
-                    <h3>使用已登录的 CLI</h3>
+                    <h3>{translate("linkUseCli")}</h3>
                     <p>
-                      {hostLabel}需要已安装并登录 {method.quickAuth.command}。
+                      {translate("linkCliRequirement", {
+                        host: hostLabel,
+                        command: method.quickAuth.command,
+                      })}
                     </p>
                     <button
                       disabled={unavailable}
@@ -1165,15 +1205,17 @@ export function HubLinks({
                         )
                       }
                     >
-                      检查登录状态
+                      {translate("linkCheckLogin")}
                     </button>
                     {cli && (
                       <p role="status">
                         {cli.authenticated
-                          ? `已登录${cli.account ? `：${cli.account}` : ""}`
+                          ? cli.account
+                            ? translate("linkCliAccount", { account: cli.account })
+                            : translate("linkCliSignedIn")
                           : cli.installed
-                            ? "已安装，尚未登录。请在运行服务的机器上登录。"
-                            : "尚未安装。"}
+                            ? translate("linkCliNotSignedIn")
+                            : translate("linkCliNotInstalled")}
                       </p>
                     )}
                     {cli?.authenticated && (
@@ -1186,7 +1228,7 @@ export function HubLinks({
                           )
                         }
                       >
-                        绑定这个登录
+                        {translate("linkBindLogin")}
                       </button>
                     )}
                   </div>
@@ -1219,10 +1261,12 @@ export function HubLinks({
                       );
                     }}
                   >
-                    <h3>{editor.original ? "名称与 Token" : "使用 Token"}</h3>
+                    <h3>
+                      {editor.original ? translate("linkNameAndToken") : translate("linkUseToken")}
+                    </h3>
                     {method.authGuide && (
                       <>
-                        <p>{method.authGuide.summary.zh}</p>
+                        <p>{localizeLinkText(method.authGuide.summary, language)}</p>
                         <div className="links-actions">
                           {safeLinkUrl(method.authGuide.createCredentialUrl) && (
                             <a
@@ -1230,7 +1274,7 @@ export function HubLinks({
                               target="_blank"
                               rel="noreferrer"
                             >
-                              创建凭据 ↗
+                              {translate("linkCreateCredential")}
                             </a>
                           )}
                           {safeLinkUrl(method.authGuide.docsUrl) && (
@@ -1239,24 +1283,34 @@ export function HubLinks({
                               target="_blank"
                               rel="noreferrer"
                             >
-                              授权说明 ↗
+                              {translate("linkAuthInstructions")}
                             </a>
                           )}
                         </div>
                         <details>
-                          <summary>所需权限与设置步骤</summary>
+                          <summary>{translate("linkAuthPermissions")}</summary>
                           <ul>
                             {method.authGuide.permissions.map((permission) => (
                               <li key={permission.id}>
                                 {permission.label}（
-                                {permission.level === "required" ? "必需" : "可选"}）
-                                {permission.description ? `：${permission.description.zh}` : ""}
+                                {permission.level === "required"
+                                  ? translate("linkRequired")
+                                  : translate("manageOptional")}
+                                ）
+                                {permission.description
+                                  ? translate("linkPermissionDescription", {
+                                      description: localizeLinkText(
+                                        permission.description,
+                                        language,
+                                      ),
+                                    })
+                                  : ""}
                               </li>
                             ))}
                           </ul>
                           <ol>
                             {method.authGuide.steps.map((step, index) => (
-                              <li key={index}>{step.zh}</li>
+                              <li key={index}>{localizeLinkText(step, language)}</li>
                             ))}
                           </ol>
                         </details>
@@ -1271,7 +1325,7 @@ export function HubLinks({
                         disabled={unavailable}
                         placeholder={
                           editor.original
-                            ? "留空保留当前授权，仅修改名称"
+                            ? translate("linkKeepAuthorization")
                             : (method.tokenPlaceholder ?? editor.provider.tokenPlaceholder)
                         }
                         onChange={(event) => setEditor({ ...editor, token: event.target.value })}
@@ -1285,10 +1339,10 @@ export function HubLinks({
                       disabled={unavailable || !!conflict || !editor.label.trim()}
                     >
                       {busy
-                        ? "正在验证并保存…"
+                        ? translate("linkValidating")
                         : editor.token.trim() || !editor.original
-                          ? "验证并保存"
-                          : "保存名称"}
+                          ? translate("linkValidateAndSave")
+                          : translate("linkSaveName")}
                     </button>
                   </form>
                 )}
@@ -1296,16 +1350,15 @@ export function HubLinks({
             )}
             <details>
               <summary>
-                {generic ? "服务支持的操作" : "可用操作"}（{editor.provider.actions.length}）
+                {generic ? translate("linkSupportedActions") : translate("linkAvailableActions")}（
+                {editor.provider.actions.length}）
               </summary>
-              {generic && (
-                <p className="links-muted">此连接实际可用的操作以授权时确认的权限为准。</p>
-              )}
+              {generic && <p className="links-muted">{translate("linkAuthorizedActions")}</p>}
               <ul>
                 {editor.provider.actions.map((action) => (
                   <li key={action.id}>
                     <strong>{action.title}</strong>
-                    {action.risk === "write" ? " · 执行前需要确认" : ""}
+                    {action.risk === "write" ? translate("linkApprovalNeeded") : ""}
                     <p>{action.description}</p>
                   </li>
                 ))}
@@ -1315,12 +1368,12 @@ export function HubLinks({
         </>
       )}
       <div className="links-heading">
-        <h2>添加服务</h2>
+        <h2>{translate("linkAddService")}</h2>
         <input
           type="search"
-          aria-label="搜索 Link 服务"
+          aria-label={translate("linkSearchServices")}
           ref={searchInput}
-          placeholder="搜索服务"
+          placeholder={translate("linkSearchProvider")}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
@@ -1336,8 +1389,8 @@ export function HubLinks({
                 {provider.brandText}
               </div>
               <h3>{provider.displayName}</h3>
-              <p>{provider.description.zh}</p>
-              <small>{provider.actions.length} 项操作</small>
+              <p>{localizeLinkText(provider.description, language)}</p>
+              <small>{translate("linkActionCount", { count: provider.actions.length })}</small>
               <button
                 disabled={
                   unavailable ||
@@ -1362,25 +1415,27 @@ export function HubLinks({
               >
                 {remoteFeature?.state === "sign-in" &&
                 provider.connectionMethods.every((method) => method.executionRuntime === "server")
-                  ? "登录后可用"
+                  ? translate("linkAfterSignIn")
                   : remoteFeature?.state === "pending" &&
                       provider.connectionMethods.every(
                         (method) => method.executionRuntime === "server",
                       )
-                    ? "暂时无法连接"
+                    ? translate("linkConnectionUnavailable")
                     : snapshot?.capabilities.authorizationSteps === 1
-                      ? "添加连接"
+                      ? translate("manageAddConnection")
                       : existing
                         ? existing.editable
-                          ? "管理连接"
-                          : "项目配置管理"
-                        : "添加连接"}
+                          ? translate("linkManageConnection")
+                          : translate("linkProjectSettings")
+                        : translate("manageAddConnection")}
               </button>
             </article>
           );
         })}
       </div>
-      {snapshot && providers.length === 0 && <p className="links-muted">没有匹配的服务。</p>}
+      {snapshot && providers.length === 0 && (
+        <p className="links-muted">{translate("linkNoMatchingServices")}</p>
+      )}
     </section>
   );
 }

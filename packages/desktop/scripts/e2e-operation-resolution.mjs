@@ -245,9 +245,18 @@ try {
       calls.push({ action: input.action, repo: input.params.repo });
       if (input.action === "create_issue" && input.params.repo === "unknown")
         throw new Error("Synthetic lost response");
+      const repository = `https://api.github.com/repos/${input.params.owner}/${input.params.repo}`;
       return input.action === "list_issues"
         ? { issues: [] }
-        : { number: 7, title: "PRIVATE_TITLE", body: "PRIVATE_BODY", state: "open" };
+        : {
+            id: 1007,
+            number: 7,
+            title: "PRIVATE_TITLE",
+            body: "PRIVATE_BODY",
+            state: "open",
+            repository_url: repository,
+            url: `${repository}/issues/7`,
+          };
     },
   });
   class SyntheticProvider extends core.LLMClientBase {

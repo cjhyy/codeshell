@@ -237,6 +237,36 @@ describe("PetWorkDelegationHost", () => {
     });
   });
 
+  test("an unknown delivery retains its original Session reservation without announcing a start", async () => {
+    const fake = fakeBridge("accepted");
+    let attempts = 0;
+    const host = new PetWorkDelegationHost({
+      bridge: fake.bridge,
+      noWorkspaceCwd: "/safe",
+      external: {
+        modelKey: async () => "codex/gpt-6.1-sol",
+        run: async () => {
+          attempts++;
+          return { ok: false, uncertain: true };
+        },
+      },
+    });
+    const req = {
+      clientMessageId: "uncertain",
+      task: "Inspect the fixture document",
+      workspacePath: "/work",
+    };
+    const receipt = await host.start(req);
+    expect(receipt).toMatchObject({
+      sessionId: petDelegationSessionId("uncertain"),
+      uncertain: true,
+    });
+    expect(await host.start(req)).toEqual(receipt);
+    expect(attempts).toBe(1);
+    expect(fake.forgotten).toEqual([]);
+    expect(fake.announcements).toEqual([]);
+  });
+
   test.each([false, true])(
     "external rejection never falls back to API and preserves known Session=%s",
     async (known) => {

@@ -5,7 +5,7 @@
  */
 import { nanoid } from "nanoid";
 import { UserDecisionError } from "../exceptions.js";
-import type { ApprovalResult } from "../types.js";
+import type { ApprovalResult, AskUserQuestionOutcome } from "../types.js";
 import type { AskUserOptions } from "../tool-system/context.js";
 import type { ApprovalRouteTarget } from "../tool-system/permission.js";
 import type { ChatSession, PendingApprovalEntry } from "./chat-session.js";
@@ -102,6 +102,7 @@ export class UserDecisionLifecycle {
               );
               return;
             }
+            opts?.onOutcome?.(questionOutcome(result));
             resolve(
               result.approved
                 ? (result.answer ?? "")
@@ -110,7 +111,9 @@ export class UserDecisionLifecycle {
                     (keepWaitable ? SKIPPED_QUESTION_REASON : "(user declined to answer)")),
             );
           } else {
-            resolve(typeof decision === "string" ? decision : "");
+            const answer = typeof decision === "string" ? decision : "";
+            opts?.onOutcome?.({ status: "answered", answer });
+            resolve(answer);
           }
         },
       );
@@ -133,6 +136,7 @@ export class UserDecisionLifecycle {
       if (opts?.options !== undefined) args.options = opts.options;
       if (opts?.multiSelect !== undefined) args.multiSelect = opts.multiSelect;
       if (opts?.optionsOnly !== undefined) args.optionsOnly = opts.optionsOnly;
+      if (opts?.toolCallId !== undefined) args.toolCallId = opts.toolCallId;
       const announce = (deadline: number | undefined, canKeepWaiting: boolean) =>
         this.host.notify(Methods.ApprovalRequest, {
           ...routeEnvelope,
@@ -231,6 +235,7 @@ export class UserDecisionLifecycle {
           );
           return;
         }
+        opts?.onOutcome?.(questionOutcome(result));
         resolve(
           result.approved
             ? (result.answer ?? "")
@@ -260,6 +265,7 @@ export class UserDecisionLifecycle {
       if (opts?.options !== undefined) args.options = opts.options;
       if (opts?.multiSelect !== undefined) args.multiSelect = opts.multiSelect;
       if (opts?.optionsOnly !== undefined) args.optionsOnly = opts.optionsOnly;
+      if (opts?.toolCallId !== undefined) args.toolCallId = opts.toolCallId;
       const announce = (deadline: number | undefined) =>
         this.host.notify(Methods.ApprovalRequest, {
           ...route,
@@ -470,6 +476,28 @@ const CONTINUE_WITHOUT_ANSWER =
 
 /** Model-facing result when the user presses Skip on a model question. */
 export const SKIPPED_QUESTION_REASON = `(The user skipped this question without answering.) ${CONTINUE_WITHOUT_ANSWER}`;
+
+/** Question fields clients may see; runtime-only controls stay in the host. */
+export function clientQuestionOptions(
+  opts: AskUserOptions | undefined,
+): Omit<AskUserOptions, "signal" | "throwOnFailure" | "autoResolveMs" | "onOutcome"> {
+  const {
+    signal: _signal,
+    throwOnFailure: _throwOnFailure,
+    autoResolveMs: _autoResolveMs,
+    onOutcome: _onOutcome,
+    ...visible
+  } = opts ?? {};
+  return visible;
+}
+
+/** The client-visible ending of a blocking question; never derived from model-facing text. */
+function questionOutcome(result: ApprovalResult): AskUserQuestionOutcome {
+  if (result.approved) return { status: "answered", answer: result.answer ?? "" };
+  if (result.failure === "timed_out") return { status: "timed_out" };
+  if (result.failure === undefined || result.failure === "denied") return { status: "skipped" };
+  return { status: "cancelled" };
+}
 
 /** The recommended label(s) a timed-out question defaults to, if any. */
 export function recommendedAnswer(opts: AskUserOptions | undefined): string | undefined {

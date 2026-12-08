@@ -3,9 +3,25 @@
     "name": "CodeShell",
     "slug": "codeshell-mobile",
     "version": "1.0.1",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
+    "locales": {
+      "en": {
+        "ios": {
+          "NSCameraUsageDescription": "Scan the pairing QR code on your computer",
+          "NSLocalNetworkUsageDescription": "Connect to CodeShell on a computer on your local network",
+          "NSPhotoLibraryUsageDescription": "Choose a photo to send to the current conversation"
+        }
+      },
+      "zh": {
+        "ios": {
+          "NSCameraUsageDescription": "扫描电脑上的配对二维码",
+          "NSLocalNetworkUsageDescription": "连接同一局域网内电脑上的 CodeShell",
+          "NSPhotoLibraryUsageDescription": "选择要发给当前对话的图片"
+        }
+      }
+    },
     "ios": {
       "supportsTablet": true,
       "buildNumber": "3",
@@ -16,7 +32,10 @@
           "NSAllowsLocalNetworking": true
         },
         "NSLocalNetworkUsageDescription": "连接同一局域网内电脑上的 CodeShell"
-      }
+      },
+      "associatedDomains": [
+        "webcredentials:codeshell.site"
+      ]
     },
     "android": {
       "adaptiveIcon": {
@@ -56,7 +75,15 @@
         }
       ],
       "expo-secure-store",
-      "./plugins/with-lan-transport.cjs"
+      "./plugins/with-lan-transport.cjs",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "允许 CodeShell 读取你选择的照片，把它们作为图片发给电脑上的会话。",
+          "cameraPermission": "扫描电脑上的配对二维码",
+          "microphonePermission": false
+        }
+      ]
     ],
     "scheme": "codeshell"
   }

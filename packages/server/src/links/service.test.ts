@@ -800,7 +800,7 @@ describe("shared Link management", () => {
     const { service, store, userDirectory } = fixture();
     const connection = await service.connectToken(owner, input);
     const snapshot = service.snapshot();
-    expect(snapshot.providers).toHaveLength(10);
+    expect(snapshot.providers).toHaveLength(11);
     expect(
       snapshot.providers.every((provider) =>
         provider.connectionMethods

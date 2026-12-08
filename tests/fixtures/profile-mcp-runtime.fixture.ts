@@ -123,9 +123,20 @@ const tools = [
   "ReadSource",
   "ListSources",
 ];
+const auxiliaryRequests: string[] = [];
 class LocalClient extends LLMClientBase {
   protected initClient(): void {}
   async createMessage(options: CreateMessageOptions): Promise<LLMResponse> {
+    const usage = { promptTokens: 1, completionTokens: 1, totalTokens: 2 };
+    // Scripted actions belong to the main loop only. Auxiliary requests (tool
+    // summaries, and fire-and-forget post-run work that can land during the
+    // NEXT Run on a slow host) must not advance or drain the current script.
+    if (options.usagePurpose !== undefined && options.usagePurpose !== "main") {
+      auxiliaryRequests.push(options.usagePurpose);
+      this.recordUsage(usage, options);
+      const text = options.usagePurpose === "tool_summary" ? "done" : "[]";
+      return { text, toolCalls: [], stopReason: "stop", usage };
+    }
     const c = controls.get(this.model)!;
     assert.ok(c, "No real provider fallback is permitted");
     // Terminal summary requests intentionally omit every tool.
@@ -144,7 +155,6 @@ class LocalClient extends LLMClientBase {
           },
         ]
       : c.actions.splice(0);
-    const usage = { promptTokens: 1, completionTokens: 1, totalTokens: 2 };
     this.recordUsage(usage, options);
     return {
       text: actions.length ? "" : "done",
@@ -234,6 +244,9 @@ function makeEngine(name: string, enabled = true, runtime?: InstanceType<typeof 
         disableInstructions: true,
         disableMemoryContext: true,
         disableSessionTitle: true,
+        // The post-run memory pipeline is fire-and-forget; its model request
+        // would otherwise outlive this Run and race the next scripted Run.
+        disableMemoryPipeline: true,
       },
     ],
   });
@@ -462,6 +475,8 @@ afterAll(async () => {
   for (const engine of owners) await engine.dispose();
   for (const runtime of runtimes) await runtime.close();
   expect(deniedRequests).toBe(0);
+  // Quiet Runs leave no background model work behind (CI flake on loaded runners).
+  expect(auxiliaryRequests.filter((purpose) => purpose !== "tool_summary")).toEqual([]);
   const children = logEntries().filter((e) => e.phase === "started");
   expect(children.length).toBeGreaterThan(0);
   const deadline = Date.now() + 1_000;

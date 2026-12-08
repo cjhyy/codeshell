@@ -40,10 +40,32 @@ export function prepareMobileNativeModel(
   };
 }
 
+/**
+ * The state an external runtime clears when it takes a Session over
+ * (`external-runtime-state.ts`), restored for the chosen native connection.
+ */
+export function persistMobileNativeModel(
+  sessionId: string,
+  connectionId: string,
+  cwd: string,
+  assertCurrent: () => void,
+  read: typeof readConfiguration = readConfiguration,
+  sessions: Pick<SessionManager, "updateSessionState"> = new SessionManager(),
+) {
+  const { llm } = configuredTextModelSnapshot(connectionId, read(sessionId, cwd));
+  assertCurrent();
+  sessions.updateSessionState(sessionId, {
+    provider: llm.provider,
+    model: llm.model,
+    modelConnectionId: connectionId,
+    tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+  });
+}
+
 /** Project only selectable text connection IDs and names from this Session's configuration. */
 export function listMobileNativeModels(
   sessionId: string,
-  authority: NativeAuthority,
+  authority: Pick<NativeAuthority, "cwd" | "assertCurrent">,
   read: typeof readConfiguration = readConfiguration,
 ) {
   authority.assertCurrent();
@@ -82,7 +104,10 @@ export async function answerMobileModelCatalog(
   let nativeCatalog: ReturnType<typeof listMobileNativeModels> | undefined;
   if (sessionId && ctx.externalCommands) {
     try {
-      const authority = await ctx.externalCommands.authorizeNative(viewerId, deviceId, sessionId);
+      // A selected Codex / Claude Code Session lists them too: picking one switches it.
+      const authority = ctx.externalCommands.isExternal(sessionId, viewerId)
+        ? ctx.externalCommands.captureSelectedAuthority(viewerId, deviceId, sessionId)
+        : await ctx.externalCommands.authorizeNative(viewerId, deviceId, sessionId);
       nativeCatalog = listMobileNativeModels(sessionId, authority, read);
     } catch {
       // The external catalog is useful even when this Session's native authority changed.

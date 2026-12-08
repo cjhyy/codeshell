@@ -20,7 +20,9 @@ export type ConnStatus =
   | "online" // authenticated
   | "offline"; // socket closed, will retry
 
-export type ResyncReason = "online" | "visible" | "focus" | "pageshow";
+/** `handoff`: a renewed socket replaced a still-working one without going
+ *  offline; only the new socket's per-viewer bindings need restoring. */
+export type ResyncReason = "online" | "handoff" | "visible" | "focus" | "pageshow";
 
 /** A parsed server event (typed) OR a raw worker→renderer JSON-RPC line that the
  *  caller folds through streamReducer. We surface both: typed events drive UI
@@ -32,13 +34,14 @@ export interface RemoteSocket {
   accountAccessRequired?: boolean;
   accountEntryUrl?: string;
   logoutError?: string;
+  hostIdentity?: { name: string; environmentId: string };
   deviceName: string;
   /** Monotonic id of the currently authenticated socket. */
   connectionGeneration: number;
   /** Send only on an authenticated socket, optionally requiring the captured generation. */
   send: (event: MobileClientEvent, expectedGeneration?: number) => boolean;
   /** Manually drop credentials and return to the pairing screen. */
-  logout: () => void;
+  logout: () => void | Promise<boolean>;
   /** Skip the backoff wait and reconnect now (the "立即重连" action). No-op once stopped. */
   reconnectNow: () => void;
   reauthenticate: () => void;
@@ -55,6 +58,13 @@ export interface RemoteSocketHandlers {
 
 const RECONNECT_BASE_MS = 800;
 const RECONNECT_MAX_MS = 8000;
+/** Begin replacing an account socket this long before its grant ends, leaving
+ *  room for retries while the current socket keeps working. */
+const RENEW_LEAD_MS = 60_000;
+/** A longer background stay reconnects on return instead of probing first. */
+const BACKGROUND_RECONNECT_MS = 5_000;
+/** Mobile networks stall briefly; tolerate one slow probe before giving up. */
+const LIVENESS = { probeTimeoutMs: 15_000, maxMissedProbes: 2 };
 
 export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
   const [status, setStatus] = useState<ConnStatus>("connecting");
@@ -64,6 +74,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
   const [logoutError, setLogoutError] = useState<string>();
   const accountLogoutPending = useRef(false);
   const logoutGeneration = useRef(0);
+  const [hostIdentity, setHostIdentity] = useState<RemoteSocket["hostIdentity"]>();
   const [deviceName, setDeviceName] = useState<string>("");
   const [connectionGeneration, setConnectionGeneration] = useState(0);
   const wsRef = useRef<WebSocket | null>(null);
@@ -99,15 +110,22 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
   const logout = useCallback(() => {
     setLogoutError(undefined);
     const generation = ++logoutGeneration.current;
-    if (hasAccountRelayCredential() || accountLogoutPending.current) {
+    let ended: Promise<boolean> | undefined;
+    if (
+      remotePlatform().requireAccountRelay ||
+      hasAccountRelayCredential() ||
+      accountLogoutPending.current
+    ) {
       accountLogoutPending.current = true;
-      void endAccountRelaySession().then(
+      ended = endAccountRelaySession().then(
         () => {
           if (logoutGeneration.current === generation) accountLogoutPending.current = false;
+          return true;
         },
         () => {
           if (logoutGeneration.current === generation)
             setLogoutError("当前连接已停止，但未能确认服务器退出，请重试退出。");
+          return false;
         },
       );
     } else deviceStore.clearId();
@@ -117,6 +135,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
     remotePlatform().clearPairingToken();
     statusRef.current = "unpaired";
     setStatus("unpaired");
+    return ended;
   }, []);
 
   useEffect(() => {
@@ -128,6 +147,20 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
     let accountExpiresAt = 0;
     let accountRenewalRequired = false;
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    // A replacement socket authenticating while the current one stays online.
+    let handoff: WebSocket | undefined;
+    let handoffHealth: ConnectionLiveness | undefined;
+    let hiddenAt = 0;
+    // One silent re-authorization per ended grant; reset once a socket is online.
+    let relayRecovered = false;
+
+    const log = (event: string, detail?: Record<string, unknown>): void => {
+      try {
+        remotePlatform().logConnection?.(event, detail);
+      } catch {
+        /* diagnostics never affect the connection */
+      }
+    };
 
     /** Schedule a reconnect with jittered exponential backoff. Cancels any
      *  pending timer so a manual/event-driven reconnect can pre-empt it. */
@@ -142,29 +175,63 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       retryTimer = setTimeout(connect, delay);
     };
 
-    const retire = (ws: WebSocket, retry = true): void => {
-      if (wsRef.current !== ws) return;
-      wsRef.current = null;
-      health?.stop();
-      health = undefined;
+    const detach = (ws: WebSocket): void => {
       ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
       try {
         ws.close();
       } catch {
         /* already unusable */
       }
-      if (!closedByUs.current) {
-        statusRef.current = "offline";
-        setStatus("offline");
-        if (retry) scheduleReconnect();
+    };
+
+    /** A failed replacement leaves the current socket in charge; retry with backoff
+     *  until it succeeds or the current grant really ends and closes that socket. */
+    const abandonHandoff = (ws: WebSocket, reason: string, retry: boolean): void => {
+      if (handoff !== ws) return;
+      log("socket.handoff_failed", { reason });
+      handoff = undefined;
+      handoffHealth?.stop();
+      handoffHealth = undefined;
+      detach(ws);
+      if (retry && !closedByUs.current) scheduleReconnect();
+    };
+
+    const retire = (ws: WebSocket, retry = true, reason = "closed"): void => {
+      if (handoff === ws) {
+        abandonHandoff(ws, reason, retry);
+        return;
       }
+      if (wsRef.current !== ws) return;
+      log("socket.retire", { reason, generation: connectionGenerationRef.current });
+      wsRef.current = null;
+      health?.stop();
+      health = undefined;
+      detach(ws);
+      if (closedByUs.current) return;
+      if (handoff) {
+        // The old grant ended before its replacement finished: the replacement
+        // simply becomes the connection and comes online through the normal path.
+        const next = handoff;
+        handoff = undefined;
+        wsRef.current = next;
+        health = handoffHealth;
+        handoffHealth = undefined;
+        const phase: ConnStatus =
+          next.readyState === WebSocket.OPEN ? "authenticating" : "connecting";
+        statusRef.current = phase;
+        setStatus(phase);
+        return;
+      }
+      statusRef.current = "offline";
+      setStatus("offline");
+      if (retry) scheduleReconnect();
     };
 
     /** Force an immediate reconnect (network back / tab visible again). */
     const reconnectNow = (reauthenticate = false): void => {
       if (closedByUs.current) return;
       if (accountSession && accountExpiresAt <= Date.now() + 30_000) accountRenewalRequired = true;
-      if (reauthenticate && wsRef.current) retire(wsRef.current, false);
+      if (reauthenticate && wsRef.current) retire(wsRef.current, false, "reauthenticate");
       const ws = wsRef.current;
       if (
         !accountRenewalRequired &&
@@ -176,22 +243,45 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       }
       if (retryTimer) clearTimeout(retryTimer);
       retryRef.current = 0;
-      if (ws && ws.readyState !== WebSocket.OPEN) retire(ws, false);
+      if (ws && ws.readyState !== WebSocket.OPEN) retire(ws, false, "reconnect");
       connect();
     };
 
+    const loadCredential = async (signal: AbortSignal) => {
+      try {
+        return await loadAccountRelayCredential(signal, {
+          renew: accountRenewalRequired,
+          expectedAccount: accountSession,
+        });
+      } catch (error) {
+        const recover = remotePlatform().recoverAccountRelay;
+        if (!(error instanceof AccountRelaySessionExpired) || !recover || relayRecovered)
+          throw error;
+        log("account.recover_start");
+        let recovered: boolean;
+        try {
+          recovered = await recover(signal);
+        } catch {
+          recovered = false;
+        }
+        // An interrupted attempt (background, unmount) may recover again later.
+        signal.throwIfAborted();
+        relayRecovered = true;
+        log("account.recover_result", { recovered });
+        if (!recovered) throw error;
+        return await loadAccountRelayCredential(signal, { expectedAccount: true });
+      }
+    };
+
     const connect = async (): Promise<void> => {
-      if (closedByUs.current || bootstrap) return;
+      if (closedByUs.current || bootstrap || handoff) return;
       if (retryTimer) clearTimeout(retryTimer);
       retryTimer = undefined;
       const attempt = new AbortController();
       bootstrap = attempt;
       try {
         const credential = remotePlatform().accountRelay()
-          ? await loadAccountRelayCredential(attempt.signal, {
-              renew: accountRenewalRequired,
-              expectedAccount: accountSession,
-            })
+          ? await loadCredential(attempt.signal)
           : undefined;
         if (attempt.signal.aborted || closedByUs.current || bootstrap !== attempt) return;
         setAccountRelayCredential(credential);
@@ -202,6 +292,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       } catch (error) {
         if (!attempt.signal.aborted && !closedByUs.current && bootstrap === attempt) {
           if (error instanceof AccountRelaySessionExpired) {
+            log("account.expired");
             closedByUs.current = true;
             statusRef.current = "offline";
             setStatus("offline");
@@ -220,9 +311,12 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
         if (attempt.signal.aborted && !closedByUs.current && !connectionPageHidden())
           scheduleReconnect();
       }
-      // A proactive renewal keeps the old socket usable until its replacement
-      // credential is ready. Reconnection then uses the existing read-only resync.
-      if (wsRef.current) retire(wsRef.current, false);
+      // A proactive renewal keeps the authenticated socket in charge until its
+      // replacement authenticates; only then is the old one closed.
+      const previous = wsRef.current;
+      const replacing =
+        !!previous && previous.readyState === WebSocket.OPEN && statusRef.current === "online";
+      if (previous && !replacing) retire(previous, false, "replaced");
       let ws: WebSocket;
       try {
         const url = hostWebSocketUrl();
@@ -233,20 +327,29 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       }
       let pairingFallback: { token: string; name: string; secretHash: string } | undefined;
       const clearPairingUrl = () => remotePlatform().clearPairingToken();
-      wsRef.current = ws;
-      statusRef.current = "connecting";
-      setStatus("connecting");
+      const live = () => wsRef.current === ws || handoff === ws;
       const socketHealth = new ConnectionLiveness(
         // Existing read-only protocol, answered by the Host's disk index. Never
         // manufacture a ping, repeat a chat send or retry an approval decision.
         () => ws.send(JSON.stringify({ type: "session.list" })),
-        () => retire(ws),
+        () => retire(ws, true, "liveness"),
         connectionPageHidden(),
+        LIVENESS,
       );
-      health = socketHealth;
+      if (replacing) {
+        log("socket.handoff_start", { generation: connectionGenerationRef.current });
+        handoff = ws;
+        handoffHealth = socketHealth;
+      } else {
+        wsRef.current = ws;
+        health = socketHealth;
+        statusRef.current = "connecting";
+        setStatus("connecting");
+      }
 
       ws.onopen = () => {
-        if (wsRef.current !== ws || closedByUs.current) return;
+        if (!live() || closedByUs.current) return;
+        const primary = wsRef.current === ws;
         socketHealth.authenticating();
         retryRef.current = 0;
         const pairingToken = remotePlatform().readPairingToken();
@@ -254,13 +357,15 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
         const name = deviceStore.getOrCreateName();
         setDeviceName(name);
         pairingFallback =
-          pairingToken && !accountSession
+          pairingToken && !accountSession && primary
             ? { token: pairingToken, name, secretHash: secret }
             : undefined;
         if (deviceId) {
           // Bookmarked one-use links must not displace an already trusted browser.
-          statusRef.current = "authenticating";
-          setStatus("authenticating");
+          if (primary) {
+            statusRef.current = "authenticating";
+            setStatus("authenticating");
+          }
           ws.send(JSON.stringify({ type: "auth.device", deviceId, secretHash: secret }));
         } else if (pairingFallback) {
           statusRef.current = "authenticating";
@@ -268,6 +373,8 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
           const grant = pairingFallback;
           pairingFallback = undefined;
           ws.send(JSON.stringify({ type: "pair.complete", ...grant }));
+        } else if (!primary) {
+          retire(ws, true, "handoff_without_credential");
         } else {
           socketHealth.stop();
           statusRef.current = "unpaired";
@@ -276,7 +383,10 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       };
 
       ws.onmessage = (e) => {
-        if (wsRef.current !== ws || closedByUs.current) return;
+        if (!live() || closedByUs.current) return;
+        // Any frame — a probe answer, stream output, an approval — proves the
+        // transport is alive and postpones the next read-only probe.
+        socketHealth.activity();
         let msg: unknown;
         try {
           msg = JSON.parse(String(e.data));
@@ -285,19 +395,14 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
         }
         if (!msg || typeof msg !== "object" || Array.isArray(msg)) return;
         const obj = msg as Record<string, unknown>;
-        // This legacy protocol has no request id on session.list. Only its
-        // concrete response (or an uncorrelated control rejection) can answer
-        // a health check; stream/approval notifications cannot clear a deadline.
+        // A replacement stays silent until it is authenticated and promoted.
         if (
-          obj.type === "session.list.ok" ||
-          (obj.type === "error" &&
-            !obj.approvalId &&
-            !obj.clientMessageId &&
-            !obj.clientRequestId &&
-            !obj.sessionId &&
-            !obj.roomId)
+          handoff === ws &&
+          obj.type !== "auth.ok" &&
+          obj.type !== "auth.failed" &&
+          obj.type !== "pair.failed"
         )
-          socketHealth.received();
+          return;
         // Auth/pair lifecycle is handled here so the hook owns the state machine.
         if (obj.type === "pair.ok") {
           const device = obj.device as { id: string; name: string };
@@ -310,6 +415,36 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
           return;
         }
         if (obj.type === "auth.ok") {
+          let reason: ResyncReason = "online";
+          if (handoff === ws) {
+            // Promote the replacement, then close the old socket quietly: the
+            // status never leaves online and no reconnect is scheduled.
+            const old = wsRef.current;
+            handoff = undefined;
+            handoffHealth = undefined;
+            health?.stop();
+            health = socketHealth;
+            wsRef.current = ws;
+            if (old) {
+              log("socket.retire", {
+                reason: "handoff_complete",
+                generation: connectionGenerationRef.current,
+              });
+              detach(old);
+            }
+            reason = "handoff";
+          }
+          relayRecovered = false;
+          const host = (msg as Extract<MobileServerEvent, { type: "auth.ok" }>).host;
+          setHostIdentity(
+            host &&
+              typeof host.name === "string" &&
+              host.name.length <= 255 &&
+              typeof host.environmentId === "string" &&
+              /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(host.environmentId)
+              ? host
+              : undefined,
+          );
           pairingFallback = undefined;
           clearPairingUrl();
           socketHealth.connected();
@@ -319,6 +454,10 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
           setStatus("online");
           connectionGenerationRef.current += 1;
           setConnectionGeneration(connectionGenerationRef.current);
+          log("socket.online", {
+            generation: connectionGenerationRef.current,
+            handoff: reason === "handoff",
+          });
           if (refreshTimer) clearTimeout(refreshTimer);
           if (accountSession) {
             refreshTimer = setTimeout(
@@ -327,17 +466,17 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
                 accountRenewalRequired = true;
                 connect();
               },
-              Math.max(1000, accountExpiresAt - Date.now() - 30_000),
+              Math.max(1000, accountExpiresAt - Date.now() - RENEW_LEAD_MS),
             );
           }
           handlersRef.current.onServerEvent?.(msg as MobileServerEvent);
-          handlersRef.current.onResyncNeeded?.("online");
+          handlersRef.current.onResyncNeeded?.(reason);
           return;
         }
         if (obj.type === "auth.failed" || obj.type === "pair.failed") {
-          if (accountSession) {
-            accountRenewalRequired = true;
-            retire(ws);
+          if (accountSession || handoff === ws) {
+            accountRenewalRequired = accountSession;
+            retire(ws, true, obj.type);
             return;
           }
           if (obj.type === "auth.failed" && pairingFallback) {
@@ -354,7 +493,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
           statusRef.current = "unpaired";
           setStatus("unpaired");
           handlersRef.current.onServerEvent?.(msg as MobileServerEvent);
-          retire(ws, false);
+          retire(ws, false, obj.type);
           stopSocket.current?.();
           return;
         }
@@ -369,29 +508,36 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       };
 
       ws.onclose = (event) => {
-        if (wsRef.current !== ws) return;
-        if (accountSession && [4401, 4403, 4407].includes(event?.code ?? 0)) {
+        if (!live()) return;
+        const code = event?.code ?? 0;
+        const reason = `close:${code}`;
+        if (handoff === ws) {
+          if (accountSession && [4401, 4403, 4407].includes(code)) accountRenewalRequired = true;
+          retire(ws, true, reason);
+          return;
+        }
+        if (accountSession && [4401, 4403, 4407].includes(code)) {
           // A short Host grant expiring is not a revoked account authorization.
           // Only the cookie-only resume endpoint can make that distinction.
           accountRenewalRequired = true;
-        } else if (event?.code === 4407) {
+        } else if (code === 4407) {
           closedByUs.current = true;
           statusRef.current = "offline";
           setStatus("offline");
           setAccessRequired(true);
           setAccountAccessRequired(accountSession);
-        } else if (event?.code === 4401 || event?.code === 4403) {
+        } else if (code === 4401 || code === 4403) {
           closedByUs.current = true;
           if (!accountSession) deviceStore.clearId();
           statusRef.current = "unpaired";
           setStatus("unpaired");
         }
-        retire(ws);
+        retire(ws, true, reason);
         if (closedByUs.current) stopSocket.current?.();
       };
 
       ws.onerror = () => {
-        retire(ws);
+        retire(ws, true, "error");
       };
     };
 
@@ -400,7 +546,19 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
     // close event often doesn't fire until the user returns).
     const resyncOrReconnect = (reason: ResyncReason): void => {
       if (closedByUs.current || connectionPageHidden()) return;
+      const away = hiddenAt ? Date.now() - hiddenAt : 0;
+      hiddenAt = 0;
+      if (away > BACKGROUND_RECONNECT_MS) {
+        // After a real background stay the socket is likely dead even if it
+        // still reports OPEN; reconnect now instead of waiting out a probe.
+        log("socket.foreground_reconnect", { awayMs: away });
+        if (handoff) abandonHandoff(handoff, "background", false);
+        if (wsRef.current) retire(wsRef.current, false, "background");
+        reconnectNow();
+        return;
+      }
       const ws = wsRef.current;
+      handoffHealth?.resume();
       if (
         !accountRenewalRequired &&
         (!accountSession || accountExpiresAt > Date.now() + 30_000) &&
@@ -421,7 +579,9 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       pageshow: () => resyncOrReconnect("pageshow"),
       visible: () => resyncOrReconnect("visible"),
       hidden: () => {
+        if (!hiddenAt) hiddenAt = Date.now();
         health?.pause();
+        handoffHealth?.pause();
         bootstrap?.abort();
         if (retryTimer) clearTimeout(retryTimer);
       },
@@ -436,8 +596,9 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       health?.stop();
       health = undefined;
       unsubscribeLifecycle();
+      if (handoff) abandonHandoff(handoff, "stopped", false);
       const ws = wsRef.current;
-      if (ws) retire(ws, false);
+      if (ws) retire(ws, false, "stopped");
     };
     stopSocket.current = stop;
     return () => {
@@ -459,6 +620,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
     accountEntryUrl,
     logoutError,
     deviceName,
+    hostIdentity,
     connectionGeneration,
     send,
     logout,

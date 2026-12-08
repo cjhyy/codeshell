@@ -7,7 +7,7 @@ import type { GithubReconcileRead } from "./operation-reader.js";
 import { asRecord } from "./http.js";
 import { githubIssueIdentity, githubIssueStateParameters } from "./github-issue-state.js";
 import { githubSetStarredParameters } from "./github-star.js";
-import { githubCreateIssueParameters } from "./verified-write.js";
+import { githubCreateIssueParameters, githubCreatedIssueObservation } from "@cjhyy/code-shell-link";
 
 const positive = (value: unknown): value is number =>
   Number.isSafeInteger(value) && (value as number) > 0;
@@ -113,22 +113,18 @@ export async function observeGithubOperation(options: {
       repo: params.repo as string,
       issue_number: number,
     };
-    const observed = await read("get_issue", target);
-    const issue = githubIssueIdentity(observed, target);
+    const issue = githubCreatedIssueObservation(await read("get_issue", target), params, number);
     if (!issue || issue.id !== issueId)
       return { result: "identity_changed", actions, evidence: { issueId, matches: false } };
-    const matches =
-      observed?.title === params.title &&
-      (observed?.body ?? "") === (params.body ?? "") &&
-      issue.state === "open";
+    const matches = issue.titleMatches && issue.bodyMatches && issue.state === "open";
     return {
       result: matches ? "matches_current" : "differs_current",
       actions,
       evidence: {
         issueId,
         number,
-        titleMatches: observed?.title === params.title,
-        bodyMatches: (observed?.body ?? "") === (params.body ?? ""),
+        titleMatches: issue.titleMatches,
+        bodyMatches: issue.bodyMatches,
         state: issue.state,
       },
     };

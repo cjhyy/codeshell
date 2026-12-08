@@ -1,42 +1,59 @@
+import {
+  useWorkbenchLanguage,
+  type WorkbenchText,
+  type WorkbenchMessage,
+} from "./workbench-i18n.js";
 import React from "react";
 import type { MobileTurnQueueEntry } from "@cjhyy/code-shell-core";
 import type { WorkbenchTurnQueue } from "./workbench-types.js";
 import "./turn-queue.css";
 
-const PERMISSION_LABELS: Record<string, string> = {
-  default: "逐次确认",
-  acceptEdits: "允许编辑",
-  bypassPermissions: "跳过确认",
+const PERMISSION_LABELS: Record<string, WorkbenchMessage> = {
+  default: "permissionDefault",
+  acceptEdits: "permissionAllowEdits",
+  bypassPermissions: "permissionSkip",
 };
 const COLLAPSED_LIMIT = 1;
 
-function statusLabel(entry: MobileTurnQueueEntry, index: number, paused: boolean): string {
+function statusLabel(
+  entry: MobileTurnQueueEntry,
+  index: number,
+  paused: boolean,
+  translate: WorkbenchText,
+): string {
   switch (entry.status) {
     case "dispatching":
-      return "正在提交…";
+      return translate("submitting");
     case "waiting":
-      return "等待中";
+      return translate("queuedWaiting");
     case "failed":
-      return "未执行";
+      return translate("queuedNotRun");
     case "draft":
-      return "待重发的草稿";
+      return translate("retryDraft");
     case "uncertain":
-      return "等待核对送达记录";
+      return translate("queueVerifying");
     default:
-      return paused ? "已暂停" : index === 0 ? "下一条" : `第 ${index + 1} 条`;
+      return paused
+        ? translate("queuePaused")
+        : index === 0
+          ? translate("queueNext")
+          : translate("queuePosition", { number: index + 1 });
   }
 }
 
-function pausedNote(paused: NonNullable<WorkbenchTurnQueue["state"]>["paused"]): string {
+function pausedNote(
+  paused: NonNullable<WorkbenchTurnQueue["state"]>["paused"],
+  translate: WorkbenchText,
+): string {
   switch (paused) {
     case "stopped":
-      return "已停止当前任务，排队消息暂停，确认后再继续。";
+      return translate("queueStoppedNotice");
     case "failed":
-      return "有消息被拒绝、没有执行，其余消息已暂停。可重试或移除。";
+      return translate("queueFailedNotice");
     case "uncertain":
-      return "有消息无法确认是否已执行，其余消息已暂停。本轮结束后会核对记录。";
+      return translate("queueUncertainNotice");
     default:
-      return "当前任务结束后按顺序执行，不会打断正在运行的任务。";
+      return translate("queueDefaultNotice");
   }
 }
 
@@ -46,6 +63,7 @@ function pausedNote(paused: NonNullable<WorkbenchTurnQueue["state"]>["paused"]):
  * a separate control in the composer.
  */
 export function TurnQueueList({ queue }: { queue: WorkbenchTurnQueue }) {
+  const { translate } = useWorkbenchLanguage();
   const entries = queue.state?.entries ?? [];
   const paused = queue.state?.paused;
   // A confirmation belongs to one conversation in one Host lifetime: switching
@@ -68,14 +86,14 @@ export function TurnQueueList({ queue }: { queue: WorkbenchTurnQueue }) {
   return (
     <section
       className={`turn-queue${paused ? " is-paused" : ""}`}
-      aria-label={`待执行消息，共 ${entries.length} 条`}
+      aria-label={translate("queueCountAria", { count: entries.length })}
     >
       <header className="turn-queue-head">
         <span className="turn-queue-title">
-          待执行 <span className="turn-queue-count">{entries.length}</span>
+          {translate("queueHeading")} <span className="turn-queue-count">{entries.length}</span>
         </span>
         <span className="turn-queue-note" role="status">
-          {pausedNote(paused)}
+          {pausedNote(paused, translate)}
         </span>
         <span className="turn-queue-actions">
           {resumable ? (
@@ -85,7 +103,7 @@ export function TurnQueueList({ queue }: { queue: WorkbenchTurnQueue }) {
               disabled={!queue.online}
               onClick={queue.resume}
             >
-              {paused === "failed" ? "重试并继续" : "继续执行"}
+              {paused === "failed" ? translate("retryAndResume") : translate("resumeQueue")}
             </button>
           ) : null}
           {removable > 1 ? (
@@ -102,7 +120,9 @@ export function TurnQueueList({ queue }: { queue: WorkbenchTurnQueue }) {
                 queue.clear();
               }}
             >
-              {confirmClear ? `确认清空 ${removable} 条` : "全部取消"}
+              {confirmClear
+                ? translate("confirmClearQueue", { count: removable })
+                : translate("cancelAll")}
             </button>
           ) : null}
         </span>
@@ -116,10 +136,12 @@ export function TurnQueueList({ queue }: { queue: WorkbenchTurnQueue }) {
               ? PERMISSION_LABELS[entry.permissionMode]
               : undefined;
           const meta = [
-            statusLabel(entry, index, Boolean(paused)),
-            entry.attachments.length ? `${entry.attachments.length} 张图片` : "",
-            entry.ownDevice ? "" : "来自其他设备",
-            permission ? `按「${permission}」执行` : "",
+            statusLabel(entry, index, Boolean(paused), translate),
+            entry.attachments.length
+              ? translate("queuedImages", { count: entry.attachments.length })
+              : "",
+            entry.ownDevice ? "" : translate("fromAnotherDevice"),
+            permission ? translate("queuedPermission", { permission: translate(permission) }) : "",
           ].filter(Boolean);
           return (
             <li key={entry.id} className={`turn-queue-item status-${entry.status}`}>
@@ -128,7 +150,7 @@ export function TurnQueueList({ queue }: { queue: WorkbenchTurnQueue }) {
               </span>
               <div className="turn-queue-body">
                 <p className="turn-queue-text" title={entry.text}>
-                  {entry.text || "（仅图片）"}
+                  {entry.text || translate("onlyImages")}
                 </p>
                 <span className="turn-queue-meta">{meta.join(" · ")}</span>
                 {entry.message ? (
@@ -152,14 +174,18 @@ export function TurnQueueList({ queue }: { queue: WorkbenchTurnQueue }) {
                     disabled={!queue.online}
                     onClick={() => queue.retry(entry.id)}
                   >
-                    {entry.status === "draft" ? "重新发送" : "重试"}
+                    {entry.status === "draft" ? translate("resend") : translate("retry")}
                   </button>
                 ) : null}
                 <button
                   type="button"
                   className="turn-queue-remove"
-                  aria-label={`取消第 ${index + 1} 条排队消息`}
-                  title={entry.status === "dispatching" ? "正在提交，无法取消" : "取消这条消息"}
+                  aria-label={translate("cancelQueuedMessage", { number: index + 1 })}
+                  title={
+                    entry.status === "dispatching"
+                      ? translate("queueSubmitting")
+                      : translate("cancelMessage")
+                  }
                   disabled={entry.status === "dispatching" || !queue.online}
                   onClick={() => queue.cancel(entry.id)}
                 >
@@ -185,7 +211,7 @@ export function TurnQueueList({ queue }: { queue: WorkbenchTurnQueue }) {
           aria-expanded={expanded}
           onClick={() => setExpandedScope(expanded ? undefined : scope)}
         >
-          {expanded ? "收起" : `展开其余 ${hidden} 条`}
+          {expanded ? translate("collapse") : translate("expandQueue", { count: hidden })}
         </button>
       ) : null}
     </section>
