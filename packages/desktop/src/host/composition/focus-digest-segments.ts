@@ -33,6 +33,11 @@ export interface FocusSegmentSession {
  * Cut a session's messages after `after` into one segment per local day. No
  * model and no reading of meaning: a few of the owner's own messages and the
  * day's last reply, each scrubbed and bounded.
+ *
+ * The mark is a time, and a time cannot tell every message apart: one written
+ * after the read but stamped in the mark's own millisecond is skipped, and one
+ * stamped after the clock was set back lands at or before the mark and is
+ * never organized. Flooring times never repeats a message.
  */
 export function focusSegments(
   session: FocusSegmentSession,
@@ -53,7 +58,9 @@ export function focusSegments(
   for (const entry of whole.sort((a, b) => a.at - b.at)) {
     if (entry.at <= options.after || !entry.text.trim()) continue;
     const day = dayOf(entry.at);
-    days.set(day, [...(days.get(day) ?? []), entry]);
+    const rows = days.get(day);
+    if (rows) rows.push(entry);
+    else days.set(day, [entry]);
   }
   const ordered = [...days.keys()].sort();
   const title = focusLine(scrub(session.title), FOCUS_LIMITS.sessionTitle) || session.session;

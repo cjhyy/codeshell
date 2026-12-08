@@ -9,8 +9,8 @@ import type {
   MimiRecentRange,
   MimiRecentSessionsSnapshot,
 } from "../../shared/mimi-recent-sessions.js";
-import type { FocusDigestRequest, FocusDigests } from "../../shared/focus-log.js";
-import { readFocusDigests } from "./focus-digests.js";
+import type { FocusDigestRequest } from "../../shared/focus-log.js";
+import { readFocusDigests, type FocusDigestsRead } from "./focus-digests.js";
 import type { FocusNativeSession } from "./focus-native-sessions.js";
 import { readMimiRecentSessions } from "./mimi-recent-sessions.js";
 
@@ -31,7 +31,12 @@ export function createMimiExternalActivity(
     readDigests?: typeof readFocusDigests;
   } = {},
 ) {
-  let projectCwds: string[] = [];
+  /**
+   * The registered projects, as the projection last reported them. Unknown
+   * until its first report: an organize read before then cannot honour a
+   * project's own switch, so it reads no external session at all.
+   */
+  let projectCwds: string[] | undefined;
   const settings = (cwd: string, scope: "user" | "project"): SettingsRecord => {
     try {
       return new SettingsManager(cwd, "full").getForScope(
@@ -46,7 +51,7 @@ export function createMimiExternalActivity(
   const scopes = () =>
     resolveExternalDiscoveryScopes(
       settings(resolveNoRepoCwd(), "user"),
-      new Map(projectCwds.map((cwd) => [cwd, settings(cwd, "project")] as const)),
+      new Map((projectCwds ?? []).map((cwd) => [cwd, settings(cwd, "project")] as const)),
     );
   return {
     /** Keeps the project list the projection reports; returns no projection rows. */
@@ -61,13 +66,14 @@ export function createMimiExternalActivity(
       });
     },
     /** Session excerpts for one Focus organize run, under the visibility `recent` uses. */
-    digests(input: FocusDigestWork, sessionsDir: string): Promise<FocusDigests> {
-      return (options.readDigests ?? readFocusDigests)({
-        ...input.request,
-        sessionsDir,
-        native: input.native,
-        scopes: scopes(),
-      });
+    async digests(input: FocusDigestWork, sessionsDir: string): Promise<FocusDigestsRead> {
+      const read = options.readDigests ?? readFocusDigests;
+      const work = { ...input.request, sessionsDir, native: input.native };
+      if (projectCwds) return read({ ...work, scopes: scopes() });
+      // Nothing is marked as read for a source that was not read, so the next run catches up.
+      const digests = await read({ ...work, scopes: { claude: null, codex: null } });
+      const waiting = () => ({ enabled: true, error: "project list not loaded" });
+      return { ...digests, sources: { claude: waiting(), codex: waiting() } };
     },
     close() {},
   };

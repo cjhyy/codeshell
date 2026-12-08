@@ -2,8 +2,10 @@ import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import {
+  DISCOVERED_TITLE_MAX,
   discoverRecentClaudeSessions,
   discoverRecentCodexSessions,
+  type DiscoveredSessionIdentity,
   type RecentExternalSession,
   type SessionTailEvent,
 } from "@cjhyy/code-shell-capability-coding/orchestration";
@@ -46,6 +48,29 @@ export const FOCUS_TAIL_BYTES = 1024 * 1024;
 const DISCOVERY_LIMIT = 200;
 /** An open turn with no write for this long is reported without a state. */
 const RUNNING_QUIET_MS = 10 * 60_000;
+/**
+ * Some file systems keep whole seconds (HFS+, ext3, some network shares) or
+ * two-second steps (FAT): a file can look older than its own last line by up
+ * to this much, so a file this close before its mark is still read.
+ */
+const MTIME_GRANULARITY_MS = 2_000;
+/** A line stamped further ahead of the read than this was written under a wrong clock. */
+const FUTURE_SLACK_MS = 5 * 60_000;
+
+/** One external source's read. */
+export interface FocusSourceRead {
+  enabled: boolean;
+  error?: string;
+  /** More sessions changed than one read takes; the oldest of them were left for a later run. */
+  truncated?: true;
+}
+
+/** The read, with what the shared shape does not carry: which bounds left sessions unread. */
+export interface FocusDigestsRead extends FocusDigests {
+  sources: Record<"claude" | "codex", FocusSourceRead>;
+  /** The Host's listing stopped at its page bound, so older CodeShell sessions were not listed. */
+  native?: { truncated: true };
+}
 
 export interface FocusDigestOptions extends FocusDigestRequest {
   sessionsDir: string;
@@ -87,7 +112,8 @@ export function nativeFocusEntries(events: readonly DiskTranscriptEvent[]): Focu
       const text = shown || stripDelegationBrief(textOfContent(data.content)).trim();
       return text ? [{ role: "user", text, at: event.timestamp }] : [];
     }
-    if (data.role !== "assistant") return [];
+    // The Host writes its own corrections as assistant messages (authority "system"); not a reply.
+    if (data.role !== "assistant" || data.authority !== undefined) return [];
     const text = textOfContent(data.content).trim();
     return text ? [{ role: "assistant", text, at: event.timestamp }] : [];
   });
@@ -108,19 +134,43 @@ function lineTime(line: string): number | undefined {
 export function externalFocusEntries(
   lines: readonly string[],
   parse: (line: string) => SessionTailEvent[],
-): { entries: FocusEntry[]; turnOpen: boolean } {
+): { entries: FocusEntry[]; turnOpen: boolean; firstAt?: number } {
   const entries: FocusEntry[] = [];
   const all: SessionTailEvent[] = [];
+  /** The time of the first line read: how far back the read reaches. */
+  let firstAt: number | undefined;
   for (const line of lines) {
     const events = parse(line);
     all.push(...events);
     const at = lineTime(line);
     if (at === undefined) continue;
+    firstAt ??= at;
     for (const event of events)
       if ((event.type === "user" || event.type === "assistant") && event.text.trim())
         entries.push({ role: event.type, text: event.text, at });
   }
-  return { entries, turnOpen: summarizeTail(all).turnOpen };
+  return {
+    entries,
+    turnOpen: summarizeTail(all).turnOpen,
+    ...(firstAt === undefined ? {} : { firstAt }),
+  };
+}
+
+/**
+ * Discovery titles are the first message cut at DISCOVERED_TITLE_MAX, which
+ * can end inside a quoted value, and the redactor only knows a quoted secret
+ * by its closing quote. A title that reached the bound loses its open quoted
+ * value, read with JSON string rules. Structure only: a title whose quotes
+ * all close, or that never reached the bound, is kept as it is.
+ */
+function withoutOpenQuote(firstMessage: string, title: string): string {
+  if (firstMessage.length < DISCOVERED_TITLE_MAX) return title;
+  let open = -1;
+  for (let index = 0; index < title.length; index += 1) {
+    if (open >= 0 && title[index] === "\\") index += 1;
+    else if (title[index] === '"') open = open >= 0 ? -1 : index;
+  }
+  return open >= 0 ? title.slice(0, open) : title;
 }
 
 function nativeState(status: string | undefined, quiet: boolean): FocusSegmentState {
@@ -139,20 +189,31 @@ function errorText(error: unknown): string {
  * its mark, cut into day segments. Runs in the history worker; opens no
  * watcher and keeps no handle.
  */
-export async function readFocusDigests(options: FocusDigestOptions): Promise<FocusDigests> {
+export async function readFocusDigests(options: FocusDigestOptions): Promise<FocusDigestsRead> {
   const { now } = options;
   const ignored = new Set(options.ignored);
   const after = (ref: string) => Math.max(options.seen[ref] ?? 0, options.since);
+  /** Written since its mark, allowing for file systems that keep coarse times. */
+  const changed = (mtime: number, ref: string) => mtime + MTIME_GRANULARITY_MS > after(ref);
+  /**
+   * The read began inside the file and does not reach back to the mark, so
+   * the oldest new activity may be missing. `size` is taken before the read.
+   */
+  const partial = (size: number, firstAt: number | undefined, ref: string) =>
+    size > FOCUS_TAIL_BYTES && !(firstAt !== undefined && firstAt <= after(ref));
   const segments: FocusSegment[] = [];
   const add = (session: FocusSegmentSession, entries: readonly FocusEntry[]) =>
     segments.push(
-      ...focusSegments(session, entries, {
-        after: after(session.session),
-        dayOf: options.dayOf,
-        scrub,
-      }),
+      ...focusSegments(
+        session,
+        // A line stamped ahead of the read would carry the mark past work still to come.
+        entries.filter((entry) => entry.at <= now + FUTURE_SLACK_MS),
+        { after: after(session.session), dayOf: options.dayOf, scrub },
+      ),
     );
 
+  // A run must not repeat a (session, day): a session listed twice is read once.
+  const nativeTaken = new Set<string>();
   for (const row of options.native) {
     const ref = `codeshell:${row.id}`;
     if (!FOCUS_SESSION.test(ref) || ignored.has(ref)) continue;
@@ -160,8 +221,10 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
       assertSafeSessionId(row.id);
       const file = join(options.sessionsDir, row.id, "transcript.jsonl");
       const state = fileState(file);
-      if (!state || state.mtime <= after(ref)) continue;
+      if (!state || !changed(state.mtime, ref) || nativeTaken.has(ref)) continue;
+      nativeTaken.add(ref);
       const events = await readTranscriptTail(file, { maxBytes: FOCUS_TAIL_BYTES });
+      const firstAt = events.find((event) => typeof event.timestamp === "number")?.timestamp;
       add(
         {
           session: ref,
@@ -169,7 +232,7 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
           title: row.title,
           project: projectOf(row.cwd),
           state: nativeState(row.status, now - state.mtime > RUNNING_QUIET_MS),
-          partial: state.size > FOCUS_TAIL_BYTES,
+          partial: partial(state.size, firstAt, ref),
         },
         nativeFocusEntries(events),
       );
@@ -178,24 +241,39 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
     }
   }
 
-  const sources: FocusDigests["sources"] = {
+  const sources: FocusDigestsRead["sources"] = {
     claude: { enabled: false },
     codex: { enabled: false },
   };
-  const external = (
+  const external = async (
     source: "claude" | "codex",
-    discover: () => RecentExternalSession[],
+    discover: (
+      limit: number,
+      wanted: (session: DiscoveredSessionIdentity) => boolean,
+    ) => RecentExternalSession[],
     parse: (line: string) => SessionTailEvent[],
     titleOf: (session: RecentExternalSession) => string,
   ) => {
     if (!options.scopes[source]) return;
     sources[source] = { enabled: true };
     try {
-      for (const session of discover()) {
+      // One Claude Code session id can sit in two project folders; discovery gives the newest first.
+      const taken = new Set<string>();
+      // Decided before the title read and the bound: a session passed over takes no place.
+      const found = discover(DISCOVERY_LIMIT + 1, (session) => {
         const ref = `${source}:${session.sessionId}`;
-        if (!FOCUS_SESSION.test(ref) || ignored.has(ref) || session.lastModified <= after(ref))
-          continue;
+        if (!FOCUS_SESSION.test(ref) || ignored.has(ref) || taken.has(ref)) return false;
+        if (session.mtimeMs !== undefined && !changed(session.mtimeMs, ref)) return false;
+        taken.add(ref);
+        return true;
+      });
+      if (found.length > DISCOVERY_LIMIT) sources[source] = { enabled: true, truncated: true };
+      for (const session of found.slice(0, DISCOVERY_LIMIT)) {
+        // Each transcript is read synchronously: let the worker's other requests in between.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        const ref = `${source}:${session.sessionId}`;
         try {
+          const size = fileState(session.file)?.size ?? 0;
           const tail = externalFocusEntries(readTailLines(session.file, FOCUS_TAIL_BYTES), parse);
           add(
             {
@@ -208,7 +286,7 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
                 : now - session.lastModified <= RUNNING_QUIET_MS
                   ? "running"
                   : "unknown",
-              partial: (fileState(session.file)?.size ?? 0) > FOCUS_TAIL_BYTES,
+              partial: partial(size, tail.firstAt, ref),
             },
             tail.entries,
           );
@@ -220,33 +298,37 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
       sources[source] = { enabled: true, error: errorText(error) };
     }
   };
-  const window = { sinceMs: now - options.since, limit: DISCOVERY_LIMIT, now };
+  const window = { sinceMs: now - options.since + MTIME_GRANULARITY_MS, now };
   const claudeHome = options.claudeHome ?? join(homedir(), ".claude");
-  external(
+  await external(
     "claude",
-    () =>
+    (limit, wanted) =>
       discoverRecentClaudeSessions(
-        { ...window, include: includeClaudeSession },
+        {
+          ...window,
+          limit,
+          include: (session) => includeClaudeSession(session) && wanted(session),
+        },
         claudeHome,
         options.scopes.claude!,
       ),
     claudeLineEvents,
-    (session) => claudeTitleText(session.firstMessage),
+    (session) => withoutOpenQuote(session.firstMessage, claudeTitleText(session.firstMessage)),
   );
   const codexHome = options.codexHome ?? join(homedir(), ".codex");
   let names: Map<string, string> | undefined;
-  external(
+  await external(
     "codex",
-    () =>
+    (limit, wanted) =>
       discoverRecentCodexSessions(
-        { ...window, include: includeCodexSession },
+        { ...window, limit, include: (session) => includeCodexSession(session) && wanted(session) },
         codexHome,
         options.scopes.codex!,
       ),
     codexLineEvents,
     (session) =>
       (names ??= readCodexThreadNames(codexHome)).get(session.sessionId) ||
-      codexTitleText(session.firstMessage),
+      withoutOpenQuote(session.firstMessage, codexTitleText(session.firstMessage)),
   );
 
   segments.sort(
@@ -259,5 +341,6 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
     segments: segments.slice(0, options.limit),
     left: Math.max(0, segments.length - options.limit),
     sources,
+    ...(options.native.some((row) => row.truncated) ? { native: { truncated: true } } : {}),
   };
 }

@@ -6,10 +6,13 @@ export interface FocusNativeSession {
   title: string;
   cwd: string;
   status?: string;
+  /** Set on the last row when the listing stopped at its page bound before `since`. */
+  truncated?: true;
 }
 
 const PAGE = 200;
-const MAX_PAGES = 10;
+/** Automation runs share the index with the owner's sessions and can fill many pages. */
+const MAX_PAGES = 100;
 /** A turn still running keeps writing after its Session directory last changed. */
 const ACTIVE_MARGIN_MS = 24 * 60 * 60_000;
 
@@ -41,8 +44,11 @@ export async function listFocusNativeSessions(
         ...(row.status ? { status: row.status } : {}),
       });
     }
-    if (!result.nextCursor) break;
+    if (!result.nextCursor) return sessions;
     cursor = result.nextCursor;
   }
+  // Rows older than these were in the window but not listed.
+  const last = sessions.at(-1);
+  if (last) last.truncated = true;
   return sessions;
 }
