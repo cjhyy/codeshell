@@ -121,7 +121,8 @@ export function parseFocusEvent(line: string): FocusEvent | undefined {
     !(
       (event.trigger === "manual" || event.trigger === "schedule") &&
       isChannel(event.by) &&
-      Number.isSafeInteger(event.left)
+      Number.isSafeInteger(event.left) &&
+      (event.left as number) >= 0
     )
   )
     return undefined;
@@ -226,7 +227,9 @@ export function applyFocusEvent(state: FocusState, event: FocusEvent): void {
       !FOCUS_DAY.test(record.day) ||
       typeof record.text !== "string" ||
       typeof record.title !== "string" ||
-      !Number.isSafeInteger(record.at)
+      !Number.isSafeInteger(record.at) ||
+      (record.source !== "codeshell" && record.source !== "claude" && record.source !== "codex") ||
+      (record.project !== undefined && typeof record.project !== "string")
     )
       continue;
     state.records.set(focusRecordKey(record.session, record.day), {
@@ -309,6 +312,7 @@ function byDay(records: FocusRecord[]): Map<string, FocusRecord[]> {
   const days = new Map<string, FocusRecord[]>();
   for (const record of records) {
     const rows = days.get(record.day);
+    // Push in place: copying the array per record is quadratic and runs on the storage thread.
     if (rows) rows.push(record);
     else days.set(record.day, [record]);
   }
@@ -369,6 +373,7 @@ export function focusPlan(state: FocusState, now: number, bytes: number): FocusP
   for (const record of state.records.values()) {
     if (record.item) {
       const rows = recent.get(record.item);
+      // Push in place: copying the array per record is quadratic and runs on the storage thread.
       if (rows) rows.push(record);
       else recent.set(record.item, [record]);
     }
