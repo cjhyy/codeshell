@@ -174,23 +174,26 @@ export function externalFocusEntries(
 
 /**
  * Discovery titles are the first message cut at DISCOVERED_TITLE_MAX, which
- * can end inside a quoted value, and the redactor only knows a quoted secret
+ * can end inside a quoted value, and the redactors only know a quoted secret
  * by its closing quote. A title that reached the bound and ends inside a
- * string (JSON string rules) opened as a value, after `:` or `=` as in JSON,
- * YAML and assignments, loses that value. Structure only: any other unpaired
- * quote (27", a Windows path, a leading quote) is the owner's text and stays.
+ * string (JSON string rules, a line at a time) loses it when the quote opens
+ * a value: after punctuation, as in `: ： = => [ ( ,`. Structure only: a quote
+ * after a letter or digit, spaces aside (27", 在 "C:\), or at the very start
+ * is the owner's text and stays.
  */
 function withoutOpenValue(firstMessage: string, title: string): string {
   if (firstMessage.length < DISCOVERED_TITLE_MAX) return title;
   let open = -1;
   for (let index = 0; index < title.length; index += 1) {
-    if (open >= 0 && title[index] === "\\") index += 1;
+    // A string in JSON, an env file or a call never holds a raw line break.
+    if (title[index] === "\n") open = -1;
+    else if (open >= 0 && title[index] === "\\") index += 1;
     else if (title[index] === '"') open = open >= 0 ? -1 : index;
   }
   if (open < 0) return title;
   const head = title.slice(0, open);
   const before = head.trimEnd().at(-1);
-  return before === ":" || before === "=" ? head : title;
+  return before === undefined || /[\p{L}\p{N}]/u.test(before) ? title : head;
 }
 
 function nativeState(status: string | undefined, quiet: boolean): FocusSegmentState {
@@ -239,18 +242,22 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
   };
   const segments: FocusSegment[] = [];
   const add = (session: FocusSegmentSession, entries: readonly FocusEntry[], mtime: number) => {
-    const made = focusSegments(
-      session,
-      // A line stamped ahead of the read would carry the mark past work still to come.
-      entries.filter((entry) => entry.at <= now + FUTURE_SLACK_MS),
-      { after: after(session.session), dayOf: options.dayOf, scrub },
-    );
-    segments.push(...made);
-    notes?.set(session.session, {
-      mtime,
-      readAt: now,
-      through: made.reduce((last, segment) => Math.max(last, segment.to), after(session.session)),
+    // A line stamped ahead of the read would carry the mark past work still to come.
+    const current = entries.filter((entry) => entry.at <= now + FUTURE_SLACK_MS);
+    const made = focusSegments(session, current, {
+      after: after(session.session),
+      dayOf: options.dayOf,
+      scrub,
     });
+    segments.push(...made);
+    // Lines held back are still to come: no note may say this file was caught up with.
+    if (current.length < entries.length) notes?.delete(session.session);
+    else
+      notes?.set(session.session, {
+        mtime,
+        readAt: now,
+        through: made.reduce((last, segment) => Math.max(last, segment.to), after(session.session)),
+      });
   };
 
   // A run must not repeat a (session, day): a session listed twice is read once.

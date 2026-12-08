@@ -645,28 +645,44 @@ describe("readFocusDigests", () => {
     const f = fixture();
     // Fake data only. Blank lines in a paste become one space in the title.
     const secret = "FAKE-hunter2-correct-horse-battery-staple-000";
-    const filler = "把审批记录页面的筛选和导出整理一下，".repeat(12);
-    const firsts = {
-      json: "帮我看看这个配置为什么连不上：" + "\n".repeat(150) + `{"password": "${secret}"}`,
+    const pasted = (intro: string, value: string, lines = 150) =>
+      intro + "\n".repeat(lines) + value;
+    const stray = '换成 27" 显示器后配置是：';
+    const json = pasted("帮我看看这个配置为什么连不上：", `{"password": "${secret}"}`);
+    const jsonTitle = '帮我看看这个配置为什么连不上： {"password":';
+    const cut: [first: string, title: string][] = [
+      [json, jsonTitle],
       // An escaped quote earlier in the paste does not end its string.
-      escaped:
-        "改一下这个配置：" + "\n".repeat(140) + `{"note": "a \\" b", "password": "${secret}"}`,
-      assigned: "帮我配一下环境变量：" + "\n".repeat(150) + `export API_TOKEN="${secret}"`,
-      // Unpaired quotes that open no value are the owner's own text.
-      paired: `修一下 "导出" 按钮：${filler}`,
-      inches: `换成 27" 显示器以后布局乱了：${filler}`,
-      path: `日志在 "C:\\Users\\me\\" 下面：${filler}`,
-      leading: `"Error: connection refused ${filler}`,
+      [
+        pasted("改一下：", `{"note": "a \\" b", "password": "${secret}"}`, 140),
+        '改一下： {"note": "a \\" b", "password":',
+      ],
+      [pasted("帮我看看：", `export API_TOKEN="${secret}"`), "帮我看看： export API_TOKEN="],
+      [pasted("帮我看看：", `password："${secret}"`), "帮我看看： password："],
+      [pasted("帮我看看：", `密码："${secret}"`), "帮我看看： 密码："],
+      [pasted("帮我看看：", `{"password" => "${secret}"}`), '帮我看看： {"password" =>'],
+      [pasted("帮我看看：", `{"tokens": ["${secret}"]}`), '帮我看看： {"tokens": ['],
+      [pasted("帮我看看：", `login("admin", "${secret}")`), '帮我看看： login("admin",'],
+      // A stray quote on an earlier line does not make the cut value look closed.
+      [pasted(stray, `{"password": "${secret}"}`), `${stray} {"password":`],
+      [pasted(stray, `password: "${secret}"`), `${stray} password:`],
+      [pasted(stray, `PASSWORD="${secret}"`), `${stray} PASSWORD=`],
+    ];
+    const filler = "把审批记录页面的筛选和导出整理一下，".repeat(12);
+    // A quote right after a word or at the very start is the owner's own text.
+    const kept = [
+      `修一下 "导出" 按钮：${filler}`,
+      `换成 27" 显示器以后布局乱了：${filler}`,
+      `日志在 "C:\\Users\\me\\" 下面：${filler}`,
+      `"Error: connection refused ${filler}`,
       // Never cut: whatever it holds is whole.
-      short: '报错信息是 message: "connection refused',
-    };
-    const ids = Object.keys(firsts).map(
-      (_, index) => `${index + 1}`.repeat(8) + "-1111-4111-8111-111111111111",
-    );
-    Object.values(firsts).forEach((first, index) =>
+      '报错信息是 message: "connection refused',
+    ];
+    const id = (index: number) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
+    [...cut.map(([first]) => first), ...kept].forEach((first, index) =>
       f.claudeFile(
         "-work-app",
-        ids[index]!,
+        id(index),
         NOW - HOUR,
         said("user", first, NOW - 2 * HOUR),
         said("assistant", "看到了", NOW - HOUR),
@@ -676,21 +692,25 @@ describe("readFocusDigests", () => {
     f.codexFile(
       codex,
       NOW - HOUR,
-      codexSaid("user", firsts.json, NOW - 2 * HOUR),
+      codexSaid("user", json, NOW - 2 * HOUR),
       codexSaid("assistant", "看到了", NOW - HOUR),
     );
     const digests = await f.read();
     const titles = new Map(digests.segments.map((segment) => [segment.session, segment.title]));
-    const title = (name: keyof typeof firsts) =>
-      titles.get(`claude:${ids[Object.keys(firsts).indexOf(name)]}`);
-    expect(title("json")).toBe('帮我看看这个配置为什么连不上： {"password":');
-    expect(titles.get(`codex:${codex}`)).toBe('帮我看看这个配置为什么连不上： {"password":');
-    expect(title("escaped")).toBe('改一下这个配置： {"note": "a \\" b", "password":');
-    expect(title("assigned")).toBe("帮我配一下环境变量： export API_TOKEN=");
-    for (const name of ["paired", "inches", "path", "leading", "short"] as const)
-      expect(title(name)).toBe(focusLine(firsts[name], FOCUS_LIMITS.sessionTitle));
-    // The whole message is scrubbed before it is shortened, so the prompt keeps none of it either.
-    expect(JSON.stringify(digests.segments)).not.toContain("FAKE-hunter2");
+    const titleOf = (index: number) => titles.get(`claude:${id(index)}`);
+    expect(cut.map((_, index) => titleOf(index))).toEqual(cut.map(([, title]) => title));
+    expect(titles.get(`codex:${codex}`)).toBe(jsonTitle);
+    expect(kept.map((_, index) => titleOf(cut.length + index))).toEqual(
+      kept.map((first) => focusLine(first, FOCUS_LIMITS.sessionTitle)),
+    );
+    expect([...titles.values()].join("\n")).not.toContain("FAKE-hunter2");
+    // The whole message is scrubbed before it is shortened, so the prompt keeps none of a JSON
+    // secret either. (Prompts are whole messages: what the redactor does not know stays there.)
+    const prompts = (session: string) =>
+      digests.segments.find((segment) => segment.session === session)?.prompts;
+    expect(JSON.stringify([prompts(`claude:${id(0)}`), prompts(`codex:${codex}`)])).not.toContain(
+      "FAKE-hunter2",
+    );
   });
 
   test("sessions passed over before discovery take no place; what does not fit is marked", async () => {
@@ -806,6 +826,37 @@ describe("readFocusDigests", () => {
     expect(tasks(again)).toEqual(named(range(50, 200)));
     expect(tasks(again)).toEqual(tasks(first));
     expect(again.sources.claude).toEqual({ enabled: true, truncated: true });
+  });
+
+  test("a session the organizer took only part of is read again for the rest", async () => {
+    const f = fixture();
+    f.claudeFile(
+      "-work-app",
+      "11111111-1111-4111-8111-111111111111",
+      NOW - HOUR + 400,
+      said("user", "昨天的问题", NOW - 26 * HOUR),
+      said("assistant", "昨天的回答", NOW - 25 * HOUR),
+      said("user", "今天的问题", NOW - 2 * HOUR),
+      said("assistant", "今天的回答", NOW - HOUR),
+    );
+    const notes = new Map<string, FocusReadNote>();
+    const seen: Record<string, number> = {};
+    // One excerpt fits a run: the organizer saves it, and the mark moves only that far.
+    const run = async (minutes: number) => {
+      const digests = await f.read({
+        now: NOW + minutes * 60_000,
+        seen: { ...seen },
+        limit: 1,
+        readBefore: notes,
+        scopes: { claude: everywhere, codex: null },
+      });
+      for (const segment of digests.segments)
+        seen[segment.session] = Math.max(seen[segment.session] ?? 0, segment.to);
+      return digests.segments.map((segment) => [segment.day, segment.prompts]);
+    };
+    expect(await run(0)).toEqual([["2026-12-07", ["昨天的问题"]]]);
+    expect(await run(10)).toEqual([["2026-12-08", ["今天的问题"]]]);
+    expect(await run(20)).toEqual([]);
   });
 
   test("a file written within two seconds before a read is read again, though its time has not moved", async () => {
@@ -1043,6 +1094,30 @@ describe("readFocusDigests", () => {
     expect(digests.segments.map((segment) => [segment.day, segment.reply, segment.to])).toEqual([
       ["2026-12-08", "几分钟内的时钟误差", NOW + 4 * 60_000],
     ]);
+  });
+
+  test("lines held back as ahead of the read are read once they are not", async () => {
+    const f = fixture();
+    const claudeId = "11111111-1111-4111-8111-111111111111";
+    // The writer's clock runs ahead of this machine's (a synced transcript): the file is older than its lines.
+    f.claudeFile(
+      "-work-app",
+      claudeId,
+      NOW - 60_000,
+      said("user", "时间超前的问题", NOW + 10 * 60_000),
+      said("assistant", "答", NOW + 11 * 60_000),
+    );
+    const notes = new Map<string, FocusReadNote>();
+    const read = async (minutes: number) =>
+      (
+        await f.read({
+          now: NOW + minutes * 60_000,
+          readBefore: notes,
+          scopes: { claude: everywhere, codex: null },
+        })
+      ).segments.map((segment) => segment.prompts);
+    expect(await read(0)).toEqual([]);
+    expect(await read(20)).toEqual([["时间超前的问题"]]);
   });
 
   test("on a clock of whole seconds, a reply in the mark's own second is still read", async () => {
