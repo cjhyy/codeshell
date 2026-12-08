@@ -1037,17 +1037,8 @@ export class AgentBridge implements PetStateBridge {
     }
     let outLine = line;
     if (parsed.method === "agent/run") {
-      if (this.webConfiguration.runBlocked) {
-        throw Object.assign(new Error("配置正在更新，请稍后重试。"), {
-          code: ErrorCodes.Overloaded,
-        });
-      }
-      if (prepared.sessionId && this.sessionMainRootMigrationClaims.has(prepared.sessionId)) {
-        throw Object.assign(
-          new Error(`Session ${prepared.sessionId} root migration is in progress; retry the run`),
-          { code: ErrorCodes.Overloaded },
-        );
-      }
+      const refused = this.runAdmissionRefusal(prepared.sessionId);
+      if (refused) throw Object.assign(new Error(refused), { code: ErrorCodes.Overloaded });
       outLine = this.handleAgentRunMetadata(prepared);
     }
     const resumeId = goalResumeSessionId(parsed);
@@ -2469,6 +2460,20 @@ export class AgentBridge implements PetStateBridge {
    * alive — identical semantics to the renderer path. The caller is
    * responsible for building a well-formed line (see preload's rpc()).
    */
+  /** Main wires this: an external runtime run currently owns the Session. */
+  externalRunActive?: (sessionId: string) => boolean;
+
+  /** Why a new worker run cannot start now. One Session has one live run. */
+  private runAdmissionRefusal(sessionId: unknown): string | undefined {
+    if (this.webConfiguration.runBlocked) return "配置正在更新，请稍后重试。";
+    if (typeof sessionId !== "string" || !sessionId) return undefined;
+    if (this.sessionMainRootMigrationClaims.has(sessionId))
+      return `Session ${sessionId} root migration is in progress; retry the run`;
+    if (this.externalRunActive?.(sessionId))
+      return "该会话正在由外部运行时执行上一轮任务，请等待本轮结束或先停止后再发送。";
+    return undefined;
+  }
+
   injectWorkerMessage(line: string, meta: WorkerFrameMeta): void {
     let parsed: { id?: string | number; method?: string; params?: { sessionId?: string } };
     try {
@@ -2479,22 +2484,17 @@ export class AgentBridge implements PetStateBridge {
     }
     const sessionId = parsed.params?.sessionId;
     if (typeof sessionId === "string") assertOutputHistoryWriteAvailable(sessionId);
-    if (
-      (parsed.method === "agent/run" || goalResumeSessionId(parsed)) &&
-      (this.webConfiguration.runBlocked ||
-        (typeof sessionId === "string" && this.sessionMainRootMigrationClaims.has(sessionId)))
-    ) {
+    const refused =
+      parsed.method === "agent/run" || goalResumeSessionId(parsed)
+        ? this.runAdmissionRefusal(sessionId)
+        : undefined;
+    if (refused) {
       if (parsed.id !== undefined) {
         this.handleWorkerLine(
           JSON.stringify({
             jsonrpc: "2.0",
             id: parsed.id,
-            error: {
-              code: ErrorCodes.Overloaded,
-              message: this.webConfiguration.runBlocked
-                ? "配置正在更新，请稍后重试。"
-                : `Session ${sessionId} root migration is in progress; retry the run`,
-            },
+            error: { code: ErrorCodes.Overloaded, message: refused },
           }),
         );
       }

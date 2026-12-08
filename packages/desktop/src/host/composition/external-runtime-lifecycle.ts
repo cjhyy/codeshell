@@ -36,6 +36,7 @@ export function createHostedExternalRuntime(
       beforeInterrupt: callbacks.beforeInterrupt,
       sessionStateChanged: callbacks.stateChanged,
       userTurnStarted: (id) => scopes.forSession(id).port.userStarted(),
+      assertRunAdmissible: (id) => scopes.forSession(id).port.admitRun(),
       registerSession: (id, cwd, owner) => scopes.register(id, cwd, owner),
       releaseSession: (id) => scopes.release(id),
       emit: (sessionId, event, queuedAtTerminal) => {
