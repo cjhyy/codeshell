@@ -598,6 +598,7 @@
 .public-footer-bottom {
   grid-column: 1 / -1;
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 20px;
@@ -605,6 +606,21 @@
   padding-top: 20px;
   color: var(--site-muted);
   font-size: 10px;
+}
+.public-footer-filings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  font-size: 12px;
+}
+.public-footer-filings a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.public-footer-filings a:hover {
+  text-decoration: underline;
 }
 @media (max-width: 1000px) {
   .public-hero {

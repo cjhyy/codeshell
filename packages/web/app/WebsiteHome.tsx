@@ -466,9 +466,19 @@ export function WebsiteHome() {
         </nav>
         <div className="public-footer-bottom">
           <span>CodeShell · MIT License</span>
-          <a href="https://beian.miit.gov.cn/" target="_blank" rel="noreferrer">
-            沪ICP备2026060456号-1
-          </a>
+          <div className="public-footer-filings">
+            <a href="https://beian.miit.gov.cn/" target="_blank" rel="noreferrer">
+              沪ICP备2026060456号-1
+            </a>
+            <a
+              href="https://beian.mps.gov.cn/#/query/webSearch?code=31011502408442"
+              target="_blank"
+              rel="noreferrer"
+            >
+              <img src="/assets/beian.png" alt="" width="18" height="20" />
+              沪公网安备31011502408442号
+            </a>
+          </div>
         </div>
       </footer>
     </div>

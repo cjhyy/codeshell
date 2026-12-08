@@ -3,7 +3,7 @@
  */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -138,13 +138,8 @@ async function mount(width, theme) {
       return route.abort();
     }
     const pathname = url.pathname;
-    if (pathname === "/assets/codeshell-studio-1.webp")
-      return route.fulfill({
-        contentType: "image/webp",
-        body: await readFile(
-          path.join(repo, "packages/web/app/public/assets/codeshell-studio-1.webp"),
-        ),
-      });
+    if (pathname === "/assets/codeshell-studio-1.webp" || pathname === "/assets/beian.png")
+      return route.fulfill({ path: path.join(repo, "packages/web/app/public", pathname) });
 
     calls.push({ path: pathname, method: request.method() });
     const json = (body, status = 200) =>
@@ -340,6 +335,8 @@ try {
       "Homepage never probes Cloud or waits for Account",
     );
     await page.getByRole("link", { name: "使用邀请码注册" }).first().waitFor();
+    const filing = page.getByRole("link", { name: "沪公网安备31011502408442号", exact: true });
+    await filing.locator("img").evaluate((img) => img.decode());
     await shot(page, `${prefix}-00-home`);
     const migration = page.locator("#mac-upgrade");
     await migration.locator("summary").click();
