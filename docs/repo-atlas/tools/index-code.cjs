@@ -80,7 +80,7 @@ function resolveRepo(raw, from) {
       .sort((a, b) => b.length - a.length);
     for (const key of matches) {
       for (const replacement of group[key]) {
-        const target = targetFor(replacement.replace("*", spec.slice(key.length - 1)));
+        const target = targetFor(replacement.replaceAll("*", spec.slice(key.length - 1)));
         if (target) return target;
       }
     }

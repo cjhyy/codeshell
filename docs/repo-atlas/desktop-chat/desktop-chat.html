@@ -132,7 +132,7 @@ function inspect(n){
 function modal(title){$("dialogtitle").textContent=title;$("modal").replaceChildren();if(!$("dialog").open)$("dialog").showModal();return $("modal");}
 function showCode(ref){
  const [k,a,b,gid,initial]=ref,s=source[k],graph=cfg[gid],m=modal(nodes[selected].title);const lines=s.text.split("\n");
- const link=el("a","查看固定提交原文 ↗");link.href="https://github.com/cjhyy/codeshell/blob/"+data.sha+"/"+s.file+"#L"+a+"-L"+b;link.target="_blank";link.rel="noopener";
+ const link=el("a","查看固定提交原文 ↗");link.href="https://github.com/cjhyy/codeshell/blob/"+[data.sha,...s.file.split("/")].map(encodeURIComponent).join("/")+"#L"+Number(a)+"-L"+Number(b);link.target="_blank";link.rel="noopener";
  m.append(el("div",s.file+" · "+a+"–"+b,"source-name"),link,el("pre",lines.slice(a-1,b).map((v,i)=>(i+a)+"  "+v).join("\n"),"code"));
  const title=el("h3","沿函数控制流行走"),note=el("div","由固定版本 TypeScript 源码静态提取。选择分支可逐条前进，外部调用在调用点显示。","secondary"),place=el("div");
  m.append(title,note,place);const stack=[];
