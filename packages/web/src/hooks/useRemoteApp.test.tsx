@@ -505,6 +505,63 @@ describe("useRemoteApp session switching recovery", () => {
     return { hook, ws, sent: () => ws.sent.map((line) => JSON.parse(line)) };
   }
 
+  test.each([
+    ["", true],
+    ["看图", true],
+    ["文字", false],
+    ["  ", false],
+  ] as const)("ordinary web chat sends text %j with image %s", async (text, image) => {
+    const { hook, ws, sent } = await connected();
+    const gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+    const file = new File([Uint8Array.from(atob(gif), (c) => c.charCodeAt(0))], "pixel.gif", {
+      type: "image/gif",
+    });
+    try {
+      let pending!: Promise<boolean>;
+      await act(async () => {
+        pending = hook.result.current.sendChat({
+          text,
+          attachments: image ? [{ clientId: "picture", file }] : [],
+        });
+        await flushMicrotasks();
+      });
+      const requests = sent().filter((event) => event.type === "chat.send");
+      if (!image && !text.trim()) {
+        expect(requests).toEqual([]);
+        expect(await pending).toBe(false);
+        return;
+      }
+      expect(requests).toHaveLength(1);
+      const [request] = requests;
+      expect(request.text).toBe(text);
+      expect(request.attachments).toEqual(
+        image
+          ? [
+              {
+                clientId: "picture",
+                name: "pixel.gif",
+                mime: "image/gif",
+                size: file.size,
+                transport: "inline",
+                dataUrl: `data:image/gif;base64,${gif}`,
+              },
+            ]
+          : [],
+      );
+      await act(async () => {
+        ws.message({
+          type: "chat.accepted",
+          clientMessageId: request.clientMessageId,
+          sessionId: "session-1",
+          cwd: null,
+        });
+        expect(await pending).toBe(true);
+      });
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("verified lazy history prepends older rows, keeps reload receipts and exposes recoverable detail errors", async () => {
     const { hook, ws, sent } = await connected(true);
     const cursor = (sequence: number) =>
@@ -2816,6 +2873,7 @@ describe("useRemoteApp mobile image sends", () => {
     const puts: Array<{ url: string; size: number }> = [];
     const restoreFetch = defineTestProperty(window, "fetch", {
       value: async (url: string, init?: RequestInit) => {
+        expect(init?.body).toBe(file);
         puts.push({ url, size: (init?.body as Blob).size });
         return new Response(null, { status: 201 });
       },

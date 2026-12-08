@@ -1,4 +1,12 @@
 import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
+import {
+  CLAUDE_MAX_IMAGE_FILE_BYTES,
+  type ExternalRuntimeAttachment,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import { SessionManager, type EngineResult } from "@cjhyy/code-shell-core";
 import {
   MAX_MIMI_LEDGER_CONTEXT_LENGTH,
@@ -6,17 +14,69 @@ import {
   validatePetRunParams,
 } from "@cjhyy/code-shell-pet";
 import { MAX_RUNTIME_CONTEXT_LENGTH, readPetWorldContext } from "@cjhyy/code-shell-pet/protocol";
-import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import {
+  externalRuntimeModelKey,
+  parseExternalRuntimeModelKey,
+} from "../../shared/external-runtime-models.js";
+import { dlog } from "../desktop-logger.js";
 import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { ExternalRuntimeToolPreset } from "../external-runtime-tool-presets.js";
 import { removeExternalRuntimeBinding } from "../external-runtime-binding.js";
 import { buildExternalRuntimeHandoffFromEvents } from "../external-runtime-handoff.js";
 import { getSessionEvents } from "../rawTranscript.js";
 import { assertDesktopSessionId } from "../session-validation.js";
+import { readPetStagedImage } from "./pet-delegation-attachments.js";
 import { stringifyBoundedPetWorld } from "./pet-dispatch-helpers.js";
 
 type Service = Pick<ExternalRuntimeControl, "ensure" | "send" | "stop">;
 type Response = { ok: true; result: EngineResult } | { ok: false; message: string };
+
+function includesStagedPixels(file: InputAttachmentMeta): boolean {
+  return (
+    file.kind === "image" &&
+    file.vision?.include !== false &&
+    (!file.vision?.mediaPath || file.vision.mediaPath === file.absPath)
+  );
+}
+
+function imagePreparationFailed(): never {
+  throw new Error("无法准备本轮图片，请重新选择图片后发送。");
+}
+
+/** The CLI opens paths later. Give it only the bytes verified for this turn. */
+async function withGatewayImages(
+  images: InputAttachmentMeta[],
+  scope: { cwd: string; sessionId: string },
+  send: (attachments: ExternalRuntimeAttachment[]) => ReturnType<Service["send"]>,
+): ReturnType<Service["send"]> {
+  if (!images.length) return send([]);
+  if (images.length > 4 || images.reduce((sum, image) => sum + image.size, 0) > 20 * 1024 * 1024)
+    throw new Error("IM 附件超过大小限制");
+  const directory = await fs
+    .mkdtemp(join(tmpdir(), "codeshell-mimi-image-"))
+    .catch(imagePreparationFailed);
+  try {
+    const attachments: ExternalRuntimeAttachment[] = [];
+    for (const image of images) {
+      const bytes = await readPetStagedImage(scope, image);
+      const path = join(directory, `${attachments.length}${extname(image.absPath)}`);
+      await fs.writeFile(path, bytes, { flag: "wx", mode: 0o600 }).catch(imagePreparationFailed);
+      attachments.push({
+        kind: "image",
+        path,
+        imageContentOnly: true,
+        mime: image.mime,
+        detail: image.vision?.detail,
+      });
+    }
+    return await send(attachments);
+  } finally {
+    // A cleanup error after a completed CLI call must not mask its durable receipt.
+    await fs
+      .rm(directory, { recursive: true, force: true, maxRetries: 3 })
+      .catch((error) => dlog("main", "pet.external.image_cleanup_failed", { code: error?.code }));
+  }
+}
 
 /** Uses the same Pet profile, deferred requests and receipts as the native manager. */
 export function createPetExternalRuntime(deps: {
@@ -24,6 +84,7 @@ export function createPetExternalRuntime(deps: {
   cwd: string;
   manager?: SessionManager;
   history?: typeof getSessionEvents;
+  supportsVision?(modelKey: string): Promise<boolean>;
 }) {
   const manager = deps.manager ?? new SessionManager();
   const tails = new Map<string, Promise<unknown>>();
@@ -58,7 +119,21 @@ export function createPetExternalRuntime(deps: {
     if (invalid) throw new Error(invalid);
     const sessionId = params.sessionId;
     assertDesktopSessionId(sessionId);
-    if (typeof params.task !== "string" || !params.task.trim())
+    const attachments: InputAttachmentMeta[] = Array.isArray(params.attachments)
+      ? params.attachments
+      : [];
+    if (
+      attachments.some(
+        (item) =>
+          !item ||
+          item.sessionId !== sessionId ||
+          !["image", "file", "directory"].includes(item.kind) ||
+          typeof item.path !== "string" ||
+          !item.path.trim(),
+      )
+    )
+      throw new Error("Mimi 附件无效或不属于当前会话。");
+    if (typeof params.task !== "string" || (!params.task.trim() && !attachments.length))
       throw new Error("聊天内容不能为空。");
     const assertCurrent = () => {
       if ((generations.get(sessionId) ?? 0) !== generation)
@@ -66,18 +141,45 @@ export function createPetExternalRuntime(deps: {
     };
     assertCurrent();
     const task = params.task.trim();
-    const inputHash = createHash("sha256")
-      .update(JSON.stringify([task, params.attachments ?? []]))
-      .digest("hex");
+    const hashInput = (files: unknown) =>
+      createHash("sha256")
+        .update(JSON.stringify([task, files]))
+        .digest("hex");
+    // Bind IM receipts to the ordered content and the requested vision input.
+    // Filenames, storage paths and staging records can all change on redelivery.
+    const inputHash = hashInput(
+      attachments.map((file) => {
+        if (file.origin !== "im-gateway" || !/^[a-f0-9]{64}$/i.test(file.sha256)) return file;
+        return {
+          origin: file.origin,
+          kind: file.kind,
+          mime: file.mime,
+          size: file.size,
+          sha256: file.sha256.toLowerCase(),
+          vision: includesStagedPixels(file) ? (file.vision?.detail ?? "standard") : false,
+        };
+      }),
+    );
     const clientMessageId =
       typeof params.clientMessageId === "string" ? params.clientMessageId : undefined;
     const bundle = session(sessionId);
     if (clientMessageId) {
       const prior = bundle.transcript.findRunResultByClientMessageId(clientMessageId);
       if (prior) {
+        const priorHash = prior.extensions?.externalManagerInputHash;
         if (
-          prior.extensions?.externalManagerInputHash &&
-          prior.extensions.externalManagerInputHash !== inputHash
+          priorHash &&
+          priorHash !== inputHash &&
+          priorHash !== hashInput(attachments) &&
+          // Previously only the staging id and timestamp were excluded.
+          priorHash !==
+            hashInput(
+              attachments.map((file) => {
+                if (file.origin !== "im-gateway") return file;
+                const { id: _id, createdAt: _createdAt, ...legacy } = file;
+                return legacy;
+              }),
+            )
         )
           throw new Error("同一消息的内容发生变化，未重复执行。");
         const failure = prior.extensions?.externalRuntimeFailure;
@@ -92,7 +194,6 @@ export function createPetExternalRuntime(deps: {
     }
     const service = deps.service();
     if (!service) throw new Error("外部聊天运行时尚未就绪；未切换到 API 模型。");
-    if (params.archiveBeforeCurrentTurn) await resetContext(sessionId);
 
     const toolProfile: ExternalRuntimeToolPreset = {
       preset: "pet-manager",
@@ -103,6 +204,37 @@ export function createPetExternalRuntime(deps: {
         : {}),
       profileParams: (params.profileParams ?? {}) as Record<string, unknown>,
     };
+    // External providers receive the same bounded world the native manager
+    // uses, rendered here with both sets of fields for their text input.
+    const profileParams = toolProfile.profileParams ?? {};
+    const current = Object.prototype.hasOwnProperty.call(profileParams, "runtimeContext")
+      ? profileParams.runtimeContext
+      : params.petRuntimeContext;
+    const world = readPetWorldContext(current, MAX_RUNTIME_CONTEXT_LENGTH);
+    const runtimeContext = stringifyBoundedPetWorld({
+      ...world,
+      ...readPetWorldContext(profileParams.ledgerContext, MAX_MIMI_LEDGER_CONTEXT_LENGTH),
+    });
+    // Only this IM submission can introduce pixels. The route's retained references,
+    // other file kinds and opted-out images remain available to Host-mediated delegation.
+    const source = world?.currentMessageSource;
+    const images =
+      source && typeof source === "object" && "kind" in source && source.kind === "im-gateway"
+        ? attachments.filter((item) => item.origin === "im-gateway" && includesStagedPixels(item))
+        : [];
+    if (
+      parsed.kind === "claude-code" &&
+      images.some((image) => image.size > CLAUDE_MAX_IMAGE_FILE_BYTES)
+    )
+      throw new Error("图片超过 Claude Code 的单图上限，请压缩图片或选择其他支持视觉的模型。");
+    if (
+      images.length &&
+      deps.supportsVision &&
+      !(await deps.supportsVision(externalRuntimeModelKey(parsed.kind, parsed.model)))
+    )
+      throw new Error("当前外部聊天模型不支持图片输入，请选择支持视觉的模型。");
+    assertCurrent();
+    if (params.archiveBeforeCurrentTurn) await resetContext(sessionId);
     const events = await (deps.history ?? getSessionEvents)(sessionId);
     let resetIndex = -1;
     for (let i = events.length - 1; i >= 0; i -= 1) {
@@ -150,31 +282,29 @@ export function createPetExternalRuntime(deps: {
       await service.stop(sessionId);
       throw error;
     }
-    // External providers receive the same bounded world the native manager
-    // uses, rendered here with both sets of fields for their text input.
-    const profileParams = toolProfile.profileParams ?? {};
-    const current = Object.prototype.hasOwnProperty.call(profileParams, "runtimeContext")
-      ? profileParams.runtimeContext
-      : params.petRuntimeContext;
-    const runtimeContext = stringifyBoundedPetWorld({
-      ...readPetWorldContext(current, MAX_RUNTIME_CONTEXT_LENGTH),
-      ...readPetWorldContext(profileParams.ledgerContext, MAX_MIMI_LEDGER_CONTEXT_LENGTH),
-    });
+    const displayText =
+      task || (attachments.every((item) => item.kind === "image") ? "图片" : "附件");
     const usageBefore = manager.readSessionState(sessionId)?.tokenUsage;
-    const outcome = await service.send(sessionId, {
-      text: `${PET_BEHAVIOR_PROFILE.runtimeContextHeading}\n<pet-world>\n${runtimeContext}\n</pet-world>\n\n${task}`,
-      displayText: task,
-      transcriptContent: task,
-      ...(clientMessageId ? { clientMessageId } : {}),
-      ...(params.injected === true ? { injected: true } : {}),
-      disableGoal: true,
-      modelTraceSource: "pet-chat-external",
-      // Managers reason about the host-selected attachment references in pet-world;
-      // inspecting/executing files still belongs in a delegated Work Session.
+    const outcome = await withGatewayImages(images, { cwd: deps.cwd, sessionId }, (verified) => {
+      assertCurrent();
+      return service.send(sessionId, {
+        text: `${PET_BEHAVIOR_PROFILE.runtimeContextHeading}\n<pet-world>\n${runtimeContext}\n</pet-world>\n\n${task}`,
+        displayText,
+        transcriptContent: displayText,
+        ...(verified.length ? { attachments: verified } : {}),
+        ...(clientMessageId ? { clientMessageId } : {}),
+        ...(params.injected === true ? { injected: true } : {}),
+        disableGoal: true,
+        modelTraceSource: "pet-chat-external",
+      });
     });
     const failed =
       !outcome.ok && outcome.reason !== "aborted_streaming" && outcome.reason !== "aborted_tools";
-    const failure = outcome.text || "外部聊天执行失败，未切换到 API 模型。";
+    const failure =
+      outcome.text ||
+      (outcome.reason === "max_turns"
+        ? "外部聊天已达到最大轮数，未切换到 API 模型。"
+        : "外部聊天执行失败，未切换到 API 模型。");
     const finalState = manager.readSessionState(sessionId);
     const promptTokens = Math.max(
       0,
@@ -187,7 +317,7 @@ export function createPetExternalRuntime(deps: {
     const result: EngineResult = {
       sessionId,
       ...(finalState?.runId ? { runId: finalState.runId } : {}),
-      text: outcome.text ?? "",
+      text: outcome.ok ? (outcome.text ?? "") : "",
       reason: outcome.reason,
       ...(outcome.completionKind ? { completionKind: outcome.completionKind } : {}),
       turnCount: 1,

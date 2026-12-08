@@ -72,10 +72,7 @@ function pickerFileSize(asset: PickedAsset): number | undefined {
  * Re-encodes a photo as JPEG, shrinking it until it fits the upload target.
  * Dimensions come from the decoded image, not from picker metadata.
  */
-async function compressImage(
-  uri: string,
-  t: PhoneTranslate,
-): Promise<{ file: LocalFile; size: number }> {
+async function compressImage(uri: string, t: PhoneTranslate): Promise<LocalFile> {
   const base = await ImageManipulator.manipulate(uri).renderAsync();
   const resized = new Map<number, ImageRef>();
   try {
@@ -96,7 +93,7 @@ async function compressImage(
         targetBytes: PHONE_IMAGE_TARGET_BYTES,
         maxBytes: MOBILE_MAX_IMAGE_BYTES,
       });
-      if (verdict === "accept") return { file, size };
+      if (verdict === "accept") return file;
       removeCachedFile(file);
       if (verdict === "empty") throw new Error(t("imageEmpty"));
       if (verdict === "tooLarge") throw new Error(t("imageTooLarge"));
@@ -124,41 +121,34 @@ async function nativeImage(
       ? mimes.get(ext)
       : undefined);
   let source = original;
-  let size: number;
   let normalizedName = name;
   let normalizedMime: MobileImageMime;
-  let copy: LocalFile | undefined;
   try {
     if (mime === "image/gif") {
       // Re-encoding would drop the animation, so GIFs are sent as picked.
-      size = await localFileSize(original, pickerFileSize(asset));
+      const size = await localFileSize(original, pickerFileSize(asset));
       const problem = phoneImageSizeProblem(size, MOBILE_MAX_IMAGE_BYTES);
       if (problem) throw new Error(t(problem === "empty" ? "imageEmpty" : "gifTooLarge"));
       normalizedMime = mime;
     } else {
-      const compressed = await compressImage(asset.uri, t);
-      source = compressed.file;
-      size = compressed.size;
+      source = await compressImage(asset.uri, t);
       normalizedMime = "image/jpeg";
       normalizedName = name.replace(/\.[^.]+$/, "") + ".jpg";
     }
-    copy = new LocalFile(Paths.cache, `codeshell-image-${id}`);
-    source.copy(copy);
-    const owned = copy;
+    // A draft can outlive the picker and the OS cache, including on an upload retry.
+    const bytes = await source.arrayBuffer();
+    const problem = phoneImageSizeProblem(bytes.byteLength, MOBILE_MAX_IMAGE_BYTES);
+    if (problem) throw new Error(t(problem === "empty" ? "imageEmpty" : "imageTooLarge"));
     return {
       clientId: id,
       file: {
         kind: "native-image",
         name: normalizedName,
         type: normalizedMime,
-        size: knownByteSize(owned.size, size),
-        arrayBuffer: () => owned.arrayBuffer(),
+        size: bytes.byteLength,
+        arrayBuffer: async () => bytes,
       },
-      dispose: () => removeCachedFile(owned),
     };
-  } catch (error) {
-    if (copy) removeCachedFile(copy);
-    throw error;
   } finally {
     if (source !== original) removeCachedFile(source);
   }
@@ -182,14 +172,14 @@ async function browserAttachment(
   return { clientId: randomUUID(), file: await normalizeMobileImage(file) };
 }
 
-function nativeFile(asset: PickedAsset, t: PhoneTranslate): PhoneAttachment {
+async function nativeFile(asset: PickedAsset, t: PhoneTranslate): Promise<PhoneAttachment> {
   const source = new LocalFile(asset.uri);
   if (!source.exists || source.size > MOBILE_MAX_ATTACHMENT_TOTAL_BYTES)
     throw new Error(t("fileSize"));
   const id = randomUUID();
   const owned = new LocalFile(Paths.cache, `codeshell-file-${id}`);
   try {
-    source.copy(owned);
+    await source.copy(owned);
     return {
       clientId: id,
       kind: "file",
@@ -250,7 +240,7 @@ export async function pickPhoneAttachments(
         Platform.OS === "web"
           ? await browserAttachment(asset, asFile, t)
           : asFile
-            ? nativeFile(asset, t)
+            ? await nativeFile(asset, t)
             : await nativeImage(asset, randomUUID(), t),
       );
     }
