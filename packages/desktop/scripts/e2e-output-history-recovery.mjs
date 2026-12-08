@@ -336,6 +336,16 @@ try {
         .waitFor();
       await verifyRecoveredAnswer(seed);
       await win.getByText("OWNED NEW OUTPUT AFTER CHECKPOINT", { exact: true }).waitFor();
+      await recovery.getByRole("button", { name: "Dismiss for this conversation" }).click();
+      const gapNotice = recovery.getByText("This conversation has a known history gap", {
+        exact: true,
+      });
+      await gapNotice.waitFor({ state: "hidden" });
+      await win.reload();
+      await win.getByText("OWNED NEW OUTPUT AFTER CHECKPOINT", { exact: true }).waitFor();
+      assert.equal(await gapNotice.count(), 0);
+      const dismissedState = await json(join(seed.directory, "state.json"));
+      assert.equal(dismissedState.outputHistoryRecovery.historicalGap, true);
       assert.equal(
         hash(await readFile(join(seed.directory, "external-runtime.json"))),
         seed.hashes["external-runtime.json"],

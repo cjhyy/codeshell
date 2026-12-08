@@ -35,6 +35,7 @@ export const mobile = {
         verified:
           "已核对并保留 {turns} 轮聊天、{userInputs} 条输入、{toolCalls} 次工具调用和 {toolResults} 条工具结果。",
         gapTitle: "此会话有已知历史缺口",
+        dismissGap: "此会话不再提示",
         gapNotice: "旧版本的部分后台完成通知可能缺失。聊天和工具记录仍会保留。",
         preserve: "确认后会先保留原始记录，再恢复并继续使用同一会话。",
         noReplay: "不会自动发送或重发消息、重做工具操作或沿用旧审批。待发送内容会保留为草稿。",
@@ -267,6 +268,7 @@ export const mobile = {
         verified:
           "Verified and retained {turns} conversation turns, {userInputs} inputs, {toolCalls} tool calls and {toolResults} tool results.",
         gapTitle: "This conversation has a known history gap",
+        dismissGap: "Dismiss for this conversation",
         gapNotice:
           "Some background completion notices from older versions may be missing. Chat and tool records are retained.",
         preserve:

@@ -11,6 +11,8 @@ export interface OutputHistoryRecoveryProps {
   sessionId: string;
   /** Include the current workspace and connection identity; never display this value. */
   identity: string;
+  /** Stable scope for display preferences across reconnects. */
+  noticeScope?: string;
   failed: boolean;
   historicalGap?: boolean;
   disabled?: boolean;
@@ -188,15 +190,29 @@ export function useOutputHistoryRecovery(props: OutputHistoryRecoveryProps) {
 }
 
 export function OutputHistoryRecovery(props: OutputHistoryRecoveryProps) {
+  const noticeKey =
+    "codeshell.dismissedHistoryGap:" +
+    JSON.stringify([props.noticeScope ?? props.identity, props.sessionId]);
+  return <RecoveryCard key={noticeKey} {...props} noticeKey={noticeKey} />;
+}
+
+function RecoveryCard(props: OutputHistoryRecoveryProps & { noticeKey: string }) {
   const { review, check, confirm, cancel, reload } = useOutputHistoryRecovery(props);
   const startNew = useContext(OutputHistoryRecoveryExit);
+  const [dismissed, setDismissed] = useState(() => {
+    try {
+      return window.localStorage.getItem(props.noticeKey) === "1";
+    } catch {
+      return false;
+    }
+  });
   const t = props.t ?? translate;
-  if (!props.failed && !props.historicalGap && review.status !== "applied") return null;
   const prefix = "mobile.historyRecovery.";
   const pending = review.status === "checking" || review.status === "applying";
   const reloading = props.reloading || review.status === "reloading";
   const needsReload = props.failed && review.status === "blocked" && review.reason === "not_needed";
-  const gap = props.historicalGap || review.status === "applied";
+  const gap = !props.failed && (props.historicalGap || review.status === "applied");
+  if (!props.failed && (!gap || (dismissed && !reloading))) return null;
   return (
     <section
       role="status"
@@ -294,6 +310,20 @@ export function OutputHistoryRecovery(props: OutputHistoryRecoveryProps) {
             </>
           ) : null}
         </>
+      ) : gap ? (
+        <button
+          type="button"
+          onClick={() => {
+            setDismissed(true);
+            try {
+              window.localStorage.setItem(props.noticeKey, "1");
+            } catch {
+              // The current view can still dismiss the notice when storage is unavailable.
+            }
+          }}
+        >
+          {t(`${prefix}dismissGap`)}
+        </button>
       ) : null}
     </section>
   );

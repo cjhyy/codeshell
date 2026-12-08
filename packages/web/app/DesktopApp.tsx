@@ -1182,6 +1182,7 @@ export function useDesktopController(
           <OutputHistoryRecovery
             className="output-history-recovery"
             sessionId={app.activeSessionId}
+            noticeScope={JSON.stringify([app.hostIdentity?.environmentId, workspaceKey])}
             identity={app.outputRecoveryIdentity ?? `${workspaceKey}:${app.activeSessionId}`}
             failed={!!app.outputHistoryFailed}
             historicalGap={app.outputHistoricalGap}
