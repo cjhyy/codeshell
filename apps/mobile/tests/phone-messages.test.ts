@@ -1,4 +1,13 @@
 import { expect, test } from "bun:test";
+import {
+  knownByteSize,
+  PHONE_IMAGE_ATTEMPTS,
+  PHONE_IMAGE_LONG_EDGE,
+  PHONE_IMAGE_TARGET_BYTES,
+  phoneImageResize,
+  phoneImageSizeProblem,
+  phoneImageVerdict,
+} from "../src/image-compression";
 import { phoneAutoResolveText, phoneTranslate, type PhoneTranslate } from "../src/phone-messages";
 
 const translate =
@@ -23,4 +32,57 @@ test("a recommended answer is inserted literally", () => {
   expect(phoneAutoResolveText(translate("en"), 1_000, "{time}")).toBe(
     "Chooses “{time}” in 0:01 unless you answer",
   );
+});
+
+const MiB = 1024 * 1024;
+
+test("photos shrink to the long edge from decoded dimensions, keeping the aspect ratio", () => {
+  expect(PHONE_IMAGE_LONG_EDGE).toBeGreaterThanOrEqual(2048);
+  expect(PHONE_IMAGE_LONG_EDGE).toBeLessThanOrEqual(3072);
+  expect(phoneImageResize(8064, 6048, 2560)).toEqual({ width: 2560 });
+  expect(phoneImageResize(3024, 4032, 2560)).toEqual({ height: 2560 });
+  expect(phoneImageResize(2560, 2560, 2560)).toBeUndefined();
+  expect(phoneImageResize(1290, 2796, 2560)).toEqual({ height: 2560 });
+  expect(phoneImageResize(800, 600, 2560)).toBeUndefined();
+  expect(phoneImageResize(0, 0, 2560)).toBeUndefined();
+});
+
+test("attempts get strictly cheaper and the target leaves headroom under the server limit", () => {
+  expect(PHONE_IMAGE_ATTEMPTS[0]).toEqual({ longEdge: PHONE_IMAGE_LONG_EDGE, quality: 0.8 });
+  for (let i = 1; i < PHONE_IMAGE_ATTEMPTS.length; i++) {
+    const previous = PHONE_IMAGE_ATTEMPTS[i - 1]!;
+    const current = PHONE_IMAGE_ATTEMPTS[i]!;
+    expect(current.longEdge).toBeLessThanOrEqual(previous.longEdge);
+    expect(current.quality).toBeLessThan(previous.quality);
+  }
+  expect(PHONE_IMAGE_TARGET_BYTES).toBeLessThan(10 * MiB);
+});
+
+test("a byte size of zero falls back to the next known size", () => {
+  expect(knownByteSize(0, undefined, 4_000)).toBe(4_000);
+  expect(knownByteSize(null, Number.NaN, -1, 12)).toBe(12);
+  expect(knownByteSize(3, 9)).toBe(3);
+  expect(knownByteSize(0, null, undefined)).toBe(0);
+});
+
+test("compression retries until the target, then keeps anything the server accepts", () => {
+  const options = { attempts: 3, targetBytes: 5 * MiB, maxBytes: 10 * MiB };
+  expect(phoneImageVerdict(2 * MiB, 0, options)).toBe("accept");
+  expect(phoneImageVerdict(6 * MiB, 0, options)).toBe("retry");
+  expect(phoneImageVerdict(6 * MiB, 1, options)).toBe("retry");
+  expect(phoneImageVerdict(6 * MiB, 2, options)).toBe("accept");
+  expect(phoneImageVerdict(11 * MiB, 2, options)).toBe("tooLarge");
+  expect(phoneImageVerdict(0, 0, options)).toBe("empty");
+});
+
+test("empty and oversized images are separate problems with separate messages", () => {
+  expect(phoneImageSizeProblem(0, 10 * MiB)).toBe("empty");
+  expect(phoneImageSizeProblem(10 * MiB + 1, 10 * MiB)).toBe("tooLarge");
+  expect(phoneImageSizeProblem(10 * MiB, 10 * MiB)).toBeUndefined();
+  for (const language of ["zh", "en"] as const) {
+    const t = translate(language);
+    expect(t("imageEmpty")).not.toBe(t("imageTooLarge"));
+    expect(t("imageEmpty")).not.toContain("10 MB");
+    expect(t("imageTooLarge")).toContain("10 MB");
+  }
 });

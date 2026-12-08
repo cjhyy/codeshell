@@ -1,9 +1,9 @@
 import type { PhoneTranslate } from "./phone-messages";
-import { Image, Platform } from "react-native";
+import { Platform } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import { File as LocalFile, Paths } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
-import { manipulateAsync, SaveFormat } from "expo-image-manipulator";
+import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import { randomUUID } from "expo-crypto";
 import type { MobileImageMime } from "@cjhyy/code-shell-core";
 import {
@@ -12,6 +12,14 @@ import {
   normalizeMobileImage,
 } from "@codeshell/web/lib/mobileAttachments";
 import type { PhoneAttachment } from "./message-draft";
+import {
+  knownByteSize,
+  PHONE_IMAGE_ATTEMPTS,
+  PHONE_IMAGE_TARGET_BYTES,
+  phoneImageResize,
+  phoneImageSizeProblem,
+  phoneImageVerdict,
+} from "./image-compression";
 
 type PickedAsset = ImagePicker.ImagePickerAsset | DocumentPicker.DocumentPickerAsset;
 
@@ -35,10 +43,69 @@ function removeCachedFile(file: LocalFile): void {
   }
 }
 
-function dimensions(uri: string): Promise<{ width: number; height: number }> {
-  return new Promise((resolve, reject) =>
-    Image.getSize(uri, (width, height) => resolve({ width, height }), reject),
-  );
+type ImageRef = Awaited<ReturnType<ReturnType<typeof ImageManipulator.manipulate>["renderAsync"]>>;
+
+function releaseRef(ref: ImageRef): void {
+  try {
+    ref.release();
+  } catch {
+    // Already released by the native side.
+  }
+}
+
+/** Byte length of a local file even when its metadata reports no size. */
+async function localFileSize(file: LocalFile, ...hints: Array<number | null | undefined>) {
+  const known = knownByteSize(file.size, ...hints);
+  if (known) return known;
+  try {
+    return (await file.bytes()).byteLength;
+  } catch {
+    return 0;
+  }
+}
+
+function pickerFileSize(asset: PickedAsset): number | undefined {
+  return "fileSize" in asset ? asset.fileSize : "size" in asset ? asset.size : undefined;
+}
+
+/**
+ * Re-encodes a photo as JPEG, shrinking it until it fits the upload target.
+ * Dimensions come from the decoded image, not from picker metadata.
+ */
+async function compressImage(
+  uri: string,
+  t: PhoneTranslate,
+): Promise<{ file: LocalFile; size: number }> {
+  const base = await ImageManipulator.manipulate(uri).renderAsync();
+  const resized = new Map<number, ImageRef>();
+  try {
+    for (const [index, attempt] of PHONE_IMAGE_ATTEMPTS.entries()) {
+      const resize = phoneImageResize(base.width, base.height, attempt.longEdge);
+      let ref = base;
+      if (resize) {
+        ref =
+          resized.get(attempt.longEdge) ??
+          (await ImageManipulator.manipulate(base).resize(resize).renderAsync());
+        resized.set(attempt.longEdge, ref);
+      }
+      const saved = await ref.saveAsync({ compress: attempt.quality, format: SaveFormat.JPEG });
+      const file = new LocalFile(saved.uri);
+      const size = await localFileSize(file);
+      const verdict = phoneImageVerdict(size, index, {
+        attempts: PHONE_IMAGE_ATTEMPTS.length,
+        targetBytes: PHONE_IMAGE_TARGET_BYTES,
+        maxBytes: MOBILE_MAX_IMAGE_BYTES,
+      });
+      if (verdict === "accept") return { file, size };
+      removeCachedFile(file);
+      if (verdict === "empty") throw new Error(t("imageEmpty"));
+      if (verdict === "tooLarge") throw new Error(t("imageTooLarge"));
+    }
+    throw new Error(t("imageTooLarge"));
+  } finally {
+    for (const ref of resized.values()) releaseRef(ref);
+    releaseRef(base);
+  }
 }
 
 async function nativeImage(
@@ -49,7 +116,7 @@ async function nativeImage(
   const name = assetName(asset, t);
   const original = new LocalFile(asset.uri);
   const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase();
-  const detectedType = (asset.mimeType || original.type).toLowerCase();
+  const detectedType = (asset.mimeType || original.type || "").toLowerCase();
   const detectedMime = detectedType === "image/jpg" ? "image/jpeg" : detectedType;
   const mime =
     Array.from(mimes.values()).find((value) => value === detectedMime) ??
@@ -57,25 +124,24 @@ async function nativeImage(
       ? mimes.get(ext)
       : undefined);
   let source = original;
+  let size: number;
   let normalizedName = name;
-  let normalizedMime = mime;
+  let normalizedMime: MobileImageMime;
   let copy: LocalFile | undefined;
   try {
-    if (!mime || original.size > MOBILE_MAX_IMAGE_BYTES) {
-      if (mime === "image/gif") throw new Error(t("gifTooLarge"));
-      const { width, height } = "width" in asset ? asset : await dimensions(asset.uri);
-      const scale = Math.min(1, 4096 / Math.max(width, height));
-      const result = await manipulateAsync(
-        asset.uri,
-        scale < 1 ? [{ resize: { width: Math.max(1, Math.round(width * scale)) } }] : [],
-        { compress: 0.86, format: SaveFormat.JPEG },
-      );
-      source = new LocalFile(result.uri);
+    if (mime === "image/gif") {
+      // Re-encoding would drop the animation, so GIFs are sent as picked.
+      size = await localFileSize(original, pickerFileSize(asset));
+      const problem = phoneImageSizeProblem(size, MOBILE_MAX_IMAGE_BYTES);
+      if (problem) throw new Error(t(problem === "empty" ? "imageEmpty" : "gifTooLarge"));
+      normalizedMime = mime;
+    } else {
+      const compressed = await compressImage(asset.uri, t);
+      source = compressed.file;
+      size = compressed.size;
       normalizedMime = "image/jpeg";
       normalizedName = name.replace(/\.[^.]+$/, "") + ".jpg";
     }
-    if (!source.size || source.size > MOBILE_MAX_IMAGE_BYTES || !normalizedMime)
-      throw new Error(t("imageSize"));
     copy = new LocalFile(Paths.cache, `codeshell-image-${id}`);
     source.copy(copy);
     const owned = copy;
@@ -85,7 +151,7 @@ async function nativeImage(
         kind: "native-image",
         name: normalizedName,
         type: normalizedMime,
-        size: owned.size,
+        size: knownByteSize(owned.size, size),
         arrayBuffer: () => owned.arrayBuffer(),
       },
       dispose: () => removeCachedFile(owned),
