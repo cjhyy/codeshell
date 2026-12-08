@@ -16,6 +16,7 @@ import type {
   FocusPlan,
   FocusRunBody,
 } from "../../shared/focus-log.js";
+import { FOCUS_LIMITS, focusLine } from "../../shared/focus-log.js";
 import { FocusLogStore } from "./focus-log-store.js";
 
 const roots: string[] = [];
@@ -194,6 +195,46 @@ test("old Focus items show at once and are stored with the first change", () => 
   expect(lines.map((line) => line.kind)).toEqual(["import", "edit"]);
   expect(overview(open()).items).toMatchObject([{ id: old, closed: false, revision: 2 }]);
   expect(readFileSync(legacy, "utf8")).toBe(before);
+});
+
+test("old Focus titles are cleaned the same way as new ones", () => {
+  const { root, file, open } = fixture();
+  const ids = [1, 2, 3].map((n) => `aaaaaaaa-0000-4000-8000-00000000000${n}`);
+  const multiline = "第一行\n\t第二行";
+  const emoji = "a".repeat(FOCUS_LIMITS.title - 2) + "😀" + "尾巴";
+  writeFileSync(
+    join(root, ".focus-v1.json"),
+    JSON.stringify({
+      schema: 1,
+      items: [
+        { id: ids[0], title: multiline, completed: true },
+        { id: ids[1], title: emoji },
+        { id: ids[2], title: "  \n " },
+      ],
+    }),
+  );
+  const store = open();
+  const titles = overview(store)
+    .items.map((row) => [row.id, row.title])
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  expect(titles).toEqual([
+    [ids[0], focusLine(multiline, FOCUS_LIMITS.title)],
+    [ids[1], focusLine(emoji, FOCUS_LIMITS.title)],
+  ]);
+  expect(titles[0]![1]).not.toMatch(/[\n\t]/);
+  expect(titles[1]![1]).not.toMatch(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u,
+  );
+  store.run({ type: "edit", edit: { op: "reopen", item: ids[0]!, expectedRevision: 1 } }, permit());
+  const lines = readFileSync(file, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(lines[0].kind).toBe("import");
+  expect(lines[0].items.map((row: { title: string }) => row.title)).toEqual([
+    focusLine(multiline, FOCUS_LIMITS.title),
+    focusLine(emoji, FOCUS_LIMITS.title),
+  ]);
 });
 
 test("a run is stored whole and the plan reflects it", () => {

@@ -19,6 +19,7 @@ import {
   FOCUS_LEGACY_FILE,
   FOCUS_LIMITS,
   FOCUS_LOG_FILE,
+  focusLine,
   focusLogCall,
   type FocusEvent,
   type FocusLogReply,
@@ -249,15 +250,9 @@ export class FocusLogStore {
         kind: "import",
         items: body.items.flatMap((row: unknown) => {
           const item = row as { id?: unknown; title?: unknown; completed?: unknown } | null;
-          return typeof item?.id === "string" && typeof item.title === "string"
-            ? [
-                {
-                  id: item.id,
-                  title: item.title.trim().slice(0, FOCUS_LIMITS.title),
-                  closed: item.completed === true,
-                },
-              ]
-            : [];
+          if (typeof item?.id !== "string" || typeof item.title !== "string") return [];
+          const title = focusLine(item.title, FOCUS_LIMITS.title);
+          return title ? [{ id: item.id, title, closed: item.completed === true }] : [];
         }),
       };
       if (!event.items.length) return;
