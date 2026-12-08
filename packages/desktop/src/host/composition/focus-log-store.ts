@@ -118,7 +118,10 @@ export class FocusLogStore {
     const release = lock(this.file, () => assertNotRevoked(permit));
     try {
       this.catchUp();
-      if (this.bytes > this.offset) {
+      // Only a call that appends seals a torn tail. A lease call reads the state
+      // and writes the lease file alone, so a log that cannot be written (disk
+      // full, read-only) does not hold up releasing it.
+      if (this.bytes > this.offset && (call.type === "edit" || call.type === "run")) {
         // A writer died mid-line. Ending that line repairs its crash and records
         // nothing of this call, so it comes before the permit is claimed; then
         // every process reads the line the same way, and this call is checked

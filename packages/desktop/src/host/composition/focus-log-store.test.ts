@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import {
   appendFileSync,
+  chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -424,6 +426,33 @@ test("a change refuses to append when the log grew after its replay", () => {
   expect(overview(store).ignored).toEqual(["claude:s9"]);
 });
 
+test("a change refuses to append to a log swapped for a same-size copy after its replay", () => {
+  const { root, file, open } = fixture();
+  create(open(), "已有的事");
+  let clock = T0;
+  let swap = false;
+  const store = new FocusLogStore(root, {
+    now: () => {
+      // Same bytes, new file: only its identity tells it apart.
+      if (swap) {
+        swap = false;
+        copyFileSync(file, `${file}.copy`);
+        renameSync(`${file}.copy`, file);
+      }
+      return ++clock;
+    },
+  });
+  overview(store);
+  swap = true;
+  const before = readFileSync(file, "utf8");
+  const call = permit();
+  expect(() =>
+    store.run({ type: "edit", edit: { op: "create", title: "不会写入" } }, call),
+  ).toThrow("Focus log changed while it was locked");
+  expect(Atomics.load(call, 0)).toBe(0);
+  expect(readFileSync(file, "utf8")).toBe(before);
+});
+
 test("a call withdrawn while it waits for the lock stops waiting and writes nothing", () => {
   const { root, file, open } = fixture();
   create(open(), "已有的事");
@@ -669,6 +698,20 @@ test("a line over 64 KB is skipped, counted and kept as it is", () => {
   expect(fresh.status.skipped).toBe(1);
 });
 
+test("a lone line over 64 KB is a stored change, so old items stay hidden", () => {
+  const { root, file, open } = fixture();
+  writeLegacy(root, [{ id: oldId(1), title: "旧事项" }]);
+  const edit = { op: "create", title: "长".repeat(30_000) };
+  const huge = JSON.stringify({ v: 2, id: "huge", at: T0, kind: "edit", edit });
+  expect(Buffer.byteLength(huge)).toBeGreaterThan(FOCUS_LIMITS.lineBytes);
+  writeFileSync(file, `${huge}\n`);
+  const store = open();
+  expect(overview(store)).toMatchObject({ items: [], status: { skipped: 1 } });
+  expect(overview(open())).toEqual(overview(store));
+  create(store, "新的");
+  expect(titles(overview(open()))).toEqual(["新的"]);
+});
+
 test("a lease has run out at the exact moment it ends", () => {
   const { root } = fixture();
   let clock = T0;
@@ -710,4 +753,32 @@ test("a lease that cannot be put in place leaves no temporary file behind", () =
   expect(readdirSync(root).filter((name) => name.startsWith(".focus-organize-lease"))).toEqual([
     ".focus-organize-lease.json",
   ]);
+});
+
+test("claiming or releasing a lease neither seals the log's torn tail nor needs it writable", () => {
+  const { root, file, open } = fixture();
+  const store = open();
+  create(store, "已有的事");
+  appendFileSync(file, '{"v":1,"id":"torn","at":2,"kind":"ed');
+  const torn = readFileSync(file, "utf8");
+  const lease = join(root, ".focus-organize-lease.json");
+  const owner = "aaaaaaaa-0000-4000-8000-00000000000a";
+  chmodSync(file, 0o400);
+  try {
+    const claimed = store.run(
+      { type: "plan", now: T0, claim: { owner, ttlMs: 60_000 } },
+      permit(),
+    ) as FocusPlan;
+    expect(claimed.busy).toBeUndefined();
+    expect(existsSync(lease)).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe(torn);
+    expect(store.run({ type: "release", owner }, permit())).toEqual({ status: "released" });
+    expect(existsSync(lease)).toBe(false);
+    expect(readFileSync(file, "utf8")).toBe(torn);
+  } finally {
+    chmodSync(file, 0o600);
+  }
+  // A change still ends the torn line before it writes.
+  create(store, "之后的事");
+  expect(kinds(file)).toEqual(["edit", null, "edit"]);
 });
