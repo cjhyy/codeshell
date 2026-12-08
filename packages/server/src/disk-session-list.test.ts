@@ -19,7 +19,14 @@ describe("sub-agent dispatch description", () => {
     expect(meta?.title).toBe("# Handoff Packet ## Task long prompt");
   });
   test("is absent when missing, empty or not a string, and for ordinary sessions", () => {
-    for (const continuation of [undefined, {}, { description: "" }, { description: 3 }, "x"]) {
+    for (const continuation of [
+      undefined,
+      {},
+      { description: "" },
+      { description: " \n\t " },
+      { description: 3 },
+      "x",
+    ]) {
       const meta = projectDiskSessionState(
         "child",
         1,
@@ -34,6 +41,14 @@ describe("sub-agent dispatch description", () => {
       title: "Chat",
     });
     expect(Object.hasOwn(plain!, "subagentDescription")).toBe(false);
+  });
+  test("is trimmed before use", () => {
+    const meta = projectDiskSessionState(
+      "child",
+      1,
+      state({ subAgentContinuation: { description: "  Review the cut \n" } }),
+    );
+    expect(meta?.subagentDescription).toBe("Review the cut");
   });
   test("is truncated to 200 characters without splitting a surrogate pair", () => {
     const description = "a".repeat(199) + "😀tail";

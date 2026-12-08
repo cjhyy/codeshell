@@ -195,6 +195,15 @@ describe("task inbox authoritative sources", () => {
             status: "completed",
             title: "Original title",
           }),
+          disk({
+            id: "child-blank",
+            engineSessionId: "child-blank",
+            parentSessionId: "p",
+            origin: "subagent",
+            status: "completed",
+            title: "Blank fallback",
+            subagentDescription: "  \n ",
+          }),
           disk({ id: "regular", engineSessionId: "regular", title: "Chat", status: "completed" }),
         ],
       }),
@@ -202,6 +211,7 @@ describe("task inbox authoritative sources", () => {
     expect((await read(sources, "subagent")).map((row) => [row.sourceId, row.title])).toEqual([
       ["child-described", "Review the cut"],
       ["child-plain", "Original title"],
+      ["child-blank", "Blank fallback"],
     ]);
     expect((await read(sources, "session")).map((row) => row.title)).toEqual(["Chat"]);
   });

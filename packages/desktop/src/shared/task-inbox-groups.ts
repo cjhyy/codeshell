@@ -8,7 +8,9 @@ export function taskInboxGroup(status: TaskStatus): TaskInboxGroup {
   if (status === "waiting" || status === "paused") return "waiting";
   if (status === "queued" || status === "running") return "running";
   if (status === "failed") return "failed";
-  // Cut off by an app restart or crash: nothing left to act on, so it must not look like a request.
+  // Cut off before finishing: an app restart or crash, a stopped Mimi delegation (which may still offer
+  // resume, retry or verify), or a session halted by the turn limit or a Goal stop. Not a pending
+  // request, so it must not look like one.
   if (status === "interrupted") return "interrupted";
   return "done";
 }

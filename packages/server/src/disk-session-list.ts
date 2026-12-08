@@ -40,8 +40,10 @@ function subagentDescription(state: Record<string, unknown>): string | undefined
   const continuation = state.subAgentContinuation;
   if (!continuation || typeof continuation !== "object") return undefined;
   const description = (continuation as Record<string, unknown>).description;
-  if (typeof description !== "string" || !description) return undefined;
-  return Array.from(description).slice(0, SUBAGENT_DESCRIPTION_LIMIT).join("");
+  if (typeof description !== "string") return undefined;
+  const trimmed = description.trim();
+  if (!trimmed) return undefined;
+  return Array.from(trimmed).slice(0, SUBAGENT_DESCRIPTION_LIMIT).join("");
 }
 
 export interface ListDiskSessionsResult {
