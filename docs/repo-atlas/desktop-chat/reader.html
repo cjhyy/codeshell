@@ -1,0 +1,162 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>桌面 Chat 执行流程 · CodeShell</title>
+<style>
+:root{color-scheme:light;--ink:#182a37;--muted:#516775;--paper:#f9fbfb;--line:#d5e0e3;--teal:#006a64;--tealbg:#e1f2ed;--blue:#24569c;--blbg:#e8effb;--amber:#875019;--ambg:#fff0d7;--plum:#725386;--plbg:#f2ebf7}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);font:14px/1.6 "Inter","PingFang SC","Microsoft YaHei",system-ui,sans-serif;background:var(--paper)}button,input,select{font:inherit}button,a{touch-action:manipulation}button{color:inherit;background:white;border:1px solid var(--line);border-radius:6px;cursor:pointer}button:hover,a:hover{color:var(--teal);border-color:var(--teal)}button:focus-visible,a:focus-visible,input:focus-visible,[role=button]:focus-visible{outline:3px solid #2b8bca;outline-offset:2px}
+header{height:71px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding:0 24px;background:white;gap:16px}header h1{font-size:22px;letter-spacing:-.7px;margin:0}header small{font:12px ui-monospace,monospace;color:var(--muted);margin-left:15px}.brand{color:var(--teal);margin-right:12px;font-size:17px}.tools{display:flex;align-items:center;gap:6px}.tools button,.bar button{padding:5px 10px}.layout{display:grid;grid-template-columns:202px minmax(300px,1fr) 310px;height:calc(100dvh - 71px)}nav,aside{background:white;min-width:0;overflow:auto;padding:16px 13px}nav{border-right:1px solid var(--line)}aside{border-left:1px solid var(--line);padding:21px 17px}nav h2,aside h3,.tag{font-size:12px;color:var(--muted);font-weight:650;margin:16px 0 6px;letter-spacing:.04em}nav h2:first-of-type{margin-top:8px}nav button{display:flex;width:100%;align-items:center;justify-content:space-between;text-align:left;border:0;border-radius:5px;padding:5px 9px;margin:1px 0;background:transparent}nav button.picked{background:var(--tealbg);color:var(--teal);font-weight:700}nav button small{color:var(--muted);font:11px ui-monospace,monospace}nav input{width:100%;border:1px solid var(--line);border-radius:6px;padding:6px 8px}.navresult{max-height:39vh;overflow:auto;border-bottom:1px solid var(--line)}.area{min-width:0;min-height:0;display:flex;flex-direction:column}.bar{background:var(--paper);padding:17px 20px 12px;border-bottom:1px solid var(--line)}.bartop{display:flex;align-items:center;gap:8px;justify-content:space-between}.bartop h2{font-size:20px;line-height:1.4;margin:0}.bar p{margin:4px 0 0;color:var(--muted);font-size:13px}.bar button{padding:2px 7px}.viewport{flex:1;overflow:auto;overscroll-behavior:contain;background-color:#f6f9f8;background-image:radial-gradient(#ccdad8 1px,transparent 1px);background-size:16px 16px;position:relative;min-height:120px;cursor:grab}.viewport.drag{cursor:grabbing}.viewport svg{display:block;user-select:none}.node{cursor:pointer;outline:none}.node:hover rect,.node:focus rect{stroke:#117c71;stroke-width:2.5}.node text{pointer-events:none}.edge-label{font-size:11px;fill:#495b65;stroke:#f6f9f8;stroke-width:4px;stroke-linejoin:round;paint-order:stroke}.node-title{font-size:15px;font-weight:650;fill:var(--ink)}.node-cap{font-size:11px;font-weight:500;fill:#475966}.foot{border-top:1px solid var(--line);padding:5px 14px;font-size:12px;color:var(--muted);background:white}.tag{margin:0;color:var(--teal)}aside h2{font-size:21px;margin:4px 0;line-height:1.35}aside p{margin:8px 0 18px}.links{display:flex;flex-direction:column;gap:5px}.links button,.citation{padding:6px 8px;text-align:left;width:100%;line-height:1.5}.links button span{display:block;font-size:11px;color:var(--teal)}.citation{margin:2px 0;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,monospace;background:#f7f9fa}.source-name{display:block;word-break:break-all;color:var(--muted);font:11px/1.5 ui-monospace,monospace}.code{white-space:pre;overflow:auto;color:#d9e9e9;background:#152b32;border-radius:6px;padding:10px;font:12px/1.65 ui-monospace,monospace;tab-size:2}.asidehint{font-size:12px;color:var(--muted)}
+dialog{border:1px solid var(--line);border-radius:10px;padding:0;color:var(--ink);width:min(1100px,94vw);max-height:90dvh;box-shadow:0 18px 80px #152b3240}dialog::backdrop{background:#15343775}dialog header{height:auto;min-height:54px;position:sticky;top:0;padding:10px 17px;z-index:1}dialog h2{margin:0;font-size:17px}dialog header button{padding:2px 11px}.modalbody{padding:14px 18px}.modalbody .code{max-height:45vh}.modalbody a{color:var(--teal);display:inline-block;padding:5px 0}.modalbody details{margin:10px 0}.modalbody summary{cursor:pointer}.cfg-box{border-left:3px solid var(--teal);background:#eef5f3;padding:10px 12px;margin:9px 0;word-break:break-word}.cfg-box small{color:var(--muted);display:block}.moves{display:flex;gap:6px;flex-wrap:wrap}.moves button{padding:5px 8px;max-width:100%;text-align:left;overflow-wrap:anywhere}.modalbody iframe{width:100%;height:70dvh;border:0}.secondary{font-size:12px;color:var(--muted)}#nav-toggle,#detail-toggle{display:none}
+@media(min-width:1550px){.layout{grid-template-columns:232px minmax(300px,1fr) 360px}nav,aside{padding-left:22px;padding-right:22px}}
+@media(max-width:1100px){.layout{grid-template-columns:168px minmax(240px,1fr) 265px}.bar{padding:10px}header small{display:none}aside{padding:15px 11px}}
+@media(max-width:800px){header{height:54px;padding:0 9px;gap:4px}header h1{font-size:16px}.brand{display:none}.layout{height:calc(100dvh - 54px);grid-template-columns:minmax(0,1fr)}nav,aside{display:none;position:fixed;top:54px;bottom:0;width:min(360px,90vw);z-index:3;box-shadow:0 12px 30px #273d4450}nav{left:0}aside{right:0}nav.show,aside.show{display:block}#nav-toggle,#detail-toggle{display:block}.tools button{padding:3px 5px;font-size:12px}.bartop h2{font-size:17px}.foot{font-size:11px}}
+.node .shape{transition:stroke-width .12s}.node:focus .shape,.node:hover .shape{stroke-width:2.6}
+.decision-text{font-weight:700;font-size:15px;fill:var(--ink)}.edge-label{font-size:12px}.node-cap.alt{font-weight:700;fill:#524280}
+.viewport svg.reading{margin-inline:auto}.path-list{margin:7px 0;padding-left:24px}.path-list button{padding:3px 8px;margin:2px 0;text-align:left}.folded-path{margin:9px 0}.folded-path summary{cursor:pointer}
+</style>
+<header><h1><span class="brand">CodeShell</span>桌面 Chat 执行流程</h1><div class="tools"><small id="sha"></small><button id="nav-toggle">导航</button><button id="detail-toggle">步骤详情</button><button id="overview">委派总览图</button></div></header>
+<div class="layout"><nav id="rail"><label for="q" class="source-name">查找动作、账本或源码</label><input id="q" type="search" placeholder="例如 longTasks"><div id="results" class="navresult"></div><div id="nav"></div></nav>
+<main class="area"><div class="bar"><div class="bartop"><h2 id="title"></h2><div class="tools"><button id="minus" aria-label="缩小">−</button><button id="scale" title="恢复原始比例">100%</button><button id="plus" aria-label="放大">＋</button><button id="fit">全景</button></div></div><p id="note"></p></div><div class="viewport" id="viewport" tabindex="0" aria-label="执行流程画布，可滚动或拖动"></div><div class="foot" id="foot"></div></main>
+<aside id="inspector"></aside></div>
+<dialog id="dialog"><header><h2 id="dialogtitle"></h2><button id="close">关闭</button></header><div class="modalbody" id="modal"></div></dialog>
+<!--DATA--><!--OVERVIEW-->
+<script>
+"use strict";
+const data=JSON.parse(document.getElementById("data").textContent);
+const {nodes,groups,layouts,source,cfg,routes}=data;
+const $=id=>document.getElementById(id), svgNS="http://www.w3.org/2000/svg";
+const routeNotes={book:"从委派任务写入 long-tasks.json，跟到桌面收件箱与下一轮 Mimi 的模型上下文变化。",journey:"沿一次新委派依次阅读，从 Mimi 收到消息到 Work 回报，再回到下一轮任务上下文。",direct:"跟踪普通工作会话的一次原生模型调用，直到界面重建历史。",retrying:"先看通信中断时的同 ID 重试，再看已保存的外部失败与用户主动重新发送。"};
+const chapterCaps={desktop:"桌面输入",mimi:"Mimi 接纳",ledger:"模型上下文账本",core:"原生回合",external:"外部模型",delegate:"工作委派",tracking:"Work 任务台账",receipts:"聊天回执",records:"持久记录"};
+const colors={desktop:["#e7f0fa","#386796"],mimi:["#dff1ec","#23776b"],ledger:["#fff0d7","#926024"],core:["#e6eef8","#476b98"],external:["#ede9fa","#6c5799"],delegate:["#deefeb","#28776d"],tracking:["#f9ead8","#8a5c28"],receipts:["#e9e9f6","#6b5e8d"],records:["#e8f0f0","#4c737a"]};
+const measure=document.createElement("canvas").getContext("2d");
+let activeLayout;
+let scene="",selected="",key="",zoom=1,canvas,drag=null;
+function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;}
+function btn(title,click,cls){const e=el("button",title,cls);e.type="button";e.onclick=click;return e;}
+function sv(tag,a={},text){const e=document.createElementNS(svgNS,tag);for(const [k,v] of Object.entries(a))e.setAttribute(k,v);if(text!=null)e.textContent=text;return e;}
+function toggleOne(which){const n=$(which);for(const id of ["rail","inspector"])if(id!==which)$(id).classList.remove("show");n.classList.toggle("show");}
+const vp=$("viewport");
+function applyZoom(z){zoom=Math.min(2.2,Math.max(.025,z));const l=activeLayout;canvas.setAttribute("width",Math.ceil(l.width*zoom));canvas.setAttribute("height",Math.ceil(l.height*zoom));$("scale").textContent=Math.round(100*zoom)+"%";}
+function setZoom(z,px=vp.clientWidth/2,py=vp.clientHeight/2){const x=(vp.scrollLeft+px)/zoom,y=(vp.scrollTop+py)/zoom;applyZoom(z);vp.scrollLeft=x*zoom-px;vp.scrollTop=y*zoom-py;}
+function fit(){const l=activeLayout;applyZoom(Math.min((vp.clientWidth-4)/l.width,(vp.clientHeight-4)/l.height,1.18));vp.scrollTo(0,0);}
+function center(k){const n=activeLayout.nodes.find(x=>x[0]===k);if(n)vp.scrollTo({left:n[2]*zoom-vp.clientWidth/2,top:n[3]*zoom-vp.clientHeight/2});}
+function pick(id,k,focus=false,panel=false){
+ selected=id;key=k; const n=nodes[id];
+ for(const g of canvas.querySelectorAll(".node")){const r=g.querySelector(".shape");const on=g.dataset.key===k;r.setAttribute("stroke-width",on?3.2:1.15);r.setAttribute("stroke",on?"#034c47":colors[nodes[g.dataset.id].group][1]);}
+ if(focus)center(k); inspect(n);
+ if(panel&&matchMedia("(max-width:800px)").matches){$("rail").classList.remove("show");$("inspector").classList.add("show");}
+ history.replaceState(null,"","#"+encodeURIComponent(scene)+"/"+encodeURIComponent(k));
+}
+function jump(id){const n=nodes[id];openScene(n.group,id,true);$("rail").classList.remove("show");}
+function openScene(id,initial,focus=false){
+ if(!Object.hasOwn(layouts,id))return;
+ const narrow=vp.clientWidth<620;
+ const l=narrow&&Object.hasOwn(data.compactLayouts,id)?data.compactLayouts[id]:layouts[id];
+ scene=id;activeLayout=l;
+ const title=id==="branches"?"桌面 Mimi 的执行分叉":routes[id]?.title||groups[id]?.title||"全部执行步骤";
+ $("title").textContent=title;
+ $("note").textContent=id==="branches"?"从接纳消息读到返回回执。菱形表示判断，沿带条件的箭头可以看到分流和汇合。":routeNotes[id]||groups[id]?.note||"点击任一步骤，可沿画布中的条件分支继续。";
+ for(const b of $("nav").querySelectorAll("[data-scene]"))b.classList.toggle("picked",b.dataset.scene===id);
+ canvas=sv("svg",{viewBox:"0 0 "+l.width+" "+l.height,role:"group","aria-label":title});
+ if(routes[id]||id==="branches")canvas.classList.add("reading");
+ vp.replaceChildren(canvas);
+ const defs=sv("defs");
+ for(const [markerId,color] of [["arrow","#456e70"],["choice","#77608e"]]){
+   const marker=sv("marker",{id:markerId,viewBox:"0 0 10 10",refX:9,refY:5,markerWidth:7,markerHeight:7,orient:"auto"});
+   marker.append(sv("path",{d:"M 0 0 L 10 5 L 0 10 z",fill:color}));defs.append(marker);
+ }
+ canvas.append(defs);
+ for(const [a,b,label,pts,x,y,style={}] of l.edges){
+   const g=sv("g",{class:"edge","data-from":a,"data-to":b,"aria-label":label});
+   const alt=style.alternate;
+   g.append(sv("title",{},label),sv("polyline",{points:pts.map(p=>p.join(",")).join(" "),fill:"none",stroke:alt?"#88719b":"#527c7a","stroke-width":1.65,"stroke-linejoin":"round","marker-end":alt?"url(#choice)":"url(#arrow)"}));
+   if(!alt)g.append(sv("text",{x,y,"text-anchor":style.anchor||"middle",class:"edge-label"},label));
+   canvas.append(g);
+ }
+ const half=(l.cardWidth||204)/2;
+ for(const [k,nid,x,y,display={}] of l.nodes){
+   const n=nodes[nid],c=colors[n.group],title=display.title||n.title;
+   const g=sv("g",{class:"node",transform:"translate("+x+" "+y+")",role:"button",tabindex:0,"aria-label":title,"data-id":nid,"data-key":k});
+   g.append(sv("title",{},n.note));
+   if(display.decision){
+     g.append(sv("polygon",{class:"shape",points:[[-half,0],[0,-38],[half,0],[0,38]].map(p=>p.join(",")).join(" "),fill:c[0],stroke:c[1]}),
+       sv("text",{x:0,y:4,"text-anchor":"middle",class:"decision-text"},title));
+   }else{
+     const foreign=groups[id]&&n.group!==id;
+     g.append(sv("rect",{x:-half,y:-32,width:half*2,height:64,rx:9,fill:c[0],stroke:c[1],class:"shape",...(foreign?{"stroke-dasharray":"5 3"}:{})}),
+       sv("text",{x:12-half,y:-13,class:display.condition?"node-cap alt":"node-cap"},display.condition||((foreign?"进入 · ":"")+chapterCaps[n.group])));
+     measure.font='650 15px Inter,"PingFang SC","Microsoft YaHei",system-ui,sans-serif';
+     const lines=[""];
+     for(const word of title.match(/[A-Za-z_0-9.:/-]+|./gu)||[]){const j=lines.length-1;if(lines[j]&&measure.measureText(lines[j]+word).width>half*2-22)lines.push(word.trimStart());else lines[j]+=word;}
+     lines.forEach((t,j)=>g.append(sv("text",{x:12-half,y:lines.length===1?13:4+17*j,class:"node-title"},t)));
+   }
+   const act=()=>pick(nid,k,false,true);g.onclick=act;g.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();act();}};canvas.append(g);
+ }
+ const reading=id==="branches"||routes[id];
+ applyZoom(reading?Math.min(1,(vp.clientWidth-5)/l.width):Math.min(1,Math.max(.72,(vp.clientWidth-5)/Math.min(l.width,820))));vp.scrollTo(0,0);
+ const first=l.nodes.find(v=>v[0]===initial)||l.nodes[0];
+ pick(first[1],first[0],focus);
+ if(!focus&&!reading)center(first[0]);
+ $("foot").textContent=(routes[id]?"主线 "+routes[id].ids.length+" 站 · "+l.nodes.filter(v=>v[4]?.condition).length+" 个分支出口":"当前视图 "+l.nodes.length+" 个步骤")+"　·　拖动画布或滚动查看，点击节点可读源码和下一步";
+}
+function fillNav(){
+ const nav=$("nav");function section(title,items){nav.append(el("h2",title));for(const [id,name,count] of items){const b=btn(name,()=>{openScene(id);$("rail").classList.remove("show");});b.dataset.scene=id;b.append(el("small",count));nav.append(b);}}
+ section("流程总览",[["branches","桌面 Mimi 的执行分叉",""]]);
+ section("从一笔请求读起",Object.entries(routes).map(([id,v])=>[id,v.title,v.ids.length]));
+ section("按执行阶段展开",Object.entries(groups).map(([id,v])=>[id,v.title,Object.values(nodes).filter(n=>n.group===id).length]));
+ section("整张图",[["all","全部执行步骤",Object.keys(nodes).length]]);
+}
+function inspect(n){
+ const aside=$("inspector");aside.replaceChildren(el("div",groups[n.group].title,"tag"),el("h2",n.title),el("p",n.note));
+ const shown=activeLayout.nodes.find(p=>p[0]===key)?.[4]||{};
+ if(shown.condition||groups[scene]&&n.group!==scene){aside.append(btn("展开此处分支 →",()=>jump(n.id),"citation"));}
+ if(scene==="branches"){
+   const paths=activeLayout.edges.filter(e=>e[0]===key);
+   for(const [,to,label,,,,info] of paths){
+     const destination=activeLayout.nodes.find(v=>v[0]===to);
+     const button=btn(label+" → "+destination[4].title,()=>pick(destination[1],to,true),"citation");
+     aside.append(button);
+     if(info.via.length>2){
+       const detail=el("details",null,"folded-path"),list=el("ol",null,"path-list");
+       detail.append(el("summary","展开这条连线的 "+(info.via.length-2)+" 个中间步骤"));
+       for(const step of info.via.slice(1,-1)){const li=el("li");li.append(btn(nodes[step].title,()=>jump(step)));list.append(li);}
+       detail.append(list);aside.append(detail);
+     }
+   }
+ }
+ if(routes[scene]&&!shown.condition){const current=Number(key),r=routes[scene].ids,nav=el("div",null,"moves");for(const [d,name] of [[-1,"← 上一站"],[1,"下一站 →"]]){const ix=current+d;const b=btn(name,()=>pick(r[ix],String(ix),true));b.disabled=ix<0||ix>=r.length;nav.append(b);}aside.append(nav);}
+ aside.append(el("h3","源码与函数控制流"));n.refs.forEach((ref,i)=>{const s=source[ref[0]],short=s.file.split("/").at(-1);aside.append(btn(short+" · "+ref[1]+"–"+ref[2],()=>showCode(ref),"citation"));});
+ if(n.next.length){aside.append(el("h3","从这一步可以到"));const box=el("div",null,"links");for(const [to,why] of n.next){const b=btn(null,()=>{
+   const edge=activeLayout.edges.find(e=>e[0]===key&&activeLayout.nodes.some(p=>p[0]===e[1]&&p[1]===to));
+   if(edge)pick(to,edge[1],true);else jump(to);
+ });b.append(el("span",why+(nodes[to].group!==n.group?" · 跨专题":"")),document.createTextNode(nodes[to].title+" →"));box.append(b);}aside.append(box);}
+ const incoming=Object.values(nodes).filter(x=>x.next.some(([to])=>to===n.id));if(incoming.length){const det=el("details");det.append(el("summary","上一步（"+incoming.length+"）"));for(const p of incoming)det.append(btn(p.title,()=>jump(p.id),"citation"));aside.append(det);}
+}
+function modal(title){$("dialogtitle").textContent=title;$("modal").replaceChildren();if(!$("dialog").open)$("dialog").showModal();return $("modal");}
+function showCode(ref){
+ const [k,a,b,gid,initial]=ref,s=source[k],graph=cfg[gid],m=modal(nodes[selected].title);const lines=s.text.split("\n");
+ const link=el("a","查看固定提交原文 ↗");link.href="https://github.com/cjhyy/codeshell/blob/"+data.sha+"/"+s.file+"#L"+a+"-L"+b;link.target="_blank";link.rel="noopener";
+ m.append(el("div",s.file+" · "+a+"–"+b,"source-name"),link,el("pre",lines.slice(a-1,b).map((v,i)=>(i+a)+"  "+v).join("\n"),"code"));
+ const title=el("h3","沿函数控制流行走"),note=el("div","由固定版本 TypeScript 源码静态提取。选择分支可逐条前进，外部调用在调用点显示。","secondary"),place=el("div");
+ m.append(title,note,place);const stack=[];
+ function step(ix){const op=graph.ops[ix];if(!op)return;
+ place.replaceChildren();const box=el("div",null,"cfg-box"),line=s.starts.findIndex(p=>p>op[1]);const ln=line===-1?s.starts.length:line;
+ box.append(el("small",graph.label+" · L"+ln+" · "+op[0]),el("code",op[3]||s.text.slice(op[1],op[2]).slice(0,550)||"离开"));place.append(box);
+ const actions=el("div",null,"moves");
+ if(stack.length)actions.append(btn("← 返回上一条",()=>step(stack.pop())));
+ const edges=graph.edges.filter(e=>e[0]===ix);
+ for(const [,to,condition] of edges){const next=graph.ops[to];const target=next[3]||s.text.slice(next[1],next[2]).trim().replace(/\s+/g," ");const name=(condition||"继续")+" → "+(target||next[0]).slice(0,40);actions.append(btn(name,()=>{stack.push(ix);step(to);}));}
+ const ent=graph.ops.findIndex(o=>o[0]==="entry");if(ent>=0&&ent!==ix)actions.append(btn("从函数入口读",()=>{stack.push(ix);step(ent);}));
+ place.append(actions);}
+ step(initial);const det=el("details");det.append(el("summary","读取此文件的完整离线源码"));det.ontoggle=()=>{if(det.open&&!det.querySelector("pre"))det.append(el("pre",lines.map((v,i)=>(i+1)+"  "+v).join("\n"),"code"));};m.append(det);
+}
+$("q").oninput=e=>{const out=$("results");out.replaceChildren();const text=e.target.value.trim().toLowerCase();if(!text)return;
+ const hits=Object.values(nodes).filter(n=>text.split(/\s+/).every(w=>(n.title+n.note+chapterCaps[n.group]+groups[n.group].title+n.refs.map(r=>source[r[0]].file).join(" ")).toLowerCase().includes(w)));
+ if(!hits.length)out.append(el("div","未找到步骤","secondary"));for(const n of hits)out.append(btn(n.title,()=>{jump(n.id);$("q").value="";out.replaceChildren();}));};
+$("nav-toggle").onclick=()=>toggleOne("rail");$("detail-toggle").onclick=()=>toggleOne("inspector");$("close").onclick=()=>$("dialog").close();
+$("overview").onclick=()=>{const m=modal("Mimi 委派总览");const frame=el("iframe");frame.title="Mimi 委派总览图";frame.srcdoc=new TextDecoder().decode(Uint8Array.from(atob($("overview-data").textContent),c=>c.charCodeAt(0)));m.append(frame);};
+$("fit").onclick=fit;$("plus").onclick=()=>setZoom(zoom*1.22);$("minus").onclick=()=>setZoom(zoom/1.22);$("scale").onclick=()=>setZoom(1);
+vp.addEventListener("wheel",e=>{if(!e.ctrlKey&&!e.metaKey)return;e.preventDefault();const r=vp.getBoundingClientRect();setZoom(zoom*(e.deltaY>0?.9:1.1),e.clientX-r.left,e.clientY-r.top);},{passive:false});
+vp.onpointerdown=e=>{if(e.pointerType!=="mouse"||e.button||e.target.closest(".node"))return;drag=[e.clientX,e.clientY,vp.scrollLeft,vp.scrollTop];vp.setPointerCapture(e.pointerId);vp.classList.add("drag");};
+vp.onpointermove=e=>{if(drag)vp.scrollTo(drag[2]+drag[0]-e.clientX,drag[3]+drag[1]-e.clientY);};vp.onpointerup=vp.onpointercancel=()=>{drag=null;vp.classList.remove("drag");};
+$("sha").textContent="源码 "+data.sha.slice(0,9);fillNav();const [first,id]=location.hash.slice(1).split("/");openScene(Object.hasOwn(layouts,first)?first:"branches",id,Boolean(id));
+let wasCompact=vp.clientWidth<620;
+new ResizeObserver(()=>{const compact=vp.clientWidth<620;if(compact!==wasCompact){wasCompact=compact;if(data.compactLayouts[scene])openScene(scene,key,true);}}).observe(vp);
+</script></html>
