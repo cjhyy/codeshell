@@ -35,7 +35,7 @@ export type FocusSegmentState = "running" | "done" | "failed" | "unknown";
 
 export const FOCUS_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 export const FOCUS_DAY = /^\d{4}-\d{2}-\d{2}$/;
-export const FOCUS_SESSION = /^(codeshell|claude|codex):[A-Za-z0-9_.-]{1,128}$/;
+export const FOCUS_SESSION = /^(codeshell|claude|codex):(?!\.$)(?!.*\.\.)[A-Za-z0-9_.-]{1,128}$/;
 
 /** One session's work on one local day. `(session, day)` is its key. */
 export interface FocusRecord {
@@ -320,10 +320,19 @@ const CONTROL = /[\u0000-\u001f\u007f\u2028\u2029]+/gu;
 // eslint-disable-next-line no-control-regex
 const CONTROL_EXCEPT_NEWLINE = /[\u0000-\u0009\u000b-\u001f\u007f\u2028\u2029]+/gu;
 
+/** Lone surrogates cannot be written as UTF-8; they become U+FFFD. */
+function wellFormed(value: string): string {
+  return value.replace(/\p{Cs}/gu, "\uFFFD");
+}
+
+function squash(value: string): string {
+  return wellFormed(value).replace(CONTROL, " ").replace(/\s+/gu, " ").trim();
+}
+
 /** One line of at most `max` characters; never splits a surrogate pair. */
 export function focusLine(value: unknown, max: number): string {
-  if (typeof value !== "string") return "";
-  const text = value.replace(CONTROL, " ").replace(/\s+/gu, " ").trim();
+  if (typeof value !== "string" || max < 1) return "";
+  const text = squash(value);
   if (text.length <= max) return text;
   const cut = text.slice(0, max - 1);
   return (/[\uD800-\uDBFF]$/u.test(cut) ? cut.slice(0, -1) : cut) + "…";
@@ -361,14 +370,17 @@ function time(value: unknown, name: string): number {
 
 function title(value: unknown): string {
   if (typeof value !== "string") throw Error("Invalid Focus title");
-  const text = value.replace(CONTROL, " ").replace(/\s+/gu, " ").trim();
+  const text = squash(value);
   if (!text || text.length > FOCUS_LIMITS.title) throw Error("Invalid Focus title");
   return text;
 }
 
 function note(value: unknown): string {
   if (typeof value !== "string") throw Error("Invalid Focus note");
-  const text = value.replace(/\r\n?/gu, "\n").replace(CONTROL_EXCEPT_NEWLINE, " ").trim();
+  const text = wellFormed(value)
+    .replace(/\r\n?/gu, "\n")
+    .replace(CONTROL_EXCEPT_NEWLINE, " ")
+    .trim();
   if (text.length > FOCUS_LIMITS.note) throw Error("Invalid Focus note");
   return text;
 }
@@ -380,7 +392,7 @@ function revision(value: unknown): number {
 
 function list<T>(value: unknown, name: string, max: number, each: (entry: unknown) => T): T[] {
   if (!Array.isArray(value) || value.length > max) throw Error(`Invalid ${name}`);
-  return value.map(each);
+  return Array.from(value, (entry) => each(entry));
 }
 
 export function focusEditInput(input: unknown): FocusEditInput {

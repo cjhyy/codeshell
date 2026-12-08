@@ -97,9 +97,12 @@ describe("Focus log input", () => {
     expect(bad({ records: [row, row] })).toThrow("Invalid Focus run");
     expect(bad({ records: [{ ...row, source: "codex" }] })).toThrow("Invalid Focus record");
     expect(bad({ records: [{ ...row, text: "  " }] })).toThrow("Invalid Focus record");
-    expect(bad({ records: Array(FOCUS_LIMITS.recordsPerRun + 1).fill(row) })).toThrow(
-      "Invalid Focus run",
-    );
+    const many = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({ ...row, session: `claude:s${i}` }));
+    expect(
+      focusRunBody({ ...run, records: many(FOCUS_LIMITS.recordsPerRun) }).records,
+    ).toHaveLength(FOCUS_LIMITS.recordsPerRun);
+    expect(bad({ records: many(FOCUS_LIMITS.recordsPerRun + 1) })).toThrow("Invalid Focus run");
     expect(
       bad({
         newItems: [
@@ -157,5 +160,168 @@ describe("Focus log input", () => {
     expect(() =>
       focusDigestRequest({ now: 10, since: 1, seen: {}, ignored: [], limit: 0 }),
     ).toThrow("Invalid Focus digest request");
+  });
+
+  test("unknown fields are rejected at every level", () => {
+    const row = {
+      session: "claude:abc",
+      day: "2026-12-08",
+      item: ITEM,
+      text: "x",
+      title: "t",
+      source: "claude",
+      at: 1,
+    };
+    const run = {
+      trigger: "manual",
+      by: "api",
+      newItems: [{ id: ITEM, title: "a" }],
+      records: [row],
+      days: [{ day: "2026-12-08", text: "x" }],
+      seen: [{ session: "claude:abc", at: 1 }],
+      left: 0,
+    };
+    expect(focusRunBody(run).left).toBe(0);
+    const extra = { extra: 1 };
+    for (const bad of [
+      { ...run, ...extra },
+      { ...run, records: [{ ...row, ...extra }] },
+      { ...run, newItems: [{ ...run.newItems[0], ...extra }] },
+      { ...run, days: [{ ...run.days[0], ...extra }] },
+      { ...run, seen: [{ ...run.seen[0], ...extra }] },
+    ])
+      expect(() => focusRunBody(bad)).toThrow("Invalid Focus");
+    expect(() =>
+      focusLogCall({ type: "plan", now: 5, claim: { owner: ITEM, ttlMs: 5_000, ...extra } }),
+    ).toThrow("Invalid Focus call");
+    for (const query of [
+      { view: "overview", ...extra },
+      { view: "item", item: null, ...extra },
+      { view: "days", ...extra },
+    ])
+      expect(() => focusViewQuery(query)).toThrow("Invalid Focus view");
+    expect(() => focusEditInput({ op: "move", session: "claude:a", item: null, ...extra })).toThrow(
+      "Invalid Focus edit",
+    );
+    expect(() =>
+      focusDigestRequest({ now: 1, since: 1, seen: {}, ignored: [], limit: 1, ...extra }),
+    ).toThrow("Invalid Focus digest request");
+  });
+
+  test("a revision starts at 1 and a lease lasts at most an hour", () => {
+    const edit = { op: "close", item: ITEM };
+    expect(focusEditInput({ ...edit, expectedRevision: 1 }).op).toBe("close");
+    for (const expectedRevision of [0, -1, 1.5, "1"])
+      expect(() => focusEditInput({ ...edit, expectedRevision })).toThrow("Invalid Focus");
+    const plan = (ttlMs: number) => () =>
+      focusLogCall({ type: "plan", now: 5, claim: { owner: ITEM, ttlMs } });
+    expect(plan(60 * 60_000)()).toBeTruthy();
+    expect(plan(1_000)()).toBeTruthy();
+    expect(plan(60 * 60_000 + 1)).toThrow("Invalid Focus call");
+    expect(plan(999)).toThrow("Invalid Focus call");
+  });
+
+  test("a note keeps newlines and turns other control characters into spaces", () => {
+    const note = (text: string) =>
+      (
+        focusEditInput({ op: "note", item: ITEM, expectedRevision: 1, note: text }) as {
+          note: string;
+        }
+      ).note;
+    expect(note("a\tb\u0007c\u2028d\ne\r\nf\rg")).toBe("a b c d\ne\nf\ng");
+  });
+
+  test("session ids that look like paths are rejected, real ids pass", () => {
+    const move = (session: string) => () => focusEditInput({ op: "move", session, item: null });
+    for (const session of ["claude:..", "codeshell:.", "claude:a..b", "codex:..x", "claude:x/y"])
+      expect(move(session)).toThrow("Invalid Focus session");
+    for (const session of [
+      "claude:7f3c2d1e-9a4b-4c5d-8e6f-0a1b2c3d4e5f",
+      "codex:rollout-2026-12-08T10-00-00-7f3c2d1e",
+      "codeshell:a.b",
+      "claude:.hidden",
+      "claude:abc.",
+    ])
+      expect(move(session)()).toBeTruthy();
+  });
+
+  test("a lone surrogate becomes U+FFFD and the largest run still fits a line", () => {
+    expect(focusLine("a\ud800b", 10)).toBe("a\ufffdb");
+    expect(focusLine("a\udc00", 10)).toBe("a\ufffd");
+    const lone = "\ud800";
+    const run = focusRunBody({
+      trigger: "schedule",
+      by: "api",
+      newItems: Array.from({ length: FOCUS_LIMITS.newItemsPerRun }, (_, i) => ({
+        id: `00000000-0000-4000-8000-00000000000${i}`,
+        title: lone.repeat(FOCUS_LIMITS.title),
+      })),
+      records: Array.from({ length: FOCUS_LIMITS.recordsPerRun }, (_, i) => ({
+        session: `claude:${String(i).padStart(3, "0")}${"x".repeat(125)}`,
+        day: "2026-12-08",
+        item: ITEM,
+        text: lone.repeat(FOCUS_LIMITS.record),
+        title: lone.repeat(FOCUS_LIMITS.sessionTitle),
+        project: lone.repeat(FOCUS_LIMITS.project),
+        source: "claude",
+        at: Number.MAX_SAFE_INTEGER,
+      })),
+      days: Array.from({ length: FOCUS_LIMITS.daysPerRun }, (_, i) => ({
+        day: `2026-12-0${i + 1}`,
+        text: lone.repeat(FOCUS_LIMITS.day),
+      })),
+      seen: Array.from({ length: FOCUS_LIMITS.recordsPerRun }, (_, i) => ({
+        session: `claude:${String(i).padStart(3, "0")}${"x".repeat(125)}`,
+        at: Number.MAX_SAFE_INTEGER,
+      })),
+      left: Number.MAX_SAFE_INTEGER,
+    });
+    expect(run.records[0]!.text).toBe("\ufffd".repeat(FOCUS_LIMITS.record));
+    const line = JSON.stringify({
+      v: 1,
+      id: ITEM,
+      at: Number.MAX_SAFE_INTEGER,
+      kind: "run",
+      ...run,
+    });
+    expect(Buffer.byteLength(line + "\n")).toBeLessThanOrEqual(FOCUS_LIMITS.lineBytes);
+  });
+
+  test("a sparse array cannot slip a hole past the row checks", () => {
+    const row = {
+      session: "claude:abc",
+      day: "2026-12-08",
+      item: null,
+      text: "x",
+      title: "t",
+      source: "claude",
+      at: 1,
+    };
+    const base = {
+      trigger: "manual",
+      by: "api",
+      newItems: [],
+      records: [],
+      days: [],
+      seen: [],
+      left: 0,
+    };
+    // eslint-disable-next-line no-sparse-arrays
+    const hole = [, row];
+    expect(() => focusRunBody(structuredClone({ ...base, records: hole }))).toThrow(
+      "Invalid Focus",
+    );
+    // eslint-disable-next-line no-sparse-arrays
+    expect(() => focusRunBody(structuredClone({ ...base, newItems: [,] }))).toThrow(
+      "Invalid Focus",
+    );
+    // eslint-disable-next-line no-sparse-arrays
+    expect(() => focusRunBody(structuredClone({ ...base, days: [,] }))).toThrow("Invalid Focus");
+  });
+
+  test("a line limit below 1 yields nothing", () => {
+    expect(focusLine("abcdef", 0)).toBe("");
+    expect(focusLine("abcdef", -3)).toBe("");
+    expect(focusLine("abcdef", 1)).toBe("…");
   });
 });
