@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { mutateJsonFile } from "@cjhyy/code-shell-core/internal";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import {
@@ -23,13 +23,23 @@ import {
 import { claimBusinessCommit, type BusinessGrant, type BusinessMethods } from "./business-calls.js";
 
 /**
- * The log has a directory of its own: a write locks the file's directory, and
- * locking the sessions root would queue it behind every other writer there.
+ * The log lives beside the sessions root, never in it: everything in the root
+ * is taken for a session. It goes where core keeps a root's own state
+ * (packages/core/src/storage/database.ts, openWriter):
+ * `<parent>/.codeshell-state/<sha256 of the root's name>/`, which sibling
+ * roots sharing a parent never share. A write locks the file's directory, and
+ * core locks the container when it opens its database, so the log has a
+ * directory of its own in there, and its lock is `approval-log.lock` beside it.
  */
-const APPROVAL_LOG_DIRECTORY = ".approval-log";
+const STATE_DIRECTORY = ".codeshell-state";
+const APPROVAL_LOG_DIRECTORY = "approval-log";
 const APPROVAL_LOG_FILE = "approvals-v1.json";
-export const approvalLogFile = (sessionsRoot: string) =>
-  join(sessionsRoot, APPROVAL_LOG_DIRECTORY, APPROVAL_LOG_FILE);
+/** Where a root's log is; the root must exist. */
+export function approvalLogFile(sessionsRoot: string): string {
+  const root = realpathSync(sessionsRoot);
+  const key = createHash("sha256").update(basename(root)).digest("hex");
+  return join(dirname(root), STATE_DIRECTORY, key, APPROVAL_LOG_DIRECTORY, APPROVAL_LOG_FILE);
+}
 /** A larger file is refused rather than replaced. */
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 /** A write keeps the newest records that fit; the count and age limits normally bind first. */
@@ -222,11 +232,21 @@ function change<R>(
   sessionsRoot: string,
   mutation: (rows: unknown[]) => { value?: unknown[]; result: R },
 ) {
-  const directory = join(sessionsRoot, APPROVAL_LOG_DIRECTORY);
-  // Only this user reads the log; the lock and the file never follow a link.
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  if (!lstatSync(directory).isDirectory()) throw Error("The approval log directory is unusable");
-  return mutateJsonFile<unknown[], R>(join(directory, APPROVAL_LOG_FILE), {
+  // As core does: the root and every directory of the log are real directories,
+  // so the lock and the file never follow a link, and only this user enters them.
+  mkdirSync(sessionsRoot, { recursive: true, mode: 0o700 });
+  if (!lstatSync(sessionsRoot).isDirectory()) throw Error("The sessions root is unusable");
+  const file = approvalLogFile(sessionsRoot);
+  const directory = dirname(file);
+  for (const path of [dirname(dirname(directory)), dirname(directory), directory]) {
+    try {
+      mkdirSync(path, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    if (!lstatSync(path).isDirectory()) throw Error("The approval log directory is unusable");
+  }
+  return mutateJsonFile<unknown[], R>(file, {
     maxBytes: MAX_FILE_BYTES,
     mode: 0o600,
     parse(raw) {

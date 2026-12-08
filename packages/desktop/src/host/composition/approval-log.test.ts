@@ -1,18 +1,20 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { acquireFileLock } from "@cjhyy/code-shell-core/internal";
+import { basename, dirname, join } from "node:path";
+import { acquireFileLock, acquireLockOnPath } from "@cjhyy/code-shell-core/internal";
 import {
   APPROVAL_LOG_MAX_RECORDS,
   APPROVAL_LOG_RETENTION_MS,
@@ -30,13 +32,19 @@ import {
 } from "./approval-log.js";
 
 const roots: string[] = [];
-/** A sessions root inside a private temporary directory (the lock sits beside it). */
+/** A sessions root inside a private temporary directory (the log sits beside it). */
 function sessionsRoot() {
   const parent = mkdtempSync(join(tmpdir(), "approval-log-"));
   roots.push(parent);
   const root = join(parent, "sessions");
   mkdirSync(root);
   return root;
+}
+/** Where core keeps a root's own state (packages/core/src/storage/database.ts). */
+function stateContainer(root: string) {
+  const real = realpathSync(root);
+  const key = createHash("sha256").update(basename(real)).digest("hex");
+  return join(dirname(real), ".codeshell-state", key);
 }
 afterEach(() => {
   for (const path of roots.splice(0)) rmSync(path, { recursive: true, force: true });
@@ -217,28 +225,99 @@ describe("approval log storage", () => {
     }
   });
 
-  test("keeps its file in a directory of its own, private to the user", () => {
+  test("keeps its file beside the sessions root, in core's container for it, private to the user", () => {
     const root = sessionsRoot();
     appendApprovalLog(root, { records: [entry()] }, permit(), NOW);
-    expect(file(root)).toBe(join(root, ".approval-log", "approvals-v1.json"));
-    expect(readdirSync(root)).toEqual([".approval-log"]);
-    expect(statSync(dirname(file(root))).mode & 0o777).toBe(0o700);
+    // Nothing appears in the root, where every entry is taken for a session.
+    expect(readdirSync(root)).toEqual([]);
+    const container = stateContainer(root);
+    expect(file(root)).toBe(join(container, "approval-log", "approvals-v1.json"));
+    // The container holds the log's directory and nothing left over from a write.
+    expect(readdirSync(container)).toEqual(["approval-log"]);
+    for (const directory of [dirname(container), container, dirname(file(root))])
+      expect(statSync(directory).mode & 0o777).toBe(0o700);
     expect(statSync(file(root)).mode & 0o777).toBe(0o600);
   });
 
-  test("never writes through a link in place of its directory", () => {
+  test("sessions roots that share a parent keep logs of their own", () => {
+    const one = sessionsRoot();
+    const two = join(dirname(one), "sessions-2");
+    mkdirSync(two);
+    appendApprovalLog(one, { records: [entry({ summary: "one" })] }, permit(), NOW);
+    appendApprovalLog(two, { records: [entry({ summary: "two" })] }, permit(), NOW);
+    const summaries = (root: string) =>
+      listApprovalLog(root, {}, NOW).records.map((row) => row.summary);
+    expect(summaries(one)).toEqual(["one"]);
+    expect(summaries(two)).toEqual(["two"]);
+    expect(readdirSync(one)).toEqual([]);
+    expect(readdirSync(two)).toEqual([]);
+  });
+
+  test("a root reached through a linked directory has the one log, kept beside the real root", () => {
     const root = sessionsRoot();
-    const elsewhere = join(dirname(root), "elsewhere");
-    mkdirSync(elsewhere);
-    symlinkSync(elsewhere, join(root, ".approval-log"));
-    expect(() => appendApprovalLog(root, { records: [entry()] }, permit(), NOW)).toThrow();
-    expect(readdirSync(elsewhere)).toEqual([]);
+    const alias = mkdtempSync(join(tmpdir(), "approval-log-alias-"));
+    roots.push(alias);
+    symlinkSync(dirname(root), join(alias, "parent"));
+    appendApprovalLog(join(alias, "parent", "sessions"), { records: [entry()] }, permit(), NOW);
+    expect(listApprovalLog(root, {}, NOW).records).toHaveLength(1);
+    expect(readdirSync(alias)).toEqual(["parent"]);
+  });
+
+  test("a root named with . or .. has the one log, kept beside it", () => {
+    const root = sessionsRoot();
+    appendApprovalLog(`${root}/.`, { records: [entry({ summary: "dot" })] }, permit(), NOW);
+    appendApprovalLog(
+      `${root}/../sessions`,
+      { records: [entry({ summary: "up" })] },
+      permit(),
+      NOW,
+    );
+    expect(readdirSync(root)).toEqual([]);
+    const summaries = listApprovalLog(root, {}, NOW).records.map((row) => row.summary);
+    expect(summaries.sort()).toEqual(["dot", "up"]);
+  });
+
+  test("never writes through a link, in place of the root or of any directory of the log", () => {
+    const linkedRoot = sessionsRoot();
+    const realRoot = join(dirname(linkedRoot), "real-sessions");
+    mkdirSync(realRoot);
+    rmSync(linkedRoot, { recursive: true });
+    symlinkSync(realRoot, linkedRoot);
+    expect(() => appendApprovalLog(linkedRoot, { records: [entry()] }, permit(), NOW)).toThrow();
+    expect(existsSync(join(dirname(linkedRoot), ".codeshell-state"))).toBe(false);
+    // Each of the log's directories in turn: the container's parent, the container, its own.
+    for (const depth of [1, 2, 3]) {
+      const root = sessionsRoot();
+      const parts = [".codeshell-state", basename(stateContainer(root)), "approval-log"];
+      let at = realpathSync(dirname(root));
+      for (const part of parts.slice(0, depth - 1)) mkdirSync((at = join(at, part)));
+      const elsewhere = mkdtempSync(join(tmpdir(), "approval-log-elsewhere-"));
+      roots.push(elsewhere);
+      symlinkSync(elsewhere, join(at, parts[depth - 1]!));
+      expect(() => appendApprovalLog(root, { records: [entry()] }, permit(), NOW)).toThrow();
+      expect(readdirSync(elsewhere)).toEqual([]);
+    }
   });
 
   test("a writer holding the sessions root's lock never holds up the log", () => {
     const root = sessionsRoot();
     // As another file written beside the sessions would: it locks their directory.
     const release = acquireFileLock(join(root, "other-v1.json"));
+    try {
+      const started = Date.now();
+      appendApprovalLog(root, { records: [entry()] }, permit(), NOW);
+      expect(listApprovalLog(root, {}, NOW).records).toHaveLength(1);
+      expect(Date.now() - started).toBeLessThan(5_000);
+    } finally {
+      release();
+    }
+  });
+
+  test("nor does core opening its state database, which locks the container", () => {
+    const root = sessionsRoot();
+    const container = stateContainer(root);
+    mkdirSync(container, { recursive: true, mode: 0o700 });
+    const release = acquireLockOnPath(container);
     try {
       const started = Date.now();
       appendApprovalLog(root, { records: [entry()] }, permit(), NOW);
