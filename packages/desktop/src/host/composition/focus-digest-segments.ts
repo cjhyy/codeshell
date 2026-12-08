@@ -46,8 +46,12 @@ export function focusSegments(
   const dayOf = options.dayOf ?? focusDay;
   const scrub = options.scrub ?? ((text: string) => text);
   const days = new Map<string, FocusEntry[]>();
-  for (const entry of [...entries].sort((a, b) => a.at - b.at)) {
-    if (!Number.isFinite(entry.at) || entry.at <= options.after || !entry.text.trim()) continue;
+  // The log only takes whole, non-negative, safe-integer times.
+  const whole = entries
+    .map((entry) => ({ ...entry, at: Math.floor(entry.at) }))
+    .filter((entry) => Number.isSafeInteger(entry.at) && entry.at >= 0);
+  for (const entry of whole.sort((a, b) => a.at - b.at)) {
+    if (entry.at <= options.after || !entry.text.trim()) continue;
     const day = dayOf(entry.at);
     days.set(day, [...(days.get(day) ?? []), entry]);
   }

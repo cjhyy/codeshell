@@ -15,11 +15,12 @@ import {
 } from "@cjhyy/code-shell-pet/disclosure";
 import { assertSafeSessionId } from "@cjhyy/code-shell-server/storage";
 import { redactSecrets } from "../../main/redact-secrets.js";
-import type {
-  FocusDigestRequest,
-  FocusDigests,
-  FocusSegment,
-  FocusSegmentState,
+import {
+  FOCUS_SESSION,
+  type FocusDigestRequest,
+  type FocusDigests,
+  type FocusSegment,
+  type FocusSegmentState,
 } from "../../shared/focus-log.js";
 import {
   focusSegments,
@@ -154,7 +155,7 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
 
   for (const row of options.native) {
     const ref = `codeshell:${row.id}`;
-    if (ignored.has(ref)) continue;
+    if (!FOCUS_SESSION.test(ref) || ignored.has(ref)) continue;
     try {
       assertSafeSessionId(row.id);
       const file = join(options.sessionsDir, row.id, "transcript.jsonl");
@@ -192,7 +193,8 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
     try {
       for (const session of discover()) {
         const ref = `${source}:${session.sessionId}`;
-        if (ignored.has(ref) || session.lastModified <= after(ref)) continue;
+        if (!FOCUS_SESSION.test(ref) || ignored.has(ref) || session.lastModified <= after(ref))
+          continue;
         try {
           const tail = externalFocusEntries(readTailLines(session.file, FOCUS_TAIL_BYTES), parse);
           add(

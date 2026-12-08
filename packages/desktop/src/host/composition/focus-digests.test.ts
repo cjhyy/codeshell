@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { FOCUS_SESSION } from "../../shared/focus-log.js";
 import { focusSegments, type FocusEntry } from "./focus-digest-segments.js";
 import { FOCUS_TAIL_BYTES, nativeFocusEntries, readFocusDigests } from "./focus-digests.js";
 import { listFocusNativeSessions } from "./focus-native-sessions.js";
@@ -358,6 +359,68 @@ describe("readFocusDigests", () => {
     });
     expect(digests.segments).toHaveLength(1);
     expect(digests.segments[0]).toMatchObject({ partial: true, prompts: ["最后一句"] });
+  });
+
+  test("a session whose reference the log would reject is skipped, the rest still read", async () => {
+    const f = fixture();
+    const good = "11111111-1111-4111-8111-111111111111";
+    f.claude(good, "cli", NOW - 2 * HOUR);
+    f.claude("c".repeat(129), "cli", NOW - 2 * HOUR);
+    f.claude("has+plus", "cli", NOW - 2 * HOUR);
+    f.codex("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "codex_vscode", NOW - HOUR);
+    f.codex("x".repeat(129), "codex_vscode", NOW - HOUR);
+    f.codex("bad:id", "codex_vscode", NOW - HOUR);
+    f.native("ok", NOW - HOUR, message("user", "好的", NOW - HOUR));
+    const native = ["ok", "a b", "n".repeat(129)].map((id) => ({ id, title: id, cwd: "" }));
+    const digests = await f.read({ native });
+    expect(digests.segments.map((segment) => segment.session).sort()).toEqual([
+      "claude:" + good,
+      "codeshell:ok",
+      "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    ]);
+  });
+
+  test("odd timestamps never produce a segment time the log would reject", async () => {
+    const f = fixture();
+    const id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    f.native(
+      id,
+      NOW - HOUR,
+      message("user", "小数时间", 1765000000000.7),
+      message("user", "超范围时间", Number.MAX_SAFE_INTEGER * 4),
+      message("user", "负数时间", -5),
+      message("assistant", [{ type: "text", text: "正常" }], NOW - HOUR),
+    );
+    const digests = await f.read({
+      native: [{ id, title: "怪时间", cwd: "" }],
+      scopes: { claude: null, codex: null },
+      since: 0,
+    });
+    const prompts = digests.segments.flatMap((segment) => segment.prompts);
+    expect(prompts).toContain("小数时间");
+    expect(prompts).not.toContain("超范围时间");
+    expect(prompts).not.toContain("负数时间");
+    const [first] = digests.segments;
+    expect(first!.from).toBe(1765000000000);
+    for (const segment of digests.segments) {
+      expect(FOCUS_SESSION.test(segment.session)).toBe(true);
+      expect(Number.isSafeInteger(segment.from) && segment.from >= 0).toBe(true);
+      expect(Number.isSafeInteger(segment.to) && segment.to >= 0).toBe(true);
+    }
+  });
+
+  test("every segment of a mixed read passes the log's own reference and time checks", async () => {
+    const f = fixture();
+    f.claude("11111111-1111-4111-8111-111111111111", "cli", NOW - 2 * HOUR);
+    f.codex("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "codex_vscode", NOW - HOUR);
+    f.native("ok", NOW - HOUR, message("user", "好的", NOW - HOUR));
+    const digests = await f.read({ native: [{ id: "ok", title: "ok", cwd: "" }] });
+    expect(digests.segments).toHaveLength(3);
+    for (const segment of digests.segments) {
+      expect(FOCUS_SESSION.test(segment.session)).toBe(true);
+      expect(Number.isSafeInteger(segment.from) && segment.from >= 0).toBe(true);
+      expect(Number.isSafeInteger(segment.to) && segment.to >= 0).toBe(true);
+    }
   });
 });
 
