@@ -83,6 +83,22 @@ export class NativeRemoteClient {
     void this.account?.connect().catch(() => {});
     void this.mobile?.connect().catch(() => {});
   }
+  async settleAccountRefresh() {
+    if (!this.peer) return;
+    // The refresh request has a 15s network deadline. If the Host or keyring
+    // stalls, let the quit handler offer retry while the original save continues.
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        this.peer.call<void>("cloud/shutdown", {}),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(Error("账号凭据保存尚未完成。")), 30_000).unref();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   disconnect() {
     this.peer?.close();
   }

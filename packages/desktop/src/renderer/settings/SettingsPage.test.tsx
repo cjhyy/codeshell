@@ -154,8 +154,10 @@ describe("SettingsPage", () => {
     );
 
     expect(html).toContain(">账号管理</h1>");
-    expect(html).toContain("不登录也可使用本地项目、模型和 MCP");
-    expect(html).toContain("云服务地址");
+    // Before the saved account is read, the module neither claims "signed out"
+    // nor offers the sign-in form.
+    expect(html).toContain("正在读取本机账号…");
+    expect(html).not.toContain("云服务地址");
     expect(html).not.toContain('role="dialog"');
   });
 

@@ -99,7 +99,7 @@ export class CloudAccountManager {
   private loaded = false;
   private loading?: Promise<void>;
   private grantWrites: Promise<void> = Promise.resolve();
-  private disposed = false;
+  private disposed?: Promise<void>;
   private readonly statusListeners = new Set<(status: CloudAccountStatus) => void>();
   private saved?: SavedCloudAccount;
   private state: CloudAccountStatus["state"] = "signed-out";
@@ -120,6 +120,8 @@ export class CloudAccountManager {
   constructor(
     private readonly deps: {
       store: GrantStorage<SavedCloudAccount>;
+      /** A rotating grant belongs to the account, even if its initiating document closes. */
+      saveRefreshedGrant?: GrantStorage<SavedCloudAccount>["save"];
       request?: CloudAccountTransport;
       openExternal: (url: string) => Promise<void>;
       prepareGitHubLink?: (
@@ -173,11 +175,16 @@ export class CloudAccountManager {
   }
 
   /** Merge profile and token changes in persistence order, with authority checked after OS prompts. */
-  private writeGrant(current: () => void, build: () => SavedCloudAccount) {
+  private writeGrant(
+    current: () => void,
+    build: () => SavedCloudAccount,
+    save: GrantStorage<SavedCloudAccount>["save"] = (grant, check) =>
+      this.deps.store.save(grant, check),
+  ) {
     const pending = this.grantWrites.then(async () => {
       current();
       const next = build();
-      await this.deps.store.save(next, current);
+      await save(next, current);
       current();
       this.saved = next;
       return next;
@@ -220,10 +227,19 @@ export class CloudAccountManager {
   }
   /** Cancel this host's work without revoking a saved account session. */
   dispose() {
-    this.disposed = true;
-    this.invalidate();
-    this.operation.abort();
-    this.statusListeners.clear();
+    if (!this.disposed) {
+      // The server may already have spent the old refresh token. Keep custody
+      // available until its replacement is committed, while fencing all callers.
+      this.disposed =
+        this.refresh?.then(
+          () => {},
+          () => {},
+        ) ?? Promise.resolve();
+      this.invalidate({ preserveRefresh: true });
+      this.operation.abort();
+      this.statusListeners.clear();
+    }
+    return this.disposed;
   }
   async overview(
     input: { origin: string; accountId: string },
@@ -404,7 +420,7 @@ export class CloudAccountManager {
       }
     }
   }
-  private invalidate() {
+  private invalidate({ preserveRefresh = false } = {}) {
     this.nativeRevision++;
     this.generation++;
     this.activation = undefined;
@@ -414,8 +430,10 @@ export class CloudAccountManager {
     this.pendingGitHubLink = undefined;
     if (this.githubConnection?.state === "pending") this.githubConnection = { state: "skipped" };
     this.operation = new AbortController();
-    this.refresh = undefined;
-    this.refreshResponse = undefined;
+    if (!preserveRefresh) {
+      this.refresh = undefined;
+      this.refreshResponse = undefined;
+    }
     this.profileUpdate = undefined;
     this.deps.authorityChanged?.();
   }
@@ -1068,6 +1086,7 @@ export class CloudAccountManager {
     requireOrigin(origin);
     const loading = this.load();
     if (loading) await loading;
+    if (this.disposed) throw new Error("云账号服务已关闭。");
     const saved = this.saved;
     if (
       this.state !== "signed-in" ||
@@ -1083,9 +1102,7 @@ export class CloudAccountManager {
     }
     if (saved.accessTokenExpiresAt > this.now() + 30_000) return saved.accessToken;
     if (!this.refresh) {
-      const generation = this.generation;
       const profileRevision = this.profileRevision;
-      const operationSignal = this.operation.signal;
       // A logout can await this one response to revoke the rotated token without
       // persisting it. Client cancellation fences use, not the bounded request.
       const response = this.request({
@@ -1098,42 +1115,42 @@ export class CloudAccountManager {
         try {
           const grant = await response;
           this.validGrant(grant, origin);
+          // Logout and account replacement release ownership. Host shutdown
+          // keeps this one response solely for committing its rotated grant.
+          const current = () => {
+            if (
+              this.refreshResponse !== response ||
+              this.saved?.sessionId !== saved.sessionId ||
+              this.saved?.account.id !== saved.account.id
+            )
+              throw new Error("云账号操作已取消。");
+          };
           try {
-            this.current(
-              generation,
-              () =>
-                this.saved?.sessionId === saved.sessionId &&
-                this.saved?.account.id === saved.account.id &&
-                !operationSignal.aborted,
-            );
+            current();
           } catch (error) {
             if (!this.revocationResponses.has(response)) void this.revoke({ ...grant, origin });
             throw error;
           }
           if (grant.account.id !== saved.account.id || grant.sessionId !== saved.sessionId)
             throw new Error("云账号授权发生变化，请重新登录。");
-          const current = () =>
-            this.current(
-              generation,
-              () =>
-                this.saved?.sessionId === saved.sessionId &&
-                this.saved?.account.id === saved.account.id &&
-                !operationSignal.aborted,
-            );
           let next: SavedCloudAccount;
           try {
-            next = await this.writeGrant(current, () => {
-              const rotated = savedGrant(grant, origin);
-              if (
-                profileRevision !== this.profileRevision &&
-                this.saved?.sessionId === saved.sessionId
-              )
-                rotated.account = { ...this.saved.account };
-              return rotated;
-            });
+            next = await this.writeGrant(
+              current,
+              () => {
+                const rotated = savedGrant(grant, origin);
+                if (
+                  profileRevision !== this.profileRevision &&
+                  this.saved?.sessionId === saved.sessionId
+                )
+                  rotated.account = { ...this.saved.account };
+                return rotated;
+              },
+              this.deps.saveRefreshedGrant,
+            );
             current();
           } catch (error) {
-            if (generation !== this.generation) {
+            if (this.refreshResponse !== response) {
               if (!this.revocationResponses.has(response)) void this.revoke({ ...grant, origin });
               throw error;
             }
@@ -1146,12 +1163,14 @@ export class CloudAccountManager {
             }
             throw error;
           }
-          this.armExpiry();
-          this.publish("signed-in");
+          if (!this.disposed) {
+            this.armExpiry();
+            this.publish("signed-in");
+          }
           return next.accessToken;
         } catch (error) {
           if (
-            generation === this.generation &&
+            this.refreshResponse === response &&
             error instanceof CloudAccountHttpError &&
             (error.status === 401 || error.status === 403)
           )
@@ -1168,6 +1187,7 @@ export class CloudAccountManager {
         .catch(() => {});
     }
     const token = await this.refresh;
+    if (this.disposed) throw new Error("云账号服务已关闭。");
     signal?.throwIfAborted();
     return token;
   }

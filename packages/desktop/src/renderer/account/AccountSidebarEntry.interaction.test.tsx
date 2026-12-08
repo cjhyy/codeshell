@@ -33,6 +33,7 @@ const scenarios = {
     "preserves account settings and drafts when Escape cancels Chinese input composition",
   "late-response": "keeps live account events when the initial status response arrives late",
   "late-failure": "keeps live account events when the initial status request fails late",
+  restoring: "shows that the saved account is being read instead of offering sign-in",
   unavailable: "keeps account management usable when account status cannot be read",
   cleanup:
     "unsubscribes when leaving settings or unmounting while status requests are still pending",

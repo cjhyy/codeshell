@@ -15,7 +15,7 @@ export function registerNativeShutdown(options: {
   disposeOperationBatchHost: Stop;
   disposeOperationResolutionHost: Stop;
   stopIngress(): void;
-  desktopHost: { dispose: Stop };
+  desktopHost: { dispose: Stop; remote: { settleAccountRefresh(): Promise<void> } };
   desktopModules: { dispose: Stop };
   withdrawWindows(): void;
   stopMimi(): readonly unknown[];
@@ -38,6 +38,7 @@ export function registerNativeShutdown(options: {
     cancelQuit: cancelPendingUpdateInstall,
     showFailureDialog: (request) => dialog.showMessageBox(request),
     restoreMainWindow: options.restoreMainWindow,
+    settleAccountRefresh: () => desktopHost.remote.settleAccountRefresh(),
     async cleanup() {
       options.stopIngress();
       const desktopHostShutdown = desktopHost.dispose();

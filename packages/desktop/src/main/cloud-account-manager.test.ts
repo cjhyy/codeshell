@@ -844,6 +844,26 @@ test("rotating refresh is singleflight, persisted before use and scoped to the s
   expect(ctx.saved()?.refreshToken).toBe(next.refreshToken);
   expect(ctx.writes()).toBe(1);
 });
+test("host disposal commits an in-flight rotation without returning or revoking its token", async () => {
+  const old = grant({ accessTokenExpiresAt: Date.now() - 1 });
+  const rotated = grant({ account: old.account, sessionId: old.sessionId });
+  const response = deferred<SavedCloudAccount>();
+  const ctx = setup(old, async () => response.promise);
+  const token = ctx.manager.getCredential(origin);
+  await waitForRequest(ctx.requests, "/refresh");
+  const closing = ctx.manager.dispose();
+  expect(ctx.manager.dispose()).toBe(closing);
+  await expect(ctx.manager.getCredential(origin)).rejects.toThrow();
+  response.resolve(rotated);
+  await closing;
+  await expect(token).rejects.toThrow();
+  expect(ctx.requests.map((r) => r.path)).toEqual(["/api/v1/account/refresh"]);
+  const reopened = setup(ctx.saved());
+  expect(await reopened.manager.getCredential(origin)).toBe(rotated.accessToken);
+  expect(reopened.saved()?.refreshToken).toBe(rotated.refreshToken);
+  expect(reopened.requests).toHaveLength(0);
+});
+
 test("logout fences late refresh and login results, retiring only account-scoped relay identity", async () => {
   const old = grant({ accessTokenExpiresAt: Date.now() + 1000 });
   const response = deferred<unknown>();

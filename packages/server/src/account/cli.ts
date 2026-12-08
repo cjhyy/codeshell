@@ -263,7 +263,7 @@ export async function runAccountCli(
       try {
         if (options.memory) await manager.logout();
       } finally {
-        manager.dispose();
+        await manager.dispose();
       }
     }
   } finally {

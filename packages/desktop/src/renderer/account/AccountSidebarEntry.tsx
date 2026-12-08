@@ -15,6 +15,9 @@ export function AccountSidebarEntry({ onOpenAccountSettings, ...props }: Props) 
   const { t } = useT();
   const toast = useToast();
   const [status, setStatus] = useState<CloudAccountStatus>({ state: "signed-out" });
+  // The saved account is read from the OS keyring after launch. Until the first
+  // answer arrives, "not signed in" would be a guess, so show that it is being read.
+  const [restoring, setRestoring] = useState(true);
   const [unavailable, setUnavailable] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const loggingOutRef = useRef(false);
@@ -34,6 +37,7 @@ export function AccountSidebarEntry({ onOpenAccountSettings, ...props }: Props) 
       statusRevisionRef.current += 1;
       if (next.state === "signed-in") signedInRevisionRef.current += 1;
       setStatus(next);
+      setRestoring(false);
       setUnavailable(false);
     });
     // A status event can arrive while this first IPC request is still pending.
@@ -43,9 +47,11 @@ export function AccountSidebarEntry({ onOpenAccountSettings, ...props }: Props) 
       (next) => {
         if (!active || receivedStatus) return;
         setStatus(next);
+        setRestoring(false);
       },
       () => {
         if (!active || receivedStatus) return;
+        setRestoring(false);
         setUnavailable(true);
       },
     );
@@ -58,17 +64,21 @@ export function AccountSidebarEntry({ onOpenAccountSettings, ...props }: Props) 
 
   const username = status.account?.username;
   const name = status.account?.displayName || username;
-  const label = name || t("settingsX.cloudAccount.signInAccount");
+  const label =
+    name ||
+    t(restoring ? "settingsX.cloudAccount.restoring" : "settingsX.cloudAccount.signInAccount");
   const accessibleLabel = name ? `${t("settingsX.cloudAccount.manage")}: ${name}` : label;
-  const detail = unavailable
-    ? t("settingsX.cloudAccount.unavailable")
-    : status.state === "signed-in"
-      ? t("settingsX.cloudAccount.signedIn")
-      : status.state === "signing-in"
-        ? t("settingsX.cloudAccount.signingIn")
-        : status.state === "storage-error"
-          ? t("settingsX.cloudAccount.storageError")
-          : t("settingsX.cloudAccount.localMode");
+  const detail = restoring
+    ? t("settingsX.cloudAccount.restoring")
+    : unavailable
+      ? t("settingsX.cloudAccount.unavailable")
+      : status.state === "signed-in"
+        ? t("settingsX.cloudAccount.signedIn")
+        : status.state === "signing-in"
+          ? t("settingsX.cloudAccount.signingIn")
+          : status.state === "storage-error"
+            ? t("settingsX.cloudAccount.storageError")
+            : t("settingsX.cloudAccount.localMode");
   const logoutDisabled =
     loggingOut || status.state === "signing-in" || status.githubConnection?.state === "pending";
   const logout = async () => {
