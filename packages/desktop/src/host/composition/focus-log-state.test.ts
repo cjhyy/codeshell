@@ -811,6 +811,14 @@ describe("edits the state does not allow", () => {
     expect(reason(state, { op: "reopen", item: ids[0]!, expectedRevision: 2 })).toBe("allowed");
   });
 
+  test("with the most sessions already left out, leaving out one more is refused", () => {
+    const state = emptyFocusState();
+    for (let n = 0; n < FOCUS_LIMITS.planSessions; n += 1) state.ignored.add(`claude:s${n}`);
+    expect(reason(state, { op: "ignore", session: "codex:new" })).toBe("ignored-full");
+    // One already left out changes no count.
+    expect(reason(state, { op: "ignore", session: "claude:s1" })).toBe("allowed");
+  });
+
   test("a run past a hundred open Focuses sends its new Focus's records to Other", () => {
     const { state } = crowded();
     const settled = settleFocusRun(state, {
