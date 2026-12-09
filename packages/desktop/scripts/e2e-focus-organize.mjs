@@ -249,7 +249,10 @@ async function apiModel() {
       }),
       { mode: 0o600 },
     );
-    const at = Date.now() - 10_000;
+    // Every line below is stamped from `at`, not from the clock when it is written:
+    // the scenario stays inside one local day even when a run crosses midnight.
+    let at = Date.now() - 10_000;
+    if (dayOf(at) !== dayOf(at + 10_000)) at -= 10_000;
     const today = dayOf(at);
     await seedNative(at, "核对 0.12 发版清单", "清单核对完，只差 Windows 签名。");
     await seedClaude(at);
@@ -308,7 +311,7 @@ async function apiModel() {
     assert.equal(overview.other.sessions, 0);
     assert.equal(overview.items.find((item) => item.id === phone).sessions, 1);
 
-    const later = Date.now();
+    const later = at + 5_000;
     await appendFile(
       codexRollout(CODEX),
       codexExchange(later, "重试还是失败，再看看", "原因是超时太短。"),
@@ -433,7 +436,8 @@ async function externalModel() {
     const turns = await cli.invocations();
     assert.equal(turns.length, 1, "One hidden question was asked");
     assert(turns[0].prompt.includes("segments"), "The question carried the session excerpts");
-    assert.deepEqual(turns[0].tools, [], "The question Session has no tools to call");
+    // Which tools the hidden Session is given is held by external-runtime-tool-presets.test.ts
+    // (`catalog: []`): the stand-in only records the calls its own script makes.
     assert.deepEqual(
       (await readdir(sessionsDir)).filter((name) => name.startsWith("pet-focus-")),
       [],

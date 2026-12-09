@@ -32,6 +32,20 @@ const segment: FocusSegment = {
   to: T0 + 60_000,
 };
 
+/** Desktop log lines containing `match`, once `count` of them were written (the logger writes asynchronously). */
+async function logged(match: string, count: number) {
+  const dir = join(process.env.CODE_SHELL_HOME!, "logs", "desktop");
+  let lines: Array<{ msg: string; source?: string; error?: string }> = [];
+  for (let tries = 0; tries < 50 && lines.length < count; tries += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    lines = readdirSync(dir)
+      .flatMap((name) => readFileSync(join(dir, name), "utf8").split("\n"))
+      .filter((line) => line.includes(match))
+      .map((line) => JSON.parse(line));
+  }
+  return lines;
+}
+
 /** Mimi on Claude Code: Focus asks through a hidden external question. */
 function setup(
   options: { runtime?: boolean; digests?: object; reportProjects?: () => Promise<void> } = {},
@@ -123,6 +137,25 @@ describe("Focus in Main's composition", () => {
     expect(new Set(f.sent)).toEqual(new Set(["open:taskInbox:focusChanged"]));
   });
 
+  test("the sessions are read only once the projects have been reported", async () => {
+    let reported: (() => void) | undefined;
+    const f = setup({
+      reportProjects: () =>
+        new Promise<void>((resolve) => {
+          reported = resolve;
+        }),
+    });
+    const run = f.focus.organizer.start("manual");
+    for (let tries = 0; !reported && tries < 2_000; tries += 1)
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The Host reads no Claude Code or Codex session before it knows the projects.
+    expect(f.steps).toEqual(["log:plan"]);
+    reported!();
+    expect(await run).toMatchObject({ status: "done", records: 1 });
+    expect(f.steps.slice(0, 2)).toEqual(["log:plan", "focus/digests:"]);
+  });
+
   test("an organize still reads its sessions when reporting the projects fails", async () => {
     const f = setup({
       reportProjects: async () => {
@@ -131,6 +164,9 @@ describe("Focus in Main's composition", () => {
     });
     expect(await f.focus.organizer.start("manual")).toMatchObject({ status: "done", records: 1 });
     expect(f.steps).toContain("focus/digests:");
+    expect(await logged('"focus.digests.projects_failed"', 1)).toEqual([
+      expect.objectContaining({ error: "Error: projects unavailable" }),
+    ]);
   });
 
   test("a failed question says it was Focus's", async () => {
@@ -153,15 +189,7 @@ describe("Focus in Main's composition", () => {
       },
     });
     await f.focus.organizer.start("manual");
-    const dir = join(process.env.CODE_SHELL_HOME!, "logs", "desktop");
-    let lines: Array<{ msg: string; source?: string; error?: string }> = [];
-    for (let tries = 0; tries < 50 && lines.length < 3; tries += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      lines = readdirSync(dir)
-        .flatMap((name) => readFileSync(join(dir, name), "utf8").split("\n"))
-        .filter((line) => line.includes('"focus.digests.'))
-        .map((line) => JSON.parse(line));
-    }
+    const lines = await logged('"focus.digests.', 3);
     expect(lines.map(({ msg, source, error }) => [msg, source, error]).sort()).toEqual([
       ["focus.digests.source_failed", "codex", "EACCES"],
       ["focus.digests.source_truncated", "claude", undefined],

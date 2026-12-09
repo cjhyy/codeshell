@@ -32,10 +32,10 @@ import {
 export const ORGANIZE_TIMEOUT_MS = 180_000;
 export const ORGANIZE_BATCHES_MAX = 3;
 /**
- * Longer than the slowest run: reading the excerpts takes up to 120 s before
- * the first batch, then a batch is two questions of 180 s, each to at most two
- * models, and the claim is renewed before every batch. The worst case, about
- * 855 s, stays under these 900 s.
+ * Longer than the slowest run: reporting the projects takes up to 15 s and
+ * reading the excerpts up to 120 s before the first batch, then a batch is two
+ * questions of 180 s, each to at most two models, and the claim is renewed
+ * before every batch. The worst case, about 870 s, stays under these 900 s.
  */
 export const ORGANIZE_LEASE_MS = 15 * 60_000;
 /** Segments in one question by size as well: with the Focus list and the days, a question stays near 40k characters. */
