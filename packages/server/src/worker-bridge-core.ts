@@ -39,7 +39,11 @@ export interface WorkerFrameMeta {
   origin: "renderer" | "mobile" | "host" | "serve";
   /** Producer label for logs and audits. It is never an authorization input. */
   producer: string;
-  /** The native mobile gateway has admitted this user turn for display in the workbench. */
+  /**
+   * A trusted mobile or Host producer has admitted this user turn for display in
+   * the workbench. Its Session may have no owning window (phone turns, Mimi
+   * delegations), so its output reaches workbenches only through this mirror.
+   */
   mirrorMobileChat?: true;
 }
 
