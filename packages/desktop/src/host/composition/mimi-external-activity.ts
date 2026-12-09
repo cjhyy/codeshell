@@ -6,10 +6,11 @@ import {
 } from "../../main/pet/external-session-visibility.js";
 import type { DesktopPetSession } from "../../main/pet/pet-state-aggregator.js";
 import type {
+  ExternalSessionPageRequest,
   MimiRecentRange,
   MimiRecentSessionsSnapshot,
 } from "../../shared/mimi-recent-sessions.js";
-import { readMimiRecentSessions } from "./mimi-recent-sessions.js";
+import { externalSessionPage, readMimiRecentSessions } from "./mimi-recent-sessions.js";
 
 /**
  * Lives in the history worker. External Claude Code / Codex sessions are read
@@ -30,6 +31,11 @@ export function createMimiExternalActivity(
       return {};
     }
   };
+  const scopes = (roots: string[]) =>
+    resolveExternalDiscoveryScopes(
+      settings(resolveNoRepoCwd(), "user"),
+      new Map(roots.map((cwd) => [cwd, settings(cwd, "project")] as const)),
+    );
   return {
     /** Keeps the project list the projection reports; returns no projection rows. */
     async snapshot(input: { projectCwds?: string[] }): Promise<DesktopPetSession[]> {
@@ -37,15 +43,13 @@ export function createMimiExternalActivity(
       return [];
     },
     recent(input: { sinceDays: MimiRecentRange }): Promise<MimiRecentSessionsSnapshot> {
-      const scopes = resolveExternalDiscoveryScopes(
-        settings(resolveNoRepoCwd(), "user"),
-        new Map(projectCwds.map((cwd) => [cwd, settings(cwd, "project")] as const)),
-      );
       return (options.readRecent ?? readMimiRecentSessions)({
         sinceDays: input.sinceDays,
-        scopes,
+        scopes: scopes(projectCwds),
       });
     },
+    page: ({ request, roots }: { request: ExternalSessionPageRequest; roots: string[] }) =>
+      externalSessionPage(request, scopes(roots)),
     close() {},
   };
 }

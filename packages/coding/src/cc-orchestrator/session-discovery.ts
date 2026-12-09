@@ -155,7 +155,7 @@ export interface DiscoverOptions {
    * Applied after the identity read, before the title read and the limit, so
    * excluded sessions never fill the result or cost a content read.
    */
-  include?: (session: DiscoveredSessionIdentity) => boolean;
+  include?: (session: DiscoveredSessionIdentity, modifiedAt: number) => boolean;
 }
 
 /** Default room-list window: last 2 weeks AND at most 20 — the intersection. */
@@ -484,7 +484,7 @@ export function discoverRecentClaudeSessions(
     const cwd = identity?.cwd;
     if (!cwd || !externalSessionCwdEnabled(cwd, scope)) continue;
     const entrypoint = identity?.entrypoint;
-    if (opts.include && !opts.include({ sessionId: s.sessionId, cwd, entrypoint })) continue;
+    if (opts.include && !opts.include({ sessionId: s.sessionId, cwd, entrypoint }, s.mtimeMs)) continue;
     let firstMessage = "";
     try {
       firstMessage = cachedSessionTitle(s.file, s.ino, () => {

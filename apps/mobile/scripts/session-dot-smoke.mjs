@@ -103,7 +103,8 @@ try {
   assert.equal(await dot.count(), 0);
   assert.equal(await text(externalTitle).count(), 0);
   for (const title of ["核对模型清单", "讨论方案"]) {
-    await text(title).click();
+    if (title === "讨论方案") await page.getByRole("button", { name: title, exact: true }).click();
+    else await text(title).click();
     await dot.click();
     await page.getByText(" · " + title, { exact: false }).waitFor();
     await text("面板").click();
@@ -111,9 +112,12 @@ try {
     await close();
     await page.getByRole("button", { name: "会话与项目", exact: true }).click();
     await page.getByRole("tab", { name: "项目", exact: true }).click();
-    await text("测试项目").click();
-    await page.getByLabel("搜索会话").waitFor();
-    assert.equal(await dot.count(), 0);
+    // The drawer expands the current project inline.
+    const folder = page.getByRole("button", { name: "测试项目", exact: true });
+    if (!(await page.getByRole("button", { name: "讨论方案", exact: true }).isVisible()))
+      await folder.click();
+    await page.getByRole("button", { name: "讨论方案", exact: true }).waitFor();
+    if (title === "讨论方案") await close();
   }
   assert.deepEqual(cliRequests, []);
   await page.getByRole("tab", { name: "Mimi", exact: true }).click();

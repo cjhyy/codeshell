@@ -51,6 +51,8 @@ import { bindRemoteServices } from "../../host/remote/service.js";
 import { bindRemoteTerminals } from "../../host/composition/remote-terminals.js";
 import { hostedTerminals } from "../../host/composition/terminals.js";
 import { mimiRecordsOperations, readMimiList } from "../../host/composition/mimi-records.js";
+import { getProjectStore } from "../project-store.js";
+import { parseExternalSessionPage } from "../../shared/mimi-recent-sessions.js";
 import { parseMimiRecentSessionsParams } from "../../host/composition/mimi-recent-sessions.js";
 import {
   createMimiRecentSummary,
@@ -373,6 +375,12 @@ const business = new HostBusinessCalls({
   "mimi/tasks": (command, grant) => mimiTasks.run(command, grant),
   ...attention.methods,
   ...segments,
+  "mobile/externalSessionPage": async (input) => {
+    const request = parseExternalSessionPage(input);
+    const projects = await getProjectStore().list();
+    const roots = projects.flatMap(project => project.roots.map(root => root.path));
+    return historyWorker.externalSessionPage({request, roots});
+  },
   "mimi/recentSessions": (input) =>
     historyWorker.mimiRecentSessions(parseMimiRecentSessionsParams(input)),
   "mimi/proactiveState":async(call,grant)=>{

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   claudeTitleText,
   codexTitleText,
+  externalSessionPage,
   parseClaudeAgents,
   parseMimiRecentSessionsParams,
   readMimiRecentSessions,
@@ -496,4 +497,28 @@ describe("recent summary", () => {
     await expect(summary.read({ generate: true, rows: [row] })).rejects.toThrow();
     expect((await summary.read({ generate: false }))?.text).toBe("first");
   });
+});
+
+test("the mobile drawer pages older CLI sessions across identical activity times", () => {
+  const f = fixture();
+  const scopes = { codex: everywhere, claude: null };
+  try {
+    for (let i = 0; i < 43; i++) {
+      const id = "aaaaaaaa-aaaa-4aaa-8aaa-" + String(i).padStart(12, "0");
+      codexSession(f.codexHome, id, i === 0 ? "codeshell" : "Codex Desktop", NOW, false);
+    }
+    const first = externalSessionPage({ source: "codex" }, scopes, f);
+    expect(first.sessions).toHaveLength(40);
+    const last = externalSessionPage(first.next!, scopes, f);
+    expect(last.sessions).toHaveLength(2);
+    expect(last.next).toBeNull();
+    expect(new Set([...first.sessions, ...last.sessions].map((s) => s.sessionId)).size).toBe(42);
+    expect(externalSessionPage({ source: "claude" }, scopes, f)).toEqual({
+      enabled: false,
+      sessions: [],
+      next: null,
+    });
+  } finally {
+    f.done();
+  }
 });

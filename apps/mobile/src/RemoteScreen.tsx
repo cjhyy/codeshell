@@ -28,6 +28,7 @@ import type { MobileProjectMeta, MobileSessionMeta } from "@cjhyy/code-shell-cor
 import { projectForCwd } from "@codeshell/web/lib/format";
 import { remotePlatform } from "@codeshell/web/lib/platform";
 import { HostHome, Row, ProjectList, useTerminalList } from "./HostHome";
+import { SessionDrawer, type DrawerOptions } from "./SessionDrawer";
 import { EdgeBack } from "./EdgeBack";
 import { MimiSettings } from "./MimiSettings";
 import { WorkbenchSheet } from "./WorkbenchSheet";
@@ -74,12 +75,7 @@ type Place = "computer" | "cloud";
 type WorkbenchTab = "chat" | "mimi" | "settings";
 
 type DotPage = "dot" | "panels" | "terminal";
-type Sheet =
-  | "create"
-  | "sessions"
-  | "projects"
-  | "chat-settings"
-  | { page: DotPage; sessionId: string };
+type Sheet = "create" | "sessions" | "chat-settings" | { page: DotPage; sessionId: string };
 
 type Page = { kind: "home" | "sessions" | "projects" } | { kind: "project"; key?: string };
 
@@ -104,11 +100,19 @@ export function RemoteScreen({
   const [tab, setTab] = useState<WorkbenchTab>("chat");
   const { t } = usePhoneLanguage();
   const [browseCli, setBrowseCli] = useState(false);
+  const [requestedSheet, setSheet] = useState<Sheet | null>(null);
+  const [drawer, setDrawer] = useState<DrawerOptions>({
+    mode: "time",
+    provider: "all",
+    external: false,
+  });
+  const [drawerRoom, setDrawerRoom] = useState(false);
+  const drawerCli = requestedSheet === "sessions" && drawer.external;
   const app = useRemoteApp({
     sessionCatalog: "all",
-    externalCliSessions: tab === "mimi",
+    externalCliSessions: tab === "mimi" || drawerCli || drawerRoom,
     discoverExternalCliSessions: browseCli,
-    externalRoomApprovals: tab === "mimi",
+    externalRoomApprovals: tab === "mimi" || drawerRoom,
   });
   useNotificationOpen(app.reauthenticate ?? app.reconnectNow);
   const relay = !!(target.relay || target.accountRelay);
@@ -148,7 +152,6 @@ export function RemoteScreen({
     if (next === "cloud") setCloudOpened(true);
     setPlaceState(next);
   }, []);
-  const [requestedSheet, setSheet] = useState<Sheet | null>(null);
   // Per-session model choice for the next message; "" keeps the session's model.
   const pendingModel = useRef<{ choice: string; label: string; text: string }>(undefined);
 
@@ -397,7 +400,7 @@ export function RemoteScreen({
       release: async () => !relay || (await app.logout()) !== false,
     });
   };
-  const picker = sheet === "sessions" || sheet === "projects";
+  const picker = sheet === "sessions";
   const currentProject = selection
     ? projectForCwd(
         app.sessions.find((s) => s.id === sessionId)?.cwd ?? app.activeCwd,
@@ -432,6 +435,19 @@ export function RemoteScreen({
   };
 
   const roomId = app.activeRoomId;
+  useEffect(() => {
+    if (drawerRoom && !roomId && !app.ccModeRequest) {
+      setDrawerRoom(false);
+      setSheet("sessions");
+    }
+  }, [drawerRoom, roomId, app.ccModeRequest]);
+  const closeRoom = () => {
+    app.leaveRoom();
+    if (drawerRoom) {
+      setDrawerRoom(false);
+      setSheet("sessions");
+    }
+  };
   const roomDraft = roomId ? drafts.current.get("room:" + roomId) : undefined;
   useEffect(() => {
     if (roomId && !drafts.current.has("room:" + roomId)) {
@@ -677,14 +693,14 @@ export function RemoteScreen({
           {tab === "chat" && view !== "home" && !sheet && <EdgeBack onBack={back} />}
         </View>
       </View>
-      {tab === "mimi" && roomId && roomDraft && (
-        <Modal visible onRequestClose={app.leaveRoom} animationType="slide">
+      {(drawerRoom || tab === "mimi") && roomId && roomDraft && (
+        <Modal visible onRequestClose={closeRoom} animationType="slide">
           <View style={[ui.screen, { paddingTop: insets.top }]}>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("backToSessions")}
               style={ui.ghostButton}
-              onPress={app.leaveRoom}
+              onPress={closeRoom}
             >
               <Text style={ui.ghostText}>{t("sessionsBack")}</Text>
             </Pressable>
@@ -703,7 +719,7 @@ export function RemoteScreen({
               bottomInset={insets.bottom}
               rememberScope
             />
-            <EdgeBack onBack={app.leaveRoom} />
+            <EdgeBack onBack={closeRoom} />
           </View>
         </Modal>
       )}
@@ -802,43 +818,38 @@ export function RemoteScreen({
             />
           ) : picker ? (
             <>
-              <View style={styles.segments}>
-                {(["sessions", "projects"] as const).map((tab, i) => (
-                  <Pressable
-                    key={tab}
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected: sheet === tab }}
-                    style={[styles.segment, sheet === tab && { backgroundColor: colors.panelAlt }]}
-                    onPress={() => setSheet(tab)}
-                  >
-                    <Text style={sheet === tab ? ui.text : ui.muted}>{["会话", "项目"][i]}</Text>
-                  </Pressable>
-                ))}
-              </View>
-              {sheet === "projects" ? (
-                <ProjectList
-                  onUnassigned={openUnassigned}
-                  projects={app.projects}
-                  online={app.status === "online"}
-                  onOpen={(item) => {
-                    leaveChat();
-                    openProject(item);
-                  }}
-                />
-              ) : (
-                <SessionList
-                  app={app}
-                  openSessionId={panelSessionId}
-                  scoped={false}
-                  compact
-                  onOpen={(id) => {
-                    app.subagents?.close();
-                    setSheet(null);
-                    setPage({ kind: "sessions" });
-                    openSession(id);
-                  }}
-                />
+              {app.notice && (
+                <Text accessibilityRole="alert" style={styles.notice}>
+                  {app.notice}
+                </Text>
               )}
+              <SessionDrawer
+                app={app}
+                api={api}
+                options={drawer}
+                onChange={setDrawer}
+                current={panelSessionId}
+                onCreate={(p) => {
+                  app.subagents?.close();
+                  openSession(undefined, p);
+                }}
+                onOpen={(id) => {
+                  app.subagents?.close();
+                  setPage({ kind: "sessions" });
+                  openSession(id);
+                }}
+                onExternal={(row) => {
+                  if (app.status !== "online" || app.ccModeRequest) return;
+                  setDrawerRoom(true);
+                  setSheet(null);
+                  app.openCcSession(
+                    row.sessionId,
+                    row.cwd,
+                    "default",
+                    row.source === "codex" ? "codex" : "claude-code",
+                  );
+                }}
+              />
             </>
           ) : sheet === "terminal" ? (
             <NativeTerminal
@@ -1009,15 +1020,11 @@ function SessionList({
   app,
   project,
   scoped,
-  compact,
-  openSessionId,
   onOpen,
 }: {
   app: RemoteApp;
   project?: MobileProjectMeta;
   scoped: boolean;
-  compact?: boolean;
-  openSessionId?: string;
   onOpen: (id?: string) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -1037,11 +1044,9 @@ function SessionList({
   const renderItem = useCallback(
     ({ item }: { item: MobileSessionMeta }) => {
       const unread = app.unreadSessionIds.has(item.id);
-      const selected = item.id === openSessionId;
       return (
         <Pressable
-          accessibilityState={{ selected }}
-          style={[styles.sessionRow, selected && { backgroundColor: colors.panelAlt }]}
+          style={styles.sessionRow}
           disabled={app.status !== "online"}
           onPress={() => onOpen(item.id)}
         >
@@ -1064,14 +1069,12 @@ function SessionList({
         </Pressable>
       );
     },
-    [app.projects, app.unreadSessionIds, openSessionId, app.status, onOpen],
+    [app.projects, app.unreadSessionIds, app.status, onOpen],
   );
 
   return (
     <View style={{ flex: 1 }}>
-      {!compact && !scoped && (
-        <Text style={[styles.sectionTitle, { margin: 16, marginBottom: 0 }]}>历史</Text>
-      )}
+      {!scoped && <Text style={[styles.sectionTitle, { margin: 16, marginBottom: 0 }]}>历史</Text>}
       <View style={styles.listTools}>
         <View style={styles.search}>
           <Feather name="search" size={15} color={colors.muted} />
@@ -1347,21 +1350,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   headerTitle: { color: colors.text, fontSize: 13, fontWeight: "600", flexShrink: 1 },
-  segments: {
-    flexDirection: "row",
-    gap: 4,
-    margin: 12,
-    padding: 3,
-    backgroundColor: colors.panel,
-    borderRadius: 10,
-  },
-  segment: {
-    flex: 1,
-    minHeight: 40,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: 8,
-  },
   headerIcon: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   dotButton: {
     flexDirection: "row",

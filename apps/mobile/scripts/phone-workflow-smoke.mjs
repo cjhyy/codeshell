@@ -113,9 +113,9 @@ try {
   await button("会话与项目").click();
   await page.getByRole("tab", { name: "项目", exact: true }).click();
   await button("无项目").click();
-  await text("独立的讨论").waitFor();
-  await text("目录外的讨论").waitFor();
-  assert.equal(await text("文件夹里的讨论").count(), 0);
+  await button("独立的讨论").waitFor();
+  await button("目录外的讨论").waitFor();
+  assert.equal(await button("文件夹里的讨论").count(), 0);
   await button("新建无项目会话").click();
   await page.getByLabel("消息输入框").waitFor();
   await text("无项目").waitFor();
