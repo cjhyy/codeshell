@@ -192,10 +192,10 @@ export const mimiSettings = {
         invalidTime: "时间没填完整，改好之前不会保存。",
         modelLabel: "整理用的模型",
         modelHint:
-          "手动整理和每天自动整理都用它。选的模型用不了时整理会直接失败，不会换用其他模型。",
+          "手动整理、每天自动整理和周报都用它。选的模型用不了时会直接失败，不会换用其他模型。",
         followMimi: "跟随 Mimi",
         unavailable: "{model}（当前不可用）",
-        unavailableHint: "这个模型现在用不了，整理会失败。请换一个，或改回跟随 Mimi。",
+        unavailableHint: "这个模型现在用不了，整理和周报会失败。请换一个，或改回跟随 Mimi。",
         loadFailed: "Focus 设置读取失败：{error}",
         saveFailed: "没有保存：{error}",
       },
@@ -407,11 +407,11 @@ export const mimiSettings = {
         invalidTime: "The time is incomplete; nothing is saved until it is fixed.",
         modelLabel: "Organize model",
         modelHint:
-          "Used by organizing by hand and every day. If the chosen model cannot be used, organizing fails instead of switching to another model.",
+          "Used by organizing by hand and every day, and by weekly reports. If the chosen model cannot be used, they fail instead of switching to another model.",
         followMimi: "Follow Mimi",
         unavailable: "{model} (unavailable)",
         unavailableHint:
-          "This model cannot be used now, so organizing will fail. Choose another, or follow Mimi again.",
+          "This model cannot be used now, so organizing and weekly reports will fail. Choose another, or follow Mimi again.",
         loadFailed: "Could not read the Focus settings: {error}",
         saveFailed: "Not saved: {error}",
       },

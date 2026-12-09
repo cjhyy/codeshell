@@ -11,7 +11,10 @@ export interface FocusOrganizeSettings {
   enabled: boolean;
   /** Owner-local "HH:MM". */
   time: string;
-  /** The model every Focus organize asks (manual and scheduled); absent = follow Mimi. */
+  /**
+   * The model every Focus organize (manual and scheduled) and week report
+   * asks; absent = follow Mimi.
+   */
   modelKey?: string;
 }
 

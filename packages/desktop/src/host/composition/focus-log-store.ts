@@ -37,6 +37,7 @@ import {
   focusItemView,
   focusOverview,
   focusPlan,
+  focusWeekView,
   parseFocusEvent,
   settleFocusRun,
   type FocusGone,
@@ -124,6 +125,7 @@ export class FocusLogStore {
       if (call.type === "plan") return focusPlan(this.state, call.now, this.bytes);
       const query = call.query;
       if (query.view === "overview") return focusOverview(this.state, this.bytes);
+      if (query.view === "week") return focusWeekView(this.state, query.week);
       const gone = this.goneSessions();
       return query.view === "item"
         ? focusItemView(this.state, query.item, query.before, query.limit, gone)
@@ -139,7 +141,10 @@ export class FocusLogStore {
       // Only a call that appends seals a torn tail. A lease call reads the state
       // and writes the lease file alone, so a log that cannot be written (disk
       // full, read-only) does not hold up releasing it.
-      if (this.bytes > this.offset && (call.type === "edit" || call.type === "run")) {
+      if (
+        this.bytes > this.offset &&
+        (call.type === "edit" || call.type === "run" || call.type === "week")
+      ) {
         // A writer died mid-line. Ending that line repairs its crash and records
         // nothing of this call, so it comes before the permit is claimed; then
         // every process reads the line the same way, and this call is checked
@@ -194,6 +199,10 @@ export class FocusLogStore {
         this.append({ ...base, kind: "edit", edit: checked.edit }, permit);
         const item = checked.item ? this.state.items.get(checked.item) : undefined;
         return { status: "saved", ...(item ? { item: { ...item } } : {}) };
+      }
+      if (call.type === "week") {
+        this.append({ ...base, kind: "week", ...call.week }, permit);
+        return { status: "saved", report: { ...call.week, at: base.at } };
       }
       const run = settleFocusRun(this.state, call.run);
       this.append({ ...base, kind: "run", ...run }, permit);

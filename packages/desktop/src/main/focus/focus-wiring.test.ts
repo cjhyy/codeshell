@@ -1,12 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { SettingsManager } from "@cjhyy/code-shell-core";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTestHome } from "../../../../../tests/helpers/test-home.js";
 import { FocusLogStore } from "../../host/composition/focus-log-store.js";
 import type { FocusSegment } from "../../shared/focus-log.js";
+import { resolveNoRepoCwd } from "../no-repo-cwd.js";
 import { focusLeaseOwner } from "./focus-organize.js";
 import { createDesktopFocus, focusModels } from "./focus-wiring.js";
+import { WEEK_SYSTEM_PROMPT } from "./focus-week-prompt.js";
 
 const DAY = "2026-12-08";
 const T0 = Date.UTC(2026, 11, 8, 4);
@@ -55,15 +60,22 @@ function setup(
     digests?: object;
     reportProjects?: () => Promise<void>;
     leaseOwner?: string;
+    /** What the external model answers, one per question; the organize answer after these. */
+    answers?: string[];
+    /** More settings beside Mimi's external model. */
+    settings?: object;
+    /** Stands in for each question's settings read. */
+    readSettings?: () => ReturnType<SettingsManager["get"]>;
   } = {},
 ) {
+  const answers = [...(options.answers ?? [])];
   const home = mkdtempSync(join(tmpdir(), "focus-wiring-"));
   const restore = setTestHome(home);
   cleanups.push(() => rmSync(home, { recursive: true, force: true }), restore);
   mkdirSync(process.env.CODE_SHELL_HOME!, { recursive: true });
   writeFileSync(
     join(process.env.CODE_SHELL_HOME!, "settings.json"),
-    JSON.stringify({ pet: { chatModelKey: "claude-code/sonnet" } }),
+    JSON.stringify({ pet: { chatModelKey: "claude-code/sonnet" }, ...options.settings }),
   );
   const store = new FocusLogStore(join(home, "sessions"));
   const steps: string[] = [];
@@ -95,7 +107,7 @@ function setup(
     },
     send: async (sessionId: string, input: { modelTraceSource?: string }) => {
       steps.push(`send:${sessionId}:${input.modelTraceSource}`);
-      return { ok: true, reason: "completed", text: ANSWER };
+      return { ok: true, reason: "completed", text: answers.shift() ?? ANSWER };
     },
     stop: async (sessionId: string) => {
       steps.push(`stop:${sessionId}`);
@@ -123,8 +135,71 @@ function setup(
         steps.push("projects");
       }),
     leaseOwner: options.leaseOwner,
+    now: () => T0,
+    readSettings: options.readSettings,
   });
-  return { focus, steps, starts, sent, claims };
+  return { focus, store, steps, starts, sent, claims };
+}
+
+/** An API model served here, so a test sees that it was never called; and the settings naming it. */
+async function servedApi() {
+  const api: string[] = [];
+  const server = createServer((request, response) => {
+    api.push(`${request.method} ${request.url}`);
+    response.writeHead(500).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  cleanups.push(() => void server.close());
+  const settings = {
+    credentials: [
+      {
+        id: "fixture-key",
+        catalogId: "openai",
+        apiKey: "unused-fixture-key",
+        baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+      },
+    ],
+    modelConnections: [
+      {
+        id: "main",
+        catalogId: "openai",
+        tag: "text",
+        model: "gpt-4o",
+        credentialId: "fixture-key",
+      },
+    ],
+    defaults: { text: "main" },
+  };
+  return { api, settings };
+}
+
+/** One Claude Code record this week, so a week report has something to ask about. */
+function recordThisWeek(store: FocusLogStore) {
+  store.run(
+    {
+      type: "run",
+      run: {
+        trigger: "manual",
+        by: "external",
+        newItems: [],
+        records: [
+          {
+            session: "claude:s1",
+            day: DAY,
+            item: null,
+            text: "看了 a025",
+            title: "a025",
+            source: "claude",
+            at: T0,
+          },
+        ],
+        days: [],
+        seen: [],
+        left: 0,
+      },
+    },
+    new Int32Array(new SharedArrayBuffer(4)),
+  );
 }
 
 describe("Focus in Main's composition", () => {
@@ -150,6 +225,118 @@ describe("Focus in Main's composition", () => {
     // Live windows only, and one that is closing does not keep the others from hearing it.
     expect(f.sent.length).toBeGreaterThan(0);
     expect(new Set(f.sent)).toEqual(new Set(["open:taskInbox:focusChanged"]));
+  });
+
+  test("a week report asks the model organizing asks, as the same kind of hidden question", async () => {
+    const f = setup({
+      answers: [
+        ANSWER,
+        JSON.stringify({
+          summary: "这周在收尾 0.12 发版。",
+          focuses: [{ ref: "F1", text: "核对了发版清单。" }],
+        }),
+      ],
+    });
+    expect(await f.focus.organizer.start("manual")).toMatchObject({ status: "done", records: 1 });
+    f.steps.length = 0;
+    // T0 is a Tuesday in every time zone from UTC-12 to UTC+14.
+    expect(await f.focus.actions.week({ action: "start", week: "this" })).toMatchObject({
+      state: "running",
+      week: "2026-12-07",
+    });
+    for (let tries = 0; f.focus.weekly.status().state === "running" && tries < 2_000; tries += 1)
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(f.focus.weekly.status()).toMatchObject({
+      state: "idle",
+      last: { status: "done", week: "2026-12-07" },
+    });
+    const id = f.starts[1]!.sessionId;
+    expect(id).not.toBe(f.starts[0]!.sessionId);
+    // The same hidden question as organizing, with the week's own instructions.
+    expect(f.starts[1]!.toolProfile).toEqual({
+      preset: "focus-organize",
+      instructions: WEEK_SYSTEM_PROMPT,
+    });
+    expect(f.steps).toEqual([
+      "log:read",
+      "log:read",
+      `ensure:${id}`,
+      `send:${id}:focus-organize-external`,
+      `stop:${id}`,
+      `sessions/deleteFiles:${id}`,
+      "log:week",
+    ]);
+    expect(
+      f.store.run(
+        { type: "read", query: { view: "week" } },
+        new Int32Array(new SharedArrayBuffer(4)),
+      ),
+    ).toMatchObject({
+      report: {
+        week: "2026-12-07",
+        by: "external",
+        text: "这周在收尾 0.12 发版。\n\n### 0.12 发版\n\n核对了发版清单。",
+      },
+    });
+  });
+
+  test("a week report fails the way organizing does when the external model is not there", async () => {
+    // An API model is set up too, served here: the external model failing must not reach it.
+    const { api, settings } = await servedApi();
+    const f = setup({ runtime: false, settings });
+    recordThisWeek(f.store);
+    expect(await f.focus.weekly.start("this")).toMatchObject({
+      status: "failed",
+      code: "provider",
+      by: "external",
+      external: "not-ready",
+      // The log keeps Focus's own line, never the notice reply's.
+      detail: "the external runtime is not ready",
+    });
+    expect(api).toEqual([]);
+  });
+
+  test("a week report asks no model when the one chosen for Focus is gone", async () => {
+    // Mimi is on Claude Code and an API model is served here: neither stands in for it.
+    const { api, settings } = await servedApi();
+    const f = setup({
+      settings: {
+        ...settings,
+        pet: { chatModelKey: "claude-code/sonnet", focus: { organize: { modelKey: "removed" } } },
+      },
+    });
+    recordThisWeek(f.store);
+    expect(await f.focus.weekly.start("this")).toMatchObject({
+      status: "failed",
+      code: "model-unavailable",
+    });
+    expect(f.steps).toEqual(["log:read", "log:read"]);
+    expect(api).toEqual([]);
+  });
+
+  test("a week report reads the settings once: when that read fails, it asks no model, not even Mimi's", async () => {
+    // Read again, the settings would name Codex for Focus and Claude Code for Mimi.
+    let reads = 0;
+    const f = setup({
+      settings: {
+        pet: {
+          chatModelKey: "claude-code/sonnet",
+          focus: { organize: { modelKey: "codex/gpt-6.1-sol" } },
+        },
+      },
+      readSettings: () => {
+        reads += 1;
+        if (reads === 1) throw new Error("Settings briefly unreadable");
+        return new SettingsManager(resolveNoRepoCwd(), "full").get();
+      },
+    });
+    recordThisWeek(f.store);
+    expect(await f.focus.weekly.start("this")).toMatchObject({
+      status: "failed",
+      code: "no-model",
+    });
+    expect(f.steps).toEqual(["log:read", "log:read"]);
+    expect(reads).toBe(1);
   });
 
   test("the sessions are read only once the projects have been reported", async () => {

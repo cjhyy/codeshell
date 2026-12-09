@@ -6,6 +6,7 @@ import type {
   FocusTaskInboxRequest,
   FocusViewQuery,
 } from "../shared/focus-log.js";
+import type { FocusWeekRequest, FocusWeekStatus } from "../shared/focus-week.js";
 import type { IpcRenderer, IpcRendererEvent } from "electron";
 import type {
   TaskInboxRecordV1,
@@ -40,6 +41,8 @@ export interface TaskInboxApi {
   focusEdit?(edit: FocusEditInput): Promise<FocusEditReply>;
   /** "start" begins a run or joins the one in flight; both answer with the current status. */
   focusOrganize?(action: "start" | "status"): Promise<FocusOrganizeStatus>;
+  /** Start this or last week's report (or join the one running), or ask how it is going. */
+  focusWeek?(request: FocusWeekRequest): Promise<FocusWeekStatus>;
   list(query?: TaskInboxQuery): Promise<TaskInboxListResult>;
   get(taskKey: string): Promise<TaskInboxRecordV1 | null>;
   act(input: {
@@ -77,6 +80,7 @@ export function createTaskInboxApi(
     focusRead: (query) => focus("read", query),
     focusEdit: (edit) => focus("edit", edit),
     focusOrganize: (action) => focus("organize", action),
+    focusWeek: (request) => focus("week", request),
     list: list ? (query) => list(query, listIpc) : listIpc,
     get: get ? (key) => get(key, getIpc) : getIpc,
     intent: sendIntent,

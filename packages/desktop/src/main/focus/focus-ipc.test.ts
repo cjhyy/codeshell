@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { FocusLogCall, FocusOrganizeStatus } from "../../shared/focus-log.js";
+import type { FocusWeekChoice, FocusWeekStatus } from "../../shared/focus-week.js";
 import { createFocusActions } from "./focus-ipc.js";
 
 const ITEM = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -7,8 +8,10 @@ const ITEM = "aaaaaaaa-0000-4000-8000-000000000001";
 function setup(reply: unknown = { status: "saved" }) {
   const calls: FocusLogCall[] = [];
   const starts: string[] = [];
+  const weeks: FocusWeekChoice[] = [];
   let changes = 0;
   let status: FocusOrganizeStatus = { state: "idle" };
+  let week: FocusWeekStatus = { state: "idle" };
   const actions = createFocusActions({
     log: (async (call: FocusLogCall) => {
       calls.push(call);
@@ -23,11 +26,20 @@ function setup(reply: unknown = { status: "saved" }) {
       },
       status: () => status,
     },
+    weekly: {
+      // A report that never ends, or one that fails: either way the window is answered at once.
+      start: (choice) => {
+        weeks.push(choice);
+        week = { state: "running", week: "2026-12-07", startedAt: 1 };
+        return choice === "last" ? Promise.reject(Error("lost")) : new Promise(() => {});
+      },
+      status: () => week,
+    },
     changed: () => {
       changes += 1;
     },
   });
-  return { actions, calls, starts, changes: () => changes };
+  return { actions, calls, starts, weeks, changes: () => changes };
 }
 
 describe("Focus requests from a window", () => {
@@ -72,5 +84,26 @@ describe("Focus requests from a window", () => {
     );
     await expect(f.actions.organize("schedule")).rejects.toThrow("Invalid Focus organize request");
     expect(f.starts).toEqual(["manual"]);
+  });
+
+  test("a week report answers with the status at once; only this or last week can be asked for", async () => {
+    const f = setup();
+    expect(await f.actions.week("status")).toEqual({ state: "idle" });
+    expect(f.weeks).toEqual([]);
+    expect(await f.actions.week({ action: "start", week: "this" })).toEqual({
+      state: "running",
+      week: "2026-12-07",
+      startedAt: 1,
+    });
+    // A start that fails later is not this request's failure; the status says how it ended.
+    expect(await f.actions.week({ action: "start", week: "last" })).toMatchObject({
+      state: "running",
+    });
+    expect(f.weeks).toEqual(["this", "last"]);
+    for (const bad of ["start", { action: "start", week: "2026-11-30" }, { week: "this" }])
+      await expect(f.actions.week(bad)).rejects.toThrow("Invalid Focus week request");
+    expect(f.weeks).toEqual(["this", "last"]);
+    // A report writes through the store, not the window's request.
+    expect(f.calls).toEqual([]);
   });
 });

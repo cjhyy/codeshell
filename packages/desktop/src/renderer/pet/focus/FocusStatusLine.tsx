@@ -15,7 +15,7 @@ export function FocusReadFailed({
   onRetry,
 }: {
   text: string;
-  read: "overview" | "item" | "days" | "recent";
+  read: "overview" | "item" | "days" | "recent" | "week";
   quiet?: boolean;
   onRetry: () => void;
 }) {

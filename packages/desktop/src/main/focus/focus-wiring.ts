@@ -14,6 +14,7 @@ import {
 } from "../pet/pet-notice-reply-models.js";
 import { createFocusActions, type FocusLog } from "./focus-ipc.js";
 import { createFocusOrganizer } from "./focus-organize.js";
+import { createFocusWeekly } from "./focus-week.js";
 
 /**
  * An answer at every text limit is about 11,000 tokens, a usual one about
@@ -25,13 +26,14 @@ const ORGANIZE_MAX_TOKENS = 16_000;
 
 /**
  * For the log only, never the notice reply's words: a window tells each failure
- * by its reason (`FocusExternalFailure`), in its own language.
+ * by its reason (`FocusExternalFailure`), in its own language. Organizing and
+ * the week report ask the same kind of question, so these say neither.
  */
 const FOCUS_QUESTION_MESSAGES = {
   invalidModel: "Mimi's external model setting is not valid",
   notReady: "the external runtime is not ready",
   changed: "the external runtime changed while the question was out",
-  cancelled: "the organize question was cancelled",
+  cancelled: "the Focus question was cancelled",
   failed: "the external runtime ended the turn without an answer",
 };
 
@@ -50,6 +52,10 @@ export function createDesktopFocus(deps: {
   reportProjects(): Promise<void>;
   /** The organize lease's owner, the same for this app's data folder across restarts. */
   leaseOwner?: string;
+  /** The clock a week report takes "this week" from; tests set it. */
+  now?: () => number;
+  /** The settings each question reads, once (`focusModels`); tests set it. */
+  readSettings?: () => ReturnType<SettingsManager["get"]>;
 }) {
   const cwd = resolveNoRepoCwd();
   const log: FocusLog = (call) => deps.callBusiness("focus/log", call) as never;
@@ -75,6 +81,19 @@ export function createDesktopFocus(deps: {
       discard: (sessionId) => deps.callBusiness("sessions/deleteFiles", { sessionId }),
     },
   });
+  // Organizing and week reports ask through this one function, so both always use the same
+  // model, and each question reads the settings once (`focusModels`).
+  const models = () =>
+    focusModels(cwd, {
+      readSettings: deps.readSettings ?? (() => new SettingsManager(cwd, "full").get()),
+      maxTokens: ORGANIZE_MAX_TOKENS,
+      external,
+      accounting: {
+        sessionsRootDir: sessionsRoot(),
+        sessionId: deps.mimiSessionId,
+        purpose: "aux_summary",
+      },
+    });
   const organizer = createFocusOrganizer({
     log,
     digests: async (request) => {
@@ -94,29 +113,27 @@ export function createDesktopFocus(deps: {
         dlog("main", "focus.digests.source_truncated", { source: "codeshell" });
       return digests;
     },
-    models: () =>
-      focusModels(cwd, {
-        readSettings: () => new SettingsManager(cwd, "full").get(),
-        maxTokens: ORGANIZE_MAX_TOKENS,
-        external,
-        accounting: {
-          sessionsRootDir: sessionsRoot(),
-          sessionId: deps.mimiSessionId,
-          purpose: "aux_summary",
-        },
-      }),
+    models,
     changed,
     owner: deps.leaseOwner,
     // Counts only (focus-organize.ts): which batch, how many questions and answers, how it ended.
     trace: ({ event, ...counts }) => dlog("main", `focus.organize.${event}`, counts),
   });
-  return { organizer, actions: createFocusActions({ log, organizer, changed }) };
+  const weekly = createFocusWeekly({
+    log,
+    models,
+    changed,
+    now: deps.now,
+    // Counts and how it ended (focus-week.ts), never a title or a record's text.
+    trace: (counts) => dlog("main", "focus.week.finished", counts),
+  });
+  return { organizer, weekly, actions: createFocusActions({ log, organizer, weekly, changed }) };
 }
 
 /**
- * The models one organize question asks, from one settings snapshot so the
- * channel reported is the chain that is asked. The model chosen for Focus
- * (`pet.focus.organize.modelKey`) is asked alone; without one, Mimi's.
+ * The models one organize question or week report asks, from one settings
+ * snapshot so the channel reported is the chain that is asked. The model chosen
+ * for Focus (`pet.focus.organize.modelKey`) is asked alone; without one, Mimi's.
  * A chosen model that no longer resolves is "unavailable": nothing else is
  * asked in its place, and an external one that fails is never followed by
  * an API model.

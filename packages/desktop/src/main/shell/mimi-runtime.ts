@@ -297,12 +297,13 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         focusSettings.changed();
       }
     };
-    // Mimi's Notices / Triggers / ManageTrigger / NotificationSettings (design §4.7).
+    // Mimi's Notices / Triggers / ManageTrigger / NotificationSettings (design §4.7) and Focus.
     const mimiNoticeTools = wireMimiNoticeTools({
       bridge,
       isMimiSession: (sessionId) => sessionId === mimiSessionId,
       ledger: notices.ledger,
       queryTasks: (query) => longTaskStore.query(query),
+      focusRead: (call) => desktopHost.callBusiness("focus/log", call) as never,
       controls: () => petNoticeControls,
       settingsView: notices.settingsView,
       writeNotificationSettings: writePetNotificationSettings,

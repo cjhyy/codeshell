@@ -30,12 +30,13 @@ test("task inbox bridge forwards only typed messages and cleans up event subscri
   await routed.get("session:one");
   await routed.list({ visibility: "hidden" });
   await routed.intent(intent);
-  // The old Focus page's operations are gone; the workbench's three are left.
+  // The old Focus page's operations are gone; the workbench's four are left.
   for (const name of ["focusView", "focusSummary", "focusUsage", "focusSource", "focusSources", "focus"])
     expect(name in api).toBe(false);
   await api.focusRead!({ view: "overview" });
   await api.focusEdit!({ op: "create", title: "0.12 发版" });
   await api.focusOrganize!("start");
+  await api.focusWeek!({ action: "start", week: "last" });
   expect(calls).toEqual([
     ["taskInbox:list", { source: "session", limit: 200 }],
     ["taskInbox:get", "session:one"],
@@ -48,6 +49,10 @@ test("task inbox bridge forwards only typed messages and cleans up event subscri
       { type: "focus", operation: "edit", input: { op: "create", title: "0.12 发版" } },
     ],
     ["taskInbox:intent", { type: "focus", operation: "organize", input: "start" }],
+    [
+      "taskInbox:intent",
+      { type: "focus", operation: "week", input: { action: "start", week: "last" } },
+    ],
   ]);
   let focusChanged = 0;
   const offFocus = api.onFocusChanged!(() => focusChanged++);
