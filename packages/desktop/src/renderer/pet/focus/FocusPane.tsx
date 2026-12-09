@@ -3,12 +3,15 @@ import { Loader2, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useT } from "../../i18n";
 import type { PetWorkItem } from "../petWorkMap";
+import { FocusDays } from "./FocusDays";
 import { FocusDetail } from "./FocusDetail";
 import { FocusList } from "./FocusList";
 import { FocusStatusLine } from "./FocusStatusLine";
 import { focusSessionStates, type FocusOpenTarget } from "./focusSessions";
 import { focusStatusView, focusTime } from "./focusText";
 import { useFocus } from "./useFocus";
+
+const FOCUS_VIEWS = ["items", "days"] as const;
 
 /** The workbench's Focus tab: organize recent sessions, see the Focuses, correct them. */
 export function FocusPane({
@@ -29,6 +32,7 @@ export function FocusPane({
   const running = focus.organize?.state === "running";
   const lastRunAt = focus.overview?.status.lastRunAt;
   const create = async (title: string) => (await focus.edit({ op: "create", title })) !== null;
+  const [mode, setMode] = React.useState<(typeof FOCUS_VIEWS)[number]>("items");
   /** Undefined: the list. Null: 其他. */
   const [selected, setSelected] = React.useState<string | null | undefined>(undefined);
   const states = React.useMemo(() => focusSessionStates(items), [items]);
@@ -44,6 +48,25 @@ export function FocusPane({
     <div data-focus-pane="true" className="flex min-h-0 flex-1 flex-col">
       <div className="shrink-0 space-y-1.5 border-b border-border/50 px-3 py-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
+          <div role="group" aria-label={t("focus.views.label")} className="flex gap-0.5">
+            {FOCUS_VIEWS.map((value) => (
+              <Button
+                key={value}
+                type="button"
+                size="sm"
+                variant={mode === value ? "secondary" : "ghost"}
+                aria-pressed={mode === value}
+                data-focus-view={value}
+                className="h-7 px-2 text-xs"
+                onClick={() => {
+                  setMode(value);
+                  setSelected(undefined);
+                }}
+              >
+                {t(`focus.views.${value}`)}
+              </Button>
+            ))}
+          </div>
           {lastRunAt !== undefined && (
             <span className="ml-auto text-[11px] text-muted-foreground">
               {t("focus.organize.lastRun", { time: focusTime(t, lastRunAt, now) })}
@@ -102,7 +125,20 @@ export function FocusPane({
                 </Button>
               </p>
             )}
-            {focus.overview && current !== undefined ? (
+            {focus.overview && mode === "days" ? (
+              <FocusDays
+                overview={focus.overview}
+                version={focus.version}
+                now={now}
+                states={states}
+                edit={focus.edit}
+                onShowItem={(item) => {
+                  setMode("items");
+                  setSelected(item);
+                }}
+                onOpen={onOpen}
+              />
+            ) : focus.overview && current !== undefined ? (
               <FocusDetail
                 key={current ?? "other"}
                 item={current}
