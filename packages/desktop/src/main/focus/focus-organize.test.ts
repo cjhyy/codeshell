@@ -1,0 +1,594 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { FocusLogStore } from "../../host/composition/focus-log-store.js";
+import type {
+  FocusDaysView,
+  FocusDigestRequest,
+  FocusLogCall,
+  FocusOverview,
+  FocusPlan,
+  FocusSegment,
+} from "../../shared/focus-log.js";
+import { createReplyModels, replyModelChannel } from "../pet/pet-notice-reply-models.js";
+import {
+  createFocusOrganizer,
+  cutBatches,
+  type FocusOrganizeDeps,
+  type FocusOrganizeEvent,
+} from "./focus-organize.js";
+
+const T0 = Date.UTC(2026, 11, 8, 4);
+const OTHER = "eeeeeeee-0000-4000-8000-000000000009";
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+const permit = () => new Int32Array(new SharedArrayBuffer(4));
+
+function segment(
+  session: string,
+  day = "2026-12-08",
+  patch: Partial<FocusSegment> = {},
+): FocusSegment {
+  return {
+    session,
+    source: session.split(":")[0] as FocusSegment["source"],
+    day,
+    title: `${session} 的标题`,
+    prompts: ["帮我看一下"],
+    reply: "看完了",
+    state: "done",
+    partial: false,
+    from: T0,
+    to: T0 + 60_000,
+    ...patch,
+  };
+}
+
+/** `count` segments on each of `days` consecutive days, oldest first. */
+function spread(days: number, count: number): FocusSegment[] {
+  return Array.from({ length: days }, (_, d) =>
+    Array.from({ length: count }, (_, n) =>
+      segment(`claude:d${d}n${n}`, `2026-11-${String(d + 1).padStart(2, "0")}`),
+    ),
+  ).flat();
+}
+
+type Question = {
+  items: Array<{ id: string; title: string }>;
+  segments: Array<{ ref: string; day: string; title: string; already?: string }>;
+};
+type Answer = string | Error | ((question: Question) => unknown);
+
+/** An answer for every segment asked about, attached to nothing. */
+const answerAll = (question: Question) => ({
+  records: question.segments.map((row) => ({
+    ref: row.ref,
+    item: null,
+    text: `做了：${row.title}`,
+  })),
+  days: [...new Set(question.segments.map((row) => row.day))].map((day) => ({
+    day,
+    text: `${day} 的小结`,
+  })),
+});
+
+function harness(
+  options: {
+    segments?: FocusSegment[];
+    left?: number;
+    answers?: Answer[];
+    channel?: "external" | "api";
+    /** Held open until the test lets the session read finish. */
+    gate?: Promise<void>;
+    /** The storage call that fails. */
+    failOn?: FocusLogCall["type"];
+    patch?: Partial<FocusOrganizeDeps>;
+    plan?: (plan: FocusPlan) => FocusPlan;
+  } = {},
+) {
+  const root = mkdtempSync(join(tmpdir(), "focus-organize-"));
+  roots.push(root);
+  let counter = 0;
+  const newId = () => `00000000-0000-4000-8000-${String(++counter).padStart(12, "0")}`;
+  const open = () => new FocusLogStore(root, { now: () => T0, newId });
+  const store = open();
+  const calls: FocusLogCall[] = [];
+  const requests: FocusDigestRequest[] = [];
+  const asked: Question[] = [];
+  const answers = [...(options.answers ?? [])];
+  const traces: FocusOrganizeEvent[] = [];
+  let changes = 0;
+  const organizer = createFocusOrganizer({
+    log: async (call) => {
+      calls.push(call);
+      if (call.type === options.failOn) throw new Error("Document write was revoked");
+      const reply = store.run(call, permit());
+      return (
+        call.type === "plan" && options.plan ? options.plan(reply as FocusPlan) : reply
+      ) as never;
+    },
+    digests: async (request) => {
+      requests.push(request);
+      await options.gate;
+      return {
+        segments: options.segments ?? [],
+        left: options.left ?? 0,
+        sources: { claude: { enabled: true }, codex: { enabled: true } },
+      };
+    },
+    models: () => ({
+      channel: options.channel ?? "external",
+      models: [
+        async ({ user }) => {
+          const question = JSON.parse(user) as Question;
+          asked.push(question);
+          const next = answers.length ? answers.shift()! : answerAll;
+          if (next instanceof Error) throw next;
+          return typeof next === "string" ? next : JSON.stringify(next(question));
+        },
+      ],
+    }),
+    changed: () => {
+      changes += 1;
+    },
+    trace: (event) => traces.push(event),
+    now: () => T0,
+    newId,
+    timeoutMs: 1_000,
+    ...options.patch,
+  });
+  const read = <T>(query: Extract<FocusLogCall, { type: "read" }>["query"]) =>
+    open().run({ type: "read", query }, permit()) as T;
+  return {
+    organizer,
+    store,
+    open,
+    calls,
+    requests,
+    asked,
+    traces,
+    changes: () => changes,
+    kinds: () => calls.map((call) => call.type),
+    overview: () => read<FocusOverview>({ view: "overview" }),
+    days: () => read<FocusDaysView>({ view: "days" }),
+    plan: () => open().run({ type: "plan", now: T0 }, permit()) as FocusPlan,
+  };
+}
+
+describe("cutting batches", () => {
+  const sizes = (segments: FocusSegment[]) => cutBatches(segments).map((batch) => batch.length);
+
+  test("at most 20 segments; a day that fits a batch is not split", () => {
+    expect(sizes([])).toEqual([]);
+    expect(sizes(spread(1, 20))).toEqual([20]);
+    expect(sizes([...spread(1, 15), ...spread(2, 10).slice(10)])).toEqual([15, 10]);
+    expect(sizes(spread(1, 25))).toEqual([20, 5]);
+    expect(
+      cutBatches(spread(3, 9)).map((batch) => new Set(batch.map((row) => row.day)).size),
+    ).toEqual([2, 1]);
+  });
+
+  test("at most 7 days, so the largest stored line stays under the line limit", () => {
+    expect(sizes(spread(8, 1))).toEqual([7, 1]);
+    expect(sizes(spread(15, 1))).toEqual([7, 7, 1]);
+  });
+});
+
+describe("one organize run", () => {
+  test("no new activity asks no model and stores nothing", async () => {
+    const f = harness();
+    expect(await f.organizer.start("manual")).toEqual({
+      status: "empty",
+      at: T0,
+      trigger: "manual",
+    });
+    expect(f.asked).toEqual([]);
+    expect(f.kinds()).toEqual(["plan", "release"]);
+    expect(f.requests).toEqual([
+      { now: T0, since: T0 - 7 * 24 * 60 * 60_000, seen: {}, ignored: [], limit: 60 },
+    ]);
+    expect(f.overview().status.lastRunAt).toBeUndefined();
+    expect(f.traces).toEqual([{ event: "finished", status: "empty", at: T0, trigger: "manual" }]);
+  });
+
+  test("records, day summaries and marks of a batch are stored as one line", async () => {
+    const f = harness({
+      segments: [
+        segment("claude:s1", "2026-12-07", { to: T0 - 5_000 }),
+        segment("claude:s1", "2026-12-08", { to: T0 + 9_000 }),
+        segment("codex:s2", "2026-12-08", { to: T0 + 3_000 }),
+      ],
+    });
+    expect(await f.organizer.start("manual")).toEqual({
+      status: "done",
+      at: T0,
+      trigger: "manual",
+      sessions: 2,
+      records: 3,
+      newItems: 0,
+      left: 0,
+    });
+    expect(f.kinds()).toEqual(["plan", "run", "release"]);
+    expect(f.asked).toHaveLength(1);
+    expect(f.plan().seen).toEqual({ "claude:s1": T0 + 9_000, "codex:s2": T0 + 3_000 });
+    expect(f.days().days.map((day) => [day.day, day.text, day.records.length])).toEqual([
+      ["2026-12-08", "2026-12-08 的小结", 2],
+      ["2026-12-07", "2026-12-07 的小结", 1],
+    ]);
+    expect(f.overview().status).toMatchObject({ trigger: "manual", by: "external", left: 0 });
+  });
+
+  test("three batches per run, each stored on its own; the rest waits", async () => {
+    const f = harness({ segments: spread(3, 20), left: 10 });
+    expect(await f.organizer.start("schedule")).toMatchObject({
+      status: "done",
+      sessions: 60,
+      records: 60,
+      left: 10,
+    });
+    // The claim is renewed, and the plan read again, before every later batch.
+    expect(f.kinds()).toEqual(["plan", "run", "plan", "run", "plan", "run", "release"]);
+    expect(f.asked.map((question) => question.segments.length)).toEqual([20, 20, 20]);
+    const runs = f.calls.flatMap((call) => (call.type === "run" ? [call.run] : []));
+    expect(runs.map((run) => [run.trigger, run.records.length, run.left])).toEqual([
+      ["schedule", 20, 50],
+      ["schedule", 20, 30],
+      ["schedule", 20, 10],
+    ]);
+
+    const many = harness({ segments: spread(22, 1) });
+    expect(await many.organizer.start("manual")).toMatchObject({
+      status: "done",
+      records: 21,
+      left: 1,
+    });
+    expect(many.asked).toHaveLength(3);
+  });
+
+  test("a failed batch stores nothing, ends the run and leaves its marks where they were", async () => {
+    const f = harness({
+      segments: spread(3, 20),
+      left: 4,
+      answers: [answerAll, new Error("额度用完了\n请稍后再试")],
+    });
+    expect(await f.organizer.start("manual")).toEqual({
+      status: "failed",
+      at: T0,
+      trigger: "manual",
+      code: "provider",
+      detail: "额度用完了 请稍后再试",
+      records: 20,
+      left: 44,
+    });
+    // The third batch is never asked: its sessions could otherwise pass the failed one.
+    expect(f.asked).toHaveLength(2);
+    expect(f.kinds()).toEqual(["plan", "run", "plan", "release"]);
+    expect(Object.keys(f.plan().seen)).toHaveLength(20);
+    expect(f.overview().status.left).toBe(44);
+  });
+
+  test("an answer in the wrong shape is its own kind of failure", async () => {
+    const f = harness({ segments: [segment("claude:s1")], answers: ["好的，我来整理一下"] });
+    expect(await f.organizer.start("manual")).toMatchObject({
+      status: "failed",
+      code: "invalid-answer",
+      records: 0,
+      left: 1,
+    });
+    expect(f.kinds()).toEqual(["plan", "release"]);
+    expect(f.plan().seen).toEqual({});
+    expect(f.traces).toEqual([
+      {
+        event: "batch",
+        trigger: "manual",
+        batch: 1,
+        batches: 1,
+        segments: 1,
+        channel: "external",
+        questions: 1,
+        answers: 1,
+        // Nine characters came back: not empty, just not the required object.
+        rejected: [9],
+        missing: 0,
+        records: 0,
+        newItems: 0,
+        failure: "invalid-answer",
+      },
+      {
+        event: "finished",
+        status: "failed",
+        at: T0,
+        trigger: "manual",
+        code: "invalid-answer",
+        records: 0,
+        left: 1,
+      },
+    ]);
+  });
+
+  test("skipped segments are asked about once more; after that a title stands in", async () => {
+    const f = harness({
+      segments: [
+        segment("claude:a"),
+        segment("claude:b"),
+        segment("claude:c"),
+        segment("claude:d", "2026-12-08", { to: T0 + 90_000 }),
+      ],
+      answers: [
+        (question) => ({
+          newItems: [{ key: "n1", title: "审批记录" }],
+          records: [{ ref: question.segments[0]!.ref, item: "n1", text: "排查了审批记录" }],
+          days: [{ day: "2026-12-08", text: "第一次回答的小结" }],
+        }),
+        (question) => ({
+          newItems: [{ key: "n1", title: "审批记录" }],
+          records: [{ ref: question.segments[0]!.ref, item: "L1", text: "接着修了" }],
+          days: [{ day: "2026-12-08", text: "只看到剩下几段的小结" }],
+        }),
+      ],
+    });
+    // An earlier run already wrote a line for claude:d on that day.
+    f.store.run(
+      {
+        type: "run",
+        run: {
+          trigger: "manual",
+          by: "api",
+          newItems: [],
+          records: [
+            {
+              session: "claude:d",
+              day: "2026-12-08",
+              item: null,
+              text: "旧的一句",
+              title: "claude:d 的标题",
+              source: "claude",
+              at: T0,
+            },
+          ],
+          days: [],
+          seen: [{ session: "claude:d", at: T0 }],
+          left: 0,
+        },
+      },
+      permit(),
+    );
+    expect(await f.organizer.start("manual")).toMatchObject({
+      status: "done",
+      sessions: 4,
+      records: 3,
+      newItems: 1,
+    });
+    expect(f.asked).toHaveLength(2);
+    // The second question is only about what was skipped, and offers the Focus just made.
+    expect(f.asked[1]!.segments.map((row) => row.title)).toEqual([
+      "claude:b 的标题",
+      "claude:c 的标题",
+      "claude:d 的标题",
+    ]);
+    expect(f.asked[1]!.items[0]).toEqual({ id: "L1", title: "审批记录" });
+    const item = f.overview().items[0]!;
+    expect(item).toMatchObject({ title: "审批记录", sessions: 2 });
+    const day = f.days().days[0]!;
+    expect(day.text).toBe("第一次回答的小结");
+    expect(
+      Object.fromEntries(day.records.map((record) => [record.session, [record.item, record.text]])),
+    ).toEqual({
+      "claude:a": [item.id, "排查了审批记录"],
+      "claude:b": [item.id, "接着修了"],
+      "claude:c": [null, "claude:c 的标题"],
+      "claude:d": [null, "旧的一句"],
+    });
+    expect(f.plan().seen["claude:d"]).toBe(T0 + 90_000);
+    expect(f.traces[0]).toMatchObject({
+      questions: 2,
+      answers: 2,
+      rejected: [],
+      missing: 2,
+      records: 3,
+    });
+  });
+
+  test("the log is told counts for each batch and the result, never a line of text", async () => {
+    const f = harness({
+      segments: [segment("claude:a"), segment("claude:b")],
+      patch: {
+        models: () => ({
+          channel: "api",
+          models: [
+            async () => "好的，我来整理一下",
+            async ({ user }) => {
+              const question = JSON.parse(user) as Question;
+              return JSON.stringify({
+                records: [{ ref: question.segments[0]!.ref, item: null, text: "做了一点" }],
+              });
+            },
+          ],
+        }),
+      },
+    });
+    const result = await f.organizer.start("manual");
+    expect(result).toMatchObject({ status: "done", records: 2 });
+    expect(f.traces).toEqual([
+      {
+        event: "batch",
+        trigger: "manual",
+        batch: 1,
+        batches: 1,
+        segments: 2,
+        channel: "api",
+        // Each question: the first model's answer was unusable, the second covered one segment.
+        questions: 2,
+        answers: 4,
+        rejected: [9, 9],
+        missing: 0,
+        records: 2,
+        newItems: 0,
+      },
+      { event: "finished", ...result },
+    ]);
+    expect(JSON.stringify(f.traces)).not.toContain("标题");
+  });
+
+  test("a log that throws cannot fail a run", async () => {
+    const f = harness({
+      segments: [segment("claude:s1")],
+      patch: {
+        trace: () => {
+          throw new Error("disk full");
+        },
+      },
+    });
+    expect(await f.organizer.start("manual")).toMatchObject({ status: "done", records: 1 });
+    expect(f.organizer.status().state).toBe("idle");
+  });
+
+  test("a second trigger joins the run in flight", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const f = harness({ segments: [segment("claude:s1")], channel: "api", gate });
+    expect(f.organizer.status()).toEqual({ state: "idle" });
+    const first = f.organizer.start("schedule");
+    expect(f.organizer.start("manual")).toBe(first);
+    expect(f.organizer.status()).toEqual({
+      state: "running",
+      trigger: "schedule",
+      startedAt: T0,
+      batch: 0,
+      batches: 0,
+    });
+    release();
+    const result = await first;
+    expect(result).toMatchObject({ status: "done", trigger: "schedule", records: 1 });
+    expect(f.asked).toHaveLength(1);
+    expect(f.organizer.status()).toEqual({ state: "idle", last: result });
+    expect(f.overview().status.by).toBe("api");
+    // Finished: the next trigger is a new run, and it remembers the last result while it runs.
+    const next = f.organizer.start("manual");
+    expect(next).not.toBe(first);
+    expect(f.organizer.status()).toMatchObject({
+      state: "running",
+      trigger: "manual",
+      last: result,
+    });
+    await next;
+  });
+
+  test("windows are told when a run starts, moves to a batch and ends", async () => {
+    const f = harness({ segments: [segment("claude:s1")] });
+    await f.organizer.start("manual");
+    expect(f.changes()).toBe(3);
+  });
+
+  test("an external model that fails is never replaced by an API model", async () => {
+    let native = 0;
+    const settings = {
+      credentials: [{ id: "fixture-key", catalogId: "openai", apiKey: "unused-fixture-key" }],
+      modelConnections: [
+        {
+          id: "main",
+          catalogId: "openai",
+          tag: "text",
+          model: "gpt-4o",
+          credentialId: "fixture-key",
+        },
+      ],
+      defaults: { text: "main" },
+      sessionDefaults: { model: "codex/gpt-6.1-sol" },
+    } as never;
+    const options = {
+      readSettings: () => settings,
+      external: async () => {
+        throw new Error("Codex 未登录");
+      },
+      callNative: async () => {
+        native += 1;
+        return "{}";
+      },
+    };
+    const f = harness({
+      segments: [segment("claude:s1")],
+      patch: {
+        models: () => ({
+          channel: replyModelChannel("/unused", options),
+          models: createReplyModels("/unused", options),
+        }),
+      },
+    });
+    expect(await f.organizer.start("manual")).toMatchObject({
+      status: "failed",
+      code: "provider",
+      detail: "Codex 未登录",
+    });
+    expect(native).toBe(0);
+    expect(f.plan().seen).toEqual({});
+  });
+});
+
+describe("runs that end before any session is read", () => {
+  test("another app instance is organizing", async () => {
+    const f = harness({ segments: [segment("claude:s1")] });
+    f.store.run({ type: "plan", now: T0, claim: { owner: OTHER, ttlMs: 60_000 } }, permit());
+    expect(await f.organizer.start("manual")).toMatchObject({ status: "failed", code: "busy" });
+    expect(f.requests).toEqual([]);
+    expect(f.asked).toEqual([]);
+    // The other instance's claim is not ours to release.
+    expect(f.kinds()).toEqual(["plan"]);
+    expect(f.plan().busy).toBeUndefined();
+    expect(
+      (
+        f.open().run(
+          {
+            type: "plan",
+            now: T0,
+            claim: { owner: "ffffffff-0000-4000-8000-00000000000f", ttlMs: 1_000 },
+          },
+          permit(),
+        ) as FocusPlan
+      ).busy,
+    ).toBe(true);
+  });
+
+  test("a scheduled run stops at a full log; a manual one goes on", async () => {
+    const full = (plan: FocusPlan) => ({ ...plan, full: true });
+    const scheduled = harness({ segments: [segment("claude:s1")], plan: full });
+    expect(await scheduled.organizer.start("schedule")).toMatchObject({
+      status: "failed",
+      code: "full",
+    });
+    expect(scheduled.requests).toEqual([]);
+    expect(scheduled.kinds()).toEqual(["plan", "release"]);
+    const manual = harness({ segments: [segment("claude:s1")], plan: full });
+    expect(await manual.organizer.start("manual")).toMatchObject({ status: "done", records: 1 });
+  });
+
+  test("no usable model", async () => {
+    const f = harness({
+      segments: [segment("claude:s1")],
+      patch: { models: () => ({ channel: "none", models: [] }) },
+    });
+    expect(await f.organizer.start("manual")).toMatchObject({ status: "failed", code: "no-model" });
+    expect(f.requests).toEqual([]);
+    expect(f.kinds()).toEqual(["plan", "release"]);
+  });
+
+  test("a storage failure is reported and the claim is still released", async () => {
+    const f = harness({ segments: [segment("claude:s1")], left: 2, failOn: "run" });
+    expect(await f.organizer.start("manual")).toEqual({
+      status: "failed",
+      at: T0,
+      trigger: "manual",
+      code: "storage",
+      detail: "Document write was revoked",
+      records: 0,
+      left: 3,
+    });
+    expect(f.kinds()).toEqual(["plan", "run", "release"]);
+    expect(f.plan().busy).toBeUndefined();
+  });
+});

@@ -1,0 +1,339 @@
+import { randomUUID } from "node:crypto";
+import {
+  FOCUS_LIMITS,
+  focusDay,
+  focusLine,
+  focusRecordKey,
+  type FocusChannel,
+  type FocusDigestRequest,
+  type FocusDigests,
+  type FocusLogCall,
+  type FocusLogResult,
+  type FocusOrganizeFailure,
+  type FocusOrganizeResult,
+  type FocusOrganizeStatus,
+  type FocusPlan,
+  type FocusRunBody,
+  type FocusSegment,
+  type FocusTrigger,
+} from "../../shared/focus-log.js";
+import type { ReplyModel } from "../pet/pet-notice-reply-interpreter.js";
+import { askModels } from "../pet/pet-proactive-models.js";
+import {
+  buildOrganizeBatch,
+  ORGANIZE_SYSTEM_PROMPT,
+  parseOrganizeAnswer,
+  recordOf,
+  type OrganizeAnswer,
+} from "./focus-organize-prompt.js";
+
+/** Starting an external runtime and waiting for its answer takes far longer than a notice reply. */
+export const ORGANIZE_TIMEOUT_MS = 180_000;
+export const ORGANIZE_BATCHES_MAX = 3;
+/** Longer than the slowest batch: two questions, each to at most two models. */
+export const ORGANIZE_LEASE_MS = 15 * 60_000;
+
+export interface FocusOrganizeDeps {
+  /** The log on the Host's storage thread. */
+  log<C extends FocusLogCall>(call: C): Promise<FocusLogResult<C>>;
+  /** Session excerpts, cut by code on the Host's history reader. */
+  digests(request: FocusDigestRequest): Promise<FocusDigests>;
+  /** One provider snapshot per question: an external model is never mixed with an API one. */
+  models(): { channel: FocusChannel | "none"; models: readonly ReplyModel[] };
+  /** Progress or stored results changed; windows read again. */
+  changed(): void;
+  /** For the log. */
+  trace?(event: FocusOrganizeEvent): void;
+  now?: () => number;
+  newId?: () => string;
+  timeoutMs?: number;
+}
+
+/**
+ * At most 20 segments and 7 days in one question, oldest first. A day stays
+ * in one batch when it fits one.
+ */
+export function cutBatches(segments: readonly FocusSegment[]): FocusSegment[][] {
+  const batches: FocusSegment[][] = [];
+  let batch: FocusSegment[] = [];
+  let days = 0;
+  const close = () => {
+    if (batch.length) batches.push(batch);
+    batch = [];
+    days = 0;
+  };
+  for (let start = 0; start < segments.length; ) {
+    const day = segments[start]!.day;
+    let end = start;
+    while (end < segments.length && segments[end]!.day === day) end += 1;
+    const size = end - start;
+    const fits = batch.length + size <= FOCUS_LIMITS.recordsPerRun;
+    if (days >= FOCUS_LIMITS.daysPerRun || (!fits && size <= FOCUS_LIMITS.recordsPerRun)) close();
+    for (const segment of segments.slice(start, end)) {
+      if (batch.length >= FOCUS_LIMITS.recordsPerRun) close();
+      if (batch.at(-1)?.day !== day) days += 1;
+      batch.push(segment);
+    }
+    start = end;
+  }
+  close();
+  return batches;
+}
+
+/** What the log is told about a run: counts and how it ended, never a title or a session's text. */
+export type FocusOrganizeEvent =
+  | ({
+      event: "batch";
+      trigger: FocusTrigger;
+      /** Position among this run's batches, from 1. */
+      batch: number;
+      batches: number;
+      segments: number;
+      records: number;
+      newItems: number;
+      failure?: FocusOrganizeFailure;
+    } & Tally)
+  | ({ event: "finished" } & FocusOrganizeResult);
+
+/** How one batch's questions went. */
+interface Tally {
+  channel?: FocusChannel;
+  /** 2 when the first answer skipped segments and they were asked about again. */
+  questions: number;
+  /** Answers that came back, usable or not. */
+  answers: number;
+  /** How long each unusable answer was, in characters: 0 is a model that returned nothing. */
+  rejected: number[];
+  /** Segments no answer covered. */
+  missing: number;
+}
+
+type Failure = { code: FocusOrganizeFailure; detail?: string };
+type Answered = { channel: FocusChannel; answer: OrganizeAnswer };
+type Stored = Pick<FocusRunBody, "by" | "newItems" | "records" | "days">;
+
+function reason(error: unknown): string | undefined {
+  return focusLine(error instanceof Error ? error.message : String(error ?? ""), 300) || undefined;
+}
+
+/**
+ * One organize run at a time in this process: claim, read what changed, ask
+ * in batches, store each batch as its own line. Nothing is stored for a batch
+ * that failed, and no later batch runs after it, so a session's "organized up
+ * to" mark never passes work that was not written down.
+ */
+export function createFocusOrganizer(deps: FocusOrganizeDeps) {
+  const now = deps.now ?? Date.now;
+  const newId = deps.newId ?? randomUUID;
+  let status: FocusOrganizeStatus = { state: "idle" };
+  let running: Promise<FocusOrganizeResult> | undefined;
+  /** The log can never fail a run. */
+  const trace = (event: FocusOrganizeEvent) => {
+    try {
+      deps.trace?.(event);
+    } catch {
+      // The run's own result is what matters.
+    }
+  };
+
+  async function ask(
+    plan: FocusPlan,
+    segments: readonly FocusSegment[],
+    newItemsLeft: number,
+    tally: Tally,
+  ): Promise<Answered | Failure> {
+    const { channel, models } = deps.models();
+    if (channel === "none") return { code: "no-model" };
+    tally.channel = channel;
+    tally.questions += 1;
+    const batch = buildOrganizeBatch(plan, segments, focusDay(now()));
+    let answers = 0;
+    let failure: unknown;
+    const answer = await askModels({
+      models,
+      systemPrompt: ORGANIZE_SYSTEM_PROMPT,
+      user: batch.user,
+      parse: (raw) => {
+        answers += 1;
+        tally.answers += 1;
+        const parsed = parseOrganizeAnswer(raw, batch, { newId, newItemsLeft });
+        if (!parsed) tally.rejected.push(raw.length);
+        return parsed;
+      },
+      timeoutMs: deps.timeoutMs ?? ORGANIZE_TIMEOUT_MS,
+      onError: (error) => {
+        failure = error;
+      },
+    });
+    if (answer) return { channel, answer };
+    // A model that answered in the wrong shape is a different problem from one that never answered.
+    return answers ? { code: "invalid-answer" } : { code: "provider", detail: reason(failure) };
+  }
+
+  async function organizeBatch(
+    plan: FocusPlan,
+    segments: readonly FocusSegment[],
+    tally: Tally,
+  ): Promise<Stored | Failure> {
+    const first = await ask(plan, segments, FOCUS_LIMITS.newItemsPerRun, tally);
+    if ("code" in first) return first;
+    let { newItems, records, days, missing } = first.answer;
+    if (missing.length) {
+      // Once more, only about what was skipped; Focuses just made are offered as existing ones.
+      const again = await ask(
+        {
+          ...plan,
+          items: [...newItems.map((item) => ({ ...item, note: "", recent: [] })), ...plan.items],
+        },
+        missing,
+        FOCUS_LIMITS.newItemsPerRun - newItems.length,
+        tally,
+      );
+      if (!("code" in again)) {
+        const written = new Set(days.map((day) => day.day));
+        newItems = [...newItems, ...again.answer.newItems];
+        records = [...records, ...again.answer.records];
+        // The first answer saw the whole day; a summary from the leftovers does not replace it.
+        days = [...days, ...again.answer.days.filter((day) => !written.has(day.day))];
+        missing = again.answer.missing;
+      }
+      tally.missing = missing.length;
+      // Still unanswered: a line that exists stays as it is; otherwise the session's title stands in.
+      records = [
+        ...records,
+        ...missing
+          .filter((segment) => !plan.records[focusRecordKey(segment.session, segment.day)])
+          .map((segment) =>
+            recordOf(
+              segment,
+              null,
+              focusLine(segment.title, FOCUS_LIMITS.record) || segment.session,
+            ),
+          ),
+      ];
+    }
+    return { by: first.channel, newItems, records, days };
+  }
+
+  function progress(trigger: FocusTrigger, startedAt: number, batch: number, batches: number) {
+    status = {
+      state: "running",
+      trigger,
+      startedAt,
+      batch,
+      batches,
+      ...(status.last ? { last: status.last } : {}),
+    };
+    deps.changed();
+  }
+
+  async function run(trigger: FocusTrigger, startedAt: number): Promise<FocusOrganizeResult> {
+    const claim = { owner: newId(), ttlMs: ORGANIZE_LEASE_MS };
+    let claimed = false;
+    let records = 0;
+    let newItems = 0;
+    let left = 0;
+    const failed = ({ code, detail }: Failure): FocusOrganizeResult => ({
+      status: "failed",
+      at: now(),
+      trigger,
+      code,
+      ...(detail ? { detail } : {}),
+      records,
+      left,
+    });
+    try {
+      let plan = await deps.log({ type: "plan", now: startedAt, claim });
+      if (plan.busy) return failed({ code: "busy" });
+      claimed = true;
+      if (plan.full && trigger === "schedule") return failed({ code: "full" });
+      if (deps.models().channel === "none") return failed({ code: "no-model" });
+      const digests = await deps.digests({
+        now: startedAt,
+        since: plan.since,
+        seen: plan.seen,
+        ignored: plan.ignored,
+        limit: ORGANIZE_BATCHES_MAX * FOCUS_LIMITS.recordsPerRun,
+      });
+      if (!digests.segments.length) return { status: "empty", at: now(), trigger };
+      const batches = cutBatches(digests.segments).slice(0, ORGANIZE_BATCHES_MAX);
+      left = digests.left + digests.segments.length;
+      const sessions = new Set<string>();
+      for (const [index, segments] of batches.entries()) {
+        progress(trigger, startedAt, index + 1, batches.length);
+        if (index > 0) {
+          // Renew the claim and see what the last batch, and the owner, changed meanwhile.
+          plan = await deps.log({ type: "plan", now: now(), claim });
+          if (plan.busy) return failed({ code: "busy" });
+        }
+        const tally: Tally = { questions: 0, answers: 0, rejected: [], missing: 0 };
+        const batch = await organizeBatch(plan, segments, tally);
+        const counted = {
+          event: "batch" as const,
+          trigger,
+          batch: index + 1,
+          batches: batches.length,
+          segments: segments.length,
+          ...tally,
+        };
+        if ("code" in batch) {
+          trace({ ...counted, records: 0, newItems: 0, failure: batch.code });
+          return failed(batch);
+        }
+        const seen = new Map<string, number>();
+        for (const segment of segments)
+          seen.set(segment.session, Math.max(seen.get(segment.session) ?? 0, segment.to));
+        const saved = await deps.log({
+          type: "run",
+          run: {
+            trigger,
+            ...batch,
+            seen: [...seen].map(([session, at]) => ({ session, at })),
+            left: left - segments.length,
+          },
+        });
+        trace({ ...counted, records: saved.records, newItems: saved.newItems });
+        left -= segments.length;
+        records += saved.records;
+        newItems += saved.newItems;
+        for (const segment of segments) sessions.add(segment.session);
+      }
+      return {
+        status: "done",
+        at: now(),
+        trigger,
+        sessions: sessions.size,
+        records,
+        newItems,
+        left,
+      };
+    } catch (error) {
+      return failed({ code: "storage", detail: reason(error) });
+    } finally {
+      if (claimed) await deps.log({ type: "release", owner: claim.owner }).catch(() => undefined);
+    }
+  }
+
+  return {
+    /** A run already in flight is joined, never repeated. */
+    start(trigger: FocusTrigger): Promise<FocusOrganizeResult> {
+      if (running) return running;
+      const startedAt = now();
+      progress(trigger, startedAt, 0, 0);
+      running = run(trigger, startedAt)
+        .then((last) => {
+          status = { state: "idle", last };
+          trace({ event: "finished", ...last });
+          return last;
+        })
+        .finally(() => {
+          running = undefined;
+          deps.changed();
+        });
+      return running;
+    },
+    status: (): FocusOrganizeStatus => status,
+  };
+}
+
+export type FocusOrganizer = ReturnType<typeof createFocusOrganizer>;
