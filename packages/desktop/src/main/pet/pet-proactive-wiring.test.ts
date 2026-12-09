@@ -2,6 +2,7 @@ import { PetProactiveStateStore } from "./pet-proactive-state.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { focusOrganizeFromSettings } from "../../shared/focus-settings.js";
 import type { PetProactive } from "./pet-proactive.js";
 import { wirePetProactive } from "./pet-proactive-wiring.js";
 import type { SystemScheduleNoticeRule } from "./pet-rule-store.js";
@@ -68,6 +69,7 @@ describe("Main proactive model wiring", () => {
         selected.push(model);
         return '{"items":[{"refs":["r1"],"text":"修复完成"}]}';
       },
+      focusOrganize: () => focusOrganizeFromSettings(undefined),
       log: () => undefined,
     });
     await proactive.start();

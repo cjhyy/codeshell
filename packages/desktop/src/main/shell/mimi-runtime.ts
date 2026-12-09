@@ -56,6 +56,7 @@ import {
   petMemoryAutoExtractSettingsPatch,
   resolvePetDelegatedPermissionMode,
 } from "../../shared/pet-settings.js";
+import { focusOrganizeFromSettings } from "../../shared/focus-settings.js";
 import { sessionModelKeyFromSettings } from "../../shared/session-model-default.js";
 import { createExternalRuntimeHostSubmission } from "../external-runtime-host-submission.js";
 import {
@@ -270,6 +271,18 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         currentMimiRuleDocument(),
       );
     };
+    // `pet.focus.organize`, read fresh like the notices' settings (unreadable
+    // reads as the defaults, as theirs does).
+    const readFocusOrganize = () => {
+      try {
+        return focusOrganizeFromSettings(
+          new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user"),
+        );
+      } catch (error) {
+        dlog("main", "pet.focus.settings_read_failed", { error: String(error) });
+        return focusOrganizeFromSettings(undefined);
+      }
+    };
     // Mimi's Notices / Triggers / ManageTrigger / NotificationSettings (design §4.7).
     const mimiNoticeTools = wireMimiNoticeTools({
       bridge,
@@ -355,9 +368,13 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       record: (input) => desktopHost.callBusiness("mimi/recordReceipt", input),
     };
     petHostActionReceiptService = hostActionReceiptService;
-    // Briefs and the heartbeat are system schedule rules on the same scheduler.
+    // Briefs, the heartbeat and the daily Focus organize are system schedule rules on the
+    // same scheduler, which starts only after Mimi has (`startRules`).
+    const { focusOrganizer } = options;
     const petProactive = wirePetProactive({
       notices,
+      focusOrganize: readFocusOrganize,
+      organizeFocus: (trigger) => focusOrganizer.start(trigger),
       state: nativeMimiProactiveState(desktopHost.callBusiness),
       cwd: resolveNoRepoCwd(),
       accounting: {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { focusOrganizeFromSettings } from "../../shared/focus-settings.js";
 import type { PetNotificationSettingsView } from "../../shared/pet-notices.js";
 import { petNotificationSettingsView } from "./pet-notice-settings.js";
 import {
@@ -77,7 +78,11 @@ function harness(overrides: Partial<NoticeRuleUpdaterDeps> = {}) {
       const parsed = view();
       await syncSystemSchedules(
         store,
-        { briefs: parsed.briefs!, heartbeat: parsed.heartbeat! },
+        {
+          briefs: parsed.briefs!,
+          heartbeat: parsed.heartbeat!,
+          focusOrganize: focusOrganizeFromSettings(settings),
+        },
         "UTC",
         () => undefined,
       );
@@ -217,7 +222,11 @@ describe("rule summaries", () => {
     const view = petNotificationSettingsView(settings);
     await syncSystemSchedules(
       store,
-      { briefs: view.briefs!, heartbeat: view.heartbeat! },
+      {
+        briefs: view.briefs!,
+        heartbeat: view.heartbeat!,
+        focusOrganize: focusOrganizeFromSettings(settings),
+      },
       "UTC",
       () => undefined,
     );

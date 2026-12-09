@@ -1277,6 +1277,39 @@ describe("system schedule rules", () => {
     ).rejects.toMatchObject({ code: "invalid_rule" });
   });
 
+  test("the daily Focus organize is a system row of its own; a follow-up cannot carry it", async () => {
+    const s = store();
+    await s.load();
+    const nightly = { ...MORNING, cron: "30 22 * * *", label: "整理 Focus 每天 22:30" };
+    expect(
+      await s.setSystemSchedule("system-focus-organize", { when: nightly, state: "paused" }),
+    ).toBeUndefined();
+    const rule = await s.setSystemSchedule("system-focus-organize", {
+      when: nightly,
+      state: "active",
+    });
+    expect(rule).toMatchObject({
+      id: "system-focus-organize",
+      version: 1,
+      origin: "system",
+      then: { mode: "organize" },
+      target: { kind: "owner" },
+      state: "active",
+    });
+    const reloaded = store();
+    await reloaded.load();
+    expect(reloaded.get("system-focus-organize")?.then).toEqual({ mode: "organize" });
+    await expect(
+      s.createScheduleRule({
+        id: "rule-00000000-0000-4000-8000-0000000000ee",
+        when: MORNING,
+        then: { mode: "organize" } as never,
+        channel: "auto",
+        target: { kind: "owner" },
+      }),
+    ).rejects.toMatchObject({ code: "invalid_rule" });
+  });
+
   test("hand-edited system rows that break the shape are quarantined", async () => {
     await mkdir(dirname(filePath), { recursive: true });
     const row = {
@@ -1294,9 +1327,20 @@ describe("system schedule rules", () => {
       createdAt: NOW,
       updatedAt: NOW,
     };
-    await writeFile(filePath, JSON.stringify({ version: 1, rules: [row], quarantine: [] }));
+    // An organize that carries more than its mode.
+    const organize = {
+      ...row,
+      id: "system-focus-organize",
+      when: { ...MORNING, cron: "30 22 * * *" },
+      then: { mode: "organize", text: "也发给我" },
+    };
+    await writeFile(
+      filePath,
+      JSON.stringify({ version: 1, rules: [row, organize], quarantine: [] }),
+    );
     const s = store();
     await s.load();
     expect(s.get("system-brief-evening")).toBeUndefined();
+    expect(s.get("system-focus-organize")).toBeUndefined();
   });
 });

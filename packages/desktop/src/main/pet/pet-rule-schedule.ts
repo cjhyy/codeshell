@@ -39,7 +39,7 @@ const PREFIX = `${NAMESPACE}rule:`;
 /** Keys an unreleased pre-review build of this scheduler used; retired like the old store's. */
 const PRE_REVIEW_PREFIX = "mimi-rule:";
 const KEY_PATTERN =
-  /^mimi-follow-up:rule:(rule-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|system-(?:brief-morning|brief-evening|heartbeat|heartbeat-recheck)):(\d+):(\d+)$/u;
+  /^mimi-follow-up:rule:(rule-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|system-(?:brief-morning|brief-evening|heartbeat|heartbeat-recheck|focus-organize)):(\d+):(\d+)$/u;
 const JOB_PROMPT = "Mimi scheduled rule";
 const JOB_NAME_MAX = 512;
 /** The core scheduler's misfire grace: later than this, a `skip` occurrence is missed. */
@@ -52,12 +52,14 @@ const SYSTEM_TITLES: Readonly<Record<string, string>> = {
   "compose:morning": "Mimi 早报",
   "compose:evening": "Mimi 收工小结",
   "judge:heartbeat": "Mimi 心跳",
+  organize: "Mimi 整理 Focus",
 };
 
 /** The core job's name for a rule's occurrence. */
 export function scheduleRuleTitle(rule: Pick<ScheduleNoticeRule, "then">): string {
   const then = rule.then;
   if ("title" in then) return then.title.slice(0, JOB_NAME_MAX);
+  if (then.mode === "organize") return SYSTEM_TITLES.organize!;
   return SYSTEM_TITLES[`${then.mode}:${then.mode === "compose" ? then.brief : then.kind}`]!;
 }
 

@@ -1,8 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { FocusLogStore } from "../../host/composition/focus-log-store.js";
+import type { FocusOrganizeResult } from "../../shared/focus-log.js";
+import { focusOrganizeFromSettings } from "../../shared/focus-settings.js";
+import { createFocusOrganizer } from "../focus/focus-organize.js";
 import type { ReplyModel } from "./pet-notice-reply-interpreter.js";
-import { createPetProactive, type PetProactive } from "./pet-proactive.js";
+import {
+  createPetProactive,
+  organizeOutcome,
+  type PetProactive,
+  type PetProactiveDeps,
+} from "./pet-proactive.js";
 import { PetProactiveStateStore } from "./pet-proactive-state.js";
 import { ruleScheduleKey, type RuleScheduleDue } from "./pet-rule-schedule.js";
 import type { SystemScheduleNoticeRule, SystemScheduleRuleId } from "./pet-rule-store.js";
@@ -23,10 +32,13 @@ const NINE = Date.UTC(2023, 10, 15, 9, 0);
 
 let h: Harness | undefined;
 let notifications: Record<string, unknown> = {};
+/** `pet.focus.organize` as the settings hold it. */
+let organize: Record<string, unknown> = {};
 
 beforeEach(async () => {
   await resetNoticeEnv();
   notifications = {};
+  organize = {};
 });
 afterEach(async () => {
   await cleanupNoticeEnv(h);
@@ -46,6 +58,7 @@ async function setup(
   settings: Record<string, unknown>,
   existing?: Harness,
   zone: () => string = () => "UTC",
+  focus: Pick<PetProactiveDeps, "organizeFocus"> & { started?: boolean } = {},
 ): Promise<Setup> {
   notifications = settings;
   h = existing ?? harness({ readSettings: () => ({ pet: { notifications } }) });
@@ -80,8 +93,10 @@ async function setup(
     timezoneOffsetMin: () => 0,
     timezone: zone,
     log: (event) => logs.push(event),
+    focusOrganize: () => focusOrganizeFromSettings({ pet: { focus: { organize } } }),
+    ...(focus.organizeFocus ? { organizeFocus: focus.organizeFocus } : {}),
   });
-  await proactive.start();
+  if (focus.started !== false) await proactive.start();
   return { h, proactive, calls, logs, answers };
 }
 
@@ -420,5 +435,235 @@ describe("heartbeat", () => {
     await newResult(f, "s-a", late);
     expect((await beat(f)).detail).toContain("不在活跃时段");
     expect(f.calls).toEqual([]);
+  });
+});
+
+describe("the daily Focus organize", () => {
+  /** 2023-11-15 22:30 UTC, the default time. */
+  const NIGHT = Date.UTC(2023, 10, 15, 22, 30);
+
+  /** Focus's organize as Mimi's rule sees it: every run it was asked for, and what it returns. */
+  function organizer(result?: Partial<FocusOrganizeResult>) {
+    const runs: string[] = [];
+    const organizeFocus = async (trigger: "schedule"): Promise<FocusOrganizeResult> => {
+      runs.push(trigger);
+      return {
+        status: "done",
+        at: env.clock,
+        trigger,
+        sessions: 2,
+        records: 3,
+        newItems: 1,
+        items: 2,
+        left: 0,
+        ...result,
+      } as FocusOrganizeResult;
+    };
+    return { runs, organizeFocus };
+  }
+
+  test("switched on in the settings, its occurrence runs Focus's organize and sends nothing", async () => {
+    env.clock = NIGHT - HOUR;
+    organize = { enabled: true };
+    const focus = organizer();
+    const f = await setup({}, undefined, () => "UTC", { organizeFocus: focus.organizeFocus });
+    expect(rule(f, "system-focus-organize")).toMatchObject({
+      state: "active",
+      then: { mode: "organize" },
+      when: { cron: "30 22 * * *", timezone: "UTC", missedPolicy: "fire-once" },
+      wake: { status: "scheduled", occurrence: NIGHT },
+    });
+    env.clock = NIGHT;
+    const result = await f.proactive.fire(
+      rule(f, "system-focus-organize"),
+      due(f, "system-focus-organize", NIGHT),
+    );
+    expect(result).toEqual({ status: "notified", detail: "已整理 2 个会话，记下 3 条记录。" });
+    expect(focus.runs).toEqual(["schedule"]);
+    // Focus asks its own model; Mimi's proactive model and the notice router are not used.
+    expect(f.calls).toEqual([]);
+    expect(f.h.submitted).toEqual([]);
+    expect(f.logs).toContain("pet.proactive.focus_organized");
+  });
+
+  test("a night slept through is caught up the next morning: no same-day check", async () => {
+    env.clock = NIGHT - HOUR;
+    organize = { enabled: true };
+    const focus = organizer();
+    const f = await setup({}, undefined, () => "UTC", { organizeFocus: focus.organizeFocus });
+    env.clock = NIGHT + 10 * HOUR;
+    const result = await f.proactive.fire(
+      rule(f, "system-focus-organize"),
+      due(f, "system-focus-organize", NIGHT),
+    );
+    expect(result.status).toBe("notified");
+    expect(focus.runs).toEqual(["schedule"]);
+  });
+
+  test("never before Mimi has started, and not after she stopped", async () => {
+    env.clock = NIGHT - HOUR;
+    organize = { enabled: true };
+    const focus = organizer();
+    const f = await setup({}, undefined, () => "UTC", {
+      organizeFocus: focus.organizeFocus,
+      started: false,
+    });
+    await f.proactive.sync();
+    env.clock = NIGHT;
+    const fire = () =>
+      f.proactive.fire(rule(f, "system-focus-organize"), due(f, "system-focus-organize", NIGHT));
+    expect(await fire()).toEqual({
+      status: "failed",
+      detail: "Mimi 没有在运行，这次没有整理。",
+    });
+    expect(focus.runs).toEqual([]);
+    await f.proactive.start();
+    expect((await fire()).status).toBe("notified");
+    expect(focus.runs).toEqual(["schedule"]);
+    f.proactive.dispose();
+    expect((await fire()).status).toBe("failed");
+    expect(focus.runs).toEqual(["schedule"]);
+  });
+
+  test("switched off before its occurrence, or Focus not composed: nothing runs", async () => {
+    env.clock = NIGHT - HOUR;
+    organize = { enabled: true };
+    const focus = organizer();
+    const f = await setup({}, undefined, () => "UTC", { organizeFocus: focus.organizeFocus });
+    const stale = rule(f, "system-focus-organize");
+    organize = { enabled: false };
+    env.clock = NIGHT;
+    expect(await f.proactive.fire(stale, due(f, "system-focus-organize", NIGHT))).toEqual({
+      status: "failed",
+      detail: "每天整理 Focus 已关闭，这次没有整理。",
+    });
+    expect(focus.runs).toEqual([]);
+
+    organize = { enabled: true };
+    const bare = await setup({}, f.h);
+    await bare.proactive.sync();
+    expect(
+      await bare.proactive.fire(
+        rule(bare, "system-focus-organize"),
+        due(bare, "system-focus-organize", NIGHT),
+      ),
+    ).toEqual({ status: "failed", detail: "Focus 还没准备好，这次没有整理。" });
+    bare.proactive.dispose();
+  });
+
+  test("the rule records why a run stored nothing, never sending the owner a message", () => {
+    const at = NIGHT;
+    const failed = (code: string, extra: Record<string, unknown> = {}) =>
+      organizeOutcome({
+        status: "failed",
+        at,
+        trigger: "schedule",
+        code,
+        records: 0,
+        left: 0,
+        ...extra,
+      } as FocusOrganizeResult);
+    expect(organizeOutcome({ status: "empty", at, trigger: "schedule" })).toEqual({
+      status: "notified",
+      detail: "没有新内容，未调用模型。",
+    });
+    expect(
+      organizeOutcome({
+        status: "done",
+        at,
+        trigger: "schedule",
+        sessions: 4,
+        records: 9,
+        newItems: 0,
+        items: 3,
+        left: 12,
+      }),
+    ).toEqual({ status: "notified", detail: "已整理 4 个会话，记下 9 条记录，还有 12 段待整理。" });
+    expect(failed("model-unavailable")).toEqual({
+      status: "failed",
+      detail: "整理失败：设置里选的整理模型已不可用，没有换用其他模型。",
+    });
+    expect(
+      failed("provider", { by: "external", detail: "Codex 未登录", records: 5, left: 3 }),
+    ).toEqual({
+      status: "failed",
+      detail:
+        "整理失败：模型调用出错（Codex 未登录），没有改用 API 模型。前面的批次已保存 5 条记录。",
+    });
+    expect(failed("busy").detail).toBe("整理失败：另一个窗口正在整理，这次没有重复整理。");
+  });
+
+  test("an occurrence while 整理 is running joins that run instead of starting another", async () => {
+    env.clock = NIGHT - HOUR;
+    organize = { enabled: true };
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const store = new FocusLogStore(join(env.dir, "focus"), { now: () => env.clock });
+    const permit = () => new Int32Array(new SharedArrayBuffer(4));
+    const asked: string[] = [];
+    const focus = createFocusOrganizer({
+      log: async (call) => store.run(call, permit()) as never,
+      digests: async () => {
+        await gate;
+        return {
+          segments: [
+            {
+              session: "claude:s1",
+              source: "claude",
+              day: "2023-11-15",
+              title: "修登录",
+              prompts: ["帮我修登录"],
+              reply: "修好了",
+              state: "done",
+              partial: false,
+              from: NIGHT - 2 * HOUR,
+              to: NIGHT - HOUR,
+            },
+          ],
+          left: 0,
+          sources: { claude: { enabled: true }, codex: { enabled: true } },
+        };
+      },
+      models: () => ({
+        channel: "api",
+        models: [
+          async ({ user }) => {
+            asked.push(user);
+            const question = JSON.parse(user) as {
+              segments: Array<{ ref: string; day: string }>;
+            };
+            return JSON.stringify({
+              records: question.segments.map((row) => ({
+                ref: row.ref,
+                item: null,
+                text: "修好了登录",
+              })),
+              days: [{ day: "2023-11-15", text: "修好了登录" }],
+            });
+          },
+        ],
+      }),
+      changed: () => undefined,
+      now: () => env.clock,
+      timeoutMs: 1_000,
+    });
+    const f = await setup({}, undefined, () => "UTC", {
+      organizeFocus: (trigger) => focus.start(trigger),
+    });
+    env.clock = NIGHT;
+    // The owner pressed 「整理」 just before the occurrence.
+    const manual = focus.start("manual");
+    const scheduled = f.proactive.fire(
+      rule(f, "system-focus-organize"),
+      due(f, "system-focus-organize", NIGHT),
+    );
+    release();
+    const [run, outcome] = await Promise.all([manual, scheduled]);
+    expect(run).toMatchObject({ status: "done", trigger: "manual", sessions: 1, records: 1 });
+    expect(outcome).toEqual({ status: "notified", detail: "已整理 1 个会话，记下 1 条记录。" });
+    expect(asked).toHaveLength(1);
+    expect(focus.status()).toEqual({ state: "idle", last: run });
   });
 });

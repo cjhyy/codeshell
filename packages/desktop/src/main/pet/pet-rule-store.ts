@@ -58,13 +58,16 @@ export type SystemScheduleRuleId =
   | "system-brief-evening"
   | "system-heartbeat"
   /** The heartbeat's one extra look ("recheck in N minutes"): a one-shot. */
-  | "system-heartbeat-recheck";
+  | "system-heartbeat-recheck"
+  /** The daily Focus organize the owner switched on (`pet.focus.organize`). */
+  | "system-focus-organize";
 
 export const SYSTEM_SCHEDULE_THEN: Readonly<Record<SystemScheduleRuleId, SystemScheduleThen>> = {
   "system-brief-morning": { mode: "compose", brief: "morning" },
   "system-brief-evening": { mode: "compose", brief: "evening" },
   "system-heartbeat": { mode: "judge", kind: "heartbeat" },
   "system-heartbeat-recheck": { mode: "judge", kind: "heartbeat" },
+  "system-focus-organize": { mode: "organize" },
 };
 
 function systemScheduleThen(id: unknown): SystemScheduleThen | undefined {

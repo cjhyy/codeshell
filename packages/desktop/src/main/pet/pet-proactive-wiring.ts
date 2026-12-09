@@ -1,4 +1,6 @@
 import type { PetLongTask } from "@cjhyy/code-shell-pet";
+import type { FocusOrganizeResult } from "../../shared/focus-log.js";
+import type { FocusOrganizeSettings } from "../../shared/focus-settings.js";
 import {
   createReplyModels,
   type ExternalReplyModel,
@@ -13,9 +15,10 @@ import type { DesktopPetProjectionSnapshot } from "./pet-state-aggregator.js";
 const BRIEF_MAX_TOKENS = 2_000;
 
 /**
- * Main's composition of Mimi's briefs and heartbeat over the notice wiring:
- * its rule table, ledger, settings and router; state in
- * `<userData>/pet/proactive.json`; each question snapshots Mimi's effective provider.
+ * Main's composition of Mimi's briefs, heartbeat and daily Focus organize over
+ * the notice wiring: its rule table, ledger, settings and router; state in
+ * `<userData>/pet/proactive.json`; each question snapshots Mimi's effective
+ * provider (the Focus organize asks its own, through Focus's organizer).
  */
 export function wirePetProactive(input: {
   notices: Pick<
@@ -28,6 +31,10 @@ export function wirePetProactive(input: {
     | "wasSessionViewedSince"
   >;
   state: MimiProactiveAccess;
+  /** `pet.focus.organize` with defaults. */
+  focusOrganize(): FocusOrganizeSettings;
+  /** Focus's organizer: the same run as the 「整理」 button. */
+  organizeFocus?(trigger: "schedule"): Promise<FocusOrganizeResult>;
   /** Settings cwd for the models. */
   cwd: string;
   externalReplyModel?: ExternalReplyModel;
@@ -46,6 +53,8 @@ export function wirePetProactive(input: {
     pending: () => input.projection().pending,
     wasSessionViewedSince: notices.wasSessionViewedSince,
     settings: notices.settings,
+    focusOrganize: input.focusOrganize,
+    ...(input.organizeFocus ? { organizeFocus: input.organizeFocus } : {}),
     onSettingsChange: notices.onSettingsChange,
     submit: notices.submitNotice,
     models: () =>
