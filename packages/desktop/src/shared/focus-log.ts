@@ -16,6 +16,11 @@ export const FOCUS_LIMITS = {
   week: 4_000,
   sessionTitle: 160,
   project: 80,
+  /**
+   * A Claude Code or Codex session's folder, kept so the session can be opened
+   * again. With the other limits the largest valid run stays under `lineBytes`.
+   */
+  cwd: 300,
   openItems: 100,
   newItemsPerRun: 3,
   recordsPerRun: 20,
@@ -57,6 +62,8 @@ export interface FocusRecord {
   /** Kept with the record so it stays readable after the session is gone. */
   title: string;
   project?: string;
+  /** Only a Claude Code or Codex session's: its folder, to open it again. Never sent to a model. */
+  cwd?: string;
   source: FocusSource;
   /** Time of the last message this record covers. */
   at: number;
@@ -165,14 +172,18 @@ export interface FocusOverview {
   };
 }
 
+/** A record as a view hands it out: a copy. `gone`: a CodeShell session whose folder is no longer there. */
+export type FocusRecordView = FocusRecord & { gone?: true };
+
 export interface FocusItemView {
   item: FocusItem | null;
-  days: Array<{ day: string; records: FocusRecord[] }>;
+  days: Array<{ day: string; records: FocusRecordView[] }>;
   more: boolean;
 }
 
+/** Only days that still have a record. */
 export interface FocusDaysView {
-  days: Array<{ day: string; text?: string; records: FocusRecord[] }>;
+  days: Array<{ day: string; text?: string; records: FocusRecordView[] }>;
   more: boolean;
 }
 
@@ -199,13 +210,27 @@ export interface FocusPlan {
   days: Record<string, string>;
 }
 
+/**
+ * Why a change was not made. `full`: as many Focuses are open as allowed;
+ * `ignored-full`: no more sessions can be kept out; `closed`: the target Focus
+ * has ended; `unavailable`: a Focus is gone; `record-unavailable`: the record is gone.
+ */
+export type FocusEditRefusal =
+  | "full"
+  | "ignored-full"
+  | "closed"
+  | "unavailable"
+  | "record-unavailable";
 export type FocusEditReply =
   | { status: "saved"; item?: FocusItem }
-  | { status: "stale"; item: FocusItem };
+  | { status: "stale"; item: FocusItem }
+  | { status: "refused"; reason: FocusEditRefusal };
 export interface FocusRunReply {
   status: "saved";
   records: number;
   newItems: number;
+  /** The Focuses this batch's records went to, each once. */
+  items: string[];
 }
 
 export type FocusLogResult<C extends FocusLogCall> = C extends { type: "plan" }
@@ -374,9 +399,23 @@ function sessionRef(value: unknown): string {
 }
 
 function day(value: unknown): string {
-  if (typeof value !== "string" || !FOCUS_DAY.test(value) || Number.isNaN(Date.parse(value)))
+  if (typeof value !== "string" || !FOCUS_DAY.test(value)) throw Error("Invalid Focus day");
+  // A real calendar day: 2026-02-31 does not come back as itself.
+  const [year, month, date] = value.split("-").map(Number) as [number, number, number];
+  if (new Date(Date.UTC(year, month - 1, date)).toISOString().slice(0, 10) !== value)
     throw Error("Invalid Focus day");
   return value;
+}
+
+// eslint-disable-next-line no-control-regex
+const UNSAFE_PATH = /[\u0000-\u001f\u007f\u2028\u2029]|\p{Cs}/u;
+const ABSOLUTE_PATH = /^(?:\/|[A-Za-z]:[\\/]|\\\\)/;
+
+/** A Claude Code or Codex session's folder: one line, absolute, bounded; otherwise undefined. */
+export function focusCwd(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value || value.length > FOCUS_LIMITS.cwd) return undefined;
+  if (UNSAFE_PATH.test(value)) return undefined;
+  return ABSOLUTE_PATH.test(value) ? value : undefined;
 }
 
 function time(value: unknown, name: string): number {
@@ -479,6 +518,7 @@ function record(input: unknown): FocusRecord {
     "text",
     "title",
     "project",
+    "cwd",
     "source",
     "at",
   ]);
@@ -488,6 +528,12 @@ function record(input: unknown): FocusRecord {
   const text = focusLine(value.text, FOCUS_LIMITS.record);
   if (!text) throw Error("Invalid Focus record");
   const project = focusLine(value.project, FOCUS_LIMITS.project);
+  // A CodeShell session opens by its id; only a CLI session needs its folder.
+  let cwd: string | undefined;
+  if (value.cwd !== undefined) {
+    cwd = focusCwd(value.cwd);
+    if (!cwd || from === "codeshell") throw Error("Invalid Focus record");
+  }
   return {
     session,
     day: day(value.day),
@@ -495,6 +541,7 @@ function record(input: unknown): FocusRecord {
     text,
     title: focusLine(value.title, FOCUS_LIMITS.sessionTitle) || session,
     ...(project ? { project } : {}),
+    ...(cwd ? { cwd } : {}),
     source: from,
     at: time(value.at, "Focus record"),
   };
