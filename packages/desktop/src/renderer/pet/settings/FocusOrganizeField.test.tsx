@@ -193,6 +193,25 @@ describe("Mimi settings › 记忆 › Focus 与日报", () => {
     expect(text(container)).toContain("没有保存：settings locked");
   });
 
+  test("a time that was not saved goes back to the stored one and says why", async () => {
+    const fake = settingsFake({ enabled: true, time: "06:00" });
+    const { container, parts } = await mount(fake);
+    fake.failWith("settings locked");
+    await settle(() => reactPropsOf(parts().time).onChange({ target: { value: "07:15" } }));
+    await settle(() => reactPropsOf(parts().time).onBlur());
+    await settle(() => {});
+    expect(fake.writes).toEqual([{ time: "07:15" }]);
+    expect(reactPropsOf(parts().time).value).toBe("06:00");
+    expect(text(container)).toContain("没有保存：settings locked");
+    // Nothing writes the time the field no longer shows: not on blur, not on leaving.
+    fake.failWith(undefined);
+    await settle(() => reactPropsOf(parts().time).onBlur());
+    await act(async () => root?.unmount());
+    root = null;
+    expect(fake.writes).toEqual([{ time: "07:15" }]);
+    expect(fake.stored()).toEqual({ enabled: true, time: "06:00" });
+  });
+
   test("a change made elsewhere shows at once; a time being typed is kept", async () => {
     const fake = settingsFake();
     const { parts } = await mount(fake);

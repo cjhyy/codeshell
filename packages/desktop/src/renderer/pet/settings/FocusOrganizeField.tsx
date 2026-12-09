@@ -104,9 +104,18 @@ export function FocusOrganizeField({
   };
 
   const persistTime = (value: string) =>
-    save({ time: value }).then(() => {
-      if (timeRef.current === value) timeDirty.current = false;
-    });
+    save({ time: value }).then(
+      () => {
+        if (timeRef.current === value) timeDirty.current = false;
+      },
+      () => {
+        // Not stored: the stored time comes back (the alert says why), and
+        // nothing later writes a time the field no longer shows.
+        if (timeRef.current !== value) return;
+        timeDirty.current = false;
+        load();
+      },
+    );
   const { schedule, flush, cancel } = useTargetedDebouncedSave(
     "user:pet-focus-organize",
     persistTime,
