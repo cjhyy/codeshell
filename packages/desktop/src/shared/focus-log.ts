@@ -25,7 +25,17 @@ export const FOCUS_LIMITS = {
   /** A session's "organized up to" mark never reaches further back than this. */
   lookbackMs: 14 * 24 * 60 * 60_000,
   firstLookbackMs: 7 * 24 * 60 * 60_000,
+  /**
+   * Sessions one organize run hands the session reader: its newest marks, and
+   * the ignored sessions. A mark past it is left out (that session is only read
+   * again); an ignore past it is refused, because leaving one out would hand
+   * that session to a model.
+   */
+  planSessions: 5_000,
 } as const;
+
+/** A hidden organize question's Session id: this, then a random UUID. */
+export const FOCUS_QUESTION_PREFIX = "pet-focus-";
 
 export type FocusSource = "codeshell" | "claude" | "codex";
 export type FocusTrigger = "manual" | "schedule";
@@ -304,7 +314,10 @@ export interface FocusDigests {
   /** Oldest first, at most `limit`. */
   segments: FocusSegment[];
   left: number;
-  sources: Record<"claude" | "codex", { enabled: boolean; error?: string }>;
+  /** `truncated`: more sessions changed than one read takes; the oldest were left for a later run. */
+  sources: Record<"claude" | "codex", { enabled: boolean; error?: string; truncated?: true }>;
+  /** The Host's listing stopped at its page bound, so older CodeShell sessions were not listed. */
+  native?: { truncated: true };
 }
 
 export function focusRecordKey(session: string, day: string): string {
@@ -592,21 +605,32 @@ export function focusLogCall(input: unknown): FocusLogCall {
   throw Error("Invalid Focus call");
 }
 
+/** The plan and the read it starts are a moment apart. */
+const DIGEST_SINCE_SLACK_MS = 60_000;
+
 export function focusDigestRequest(input: unknown): FocusDigestRequest {
   const value = fields(input, "Focus digest request", ["now", "since", "seen", "ignored", "limit"]);
-  const seenInput = fields(value.seen, "Focus digest request", Object.keys(value.seen ?? {}));
+  const seenInput = value.seen;
+  if (!seenInput || typeof seenInput !== "object" || Array.isArray(seenInput))
+    throw Error("Invalid Focus digest request");
+  // Counted before any key is checked, then one pass.
   const entries = Object.entries(seenInput);
-  if (entries.length > 5_000) throw Error("Invalid Focus digest request");
+  if (entries.length > FOCUS_LIMITS.planSessions) throw Error("Invalid Focus digest request");
   const seen: Record<string, number> = {};
   for (const [session, at] of entries) seen[sessionRef(session)] = time(at, "Focus digest request");
   const limit = value.limit;
   if (!Number.isSafeInteger(limit) || (limit as number) < 1 || (limit as number) > 200)
     throw Error("Invalid Focus digest request");
+  const now = time(value.now, "Focus digest request");
   return {
-    now: time(value.now, "Focus digest request"),
-    since: time(value.since, "Focus digest request"),
+    now,
+    // Whatever the caller sent, the read never reaches further back than a run ever looks.
+    since: Math.max(
+      time(value.since, "Focus digest request"),
+      now - FOCUS_LIMITS.lookbackMs - DIGEST_SINCE_SLACK_MS,
+    ),
     seen,
-    ignored: list(value.ignored, "Focus digest request", 5_000, sessionRef),
+    ignored: list(value.ignored, "Focus digest request", FOCUS_LIMITS.planSessions, sessionRef),
     limit: limit as number,
   };
 }

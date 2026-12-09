@@ -1,7 +1,8 @@
 import { SettingsManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import type { BrowserWindow } from "electron";
+import { FOCUS_QUESTION_PREFIX } from "../../shared/focus-log.js";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
-import { resolveNoRepoCwd } from "../agent-bridge.js";
+import { resolveNoRepoCwd } from "../no-repo-cwd.js";
 import { dlog } from "../desktop-logger.js";
 import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import { createPetExternalReplyModel } from "../pet/pet-external-reply-model.js";
@@ -51,7 +52,8 @@ export function createDesktopFocus(deps: {
     kind: {
       preset: "focus-organize",
       traceSource: "focus-organize-external",
-      sessionPrefix: "pet-focus-",
+      sessionPrefix: FOCUS_QUESTION_PREFIX,
+      label: "Focus 整理",
       // Each question leaves a hidden Session behind; the CLI's own record is not ours to remove.
       discard: (sessionId) => deps.callBusiness("sessions/deleteFiles", { sessionId }),
     },
@@ -60,9 +62,14 @@ export function createDesktopFocus(deps: {
     log,
     digests: async (request) => {
       const digests = await deps.callBusiness("focus/digests", request);
-      for (const [source, state] of Object.entries(digests.sources))
+      // Source names only: which could not be read, and which left its oldest sessions for later.
+      for (const [source, state] of Object.entries(digests.sources)) {
         if (state.error)
           dlog("main", "focus.digests.source_failed", { source, error: state.error });
+        if (state.truncated) dlog("main", "focus.digests.source_truncated", { source });
+      }
+      if (digests.native?.truncated)
+        dlog("main", "focus.digests.source_truncated", { source: "codeshell" });
       return digests;
     },
     models: () => {

@@ -15,9 +15,11 @@ function setup(reply: unknown = { status: "saved" }) {
       return reply;
     }) as never,
     organizer: {
-      start: async (trigger) => {
+      // A run that never ends: organize must answer without waiting for it.
+      start: (trigger) => {
         starts.push(trigger);
         status = { state: "running", trigger, startedAt: 1, batch: 0, batches: 0 };
+        return new Promise(() => {});
       },
       status: () => status,
     },

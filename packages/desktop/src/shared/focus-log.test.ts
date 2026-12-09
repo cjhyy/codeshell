@@ -162,6 +162,23 @@ describe("Focus log input", () => {
     ).toThrow("Invalid Focus digest request");
   });
 
+  test("a digest request is counted before its keys are checked, and never reaches back further than a run", () => {
+    const now = Date.UTC(2026, 11, 8, 4);
+    const marks = (count: number) =>
+      Object.fromEntries(Array.from({ length: count }, (_, n) => [`claude:s${n}`, now]));
+    const request = (patch: Record<string, unknown>) =>
+      focusDigestRequest({ now, since: now - 1000, seen: {}, ignored: [], limit: 60, ...patch });
+    expect(Object.keys(request({ seen: marks(FOCUS_LIMITS.planSessions) }).seen)).toHaveLength(
+      FOCUS_LIMITS.planSessions,
+    );
+    for (const seen of [marks(FOCUS_LIMITS.planSessions + 1), [], null, "claude:s1"])
+      expect(() => request({ seen })).toThrow("Invalid Focus digest request");
+    const ignored = Array.from({ length: FOCUS_LIMITS.planSessions + 1 }, (_, n) => `claude:s${n}`);
+    expect(() => request({ ignored })).toThrow("Invalid Focus digest request");
+    expect(request({ since: 0 }).since).toBe(now - FOCUS_LIMITS.lookbackMs - 60_000);
+    expect(request({}).since).toBe(now - 1000);
+  });
+
   test("unknown fields are rejected at every level", () => {
     const row = {
       session: "claude:abc",

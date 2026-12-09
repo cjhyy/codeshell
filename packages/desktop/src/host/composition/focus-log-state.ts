@@ -379,11 +379,18 @@ export function focusPlan(state: FocusState, now: number, bytes: number): FocusP
     }
     if (record.at >= horizon) records[focusRecordKey(record.session, record.day)] = record.text;
   }
+  const marks = [...state.seen].filter(([, at]) => at >= horizon).sort((a, b) => b[1] - a[1]);
+  const kept = marks.slice(0, FOCUS_LIMITS.planSessions);
+  // Past the bound the read starts at the oldest mark kept: a session left out
+  // would otherwise be read and organized again on every run, oldest first.
+  const floor = marks.length > kept.length ? kept.at(-1)![1] : 0;
   return {
-    since:
+    since: Math.max(
+      floor,
       state.firstRunAt === undefined
         ? now - FOCUS_LIMITS.firstLookbackMs
         : Math.max(horizon, state.firstRunAt - FOCUS_LIMITS.firstLookbackMs),
+    ),
     full: bytes > FOCUS_LIMITS.warnBytes,
     items: summaries(state)
       .filter((item) => !item.closed)
@@ -399,7 +406,7 @@ export function focusPlan(state: FocusState, now: number, bytes: number): FocusP
     pins: Object.fromEntries(state.pins),
     nots: Object.fromEntries([...state.nots].map(([session, items]) => [session, [...items]])),
     ignored: [...state.ignored].sort(),
-    seen: Object.fromEntries([...state.seen].filter(([, at]) => at >= horizon)),
+    seen: Object.fromEntries(kept),
     records,
     days: Object.fromEntries(
       [...state.days].filter(([day]) => day >= firstDay).map(([day, row]) => [day, row.text]),
@@ -421,6 +428,13 @@ export function checkFocusEdit(
   }
   // Changes to a session carry no revision: the latest one simply wins.
   if (!("expectedRevision" in edit)) {
+    // Every ignored session goes into each organize read; see FOCUS_LIMITS.planSessions.
+    if (
+      edit.op === "ignore" &&
+      !state.ignored.has(edit.session) &&
+      state.ignored.size >= FOCUS_LIMITS.planSessions
+    )
+      throw Error("Focus cannot ignore more sessions");
     if (edit.op === "drop") {
       if (!state.records.has(focusRecordKey(edit.session, edit.day)))
         throw Error("Focus record is unavailable");

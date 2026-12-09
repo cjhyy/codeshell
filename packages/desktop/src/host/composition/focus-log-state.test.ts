@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import type { FocusEdit, FocusEvent, FocusRecord, FocusRunBody } from "../../shared/focus-log.js";
+import {
+  FOCUS_LIMITS,
+  type FocusEdit,
+  type FocusEvent,
+  type FocusRecord,
+  type FocusRunBody,
+} from "../../shared/focus-log.js";
 import {
   applyFocusEvent,
   checkFocusEdit,
@@ -236,6 +242,40 @@ describe("Focus plan", () => {
     // A second run does not move the anchor.
     applyFocusEvent(state, run({}, T0 + 3 * DAY));
     expect(focusPlan(state, T0 + 4 * DAY, 0).since).toBe(T0 - 7 * DAY);
+  });
+});
+
+describe("what one organize run carries", () => {
+  test("past the bound a plan keeps the newest marks and its read starts at the oldest one kept", () => {
+    const state = emptyFocusState();
+    const count = FOCUS_LIMITS.planSessions + 2;
+    for (let n = 0; n < count; n += 1) state.seen.set(`claude:s${n}`, T0 - count + n);
+    const plan = focusPlan(state, T0, 0);
+    expect(Object.keys(plan.seen)).toHaveLength(FOCUS_LIMITS.planSessions);
+    expect(plan.seen["claude:s0"]).toBeUndefined();
+    expect(plan.seen["claude:s1"]).toBeUndefined();
+    expect(plan.seen[`claude:s${count - 1}`]).toBe(T0 - 1);
+    // The two left out are not read, and organized, again on every run.
+    expect(plan.since).toBe(plan.seen["claude:s2"]);
+    state.seen.delete("claude:s0");
+    state.seen.delete("claude:s1");
+    expect(focusPlan(state, T0, 0).since).toBe(T0 - FOCUS_LIMITS.firstLookbackMs);
+  });
+
+  test("an ignore past the bound is refused rather than ever left out of a run", () => {
+    const state = emptyFocusState();
+    for (let n = 0; n < FOCUS_LIMITS.planSessions; n += 1) state.ignored.add(`claude:s${n}`);
+    const newId = () => A;
+    expect(() => checkFocusEdit(state, { op: "ignore", session: "codex:new" }, newId)).toThrow(
+      "Focus cannot ignore more sessions",
+    );
+    expect(checkFocusEdit(state, { op: "ignore", session: "claude:s1" }, newId)).toEqual({
+      edit: { op: "ignore", session: "claude:s1" },
+    });
+    expect(checkFocusEdit(state, { op: "unignore", session: "claude:s1" }, newId)).toEqual({
+      edit: { op: "unignore", session: "claude:s1" },
+    });
+    expect(focusPlan(state, T0, 0).ignored).toHaveLength(FOCUS_LIMITS.planSessions);
   });
 });
 
