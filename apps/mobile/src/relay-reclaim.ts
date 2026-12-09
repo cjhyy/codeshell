@@ -6,7 +6,7 @@ import {
 } from "@codeshell/account-ui/website-devices";
 import { ACCOUNT_ORIGIN, mobileAccountClient } from "./account-client";
 import { claimNativeRelay } from "./relay-session";
-import { matchesComputer, readRememberedComputer } from "./remembered-computer";
+import { matchesComputer, readRememberedComputers } from "./remembered-computer";
 import type { HostTarget } from "./host-target";
 
 /** Exchange a computer passcode for a one-use claim link to that computer. */
@@ -46,13 +46,11 @@ export function rememberedComputerRecovery(
     api.setSession(session);
     const accountId = session.account?.id;
     if (!session.authenticated || !accountId) return false;
-    const remembered = await readRememberedComputer(ACCOUNT_ORIGIN, accountId);
-    if (
-      !remembered ||
-      remembered.publicOrigin !== target.origin ||
-      remembered.environmentId !== relay.environmentId
-    )
-      return false;
+    const saved = await readRememberedComputers(ACCOUNT_ORIGIN, accountId);
+    const remembered = saved.find(
+      (item) => item.publicOrigin === target.origin && item.environmentId === relay.environmentId,
+    );
+    if (!remembered) return false;
     const hosts = parseWebsiteComputers(
       await api.request("/remote-hosts", "GET", undefined, signal),
       ACCOUNT_ORIGIN,

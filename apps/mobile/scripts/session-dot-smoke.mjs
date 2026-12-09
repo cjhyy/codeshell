@@ -113,18 +113,31 @@ try {
     await text("面板").click();
     await text("这台电脑还没有安装面板。").waitFor();
     await close();
-    await text("‹ 测试项目").click();
+    await page.getByRole("button", { name: "会话与项目", exact: true }).click();
+    await page.getByRole("tab", { name: "项目", exact: true }).click();
+    await text("测试项目").click();
     await page.getByLabel("搜索会话").waitFor();
     assert.equal(await dot.count(), 0);
   }
   assert.deepEqual(cliRequests, []);
   await page.getByRole("tab", { name: "Mimi", exact: true }).click();
+  await page.getByRole("button", { name: "最近活动", exact: true }).click();
   await text(externalTitle).click();
   assert.equal(await dot.count(), 0);
   await page.getByRole("tab", { name: "设置", exact: true }).click();
   assert.equal(await dot.count(), 0);
   assert.deepEqual(errors, []);
-  assert.deepEqual(cliRequests, [{ type: "room.list", includePendingApprovals: true }]);
+  assert.equal(cliRequests.length, 2);
+  assert.deepEqual(cliRequests[0], { type: "room.list", includePendingApprovals: true });
+  const { requestId, ...opened } = cliRequests[1];
+  assert.ok(requestId);
+  assert.deepEqual(opened, {
+    type: "ccRoom.openSession",
+    sessionId: "external",
+    cwd: "/repo",
+    mode: "default",
+    kind: "claude-code",
+  });
   console.log(
     "PASS: precise session times, session-bound Dot across providers and external history in Mimi.",
   );

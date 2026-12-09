@@ -24,6 +24,7 @@ import {
 import type { WorkbenchApi } from "./workbench-api";
 import { WorkbenchSheet } from "./WorkbenchSheet";
 import { PhoneLanguageSetting, usePhoneLanguage } from "./phone-language";
+import { AccountScreen } from "./AccountScreen";
 import { HostUsage } from "./HostUsage";
 import { SkillInstructions } from "./SkillInstructions";
 import { colors, ui } from "./theme";
@@ -75,7 +76,26 @@ function Line({
 }
 
 export type SettingsTarget = { kind: "global" } | { kind: "project"; cwd?: string };
-export type SettingsSection = "plugins" | "skills" | "mcp" | "models" | "permissions" | "usage";
+export type SettingsSection =
+  | "workspace"
+  | "computer"
+  | "phone"
+  | "account"
+  | "plugins"
+  | "skills"
+  | "mcp"
+  | "models"
+  | "permissions"
+  | "usage";
+export function parentSettingsSection(
+  section: SettingsSection | null,
+  global: boolean,
+): SettingsSection | null {
+  if (section === "usage" || section === "permissions") return "computer";
+  if (section === "plugins" || section === "skills" || section === "models" || section === "mcp")
+    return global ? "computer" : "workspace";
+  return null;
+}
 const sections = [
   { id: "plugins", title: "插件", icon: "package" },
   { id: "skills", title: "Skill", icon: "book-open" },
@@ -145,6 +165,8 @@ export function SettingsPanel({
   section,
   onSection,
   onSwitchComputer,
+  beforeAccountLogout,
+  onAccountLogout,
   onMimiSettings,
   onLogout,
 }: {
@@ -158,6 +180,8 @@ export function SettingsPanel({
   section: SettingsSection | null;
   onSection: (value: SettingsSection | null) => void;
   onSwitchComputer: () => void;
+  beforeAccountLogout?: () => Promise<boolean>;
+  onAccountLogout: () => Promise<void>;
   onMimiSettings: () => void;
   onLogout: () => void;
 }) {
@@ -165,7 +189,11 @@ export function SettingsPanel({
   const online = app.status === "online";
   const global = target.kind === "global";
   const cwd = target.kind === "project" ? target.cwd : undefined;
-  const config = useHostConfiguration(api, cwd, online, global);
+  const configSection =
+    section === "workspace" ||
+    (section === "computer" && !relay) ||
+    sections.some((item) => item.id === section);
+  const config = useHostConfiguration(api, cwd, online && configSection, global);
   const [modelEditor, setModelEditor] = useState<{
     initial: HostConnection | null;
     config: HostConfiguration;
@@ -198,6 +226,41 @@ export function SettingsPanel({
     );
   }
 
+  const back = () => onSection(parentSettingsSection(section, global));
+  if (!section)
+    return (
+      <ScrollView contentContainerStyle={styles.content}>
+        <Section title="设置">
+          <Line
+            icon="folder"
+            title="项目设置"
+            onPress={() => {
+              onTarget({ kind: "project", cwd });
+              onSection("workspace");
+            }}
+          />
+          <Line
+            icon="monitor"
+            title="电脑设置"
+            onPress={() => {
+              if (!relay) onTarget({ kind: "global" });
+              onSection("computer");
+            }}
+          />
+          <Line icon="smartphone" title="手机设置" onPress={() => onSection("phone")} />
+          <Line icon="user" title="账号设置" onPress={() => onSection("account")} />
+        </Section>
+      </ScrollView>
+    );
+  if (section === "account")
+    return (
+      <AccountScreen
+        settingsOnly
+        onBack={back}
+        beforeLogout={beforeAccountLogout}
+        onSignedOut={onAccountLogout}
+      />
+    );
   if (section === "usage") {
     return (
       <HostUsage
@@ -206,7 +269,7 @@ export function SettingsPanel({
         deviceName={deviceName}
         online={online}
         relay={relay}
-        onBack={() => onSection(null)}
+        onBack={back}
       />
     );
   }
@@ -226,20 +289,20 @@ export function SettingsPanel({
       {section ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="全部设置"
-          onPress={() => onSection(null)}
+          accessibilityLabel="返回上一级设置"
+          onPress={back}
           style={styles.back}
         >
           <Feather name="chevron-left" size={18} color={colors.text} />
-          <Text style={ui.text}>全部设置</Text>
+          <Text style={ui.text}>返回上一级设置</Text>
         </Pressable>
       ) : null}
-      {!section && (
+      {section === "phone" && (
         <Section title={t("phoneSettings")}>
           <PhoneLanguageSetting />
         </Section>
       )}
-      {section !== "permissions" && (
+      {section === "workspace" && (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="切换配置范围"
@@ -282,16 +345,6 @@ export function SettingsPanel({
           onClose={() => setChoosing(false)}
         >
           <ScrollView contentContainerStyle={styles.content}>
-            {!relay && (
-              <Section title="电脑">
-                <Choice
-                  title="全局配置"
-                  detail="各项目继承的默认设置"
-                  selected={global}
-                  onPress={() => select({ kind: "global" })}
-                />
-              </Section>
-            )}
             <Section title="项目">
               {app.projects.map((project) => (
                 <Choice
@@ -309,7 +362,7 @@ export function SettingsPanel({
           </ScrollView>
         </WorkbenchSheet>
       )}
-      {!section && (
+      {(section === "workspace" || (section === "computer" && !relay)) && (
         <Section title={global ? "全局设置" : "项目设置"}>
           {sections.map(({ id, title, icon }) => {
             const entries =
@@ -337,7 +390,7 @@ export function SettingsPanel({
           })}
         </Section>
       )}
-      {!section && (
+      {section === "computer" && (
         <Section title="本机用量">
           <Line
             icon="bar-chart-2"
@@ -367,7 +420,7 @@ export function SettingsPanel({
           ))}
         </Section>
       )}
-      {section !== "permissions" &&
+      {configSection &&
         (!online ? (
           <Text style={[ui.muted, styles.note]}>连接电脑后可查看和修改工作区配置。</Text>
         ) : !value ? (
@@ -630,7 +683,7 @@ export function SettingsPanel({
             )}
           </>
         ))}
-      {!section && (
+      {section === "computer" && (
         <>
           {!relay && (
             <Section title="电脑偏好">
@@ -658,7 +711,7 @@ export function SettingsPanel({
             <Line icon="repeat" title="切换电脑" onPress={onSwitchComputer} />
           </Section>
 
-          <Section title="账号与连接">
+          <Section title="电脑连接">
             <Line
               icon="log-out"
               title={relay ? "结束本次授权" : "断开并忘记这台电脑"}

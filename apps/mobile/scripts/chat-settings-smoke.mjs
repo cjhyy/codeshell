@@ -128,6 +128,7 @@ try {
   await page.getByLabel("消息输入框").fill("把笔记按章节整理");
   assert.equal(await page.getByRole("button", { name: "界面语言" }).count(), 0);
   await page.getByRole("tab", { name: "设置" }).click();
+  await page.getByRole("button", { name: "手机设置", exact: true }).click();
   await page.getByRole("button", { name: "界面语言" }).click();
   await page.getByRole("radio", { name: "English" }).click();
   await page.getByRole("tab", { name: "会话", exact: true }).click();
@@ -137,6 +138,7 @@ try {
   await page.getByRole("button", { name: "Close" }).click();
   assert.equal(sockets, 1);
   await page.getByRole("tab", { name: "设置" }).click();
+  await page.getByRole("button", { name: "手机设置", exact: true }).click();
   await page.getByRole("button", { name: "App language" }).click();
   await page.getByRole("radio", { name: "Follow system" }).click();
   await page.getByRole("tab", { name: "会话", exact: true }).click();

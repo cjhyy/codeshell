@@ -31,7 +31,6 @@ import { HostHome, Row, ProjectList, useTerminalList } from "./HostHome";
 import { EdgeBack } from "./EdgeBack";
 import { MimiSettings } from "./MimiSettings";
 import { WorkbenchSheet } from "./WorkbenchSheet";
-import { Catalog } from "./WorkspaceTools";
 import { MimiWorkspace } from "./MimiWorkspace";
 import { workbenchApi } from "./workbench-api";
 import { PanelsTool } from "./PanelsTool";
@@ -39,7 +38,12 @@ import { NativeTerminal } from "./NativeTerminal";
 import { ChatItemView, transcriptRows, type TranscriptRow } from "./ChatItemView";
 import { AccountScreen } from "./AccountScreen";
 import { ChatSettings, modelRoute, NATIVE_PREFIX } from "./ChatSettings";
-import { SettingsPanel, type SettingsSection, type SettingsTarget } from "./SettingsPanel";
+import {
+  SettingsPanel,
+  parentSettingsSection,
+  type SettingsSection,
+  type SettingsTarget,
+} from "./SettingsPanel";
 import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
 import { formatSessionActivity } from "./session-activity";
@@ -75,13 +79,7 @@ type Place = "computer" | "cloud";
 type WorkbenchTab = "chat" | "mimi" | "settings";
 
 type DotPage = "dot" | "panels" | "terminal";
-type Sheet =
-  | "sessions"
-  | "projects"
-  | "skills"
-  | "plugins"
-  | "chat-settings"
-  | { page: DotPage; sessionId: string };
+type Sheet = "sessions" | "projects" | "chat-settings" | { page: DotPage; sessionId: string };
 
 type Page = { kind: "home" | "sessions" | "projects" } | { kind: "project"; key: string };
 
@@ -92,7 +90,10 @@ export function RemoteScreen({
   onDisconnect,
 }: {
   target: HostTarget;
-  onSwitchHost: (current?: { release: () => Promise<boolean> }) => void;
+  onSwitchHost: (current?: {
+    release: () => Promise<boolean>;
+    showPlace: (place: Place) => void;
+  }) => void;
   onConnectionChange: (computer: CurrentComputer) => void;
   onDisconnect: (reason?: string) => void;
 }) {
@@ -260,7 +261,7 @@ export function RemoteScreen({
       return true;
     }
     if (tab === "settings" && settingsSection) {
-      setSettingsSection(null);
+      setSettingsSection(parentSettingsSection(settingsSection, settingsTarget?.kind === "global"));
       return true;
     }
     if (tab === "mimi" && mimiTab === "activity") {
@@ -293,6 +294,7 @@ export function RemoteScreen({
     setPlace,
     tab,
     settingsSection,
+    settingsTarget,
     mimiTab,
     selection,
     page.kind,
@@ -366,13 +368,12 @@ export function RemoteScreen({
     }
   };
   const chooseComputer = () => {
-    setCloudOpened(false);
     onSwitchHost({
+      showPlace: setPlace,
       release: async () => !relay || (await app.logout()) !== false,
     });
   };
-  const picker =
-    sheet === "sessions" || sheet === "projects" || sheet === "plugins" || sheet === "skills";
+  const picker = sheet === "sessions" || sheet === "projects";
   const currentProject = selection
     ? projectForCwd(
         app.sessions.find((s) => s.id === sessionId)?.cwd ?? app.activeCwd,
@@ -429,12 +430,8 @@ export function RemoteScreen({
         >
           <Text style={ui.buttonText}>{app.logoutError ? "重试退出" : "返回我的电脑"}</Text>
         </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          style={ui.ghostButton}
-          onPress={() => setPlace("cloud")}
-        >
-          <Text style={ui.ghostText}>打开云端工作区</Text>
+        <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={chooseComputer}>
+          <Text style={ui.ghostText}>切换工作区</Text>
         </Pressable>
       </View>
     );
@@ -450,12 +447,8 @@ export function RemoteScreen({
         <Pressable style={ui.button} onPress={() => onDisconnect()}>
           <Text style={ui.buttonText}>重新扫码</Text>
         </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          style={ui.ghostButton}
-          onPress={() => setPlace("cloud")}
-        >
-          <Text style={ui.ghostText}>打开云端工作区</Text>
+        <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={chooseComputer}>
+          <Text style={ui.ghostText}>切换工作区</Text>
         </Pressable>
       </View>
     );
@@ -464,12 +457,6 @@ export function RemoteScreen({
   return (
     <View style={[ui.screen, { paddingTop: insets.top }]}>
       <View style={{ flex: 1, width: "100%", maxWidth: 1100, alignSelf: "center" }}>
-        <MobilePushSettings
-          push={app.mobilePush}
-          online={app.status === "online"}
-          visible={place === "computer" && tab === "settings" && !settingsSection}
-          origin={origin}
-        />
         {disconnectError ? (
           <Text accessibilityRole="alert" style={styles.notice}>
             {disconnectError}
@@ -492,13 +479,28 @@ export function RemoteScreen({
                       : "会话"
           }
           place={place}
-          onPlace={setPlace}
+          onSwitch={chooseComputer}
           onPicker={openPicker}
-          onDot={panelSessionId ? () => openDotPage("dot") : undefined}
+          onDot={place === "computer" && panelSessionId ? () => openDotPage("dot") : undefined}
+        />
+        <MobilePushSettings
+          push={app.mobilePush}
+          online={app.status === "online"}
+          visible={place === "computer" && tab === "settings" && settingsSection === "phone"}
+          origin={origin}
         />
         {cloudOpened ? (
           <View style={{ flex: 1, display: place === "cloud" ? "flex" : "none" }}>
-            <AccountScreen cloud onBack={() => setPlace("computer")} />
+            <AccountScreen
+              cloud
+              onBack={() => setPlace("computer")}
+              onAccountSettings={() => {
+                setPlace("computer");
+                setCloudOpened(false);
+                selectTab("settings");
+                setSettingsSection("account");
+              }}
+            />
           </View>
         ) : null}
         <View style={{ flex: 1, display: place === "computer" ? "flex" : "none" }}>
@@ -570,7 +572,21 @@ export function RemoteScreen({
               target={targetScope}
               onTarget={setSettingsTarget}
               section={settingsSection}
-              onSection={setSettingsSection}
+              onSection={(next) => {
+                if (next === "account") setCloudOpened(false);
+                setSettingsSection(next);
+              }}
+              beforeAccountLogout={
+                relay
+                  ? async () => {
+                      return !app.mobilePush?.enabled || (await app.mobilePush.update(null));
+                    }
+                  : undefined
+              }
+              onAccountLogout={async () => {
+                setCloudOpened(false);
+                if (relay && (await app.logout()) !== false) onDisconnect();
+              }}
               app={app}
               api={api}
               deviceName={deviceName}
@@ -706,7 +722,7 @@ export function RemoteScreen({
             sheet === "chat-settings"
               ? "对话设置"
               : picker
-                ? "会话与能力"
+                ? "会话与项目"
                 : sheet === "dot"
                   ? "Dot"
                   : sheet === "panels"
@@ -742,7 +758,7 @@ export function RemoteScreen({
           ) : picker ? (
             <>
               <View style={styles.segments}>
-                {(["sessions", "projects", "plugins", "skills"] as const).map((tab, i) => (
+                {(["sessions", "projects"] as const).map((tab, i) => (
                   <Pressable
                     key={tab}
                     accessibilityRole="tab"
@@ -750,27 +766,11 @@ export function RemoteScreen({
                     style={[styles.segment, sheet === tab && { backgroundColor: colors.panelAlt }]}
                     onPress={() => setSheet(tab)}
                   >
-                    <Text style={sheet === tab ? ui.text : ui.muted}>
-                      {["会话", "项目", "插件", "Skill"][i]}
-                    </Text>
+                    <Text style={sheet === tab ? ui.text : ui.muted}>{["会话", "项目"][i]}</Text>
                   </Pressable>
                 ))}
               </View>
-              {sheet === "plugins" || sheet === "skills" ? (
-                <Catalog
-                  key={sheet}
-                  api={api}
-                  kind={sheet}
-                  cwd={currentProject?.path ?? app.activeCwd ?? undefined}
-                  onManage={() => {
-                    setSettingsTarget({ kind: "project", cwd: currentCwd });
-                    setSettingsSection(sheet);
-                    closeSheet();
-                    setPlace("computer");
-                    selectTab("settings");
-                  }}
-                />
-              ) : sheet === "projects" ? (
+              {sheet === "projects" ? (
                 <ProjectList
                   projects={app.projects}
                   online={app.status === "online"}
@@ -793,17 +793,6 @@ export function RemoteScreen({
                   }}
                 />
               )}
-              <Pressable
-                accessibilityRole="button"
-                style={styles.switchHost}
-                onPress={() => {
-                  closeSheet();
-                  void chooseComputer();
-                }}
-              >
-                <Feather name="monitor" size={16} color={colors.muted} />
-                <Text style={ui.muted}>切换电脑</Text>
-              </Pressable>
             </>
           ) : sheet === "terminal" ? (
             <NativeTerminal
@@ -894,7 +883,7 @@ function Header({
   deviceName,
   title,
   place,
-  onPlace,
+  onSwitch,
   onPicker,
   onDot,
 }: {
@@ -902,7 +891,7 @@ function Header({
   deviceName: string;
   title: string;
   place: Place;
-  onPlace: (place: Place) => void;
+  onSwitch: () => void;
   onPicker: () => void;
   onDot?: () => void;
 }) {
@@ -913,7 +902,7 @@ function Header({
         {place === "computer" ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="会话、项目、插件和 Skill"
+            accessibilityLabel="会话与项目"
             onPress={onPicker}
             style={styles.headerIcon}
           >
@@ -922,43 +911,31 @@ function Header({
         ) : (
           <View style={styles.headerIcon} />
         )}
-        <View accessibilityRole="tablist" style={styles.placeSwitch}>
-          {(
-            [
-              { kind: "computer", label: "电脑", hint: "任务在所选电脑上执行" },
-              { kind: "cloud", label: "云端", hint: "使用账号下的云端工作区" },
-            ] as const
-          ).map((item) => {
-            const selected = place === item.kind;
-            return (
-              <Pressable
-                key={item.kind}
-                accessibilityRole="tab"
-                accessibilityState={{ selected }}
-                accessibilityLabel={item.label}
-                accessibilityHint={item.hint}
-                onPress={() => onPlace(item.kind)}
-                style={[styles.placeOption, selected && styles.placeSelected]}
-              >
-                {item.kind === "computer" ? (
-                  <View
-                    style={[styles.dot, { backgroundColor: online ? colors.ok : colors.warn }]}
-                  />
-                ) : (
-                  <Feather
-                    name="cloud"
-                    size={13}
-                    color={selected ? colors.accentText : colors.muted}
-                    style={{ marginRight: 5 }}
-                  />
-                )}
-                <Text style={[styles.placeText, selected && { color: colors.accentText }]}>
-                  {item.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
+        {place === "computer" ? (
+          <Pressable
+            disabled={app.status !== "offline"}
+            onPress={app.reconnectNow}
+            accessibilityLabel={title + "，" + deviceName + "，" + STATUS_LABEL[app.status]}
+            style={styles.headerCaption}
+          >
+            <Text style={styles.headerTitle} numberOfLines={1}>
+              {title}
+            </Text>
+            <Text style={ui.muted} numberOfLines={1}>
+              {" · "}
+              {online ? deviceName : STATUS_LABEL[app.status]}
+            </Text>
+          </Pressable>
+        ) : (
+          <View style={styles.headerCaption}>
+            <Text style={styles.headerTitle} numberOfLines={1}>
+              云端工作区
+            </Text>
+            <Text style={ui.muted} numberOfLines={1}>
+              {" · 账号"}
+            </Text>
+          </View>
+        )}
         {onDot ? (
           <Pressable
             accessibilityRole="button"
@@ -968,35 +945,16 @@ function Header({
           >
             <Feather name="grid" size={21} color={colors.text} />
           </Pressable>
-        ) : (
-          <View style={styles.headerIcon} />
-        )}
-      </View>
-      {place === "computer" ? (
+        ) : null}
         <Pressable
-          disabled={app.status !== "offline"}
-          onPress={app.reconnectNow}
-          accessibilityLabel={title + "，" + deviceName + "，" + STATUS_LABEL[app.status]}
-          style={styles.headerCaption}
+          accessibilityRole="button"
+          accessibilityLabel="切换工作区"
+          onPress={onSwitch}
+          style={styles.headerIcon}
         >
-          <Text style={styles.headerTitle} numberOfLines={1}>
-            {title}
-          </Text>
-          <Text style={ui.muted} numberOfLines={1}>
-            {" · "}
-            {online ? deviceName : STATUS_LABEL[app.status]}
-          </Text>
+          <Feather name="repeat" size={20} color={colors.text} />
         </Pressable>
-      ) : (
-        <View style={styles.headerCaption}>
-          <Text style={styles.headerTitle} numberOfLines={1}>
-            云端工作区
-          </Text>
-          <Text style={ui.muted} numberOfLines={1}>
-            {" · 账号"}
-          </Text>
-        </View>
-      )}
+      </View>
     </View>
   );
 }
@@ -1319,29 +1277,11 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 48,
-    marginTop: 2,
+    flex: 1,
+    minWidth: 0,
+    paddingHorizontal: 4,
   },
   headerTitle: { color: colors.text, fontSize: 13, fontWeight: "600", flexShrink: 1 },
-  placeSwitch: {
-    flexDirection: "row",
-    padding: 3,
-    borderRadius: 999,
-    backgroundColor: colors.panel,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  placeOption: {
-    flexDirection: "row",
-    alignItems: "center",
-    minHeight: 32,
-    minWidth: 76,
-    justifyContent: "center",
-    paddingHorizontal: 14,
-    borderRadius: 999,
-  },
-  placeSelected: { backgroundColor: colors.accent },
-  placeText: { color: colors.muted, fontSize: 14, fontWeight: "600" },
   segments: {
     flexDirection: "row",
     gap: 4,
@@ -1356,14 +1296,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     borderRadius: 8,
-  },
-  switchHost: {
-    flexDirection: "row",
-    gap: 8,
-    alignItems: "center",
-    padding: 16,
-    borderTopColor: colors.border,
-    borderTopWidth: StyleSheet.hairlineWidth,
   },
   headerIcon: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   dotButton: {

@@ -22,7 +22,6 @@ export function ConnectScreen({
   onBack,
   initialError,
   onAccount,
-  onCloud,
   onDemo,
   lastOrigin,
   onConnect,
@@ -32,31 +31,11 @@ export function ConnectScreen({
   initialError?: string;
   onAccount: () => void;
   onDemo?: () => void;
-  onCloud?: () => void;
   lastOrigin?: string;
   onConnect: (target: HostTarget) => void;
 }) {
   const { t } = usePhoneLanguage();
-  const [recent, setRecent] = useState<RecentComputer[]>([]);
   const [manual, setManual] = useState(false);
-  const [showOtherAddresses, setShowOtherAddresses] = useState(false);
-  const currentOrigin = current?.relay ? undefined : current?.origin;
-  const { checks, checking, refresh } = useDirectReachability(recent, currentOrigin);
-  const computers = directComputerList(recent, checks, current);
-  useEffect(() => {
-    let active = true;
-    void recentComputers(lastOrigin)
-      .then((list) => {
-        if (active) setRecent(list);
-      })
-      .catch(() => {
-        if (active && lastOrigin)
-          setRecent([{ origin: lastOrigin, name: new URL(lastOrigin).host }]);
-      });
-    return () => {
-      active = false;
-    };
-  }, [lastOrigin]);
   const [text, setText] = useState("");
   const [error, setError] = useState(initialError);
   const scanningActive = useRef(false);
@@ -139,41 +118,6 @@ export function ConnectScreen({
     );
   }
 
-  const currentStatus =
-    current &&
-    {
-      online: "已连接",
-      offline: "已断开",
-      connecting: "连接中",
-      authenticating: "验证中",
-      unpaired: "需要配对",
-    }[current.status];
-  const allUnreachable = computers.others.every((item) => checks[item.origin] === "unreachable");
-  const otherAddressesTitle =
-    (allUnreachable ? "暂不可达的地址" : "其他地址") + "（" + computers.others.length + "）";
-  const recentRow = (item: RecentComputer, index: number, showAddress: boolean) => {
-    const status = checks[item.origin] ?? "checking";
-    const name = computerName(item);
-    const ambiguous =
-      computers.visible.some(
-        (other) => other.origin !== item.origin && computerName(other) === name,
-      ) ||
-      (computers.current && computerName(computers.current) === name);
-    return (
-      <Choice
-        key={item.origin}
-        icon="monitor"
-        title={name}
-        detail={
-          (showAddress || ambiguous ? new URL(item.origin).host + " · " : "") +
-          addressStatus[status]
-        }
-        divider={index > 0 || showAddress}
-        disabled={status === "unreachable"}
-        onPress={() => onConnect({ origin: item.origin })}
-      />
-    );
-  };
   return (
     <SafeAreaView style={ui.screen}>
       <ScrollView
@@ -197,61 +141,12 @@ export function ConnectScreen({
             </Pressable>
           )}
         </View>
-        {computers.current && current && onBack && (
-          <View style={styles.section}>
-            <Text style={styles.label}>{t("currentComputer")}</Text>
-            <View style={styles.group}>
-              <Choice
-                icon="monitor"
-                title={computerName(computers.current)}
-                detail={
-                  (current.relay ? "账号中继" : "直连") + " · " + currentStatus + " · 返回工作台"
-                }
-                onPress={onBack}
-                featured
-              />
-            </View>
-          </View>
-        )}
-        {(computers.visible.length > 0 || computers.others.length > 0) && (
-          <View style={styles.section}>
-            <View style={styles.sectionHeading}>
-              <Text style={styles.label}>{t("recentDirect")}</Text>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("checkAddresses")}
-                disabled={checking}
-                onPress={refresh}
-                hitSlop={8}
-              >
-                <Text style={styles.detail}>{checking ? t("checkingNow") : t("checkAgain")}</Text>
-              </Pressable>
-            </View>
-            <View style={styles.group}>
-              {computers.visible.map((item, i) => recentRow(item, i, false))}
-              {computers.others.length > 0 && (
-                <>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={otherAddressesTitle}
-                    accessibilityState={{ expanded: showOtherAddresses }}
-                    style={[styles.addressToggle, computers.visible.length > 0 && styles.divider]}
-                    onPress={() => setShowOtherAddresses((open) => !open)}
-                  >
-                    <Text style={styles.detail}>{otherAddressesTitle}</Text>
-                    <Feather
-                      name={showOtherAddresses ? "chevron-up" : "chevron-down"}
-                      size={16}
-                      color={colors.muted}
-                    />
-                  </Pressable>
-                  {showOtherAddresses &&
-                    computers.others.map((item, i) => recentRow(item, i, true))}
-                </>
-              )}
-            </View>
-          </View>
-        )}
+        <DirectComputers
+          current={current}
+          onCurrent={onBack}
+          lastOrigin={lastOrigin}
+          onConnect={onConnect}
+        />
         <View style={styles.section}>
           <Text style={styles.label}>{t("connectHost")}</Text>
           <View style={styles.group}>
@@ -313,19 +208,6 @@ export function ConnectScreen({
             {error}
           </Text>
         )}
-        {onCloud && (
-          <View style={styles.section}>
-            <Text style={styles.label}>{t("cloudHeading")}</Text>
-            <View style={styles.group}>
-              <Choice
-                icon="cloud"
-                title={t("cloudWorkspace")}
-                detail={t("cloudDescription")}
-                onPress={onCloud}
-              />
-            </View>
-          </View>
-        )}
         {onDemo && (
           <Pressable accessibilityRole="button" onPress={onDemo} style={ui.ghostButton}>
             <Text style={ui.ghostText}>{t("demoStart")}</Text>
@@ -335,6 +217,132 @@ export function ConnectScreen({
       </ScrollView>
       {(manual || onBack) && <EdgeBack onBack={() => (manual ? setManual(false) : onBack?.())} />}
     </SafeAreaView>
+  );
+}
+
+export function DirectComputers({
+  current,
+  onCurrent,
+  lastOrigin,
+  onConnect,
+}: {
+  current?: CurrentComputer;
+  onCurrent?: () => void;
+  lastOrigin?: string;
+  onConnect: (target: HostTarget) => void;
+}) {
+  const { t } = usePhoneLanguage();
+  const [recent, setRecent] = useState<RecentComputer[]>([]);
+  const [showOtherAddresses, setShowOtherAddresses] = useState(false);
+  const currentOrigin = current?.relay ? undefined : current?.origin;
+  const { checks, checking, refresh } = useDirectReachability(recent, currentOrigin);
+  const computers = directComputerList(recent, checks, current);
+  useEffect(() => {
+    let active = true;
+    void recentComputers(lastOrigin)
+      .then((list) => {
+        if (active) setRecent(list);
+      })
+      .catch(() => {
+        if (active && lastOrigin)
+          setRecent([{ origin: lastOrigin, name: new URL(lastOrigin).host }]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [lastOrigin]);
+  const currentStatus =
+    current &&
+    {
+      online: "已连接",
+      offline: "已断开",
+      connecting: "连接中",
+      authenticating: "验证中",
+      unpaired: "需要配对",
+    }[current.status];
+  const allUnreachable = computers.others.every((item) => checks[item.origin] === "unreachable");
+  const otherAddressesTitle =
+    (allUnreachable ? "暂不可达的地址" : "其他地址") + "（" + computers.others.length + "）";
+  const recentRow = (item: RecentComputer, index: number, showAddress: boolean) => {
+    const status = checks[item.origin] ?? "checking";
+    const name = computerName(item);
+    const ambiguous =
+      computers.visible.some(
+        (other) => other.origin !== item.origin && computerName(other) === name,
+      ) ||
+      (computers.current && computerName(computers.current) === name);
+    return (
+      <Choice
+        key={item.origin}
+        icon="monitor"
+        title={name}
+        detail={
+          (showAddress || ambiguous ? new URL(item.origin).host + " · " : "") +
+          addressStatus[status]
+        }
+        divider={index > 0 || showAddress}
+        disabled={status === "unreachable"}
+        onPress={() => onConnect({ origin: item.origin })}
+      />
+    );
+  };
+  return (
+    <>
+      {computers.current && current && onCurrent && (
+        <View style={styles.section}>
+          <Text style={styles.label}>{t("currentComputer")}</Text>
+          <View style={styles.group}>
+            <Choice
+              icon="monitor"
+              title={computerName(computers.current)}
+              detail={
+                (current.relay ? "账号中继" : "直连") + " · " + currentStatus + " · 返回工作台"
+              }
+              onPress={onCurrent}
+              featured
+            />
+          </View>
+        </View>
+      )}
+      {(computers.visible.length > 0 || computers.others.length > 0) && (
+        <View style={styles.section}>
+          <View style={styles.sectionHeading}>
+            <Text style={styles.label}>{t("recentDirect")}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("checkAddresses")}
+              disabled={checking}
+              onPress={refresh}
+              hitSlop={8}
+            >
+              <Text style={styles.detail}>{checking ? t("checkingNow") : t("checkAgain")}</Text>
+            </Pressable>
+          </View>
+          <View style={styles.group}>
+            {computers.visible.map((item, i) => recentRow(item, i, false))}
+            {computers.others.length > 0 && (
+              <>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={otherAddressesTitle}
+                  accessibilityState={{ expanded: showOtherAddresses }}
+                  style={[styles.addressToggle, computers.visible.length > 0 && styles.divider]}
+                  onPress={() => setShowOtherAddresses((open) => !open)}
+                >
+                  <Text style={styles.detail}>{otherAddressesTitle}</Text>
+                  <Feather
+                    name={showOtherAddresses ? "chevron-up" : "chevron-down"}
+                    size={16}
+                    color={colors.muted}
+                  />
+                </Pressable>
+                {showOtherAddresses && computers.others.map((item, i) => recentRow(item, i, true))}
+              </>
+            )}
+          </View>
+        </View>
+      )}
+    </>
   );
 }
 
