@@ -5,9 +5,13 @@ const requireDesktop = createRequire(
 );
 const qr = requireDesktop("qrcode");
 
-export async function choosePairingImage(page, value, from = "从文件选取") {
+export async function choosePairingImage(page, value) {
+  assert.equal(await page.getByRole("button", { name: "导入二维码图片" }).count(), 0);
+  assert.equal(await page.getByText("从相册选取", { exact: true }).count(), 0);
+  assert.equal(await page.getByText("从文件选取", { exact: true }).count(), 0);
+  await page.getByRole("button", { name: /^扫码配对/ }).click();
   const chooser = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: from, exact: true }).click();
+  await page.getByRole("button", { name: "导入二维码图片", exact: true }).click();
   await (
     await chooser
   ).setFiles({

@@ -84,6 +84,7 @@ try {
   await choosePairingImage(page, "https://example.test/__relay/claim/native#" + "B".repeat(43));
   await text("图片中没有可用的电脑配对二维码。").waitFor();
   assert.equal(connections, 0);
+  await button("取消").click();
   const otherAddresses = page.getByRole("button", { name: /其他地址|暂不可达的地址/ });
   if (!(await text("旧电脑").isVisible())) await otherAddresses.click();
   const bounds = await text("旧电脑").boundingBox();
@@ -103,7 +104,7 @@ try {
       localStorage.getItem("app.lastHost") === null &&
       localStorage.getItem("app.recentDirectComputers") === "[]",
   );
-  await choosePairingImage(page, url.origin + "/mobile?pairing=" + "A".repeat(43), "从相册选取");
+  await choosePairingImage(page, url.origin + "/mobile?pairing=" + "A".repeat(43));
   await text("工作台").waitFor();
   await page.getByRole("tab", { name: "设置", exact: true }).click();
   await button("电脑设置").click();
@@ -130,7 +131,7 @@ try {
   assert.equal(creations[1].permissionMode, "acceptEdits");
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: login and registration, guest QR restriction, real photo and file decoding, swipe removal, unassigned sessions, creation scope and default permissions.",
+    "PASS: login and registration, guest QR restriction, scanner image import and QR decoding, swipe removal, unassigned sessions, creation scope and default permissions.",
   );
 } finally {
   await browser.close();

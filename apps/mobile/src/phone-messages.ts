@@ -6,6 +6,7 @@ const messages = {
   loginHeading: ["账号登录", "Sign in to CodeShell"],
   addDirect: ["扫码或添加直连电脑", "Scan or add a direct connection"],
   signInAccount: ["登录账号", "Sign in"],
+  importPairingImage: ["导入二维码图片", "Import QR code image"],
   pairingPhoto: ["从相册选取", "Choose from photos"],
   pairingFile: ["从文件选取", "Choose an image file"],
   readingPairing: ["正在读取二维码…", "Reading QR code…"],
@@ -71,8 +72,8 @@ const messages = {
     "Use a desktop pairing link or an app connection link from your account. Public addresses require HTTPS.",
   ],
   noCamera: [
-    "没有相机权限，可以改为粘贴配对链接。",
-    "Camera permission is off. You can paste the pairing link instead.",
+    "未开启相机权限，可点图片图标导入配对码。",
+    "Camera permission is off. Tap the image icon to import a pairing code.",
   ],
   helpFailed: [
     "使用说明暂时无法打开，请访问 codeshell.site/help/mobile/。",
@@ -90,8 +91,8 @@ const messages = {
     "Connect both devices to the same Wi-Fi. Open Mobile Remote on the desktop, select Local Network, and generate a pairing code.",
   ],
   cameraUnavailable: [
-    "相机暂时不可用，可以粘贴配对链接。",
-    "The camera is unavailable. You can paste the pairing link instead.",
+    "相机暂时不可用，可点图片图标导入配对码。",
+    "The camera is unavailable. Tap the image icon to import a pairing code.",
   ],
   scan: ["扫码配对", "Scan to pair"],
   demoHint: [

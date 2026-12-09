@@ -1,7 +1,7 @@
 import { usePhoneLanguage } from "./phone-language";
 import { EdgeBack } from "./EdgeBack";
 import Feather from "@expo/vector-icons/Feather";
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useState, type ComponentProps } from "react";
 import { recentComputers } from "./recent-computers";
 import {
   addressStatus,
@@ -21,10 +21,7 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { CameraView, useCameraPermissions } from "expo-camera";
-import { pairingImageCodes } from "./pairing-image";
-import * as ImagePicker from "expo-image-picker";
-import * as DocumentPicker from "expo-document-picker";
+import { PairingScanner } from "./PairingScanner";
 import { parseHostInput, type HostTarget } from "./host-target";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { colors, ui } from "./theme";
@@ -54,84 +51,24 @@ export function ConnectScreen({
   const [manual, setManual] = useState(false);
   const [text, setText] = useState("");
   const [error, setError] = useState(initialError);
-  const scanningActive = useRef(false);
   const [scanning, setScanning] = useState(false);
-  const [permission, requestPermission] = useCameraPermissions();
+
+  const connectFromCode = (value: string): boolean => {
+    const target = parseHostInput(value);
+    if (!target || (guest && (!target.pairingToken || target.relay || target.accountRelay)))
+      return false;
+    setError(undefined);
+    setScanning(false);
+    onConnect(target);
+    return true;
+  };
 
   const submit = (value: string) => {
-    const target = parseHostInput(value);
-    if (!target || (guest && (!target.pairingToken || target.relay || target.accountRelay))) {
+    if (!connectFromCode(value)) {
+      setScanning(false);
       setError(guest ? t("directQrRequired") : t("invalidPairing"));
-      return;
-    }
-    setError(undefined);
-    onConnect(target);
-  };
-
-  const startScan = async () => {
-    if (!permission?.granted) {
-      const next = await requestPermission();
-      if (!next.granted) {
-        setError(t("noCamera"));
-        return;
-      }
-    }
-    scanningActive.current = true;
-    setScanning(true);
-  };
-
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      scanningActive.current = false;
-    };
-  }, []);
-  const picking = useRef(false);
-  const [reading, setReading] = useState(false);
-  const pickCode = async (fromFiles: boolean) => {
-    if (picking.current) return;
-    picking.current = true;
-    setReading(true);
-    scanningActive.current = false;
-    setScanning(false);
-    setError(undefined);
-    try {
-      const result = fromFiles
-        ? await DocumentPicker.getDocumentAsync({ type: "image/*", copyToCacheDirectory: true })
-        : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"] });
-      if (result.canceled || !mounted.current) return;
-      const codes = await pairingImageCodes(result.assets[0].uri);
-      if (!mounted.current) return;
-      const value = codes.find((data) => {
-        const target = parseHostInput(data);
-        return target && (!guest || target.pairingToken);
-      });
-      if (value) submit(value);
-      else setError(t("noPairingCode"));
-    } catch {
-      if (mounted.current) setError(t("unreadableQr"));
-    } finally {
-      picking.current = false;
-      if (mounted.current) setReading(false);
     }
   };
-  const imageActions = (
-    <View style={ui.row}>
-      {(["pairingPhoto", "pairingFile"] as const).map((label, index) => (
-        <Pressable
-          key={label}
-          accessibilityRole="button"
-          disabled={reading}
-          style={ui.ghostButton}
-          onPress={() => void pickCode(index === 1)}
-        >
-          <Text style={ui.ghostText}>{t(label)}</Text>
-        </Pressable>
-      ))}
-    </View>
-  );
 
   const helpLink = (
     <Pressable
@@ -139,7 +76,6 @@ export function ConnectScreen({
       accessibilityRole="link"
       onPress={() =>
         void Linking.openURL("https://codeshell.site/help/mobile/").catch(() => {
-          scanningActive.current = false;
           setScanning(false);
           setError(t("helpFailed"));
         })
@@ -152,39 +88,12 @@ export function ConnectScreen({
 
   if (scanning) {
     return (
-      <View style={ui.screen}>
-        <CameraView
-          style={StyleSheet.absoluteFill}
-          facing="back"
-          barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-          onBarcodeScanned={({ data }) => {
-            if (!scanningActive.current) return;
-            scanningActive.current = false;
-            setScanning(false);
-            submit(data);
-          }}
-        />
-        <View style={styles.scanFooter}>
-          <Text style={[ui.text, { marginBottom: 12 }]}>{t("scanPrompt")}</Text>
-          <Pressable
-            style={ui.ghostButton}
-            onPress={() => {
-              scanningActive.current = false;
-              setScanning(false);
-            }}
-          >
-            <Text style={ui.ghostText}>{t("cancel")}</Text>
-          </Pressable>
-          {imageActions}
-          {helpLink}
-        </View>
-        <EdgeBack
-          onBack={() => {
-            scanningActive.current = false;
-            setScanning(false);
-          }}
-        />
-      </View>
+      <PairingScanner
+        help={helpLink}
+        onClose={() => setScanning(false)}
+        onCameraCode={submit}
+        onImageCodes={(codes) => codes.some(connectFromCode)}
+      />
     );
   }
 
@@ -231,10 +140,11 @@ export function ConnectScreen({
               icon="maximize"
               title={t("scan")}
               detail={t("scanDesktop")}
-              onPress={() => void startScan().catch(() => setError(t("cameraUnavailable")))}
+              onPress={() => {
+                setError(undefined);
+                setScanning(true);
+              }}
             />
-            {imageActions}
-            {reading && <Text style={ui.muted}>{t("readingPairing")}</Text>}
             {!guest && (
               <Choice
                 divider
@@ -626,5 +536,4 @@ const styles = StyleSheet.create({
     marginTop: 16,
   },
   error: { color: colors.err, fontSize: 14, lineHeight: 20, marginTop: 12 },
-  scanFooter: { position: "absolute", left: 0, right: 0, bottom: 48, alignItems: "center" },
 });
