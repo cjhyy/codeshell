@@ -145,29 +145,35 @@ describe("external runtime durable state", () => {
     const memory = new ExternalRuntimeMemory({
       closureIdleMs: 0,
       storageDir: sessionsRoot(),
-      readSettings: () => ({
-        defaults: {auxText: "aux"}, modelConnections: [{id:"aux",tag:"text",catalogId:"openai",model:"fixture",credentialId:"key"}],
-        credentials: [{id:"key",catalogId:"openai",apiKey:"fixture-key"}],
-      }) as never,
-      createClient: (async () => ({createMessage: async () => {
-        calls++;
-        const state = sessions.readSessionState("late-memory-owner")!;
-        sessions.updateSessionState("late-memory-owner", {
-          costState: { ...state.costState, accountingSessionId: "replacement-owner" },
-        });
-        return {
-          toolCalls: [],
-          text: JSON.stringify([
-            {
-              type: "project",
-              scope: "project",
-              name: "must not persist",
-              description: "late outcome",
-              content: "written after the owner changed",
-            },
-          ]),
-        };
-      }})) as any,
+      readSettings: () =>
+        ({
+          defaults: { auxText: "aux" },
+          modelConnections: [
+            { id: "aux", tag: "text", catalogId: "openai", model: "fixture", credentialId: "key" },
+          ],
+          credentials: [{ id: "key", catalogId: "openai", apiKey: "fixture-key" }],
+        }) as never,
+      createClient: (async () => ({
+        createMessage: async () => {
+          calls++;
+          const state = sessions.readSessionState("late-memory-owner")!;
+          sessions.updateSessionState("late-memory-owner", {
+            costState: { ...state.costState, accountingSessionId: "replacement-owner" },
+          });
+          return {
+            toolCalls: [],
+            text: JSON.stringify([
+              {
+                type: "project",
+                scope: "project",
+                name: "must not persist",
+                description: "late outcome",
+                content: "written after the owner changed",
+              },
+            ]),
+          };
+        },
+      })) as any,
       onError() {},
     });
     memory.schedule({ ...input, kind: "claude-code", model: "captured" });
@@ -1106,6 +1112,7 @@ test("trusted mobile attachment projection survives canonical journal recovery w
       path: "/tmp/project/.code-shell/attachments/image.png",
       absPath: "/tmp/project/.code-shell/attachments/image.png",
       size: 0,
+      mime: "image/png",
     },
   ]);
   expect(JSON.stringify(user)).not.toContain("base64");
