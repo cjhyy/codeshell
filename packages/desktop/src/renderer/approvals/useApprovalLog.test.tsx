@@ -219,6 +219,87 @@ describe("reading the approval log", () => {
     expect(hook!.result.current.records.map((row) => row.id)).toEqual(phoneOnly);
   });
 
+  test("a further page that answers after the filters changed is not added", async () => {
+    const { setFilters } = await mount();
+    let release!: () => void;
+    log.holdWith(new Promise<void>((resolve) => (release = resolve)));
+    await act(async () => hook!.result.current.loadMore());
+    log.holdWith();
+    await setFilters({ result: "denied" });
+    const denied = hook!.result.current.records.map((row) => row.id);
+    await act(async () => {
+      release();
+      await flushMicrotasks();
+    });
+    await settle();
+    expect(hook!.result.current.records.map((row) => row.id)).toEqual(denied);
+    expect(hook!.result.current.records.every((row) => row.result === "denied")).toBe(true);
+  });
+
+  test("a refresh asks for at most 500, the most the Host's list gives", async () => {
+    log.records.push(...Array.from({ length: 480 }, (_, index) => record(120 + index)));
+    await mount();
+    for (let page = 0; page < 11; page++) {
+      await act(async () => hook!.result.current.loadMore());
+      await settle();
+    }
+    expect(hook!.result.current.records).toHaveLength(600);
+    await act(async () => hook!.result.current.refresh());
+    await settle();
+    expect(log.calls.at(-1)).toEqual({ limit: 500 });
+  });
+
+  test("a refresh while a further page loads reads that page with the rest", async () => {
+    await mount();
+    let release!: () => void;
+    log.holdWith(new Promise<void>((resolve) => (release = resolve)));
+    await act(async () => hook!.result.current.loadMore());
+    expect(hook!.result.current.loadingMore).toBe(true);
+    log.holdWith();
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await flushMicrotasks();
+    });
+    await settle();
+    expect(log.calls.at(-1)).toEqual({ limit: 100 });
+    await act(async () => {
+      release();
+      await flushMicrotasks();
+    });
+    await settle();
+    expect(hook!.result.current.records.map((row) => row.id)).toEqual(
+      log.records.slice(0, 100).map((row) => row.id),
+    );
+    expect(hook!.result.current.loadingMore).toBe(false);
+  });
+
+  test("asking for more while a refresh reads keeps what the refresh finds", async () => {
+    await mount();
+    log.records.unshift(record(-1, { id: "newest", at: 1_900_000_000_000 }));
+    let release!: () => void;
+    log.holdWith(new Promise<void>((resolve) => (release = resolve)));
+    await act(async () => hook!.result.current.refresh());
+    log.holdWith();
+    await act(async () => hook!.result.current.loadMore());
+    await settle();
+    expect(log.calls.at(-1)).toEqual({ limit: 100 });
+    const shown = hook!.result.current.records.map((row) => row.id);
+    expect(shown).toEqual(log.records.slice(0, 100).map((row) => row.id));
+    await act(async () => {
+      release();
+      await flushMicrotasks();
+    });
+    await settle();
+    expect(hook!.result.current.records.map((row) => row.id)).toEqual(shown);
+    // With nothing being refreshed, the next page follows the cursor again.
+    await act(async () => hook!.result.current.loadMore());
+    await settle();
+    expect(log.calls.at(-1)).toEqual({
+      limit: 50,
+      before: { at: log.records[99].at, id: log.records[99].id },
+    });
+  });
+
   test("the window's one-time preparation finishes before the first read, and only once", async () => {
     let prepared = 0;
     let finish!: () => void;

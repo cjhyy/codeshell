@@ -95,6 +95,22 @@ describe("where a decision was made, as the window knows it", () => {
     });
   });
 
+  test("a catalog row without an engine id is found by its own id, as external sessions are", () => {
+    const external: Record<string, SessionIndex> = {
+      "project-1": {
+        activeSessionId: null,
+        sessions: [{ id: "codex-session-1", title: "Codex review", createdAt: 1, updatedAt: 1 }],
+      },
+    };
+    expect(
+      approvalLogSession(
+        record({ sessionId: "codex-session-1", runtime: "codex", cwd: "/work/repo" }),
+        external,
+        [project],
+      ),
+    ).toMatchObject({ kind: "found", title: "Codex review", projectLabel: "Release work" });
+  });
+
   test("a session the window does not have is reported missing with a short id", () => {
     expect(
       approvalLogSession(record({ sessionId: "0123456789abcdef" }), indices, [project]),

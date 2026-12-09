@@ -113,6 +113,9 @@ export function ApprovalLogRow({
       )
     : undefined;
   const words = record.result === "answered" ? record.answer : record.reason;
+  const wordsLabel = t(
+    record.result === "answered" ? "activityApprovals.answer" : "auto.approvals.reason",
+  );
 
   return (
     <li
@@ -197,10 +200,13 @@ export function ApprovalLogRow({
 
       {words && (
         <div>
-          <p className="mb-1 text-xs font-medium text-muted-foreground">
-            {t(record.result === "answered" ? "activityApprovals.answer" : "auto.approvals.reason")}
-          </p>
-          <p className="max-h-24 overflow-auto whitespace-pre-wrap break-words text-sm leading-relaxed [overflow-wrap:anywhere]">
+          <p className="mb-1 text-xs font-medium text-muted-foreground">{wordsLabel}</p>
+          {/* Scrolls when long: focusable, as the summary is, so a keyboard reaches the rest. */}
+          <p
+            tabIndex={0}
+            aria-label={wordsLabel}
+            className="max-h-24 overflow-auto whitespace-pre-wrap break-words rounded-md text-sm leading-relaxed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]"
+          >
             {words}
           </p>
         </div>
@@ -210,7 +216,8 @@ export function ApprovalLogRow({
         <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
           {scope && (
             <span>
-              {t("activityApprovals.remembered")}: <span className="text-foreground">{scope}</span>
+              {t("activityApprovals.remembered")}
+              <span className="text-foreground">{scope}</span>
             </span>
           )}
           {session && <SessionLine session={session} />}
@@ -248,7 +255,7 @@ function SessionLine({ session }: { session: ApprovalLogSessionView }) {
   return (
     <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
       <span className="min-w-0 [overflow-wrap:anywhere]">
-        {t("activityApprovals.session")}:{" "}
+        {t("activityApprovals.session")}
         <span className="text-foreground">
           {session.title || t("activityApprovals.untitledSession")}
         </span>

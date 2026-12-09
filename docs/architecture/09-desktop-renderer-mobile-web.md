@@ -215,8 +215,8 @@
 | `approvals/ApprovalCard.tsx`                      | 294   | 审批卡（`:62`，按 `approvalKey` 重挂载）：显示工具/参数/风险，选项（本次/本会话/路径范围），拒绝理由；`onDecide` 返回 Promise，失败恢复按钮。 |
 | `approvals/approvalDecision.ts`                   | 108   | `approveOptionsFor`、`decisionFromChoice`，路径可收窄工具集合（镜像 core）。                                                                  |
 | `approvals/approvalRecords.ts`                    | 32    | `approvalKey(env)`（requestId 可能跨 worker 复用，键含 sessionId）。                                                                          |
-| `approvals/ApprovalsView.tsx`                     | 347   | 活动页"审批"：所有会话待决 + 历史，可直接决策（与聊天卡共享提交 Promise）。                                                                   |
-| `approvals/useApprovalLog.ts`、`ApprovalLogRow.tsx`、`approvalLogView.ts`、`legacyApprovalImport.ts`、`RiskPill.tsx` | 198/278/112/63/44 | 审批记录：读 Host 的审批日志（`window.codeshell.approvalLog.list`，每页 50 条，来源和结果筛选在 Host 端做；日志只记人手做的决定）；每行的展示和会话对应；遗留的 localStorage 审批历史在第一次打开审批页时导入一次（`approvalLog.importLegacy`），Host 写入成功后删键；风险标签。 |
+| `approvals/ApprovalsView.tsx`                     | 328   | 活动页"审批"：所有会话待决 + 历史，可直接决策（与聊天卡共享提交 Promise）。                                                                   |
+| `approvals/useApprovalLog.ts`、`ApprovalLogRow.tsx`、`approvalLogView.ts`、`legacyApprovalImport.ts`、`RiskPill.tsx` | 212/285/112/63/44 | 审批记录：读 Host 的审批日志（`window.codeshell.approvalLog.list`，每页 50 条，来源和结果筛选在 Host 端做；日志只记人手做的决定）；每行的展示和会话对应；遗留的 localStorage 审批历史在第一次打开审批页时导入一次（`approvalLog.importLegacy`），Host 写入成功后删键；风险标签。 |
 
 ### 2.6 右侧 Dock / 面板（`panels/`）
 

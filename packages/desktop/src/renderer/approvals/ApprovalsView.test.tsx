@@ -74,6 +74,14 @@ const indices: Record<string, SessionIndex> = {
         createdAt: 1,
         updatedAt: 1,
       },
+      {
+        id: "ui-archived",
+        engineSessionId: "engine-archived",
+        title: "Old work",
+        createdAt: 1,
+        updatedAt: 1,
+        archived: true,
+      },
     ],
   },
 };
@@ -327,6 +335,21 @@ describe("ApprovalsView", () => {
     expect(props(time).dateTime).toBe(new Date(1_800_000_000_000).toISOString());
   });
 
+  test("a reason or an answer that scrolls can be reached from the keyboard", async () => {
+    stored = [
+      record("a", { result: "denied", reason: "Wrong target" }),
+      record("b", { at: 1_799_999_999_000, result: "answered", answer: "Ship it" }),
+    ];
+    await render();
+    const [denied, answered] = historyItems().map((row) =>
+      nodes(row).find((node) => node.tagName === "P" && props(node).tabIndex === 0),
+    );
+    expect(textOf(denied)).toBe("Wrong target");
+    expect(props(denied)["aria-label"]).toBe("决定理由");
+    expect(textOf(answered)).toBe("Ship it");
+    expect(props(answered)["aria-label"]).toBe("回答内容");
+  });
+
   test("a record's session opens through the window's session navigation", async () => {
     stored = [record("a")];
     const opened: unknown[] = [];
@@ -452,6 +475,22 @@ describe("ApprovalsView", () => {
     expect(calls).toHaveLength(1);
     await render([second]);
     expect(calls).toHaveLength(2);
+  });
+
+  test("a request that leaves as another arrives still reads the log again", async () => {
+    await render([envelope("first"), envelope("second")]);
+    expect(calls).toHaveLength(1);
+    await render([envelope("second"), envelope("third")]);
+    expect(calls).toHaveLength(2);
+  });
+
+  test("an archived session is named, and not opened from here", async () => {
+    stored = [record("a", { sessionId: "engine-archived" })];
+    await render();
+    const row = historyItems()[0];
+    expect(textOf(row)).toContain("Old work");
+    expect(textOf(row)).toContain("已归档");
+    expect(button(row, "打开会话")).toBeUndefined();
   });
 
   test("a failed decision does not read the log again", async () => {

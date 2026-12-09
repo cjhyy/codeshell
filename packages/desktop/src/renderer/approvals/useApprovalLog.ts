@@ -69,6 +69,8 @@ export function useApprovalLog(
   latest.current = state;
   // Each read takes a number; only the newest one's answer is applied.
   const generation = useRef(0);
+  // The number of a read of the whole list (not a further page) still waiting for its answer.
+  const reading = useRef(0);
   const prepare = useRef(options.prepare);
   const prepared = useRef<Promise<unknown> | undefined>(undefined);
   const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -77,6 +79,7 @@ export function useApprovalLog(
   const read = useCallback(
     (limit: number, reset: boolean) => {
       const ticket = ++generation.current;
+      reading.current = ticket;
       const query: ApprovalLogQuery = {
         limit: Math.min(MAX_READ, Math.max(APPROVAL_LOG_PAGE_SIZE, limit)),
         ...(via ? { via } : {}),
@@ -95,6 +98,7 @@ export function useApprovalLog(
         .then(() => (ticket === generation.current ? readPage(query) : undefined))
         .then(
           (page) => {
+            if (reading.current === ticket) reading.current = 0;
             if (!page || ticket !== generation.current) return;
             setState({
               status: "ready",
@@ -105,6 +109,7 @@ export function useApprovalLog(
             });
           },
           (error: unknown) => {
+            if (reading.current === ticket) reading.current = 0;
             if (ticket !== generation.current) return;
             setState((current) => ({
               ...current,
@@ -119,12 +124,21 @@ export function useApprovalLog(
   );
 
   const refresh = useCallback(() => {
-    read(latest.current.records.length, false);
+    const { records, loadingMore } = latest.current;
+    // A further page still loading is read with the rest: asking for it is not lost.
+    read(records.length + (loadingMore ? APPROVAL_LOG_PAGE_SIZE : 0), false);
   }, [read]);
 
   const loadMore = useCallback(() => {
     const current = latest.current;
     if (!current.next || current.loadingMore || current.status !== "ready") return;
+    // A refresh is reading the list again; a page after the old cursor would
+    // replace its answer, so read the next page along with it instead.
+    if (reading.current === generation.current) {
+      setState((value) => ({ ...value, loadingMore: true }));
+      read(current.records.length + APPROVAL_LOG_PAGE_SIZE, false);
+      return;
+    }
     const ticket = ++generation.current;
     const query: ApprovalLogQuery = {
       limit: APPROVAL_LOG_PAGE_SIZE,
@@ -154,7 +168,7 @@ export function useApprovalLog(
         }));
       },
     );
-  }, [via, result]);
+  }, [read, via, result]);
 
   const settle = useCallback(() => {
     refresh();
