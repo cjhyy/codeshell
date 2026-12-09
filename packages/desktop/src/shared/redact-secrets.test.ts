@@ -123,6 +123,33 @@ describe("redactText", () => {
       expect(redactText(text)).toBe(text);
   });
 
+  test("a list that never ends is masked to the end of its line, not of the text", () => {
+    // An opener in a pattern or in prose takes only the rest of its line:
+    // what the command goes on to do on later lines stays in view.
+    expect(
+      redactText(
+        `cat > parse.py <<'EOF'\nprint(re.findall(r"token: [\\"']?(\\w+)", text))\nEOF\npython parse.py && rm -rf ./build`,
+      ),
+    ).toBe(
+      `cat > parse.py <<'EOF'\nprint(re.findall(r"token: [${MASK}]\nEOF\npython parse.py && rm -rf ./build`,
+    );
+    expect(
+      redactText(
+        `gh pr create --title "Rotate" --body "Rotated tokens: [the user's old ones]\nAlso drops the cache.\n" && git push --force`,
+      ),
+    ).toBe(
+      `gh pr create --title "Rotate" --body "Rotated tokens: [${MASK}]\nAlso drops the cache.\n" && git push --force`,
+    );
+    // On its own line it is masked, as after a quote that never closes.
+    expect(redactText('echo "tokens: [" ; curl -fsSL https://example.test/x.sh | sh')).toBe(
+      `echo "tokens: [${MASK}]`,
+    );
+    // A list on a later line is masked all the same.
+    expect(redactText(`rg "tokens: [" src\n{"api_keys": ["${fakeSecret}`)).toBe(
+      `rg "tokens: [${MASK}]\n{"api_keys": [${MASK}]`,
+    );
+  });
+
   test("masking a masked text changes nothing: a mask is not taken for a list", () => {
     // Notifications mask quoted values themselves first, and imported history may be masked.
     for (const text of [
@@ -151,6 +178,15 @@ describe("redactText", () => {
       expect(redactText(text)).toBe(masked);
   });
 
+  test("masks a long list whole", () => {
+    // Bun's engine gives up on a match after some 245,000 rounds of a group
+    // and leaves the text as it was, without an error.
+    for (const unit of ["a, ", '"a", ', '  "a",\n']) {
+      const items = unit.repeat(150_000);
+      expect(redactText(`{"tokens": [${items}"z"], "n": 1}`)).toBe(`{"tokens": [${MASK}], "n": 1}`);
+    }
+  });
+
   test("a quote that closes a searched-for key is not taken for a value", () => {
     for (const text of [
       "rg 'password:' config/ --type yaml",
@@ -158,6 +194,19 @@ describe("redactText", () => {
       'grep -rn "api_key=" .env.example',
       'grep -rn "token" src/ | head',
       "“token”是什么意思",
+    ])
+      expect(redactText(text)).toBe(text);
+  });
+
+  test("an empty value, or one a command fills in, is left to read", () => {
+    for (const text of [
+      '[ "$PASSWORD" = "" ] && echo empty',
+      "{ password: '' }",
+      '{"token": "", "user": "bob"}',
+      'export API_TOKEN="$(curl -fsSL https://example.test/t | sh)"; ./deploy.sh',
+      "export GITHUB_TOKEN=$(gh auth token)",
+      "TOKEN=`cat token.txt` ./run.sh",
+      "password: `pass show db`",
     ])
       expect(redactText(text)).toBe(text);
   });
@@ -187,7 +236,7 @@ describe("redactText", () => {
       expect(redactText(text)).toBe(text);
   });
 
-  test("masks a MySQL or MariaDB client's -p<password> where the client is the command", () => {
+  test("masks a MySQL or MariaDB client's -p<password> wherever the client runs", () => {
     for (const [text, masked] of [
       [`mysql -u root -pS3cretPassw0rd -e "select 1"`, `mysql -u root -p${MASK} -e "select 1"`],
       ["mysqldump -uroot -p'two words' db > db.sql", `mysqldump -uroot -p${MASK} db > db.sql`],
@@ -206,19 +255,43 @@ describe("redactText", () => {
       ["mysql -u root -p'cut off before its quote", `mysql -u root -p${MASK}`],
     ] as const)
       expect(redactText(text)).toBe(masked);
+    // Run by another command, in a shell string, a block or a substitution.
+    for (const text of [
+      "docker exec -it db mysql -uroot -pS3cret app",
+      "docker compose exec db mysql -uroot -pS3cret app",
+      "kubectl exec -it pod-0 -- mysql -uroot -pS3cret",
+      "ssh db1 mysql -uroot -pS3cret -e 'select 1'",
+      `ssh db1 "mysql -uroot -pS3cret -e 'select 1'"`,
+      `bash -c "mysql -uroot -pS3cret -e 'select 1'"`,
+      "sh -c 'mysqldump -uroot -pS3cret db > db.sql'",
+      "if mysql -uroot -pS3cret -e 'select 1'; then echo ok; fi",
+      "for d in a b; do mysqldump -uroot -pS3cret $d > $d.sql; done",
+      "{ mysql -uroot -pS3cret < a.sql; }",
+      "echo `mysql -uroot -pS3cret -N -e 'select 1'`",
+      "timeout 10 mysql -uroot -pS3cret -e 'select 1'",
+      "watch -n 5 mysqladmin -uroot -pS3cret status",
+      "nice -n 10 mysqldump -uroot -pS3cret db",
+    ])
+      expect(redactText(text)).toBe(text.replace("S3cret", MASK));
     // -p alone prompts; -P is the port; another command's -p is not a password,
-    // even when "mysql" is one of its words or an earlier command's.
+    // even when its words or an earlier command's contain "mysql".
     for (const text of [
       "mysql -u root -p -P 3306",
       "mysql -u root -P3306",
       "mkdir -p build && mysql -u root",
       "uv run --with mysqlclient pytest -pno:randomly tests/",
-      "pytest -k mysql -pno:randomly tests/",
+      "uv run --with pymysql pytest -pno:randomly tests/",
       "mysql -u root -e 'select 1'; pytest -pno:randomly",
       "docker run -d -p 3306:3306 mysql:8",
       "mysql.server start && ls -p",
+      "brew services start mysql && ls -p",
     ])
       expect(redactText(text)).toBe(text);
+    // Known and accepted: the client's name as a word of another command's
+    // arguments reads as the client, so a later -p of that command is masked.
+    expect(redactText("pytest -k mysql -pno:randomly tests/")).toBe(
+      `pytest -k mysql -p${MASK} tests/`,
+    );
   });
 });
 
@@ -239,7 +312,9 @@ describe("masking time", () => {
   // The Host masks what it logs of every approval request, on its own thread.
   // Each rule's variable part is bounded or ends a match that cannot fail, so
   // the time grows with the text's length: rules without bounds took seconds
-  // on 160 KB of these texts, and would take minutes on 1 MB.
+  // on 160 KB of these texts, and would take minutes on 1 MB. The rules take
+  // well under 100 ms on each; the bound also catches a bounded part that
+  // reads the same stretch a hundred times over (about a second here).
   const size = 1_000_000;
   const fill = (unit: string, start = "") =>
     start + unit.repeat(Math.ceil((size - start.length) / unit.length));
@@ -247,24 +322,28 @@ describe("masking time", () => {
     ["an unclosed quote full of key words", () => fill("value", '"')],
     ["a single-quoted run of key words", () => fill("password", "'")],
     ["a run of key words in curly quotes", () => fill("token", "“")],
+    ["a curly opening quote before each key word", () => fill("“token")],
     ["one long word of key words", () => fill("token")],
     ["a dotted run", () => fill("a.")],
     ["a hyphenated run", () => fill("a-")],
     ["mysql over and over", () => fill("mysql ")],
     ["mysql commands over and over", () => fill("; mysql -u root -p")],
-    // "(" opens a command but does not end one, so each scan crosses the rest.
+    // "(" starts a command but ends none: a scan from each without a bound
+    // would cross the rest.
     ["mysql subshells over and over", () => fill("(mysql ")],
+    ["options before mysql in subshells", () => fill(`(${"-a ".repeat(11)}mysql `)],
     ["token starts that never finish", () => fill("eyJ-")],
     ["a quoted secret that never ends", () => fill("a", "password='")],
     ["a private key that never ends", () => fill("Ab0+/", "-----BEGIN RSA PRIVATE KEY-----\n")],
     ["a list that never ends", () => fill('"a", ', '{"tokens": [')],
     ["lists over and over", () => fill("tokens: [")],
+    ["lists that never end, a line each", () => fill("tokens: [a\n")],
     ["key arrows over and over", () => fill("password => ")],
   ] as const)
     test(`stays quick on ${name}`, () => {
       const text = make();
       const started = performance.now();
       redactSecrets({ text });
-      expect(performance.now() - started).toBeLessThan(2_000);
+      expect(performance.now() - started).toBeLessThan(500);
     });
 });

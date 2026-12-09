@@ -41,7 +41,9 @@ const MASK = "[REDACTED]";
 //   6. common prefixed credential tokens (ghp_/gho_/sk-/xoxb-/AIza/Bearer …),
 //      JSON Web Tokens and AWS access key ids
 // A quoted value runs to its closing quote, or to the end of its line or of a
-// cut text; a list runs to the bracket that ends it, across lines.
+// cut text; a list runs to the bracket that ends it, across lines, or to the
+// end of its line if none does. An empty value, or one a command fills in
+// (`$(…)`, backticks), shows no secret and is left to read.
 //
 // The Host masks every approval request it logs, so no text may make this
 // slow. Each variable-length part has an upper bound, or ends a match that
@@ -59,13 +61,19 @@ const QUOTES = [
 ] as const;
 const CLOSING: Record<string, string> = Object.fromEntries(QUOTES);
 const OPENING_QUOTES = QUOTES.map(([open]) => open).join("");
-const quotedValue = (open: string, close: string) => `${open}[^${close}\\n]*${close}?`;
+// A quoted item of a list, empty or not.
+const quotedItem = (open: string, close: string) => `${open}[^${close}\\n]*${close}?`;
+// A quoted value to mask: not empty, and not a command's output.
+const quotedValue = (open: string, close: string) => `${open}(?!\\$\\(|\`)[^${close}\\n]+${close}?`;
+// A key holds neither of its quotes: an opening quote starts the next key.
 const quotedKey = (words: string) =>
   QUOTES.map(
-    ([open, close]) => `${open}[^${close}\\n]{0,128}(?:${words})[^${close}\\n]{0,128}${close}`,
+    ([open, close]) =>
+      `${open}[^${open}${close}\\n]{0,128}(?:${words})[^${open}${close}\\n]{0,128}${close}`,
   ).join("|");
 const QUOTED_KEY = quotedKey(`${KEY_WORDS}|value`);
 const QUOTED_VALUE = QUOTES.map(([open, close]) => quotedValue(open, close)).join("|");
+const QUOTED_ITEM = QUOTES.map(([open, close]) => quotedItem(open, close)).join("|");
 const KEY_NAME = `[A-Za-z0-9_]{0,64}(?:${KEY_WORDS})[A-Za-z0-9_]{0,64}`;
 // `:`, `=`, a full-width `：`, or Ruby's and PHP's `=>`.
 const SEPARATOR = "\\s{0,16}(?:=>|[:：=])\\s{0,16}";
@@ -82,30 +90,39 @@ const SECRET_QUOTED_ASSIGN = QUOTES.map(
     new RegExp(`(?<![\\w${open}])(${KEY_NAME}${SEPARATOR})(${quotedValue(open, close)})`, "gi"),
 );
 // A list under a secret key: all of it, across lines, to the bracket that
-// ends it (one in a quoted item does not), or to the end of a cut text. The
-// mask, or a list of just the mask, is a value masked already.
-const SECRET_LIST = new RegExp(
-  `((?:${quotedKey(KEY_WORDS)}|(?<!\\w)${KEY_NAME})${SEPARATOR}(?!\\[?${MASKED})\\[)(?:${QUOTED_VALUE}|[^\\]${OPENING_QUOTES}])+\\]?`,
-  "gi",
-);
+// ends it (one in a quoted item does not). A list no bracket ends runs to the
+// end of the text; {@link maskList} masks it to the end of its line. The
+// mask, or a list of just the mask, is a value masked already. Plain text is
+// read a run at a time, not a character a round: Bun's engine gives up on a
+// match after some 245,000 rounds of a group, without an error, and leaves
+// the text as it was. A round per quoted item puts that past 200,000 items.
+const secretList = (lineEnd: string) => {
+  const plain = `[^\\]${OPENING_QUOTES}${lineEnd}]*`;
+  return new RegExp(
+    `((?:${quotedKey(KEY_WORDS)}|(?<!\\w)${KEY_NAME})${SEPARATOR}(?!\\[?${MASKED})\\[)(?=[^\\]${lineEnd}])${plain}(?:(?:${QUOTED_ITEM})${plain})*(\\]?)`,
+    "gi",
+  );
+};
+const SECRET_LIST = secretList("");
+const SECRET_LIST_ON_ITS_LINE = secretList("\\n");
 // A value that opens with a quote or a bracket is the rules' above: here it
 // would take a masked value's curly or full-width quotes, or a list's
 // bracket, into the mask. The mask itself is this rule's, as it always was.
 // `=>` is the quoted rules' too.
 const SECRET_ASSIGN = new RegExp(
-  `\\b(${KEY_NAME}\\s{0,16}[=:](?!>)\\s{0,16})(?=${MASKED}|[^${OPENING_QUOTES}\\[])(?:(?:bearer|basic|digest|token)\\s{1,16})?[^\\s"',}&]+`,
+  `\\b(${KEY_NAME}\\s{0,16}[=:](?!>)\\s{0,16})(?=${MASKED}|(?!\\$\\(|\`)[^${OPENING_QUOTES}\\[])(?:(?:bearer|basic|digest|token)\\s{1,16})?[^\\s"',}&]+`,
   "gi",
 );
 // scheme://user:password@host — the authority ends at its last "@".
 const URL_PASSWORD = /\b([a-z][a-z0-9+.-]{0,31}:\/\/[^\s/?#@:]{0,256}:)[^\s/?#]{1,512}@/gi;
-// Only where the client is the command: first on a line or after ; & | (, past
-// sudo, env, exec, nohup, time or VAR=value, and no further than its end.
+// The client is a word of its own, wherever it runs (after a space, ; & | ( )
+// { }, a quote, a backtick or a path's /), and the scan stops at the end of
+// its command. The name as a word of another command (`pytest -k mysql
+// -pno:randomly`) reads as the client too: a known over-mask, kept.
 const MYSQL_CLIENT =
   "mysql(?:admin|binlog|check|dump|import|pump|sh|show|slap)?|mariadb(?:-(?:admin|backup|binlog|check|dump|import|show|slap))?";
-const COMMAND_PREFIX =
-  "(?:(?:sudo|env|exec|nohup|time|-[A-Za-z]{1,8}(?:[ \\t]{1,16}[\\w.@-]{1,64})?|[A-Za-z_]\\w{0,63}=[^\\s;&|]{0,256})[ \\t]{1,16}){0,8}";
 const MYSQL_PASSWORD = new RegExp(
-  `((?:^|[\\n;&|(])[ \\t]{0,64}${COMMAND_PREFIX}(?:[\\w.~/-]{0,128}/)?(?:${MYSQL_CLIENT})(?:\\.exe)?(?=[ \\t])[^\\n;&|]{0,256}?[ \\t]-p)('[^'\\n]*'?|"[^"\\n]*"?|[^\\s'";&|()<>]+)`,
+  `((?<![^\\s;&|(){}\`"'/])(?:${MYSQL_CLIENT})(?:\\.exe)?(?=[ \\t])[^\\n;&|]{0,256}?[ \\t]-p)('[^'\\n]*'?|"[^"\\n]*"?|[^\\s'";&|()<>]+)`,
   "g",
 );
 const PREFIXED_TOKEN =
@@ -118,6 +135,19 @@ const BEARER = /\b[Bb]earer\s{1,16}[A-Za-z0-9._~+/-]{8,}=*/g;
 const maskQuoted = (_match: string, keyPart: string, value: string) =>
   `${keyPart}${value[0]}${MASK}${CLOSING[value[0]!]}`;
 
+/**
+ * A list that no bracket ends is masked to the end of its line, as an
+ * unclosed quote is: an opener in a pattern or in prose must not take the
+ * rest of the text with it. The rest is put back with its lists masked, each
+ * within its line: none can end past it, as the rest holds no bracket that
+ * ends a list.
+ */
+function maskList(list: string, keyPart: string, end: string): string {
+  const line = end ? -1 : list.indexOf("\n", keyPart.length);
+  if (line < 0) return `${keyPart}${MASK}]`;
+  return `${keyPart}${MASK}]${list.slice(line).replace(SECRET_LIST_ON_ITS_LINE, maskList)}`;
+}
+
 /** Masks the credentials these fixed formats carry anywhere in `text`. */
 export function redactText(text: string): string {
   let masked = text
@@ -125,7 +155,7 @@ export function redactText(text: string): string {
     .replace(SECRET_QUOTED_PAIR, maskQuoted);
   for (const rule of SECRET_QUOTED_ASSIGN) masked = masked.replace(rule, maskQuoted);
   return masked
-    .replace(SECRET_LIST, (_m, keyPart: string) => `${keyPart}${MASK}]`)
+    .replace(SECRET_LIST, maskList)
     .replace(SECRET_ASSIGN, (_m, keyPart: string) => `${keyPart}${MASK}`)
     .replace(URL_PASSWORD, (_m, userPart: string) => `${userPart}${MASK}@`)
     .replace(MYSQL_PASSWORD, (_m, option: string) => `${option}${MASK}`)
