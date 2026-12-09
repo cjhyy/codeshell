@@ -159,6 +159,9 @@ export function FocusOrganizeField({
   /** Shown at once; the changed field is put back if the write fails. */
   const change = (patch: Partial<FocusOrganizeSettings>, write: FocusOrganizeChange) => {
     if (!stored) return;
+    // A read already in flight predates this change: its answer must not undo it.
+    // The write itself makes main announce the change, which reads again.
+    generation.current += 1;
     const undo = Object.fromEntries(
       Object.keys(patch).map((key) => [key, stored[key as keyof FocusOrganizeSettings]]),
     ) as Partial<FocusOrganizeSettings>;

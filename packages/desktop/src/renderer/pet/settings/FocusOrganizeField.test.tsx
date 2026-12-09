@@ -212,6 +212,29 @@ describe("Mimi settings › 记忆 › Focus 与日报", () => {
     expect(fake.stored()).toEqual({ enabled: true, time: "06:00" });
   });
 
+  test("a read still in flight does not undo a switch or model just changed", async () => {
+    const fake = settingsFake();
+    const { parts } = await mount(fake);
+    // A change elsewhere starts a read that answers late, with what was stored before the clicks.
+    let answer: (() => void) | undefined;
+    const read = fake.api.read;
+    fake.api.read = async () => {
+      const before = await read();
+      await new Promise<void>((resolve) => (answer = resolve));
+      return before;
+    };
+    await fake.changeElsewhere({});
+    expect(answer).toBeDefined();
+    await settle(() =>
+      reactPropsOf(parts().toggle).onClick({ defaultPrevented: false, preventDefault() {} }),
+    );
+    await settle(() => parts().model.onChange("claude-code/sonnet"));
+    expect(fake.writes).toEqual([{ enabled: true }, { modelKey: "claude-code/sonnet" }]);
+    await settle(() => answer!());
+    expect(parts().toggle.getAttribute("aria-checked")).toBe("true");
+    expect(parts().model.value).toBe("claude-code/sonnet");
+  });
+
   test("a change made elsewhere shows at once; a time being typed is kept", async () => {
     const fake = settingsFake();
     const { parts } = await mount(fake);
