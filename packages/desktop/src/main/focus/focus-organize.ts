@@ -52,8 +52,12 @@ export interface FocusOrganizeDeps {
   log<C extends FocusLogCall>(call: C): Promise<FocusLogResult<C>>;
   /** Session excerpts, cut by code on the Host's history reader. */
   digests(request: FocusDigestRequest): Promise<FocusDigests>;
-  /** One provider snapshot per question: an external model is never mixed with an API one. */
-  models(): { channel: FocusChannel | "none"; models: readonly ReplyModel[] };
+  /**
+   * One provider snapshot per question: an external model is never mixed with
+   * an API one. "none": no API model is configured; "unavailable": the model
+   * chosen for Focus no longer resolves (nothing else is asked instead).
+   */
+  models(): { channel: FocusChannel | "none" | "unavailable"; models: readonly ReplyModel[] };
   /** Progress or stored results changed; windows read again. */
   changed(): void;
   /** For the log. */
@@ -263,6 +267,7 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
   ): Promise<Answered | Failure> {
     const { channel, models } = deps.models();
     if (channel === "none") return { code: "no-model" };
+    if (channel === "unavailable") return { code: "model-unavailable" };
     tally.channel = channel;
     tally.questions += 1;
     const today = focusDay(now());
@@ -403,6 +408,7 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
       // Each question takes its own snapshot; this one only says whether there is a model at all.
       const channel = deps.models().channel;
       if (channel === "none") return failed({ code: "no-model" });
+      if (channel === "unavailable") return failed({ code: "model-unavailable" });
       let digests: FocusDigests;
       const pinned = pinnedSessions(plan);
       try {

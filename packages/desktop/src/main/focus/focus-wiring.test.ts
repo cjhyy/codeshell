@@ -6,7 +6,7 @@ import { setTestHome } from "../../../../../tests/helpers/test-home.js";
 import { FocusLogStore } from "../../host/composition/focus-log-store.js";
 import type { FocusSegment } from "../../shared/focus-log.js";
 import { focusLeaseOwner } from "./focus-organize.js";
-import { createDesktopFocus } from "./focus-wiring.js";
+import { createDesktopFocus, focusModels } from "./focus-wiring.js";
 
 const DAY = "2026-12-08";
 const T0 = Date.UTC(2026, 11, 8, 4);
@@ -224,5 +224,100 @@ describe("Focus in Main's composition", () => {
       ["focus.digests.source_truncated", "claude", undefined],
       ["focus.digests.source_truncated", "codeshell", undefined],
     ]);
+  });
+});
+
+describe("the model an organize asks", () => {
+  /** Mimi on Claude Code; two API connections. */
+  function settings(organize?: Record<string, unknown>, pet: Record<string, unknown> = {}) {
+    return {
+      credentials: [{ id: "fixture-key", catalogId: "openai", apiKey: "unused-fixture-key" }],
+      modelConnections: [
+        {
+          id: "aux",
+          catalogId: "openai",
+          tag: "text",
+          model: "gpt-4o-mini",
+          credentialId: "fixture-key",
+        },
+        {
+          id: "main",
+          catalogId: "openai",
+          tag: "text",
+          model: "gpt-4o",
+          credentialId: "fixture-key",
+        },
+      ],
+      defaults: { text: "main", auxText: "aux" },
+      pet: {
+        chatModelKey: "claude-code/sonnet",
+        ...pet,
+        ...(organize ? { focus: { organize } } : {}),
+      },
+    } as never;
+  }
+  const request = () => ({ systemPrompt: "s", user: "u", signal: new AbortController().signal });
+
+  function ask(value: ReturnType<typeof settings>) {
+    const asked: string[] = [];
+    let reads = 0;
+    const chosen = focusModels("/unused", {
+      readSettings: () => {
+        reads += 1;
+        return value;
+      },
+      external: async (model) => {
+        asked.push(model);
+        if (model.startsWith("codex/")) throw new Error("Codex 未登录");
+        return "{}";
+      },
+      callNative: async (config) => {
+        asked.push(config.model);
+        return "{}";
+      },
+    });
+    return { ...chosen, asked, reads: () => reads };
+  }
+
+  test("none chosen: Mimi's model, from one settings read", async () => {
+    const chosen = ask(settings());
+    expect(chosen.channel).toBe("external");
+    expect(chosen.models).toHaveLength(1);
+    await chosen.models[0]!(request());
+    expect(chosen.asked).toEqual(["claude-code/sonnet"]);
+    expect(chosen.reads()).toBe(1);
+  });
+
+  test("the chosen model is asked alone, whatever Mimi uses", async () => {
+    const chosen = ask(settings({ modelKey: "main" }));
+    expect(chosen.channel).toBe("api");
+    expect(chosen.models).toHaveLength(1);
+    await chosen.models[0]!(request());
+    // No background task model first, and not Mimi's own.
+    expect(chosen.asked).toEqual(["gpt-4o"]);
+  });
+
+  test("a chosen model that no longer resolves is unavailable, and nothing else is asked", async () => {
+    const chosen = ask(settings({ modelKey: "removed" }));
+    expect(chosen.channel).toBe("unavailable");
+    await expect(chosen.models[0]!(request())).rejects.toThrow("所选模型已不可用");
+    expect(chosen.asked).toEqual([]);
+  });
+
+  test("a chosen external model that fails is never followed by an API model", async () => {
+    const chosen = ask(settings({ modelKey: "codex/gpt-6.1-sol" }, { chatModelKey: "main" }));
+    expect(chosen.channel).toBe("external");
+    expect(chosen.models).toHaveLength(1);
+    await expect(chosen.models[0]!(request())).rejects.toThrow("Codex 未登录");
+    expect(chosen.asked).toEqual(["codex/gpt-6.1-sol"]);
+  });
+
+  test("unreadable settings: no model, never a guess", () => {
+    const chosen = focusModels("/unused", {
+      readSettings: () => {
+        throw new Error("Settings unavailable");
+      },
+    });
+    expect(chosen.channel).toBe("none");
   });
 });

@@ -648,6 +648,20 @@ describe("runs that end before any session is read", () => {
     expect(f.kinds()).toEqual(["plan", "release"]);
   });
 
+  test("a chosen model that is gone: its own failure, and no other model is asked", async () => {
+    const f = harness({
+      segments: [segment("claude:s1")],
+      patch: { models: () => ({ channel: "unavailable", models: [] }) },
+    });
+    expect(await f.organizer.start("schedule")).toMatchObject({
+      status: "failed",
+      code: "model-unavailable",
+    });
+    expect(f.requests).toEqual([]);
+    expect(f.asked).toEqual([]);
+    expect(f.kinds()).toEqual(["plan", "release"]);
+  });
+
   test("a storage failure is reported and the claim is still released", async () => {
     const f = harness({ segments: [segment("claude:s1")], left: 2, failOn: "run" });
     expect(await f.organizer.start("manual")).toEqual({

@@ -95,6 +95,8 @@ export function focusFailureText(t: TFunction, failed: FocusFailedRun): string {
       return t("focus.failure.full");
     case "no-model":
       return t("focus.failure.noModel");
+    case "model-unavailable":
+      return t("focus.failure.modelUnavailable");
     case "read":
       return t("focus.failure.read");
     case "invalid-answer":
