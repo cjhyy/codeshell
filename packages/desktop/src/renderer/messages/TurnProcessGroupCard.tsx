@@ -9,7 +9,11 @@ import { AgentMessageView } from "./AgentMessageView";
 import { ContextBoundaryView } from "./ContextBoundaryView";
 import { GoalProgressView, type GoalExtendOpts } from "./GoalProgressView";
 import { StreamingMarkdown } from "./StreamingMarkdown";
-import { processGroupDuration, type RenderedTurnProcessGroup } from "./streamGroups";
+import {
+  processGroupDuration,
+  type RenderedTurnProcessGroup,
+  type ToolGroup,
+} from "./streamGroups";
 import { AgentGroupCard } from "./AgentGroupCard";
 import { isSystemReminderText } from "../contextSelection";
 import { SystemReminderTask } from "./SystemReminderTask";
@@ -98,14 +102,27 @@ function TurnProcessGroupCardImpl({
   // produced content shows flat. The elapsed time + "你在 Ns 后停止了" marker is
   // rendered separately by TurnEndMessageView (the turn_end sibling outside this
   // group), so we deliberately drop the header here to avoid a duplicate marker.
-  const showHeader = !group.stopped;
-  const itemsVisible = group.stopped || open;
+  // A browser task is its own card, visible whether or not the process is
+  // open. A turn that did nothing else needs no process header around it.
+  const isBrowserCard = (item: RenderedTurnProcessGroup["items"][number]) =>
+    item.kind === "tool_group" && item.browser === true;
+  const browserOnly =
+    group.items.some(isBrowserCard) &&
+    group.items.every(
+      (item) =>
+        isBrowserCard(item) ||
+        item.kind === "thinking" ||
+        ((item.kind === "assistant" || item.kind === "user") && item.text === ""),
+    );
+  const showHeader = !group.stopped && !browserOnly;
+  const itemsVisible = group.stopped || open || browserOnly;
   // Keep the engine's single turn intact while presenting user requests between
   // activity surfaces. Reserve pending requests' boundaries so confirmation does
   // not remount later tools or lose their disclosure/focus. Their bubbles still
   // belong to the queue until consumed.
   type Part =
     | { kind: "activity"; id: string; items: RenderedTurnProcessGroup["items"] }
+    | { kind: "browser"; group: ToolGroup }
     | { kind: "user"; message: UserMessage }
     | { kind: "question"; message: AskUserMessage };
   let activity: Extract<Part, { kind: "activity" }> = {
@@ -115,7 +132,13 @@ function TurnProcessGroupCardImpl({
   };
   const parts: Part[] = [activity];
   for (const item of dedupeById(group.items)) {
-    if (item.kind === "user" && item.text !== "" && !isSystemReminderText(item.text)) {
+    if (item.kind === "tool_group" && item.browser) {
+      // Its own keyed part between process surfaces: never nested in the
+      // bordered process card, never remounted when the process opens.
+      parts.push({ kind: "browser", group: item });
+      activity = { kind: "activity", id: `after:${item.id}`, items: [] };
+      parts.push(activity);
+    } else if (item.kind === "user" && item.text !== "" && !isSystemReminderText(item.text)) {
       parts.push({ kind: "user", message: item });
       activity = { kind: "activity", id: `after:${item.id}`, items: [] };
       parts.push(activity);
@@ -236,6 +259,19 @@ function TurnProcessGroupCardImpl({
       data-tool-names={toolNames.join(" ")}
     >
       {parts.map((part, index) => {
+        if (part.kind === "browser") {
+          return (
+            <ToolGroupCard
+              key={part.group.id}
+              group={part.group}
+              turnEpoch={turnEpoch}
+              cwd={cwd}
+              sessionId={sessionId}
+              sessionMainRootId={sessionMainRootId}
+              rootStatus={rootStatus}
+            />
+          );
+        }
         if (part.kind === "question") {
           return (
             <AskUserMessageView
