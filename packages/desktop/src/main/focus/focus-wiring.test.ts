@@ -320,4 +320,30 @@ describe("the model an organize asks", () => {
     });
     expect(chosen.channel).toBe("none");
   });
+
+  test("a read that failed is not retried: no later read swaps the chosen model for Mimi's", async () => {
+    const value = settings({ modelKey: "codex/gpt-6.1-sol" }, { chatModelKey: "main" });
+    const asked: string[] = [];
+    let reads = 0;
+    const chosen = focusModels("/unused", {
+      readSettings: () => {
+        reads += 1;
+        if (reads === 1) throw new Error("Settings briefly unreadable");
+        return value;
+      },
+      external: async (model) => {
+        asked.push(model);
+        return "{}";
+      },
+      callNative: async (config) => {
+        asked.push(config.model);
+        return "{}";
+      },
+    });
+    expect(chosen.channel).toBe("none");
+    for (const model of chosen.models)
+      await expect(model(request())).rejects.toThrow("Settings briefly unreadable");
+    expect(asked).toEqual([]);
+    expect(reads).toBe(1);
+  });
 });

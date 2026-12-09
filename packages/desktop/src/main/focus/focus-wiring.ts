@@ -127,8 +127,19 @@ export function focusModels(
     readSettings: NonNullable<ReplyModelOptions["readSettings"]>;
   },
 ) {
-  let settings: ReturnType<SettingsManager["get"]> | undefined;
-  const readSettings = () => (settings ??= options.readSettings());
+  // One read for the whole organize, a failed one included: retried, a read
+  // that then succeeded would follow Mimi's model in place of the chosen one.
+  const snapshot = ((): { settings: ReturnType<SettingsManager["get"]> } | { error: unknown } => {
+    try {
+      return { settings: options.readSettings() };
+    } catch (error) {
+      return { error };
+    }
+  })();
+  const readSettings = () => {
+    if ("error" in snapshot) throw snapshot.error;
+    return snapshot.settings;
+  };
   let modelKey: string | undefined;
   try {
     modelKey = focusOrganizeFromSettings(readSettings()).modelKey;
