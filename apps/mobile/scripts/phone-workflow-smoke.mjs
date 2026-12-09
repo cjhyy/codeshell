@@ -122,8 +122,8 @@ try {
   assert.equal(creations[0].projectId, null);
   assert.equal(creations[0].permissionMode, "acceptEdits");
   await page.getByRole("tab", { name: "会话", exact: true }).click();
-  await text("新对话").click();
-  await text("新会话 · 选择项目").waitFor();
+  await button("新建 CodeShell 会话").click();
+  await text("新建 CodeShell 会话").waitFor();
   await button("写作笔记，/notes").click();
   await text("项目 · 写作笔记").waitFor();
   assert.equal(creations[1].projectId, project.id);

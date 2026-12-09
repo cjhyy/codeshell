@@ -23,10 +23,13 @@ import {
   type NativeSyntheticEvent,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useRemoteApp, type RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
+import { useRemoteApp, type CcCliKind, type RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import type { MobileProjectMeta, MobileSessionMeta } from "@cjhyy/code-shell-core";
 import { projectForCwd } from "@codeshell/web/lib/format";
 import { remotePlatform } from "@codeshell/web/lib/platform";
+import { NewSessionActions, type SessionKind } from "./NewSessionActions";
+import { CliCreateForm } from "./CliSessionBrowser";
+import { cliCreateProblem, cliKindNames } from "./cli-room-create";
 import { HostHome, Row, ProjectList, useTerminalList } from "./HostHome";
 import { SessionDrawer, type DrawerOptions } from "./SessionDrawer";
 import { EdgeBack } from "./EdgeBack";
@@ -75,7 +78,13 @@ type Place = "computer" | "cloud";
 type WorkbenchTab = "chat" | "mimi" | "settings";
 
 type DotPage = "dot" | "panels" | "terminal";
-type Sheet = "create" | "sessions" | "chat-settings" | { page: DotPage; sessionId: string };
+type Sheet =
+  | CcCliKind
+  | "choose-kind"
+  | "create"
+  | "sessions"
+  | "chat-settings"
+  | { page: DotPage; sessionId: string };
 
 type Page = { kind: "home" | "sessions" | "projects" } | { kind: "project"; key?: string };
 
@@ -106,13 +115,18 @@ export function RemoteScreen({
     provider: "all",
     external: false,
   });
-  const [drawerRoom, setDrawerRoom] = useState(false);
+  const [roomRoute, setRoomRoute] = useState<{ drawer: boolean; retry?: CcCliKind } | null>(null);
+  const [createProjectPath, setCreateProjectPath] = useState<string>();
+  const [createMode, setCreateMode] = useState<RemoteApp["permissionMode"]>("default");
+  const createFromDrawer = useRef(false);
+  const creatingCli =
+    requestedSheet === "codex" || requestedSheet === "claude-code" ? requestedSheet : null;
   const drawerCli = requestedSheet === "sessions" && drawer.external;
   const app = useRemoteApp({
     sessionCatalog: "all",
-    externalCliSessions: tab === "mimi" || drawerCli || drawerRoom,
+    externalCliSessions: tab === "mimi" || drawerCli || !!roomRoute || !!creatingCli,
     discoverExternalCliSessions: browseCli,
-    externalRoomApprovals: tab === "mimi" || drawerRoom,
+    externalRoomApprovals: tab === "mimi" || !!roomRoute,
   });
   useNotificationOpen(app.reauthenticate ?? app.reconnectNow);
   const relay = !!(target.relay || target.accountRelay);
@@ -418,7 +432,34 @@ export function RemoteScreen({
     app.refreshSessions([]);
     setSheet("sessions");
   };
+  const startCreation = (kind: SessionKind, scope?: MobileProjectMeta | null) => {
+    if (app.status !== "online" || app.ccRoomCreating || app.ccModeRequest) return;
+    if (requestedSheet !== "choose-kind") createFromDrawer.current = picker;
+    app.subagents?.close();
+    if (kind === "codeshell") {
+      openSession(undefined, scope);
+      return;
+    }
+    setCreateMode(defaultMode);
+    setCreateProjectPath(scope?.path ?? currentProject?.path);
+    setSheet(kind);
+  };
+  const selectedCreateProject = app.projects.find((p) => p.path === createProjectPath);
+  const createProblem = creatingCli
+    ? cliCreateProblem(t, {
+        online: app.status === "online",
+        supported: !!app.ccRoomCreateSupported && !!app.createCcRoom,
+        projectPath: selectedCreateProject?.path,
+      })
+    : undefined;
   const closeSheet = () => {
+    if (
+      (creatingCli || sheet === "create" || sheet === "choose-kind") &&
+      createFromDrawer.current
+    ) {
+      setSheet("sessions");
+      return;
+    }
     if (picker && project)
       app.refreshSessions([project.path, ...(project.roots ?? []).map((root) => root.path)]);
     setSheet(null);
@@ -436,16 +477,15 @@ export function RemoteScreen({
 
   const roomId = app.activeRoomId;
   useEffect(() => {
-    if (drawerRoom && !roomId && !app.ccModeRequest) {
-      setDrawerRoom(false);
-      setSheet("sessions");
-    }
-  }, [drawerRoom, roomId, app.ccModeRequest]);
+    if (!roomRoute || roomId || app.ccModeRequest || app.ccRoomCreating) return;
+    setRoomRoute(null);
+    setSheet(roomRoute.retry ?? (roomRoute.drawer ? "sessions" : null));
+  }, [roomRoute, roomId, app.ccModeRequest, app.ccRoomCreating]);
   const closeRoom = () => {
     app.leaveRoom();
-    if (drawerRoom) {
-      setDrawerRoom(false);
-      setSheet("sessions");
+    if (roomRoute) {
+      setRoomRoute(null);
+      setSheet(roomRoute.drawer ? "sessions" : null);
     }
   };
   const roomDraft = roomId ? drafts.current.get("room:" + roomId) : undefined;
@@ -544,6 +584,11 @@ export function RemoteScreen({
           </View>
         ) : null}
         <View style={{ flex: 1, display: place === "computer" ? "flex" : "none" }}>
+          {app.ccRoomCreating && roomRoute && (
+            <Text accessibilityLiveRegion="polite" style={styles.notice}>
+              {t("startingCli", { name: cliKindNames[app.ccRoomCreating.kind] })}
+            </Text>
+          )}
           {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
           <View style={{ flex: 1, display: tab === "mimi" ? "flex" : "none" }}>
             <MimiWorkspace
@@ -606,6 +651,7 @@ export function RemoteScreen({
             <HostHome
               app={app}
               lastSession={lastSession}
+              onCreate={(kind) => startCreation(kind)}
               onOpenSession={openSession}
               onOpenProject={openProject}
               onProjects={() => setPage({ kind: "projects" })}
@@ -658,6 +704,9 @@ export function RemoteScreen({
               app={app}
               project={project}
               scoped={view === "project"}
+              onCreate={(kind) =>
+                startCreation(kind, project ?? (view === "project" ? null : undefined))
+              }
               onOpen={(id) => openSession(id, project ?? (view === "project" ? null : undefined))}
             />
           ) : app.subagents?.view?.kind === "session" ? (
@@ -693,7 +742,7 @@ export function RemoteScreen({
           {tab === "chat" && view !== "home" && !sheet && <EdgeBack onBack={back} />}
         </View>
       </View>
-      {(drawerRoom || tab === "mimi") && roomId && roomDraft && (
+      {(roomRoute || tab === "mimi") && roomId && roomDraft && (
         <Modal visible onRequestClose={closeRoom} animationType="slide">
           <View style={[ui.screen, { paddingTop: insets.top }]}>
             <Pressable
@@ -771,30 +820,104 @@ export function RemoteScreen({
       {sheet && (
         <WorkbenchSheet
           title={
-            sheet === "create"
-              ? "新会话 · 选择项目"
-              : sheet === "chat-settings"
-                ? "对话设置"
-                : picker
-                  ? "会话与项目"
-                  : sheet === "dot"
-                    ? "Dot"
-                    : sheet === "panels"
-                      ? "面板"
-                      : "终端"
+            creatingCli
+              ? t("newProviderSession", { name: cliKindNames[creatingCli] })
+              : sheet === "choose-kind"
+                ? "新建会话"
+                : sheet === "create"
+                  ? t("newProviderSession", { name: "CodeShell" })
+                  : sheet === "chat-settings"
+                    ? "对话设置"
+                    : picker
+                      ? "会话与项目"
+                      : sheet === "dot"
+                        ? "Dot"
+                        : sheet === "panels"
+                          ? "面板"
+                          : "终端"
           }
-          subtitle={[deviceName, dotSheet ? selectedTitle || "未命名会话" : currentProject?.name]
+          subtitle={[
+            deviceName,
+            dotSheet
+              ? selectedTitle || "未命名会话"
+              : sheet === "choose-kind"
+                ? selectedCreateProject?.name
+                : creatingCli || sheet === "create"
+                  ? undefined
+                  : currentProject?.name,
+          ]
             .filter(Boolean)
             .join(" · ")}
           side={picker ? "left" : sheet === "dot" || sheet === "chat-settings" ? "right" : "full"}
           onClose={closeSheet}
-          onBack={
-            !picker && sheet !== "create" && sheet !== "dot" && sheet !== "chat-settings"
-              ? () => openDotPage("dot")
-              : undefined
-          }
+          onBack={sheet === "panels" || sheet === "terminal" ? () => openDotPage("dot") : undefined}
         >
-          {sheet === "create" ? (
+          {sheet === "choose-kind" ? (
+            <View style={{ padding: 16 }}>
+              <NewSessionActions
+                disabled={app.status !== "online"}
+                onCreate={(kind) => startCreation(kind, selectedCreateProject)}
+              />
+            </View>
+          ) : creatingCli ? (
+            <ScrollView
+              contentContainerStyle={{ padding: 16, gap: 12 }}
+              keyboardShouldPersistTaps="handled"
+            >
+              <Text style={ui.title}>{t("project")}</Text>
+              {app.projects.map((item) => (
+                <Pressable
+                  key={item.id ?? item.path}
+                  accessibilityRole="radio"
+                  accessibilityLabel={item.name || item.path}
+                  aria-checked={selectedCreateProject?.path === item.path}
+                  accessibilityState={{ checked: selectedCreateProject?.path === item.path }}
+                  style={[
+                    styles.sessionRow,
+                    selectedCreateProject?.path === item.path && {
+                      backgroundColor: colors.panelAlt,
+                    },
+                  ]}
+                  onPress={() => setCreateProjectPath(item.path)}
+                >
+                  <View style={ui.row}>
+                    <Text style={[ui.text, { flex: 1 }]}>{item.name || item.path}</Text>
+                    {selectedCreateProject?.path === item.path && (
+                      <Feather name="check" size={18} color={colors.text} />
+                    )}
+                  </View>
+                  {item.name && <Text style={ui.muted}>{item.path}</Text>}
+                </Pressable>
+              ))}
+              {!app.projects.length && <Text style={ui.muted}>{t("noProjects")}</Text>}
+              {app.notice && (
+                <Text accessibilityRole="alert" style={styles.notice}>
+                  {app.notice}
+                </Text>
+              )}
+              <CliCreateForm
+                kind={creatingCli}
+                mode={createMode}
+                setMode={setCreateMode}
+                createProblem={createProblem}
+                opening={!!app.ccRoomCreating || !!app.ccModeRequest}
+                creating={!!app.ccRoomCreating}
+                onSubmit={() => {
+                  if (
+                    createProblem ||
+                    !selectedCreateProject ||
+                    app.ccRoomCreating ||
+                    app.ccModeRequest ||
+                    !app.createCcRoom
+                  )
+                    return;
+                  setRoomRoute({ drawer: createFromDrawer.current, retry: creatingCli });
+                  app.createCcRoom(selectedCreateProject.path, creatingCli, createMode);
+                  setSheet(null);
+                }}
+              />
+            </ScrollView>
+          ) : sheet === "create" ? (
             <ProjectList
               projects={app.projects}
               online={app.status === "online"}
@@ -829,9 +952,15 @@ export function RemoteScreen({
                 options={drawer}
                 onChange={setDrawer}
                 current={panelSessionId}
-                onCreate={(p) => {
-                  app.subagents?.close();
-                  openSession(undefined, p);
+                onCreate={(kind) => startCreation(kind)}
+                onProjectCreate={(p) => {
+                  if (!p) {
+                    startCreation("codeshell", null);
+                    return;
+                  }
+                  createFromDrawer.current = true;
+                  setCreateProjectPath(p.path);
+                  setSheet("choose-kind");
                 }}
                 onOpen={(id) => {
                   app.subagents?.close();
@@ -840,7 +969,7 @@ export function RemoteScreen({
                 }}
                 onExternal={(row) => {
                   if (app.status !== "online" || app.ccModeRequest) return;
-                  setDrawerRoom(true);
+                  setRoomRoute({ drawer: true });
                   setSheet(null);
                   app.openCcSession(
                     row.sessionId,
@@ -1021,11 +1150,13 @@ function SessionList({
   project,
   scoped,
   onOpen,
+  onCreate,
 }: {
   app: RemoteApp;
   project?: MobileProjectMeta;
   scoped: boolean;
-  onOpen: (id?: string) => void;
+  onOpen: (id: string) => void;
+  onCreate: (kind: SessionKind) => void;
 }) {
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
@@ -1075,6 +1206,9 @@ function SessionList({
   return (
     <View style={{ flex: 1 }}>
       {!scoped && <Text style={[styles.sectionTitle, { margin: 16, marginBottom: 0 }]}>历史</Text>}
+      <View style={{ paddingHorizontal: 12, paddingTop: 12 }}>
+        <NewSessionActions disabled={!canCreate} onCreate={onCreate} />
+      </View>
       <View style={styles.listTools}>
         <View style={styles.search}>
           <Feather name="search" size={15} color={colors.muted} />
@@ -1090,17 +1224,6 @@ function SessionList({
             accessibilityLabel="搜索会话"
           />
         </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={
-            scoped ? (project ? "在此项目中新建会话" : "新建无项目会话") : "新对话"
-          }
-          style={[styles.newButton, !canCreate && { opacity: 0.5 }]}
-          onPress={() => onOpen()}
-          disabled={!canCreate}
-        >
-          <Feather name="edit-3" size={17} color={colors.accentText} />
-        </Pressable>
       </View>
       <FlatList
         data={sessions}
@@ -1407,14 +1530,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.panel,
   },
   searchInput: { flex: 1, color: colors.text, fontSize: 15, paddingVertical: 0 },
-  newButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.accent,
-  },
   jump: {
     position: "absolute",
     alignSelf: "center",

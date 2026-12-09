@@ -19,6 +19,7 @@ try {
   page.setDefaultTimeout(8000);
   const errors = [],
     requests = [],
+    creations = [],
     opens = [];
   page.on("pageerror", (e) => errors.push(e.message));
   const day = 86400000,
@@ -87,7 +88,7 @@ try {
         );
       if (e.type === "pair.complete") {
         reply("pair.ok", { device: { id: "phone", name: "Phone" } });
-        reply("auth.ok");
+        reply("auth.ok", { capabilities: { roomCreate: 1 } });
       }
       if (e.type === "room.projects")
         reply("room.projects.ok", {
@@ -109,6 +110,33 @@ try {
           nextCursor: e.cursor ? null : "page2",
         });
       if (e.type === "room.list") reply("room.list.ok", { rooms: room ? [room] : [] });
+      if (e.type === "room.create") {
+        creations.push([e.kind, e.cwd, e.permissionMode]);
+        if (creations.length === 1) {
+          reply("room.error", { message: "测试启动失败" });
+          return;
+        }
+        room = {
+          id: "new-" + e.kind,
+          name: e.kind,
+          kind: e.kind,
+          cwd: e.cwd,
+          open: true,
+          observing: false,
+          permissionMode: e.permissionMode,
+          createdAt: start,
+          lastActiveAt: start,
+        };
+        reply("room.list.ok", { rooms: [room] });
+        reply("room.opened", { roomId: room.id, status: "running" });
+      }
+      if (e.type === "room.history")
+        reply("room.history.ok", {
+          roomId: e.roomId,
+          messages: [],
+          latestSeq: 0,
+          page: { snapshotId: "history", throughSeq: 0, complete: true },
+        });
       if (e.type === "ccRoom.openSession") {
         opens.push(e);
         room = {
@@ -136,6 +164,25 @@ try {
   const tab = (name) => page.getByRole("tab", { name, exact: true });
   const filter = (name) => page.getByRole("radio", { name, exact: true });
   await pairAsGuest(page, url);
+  if (process.env.DRAWER_SCREENSHOTS) {
+    await button("会话与项目").click();
+    await button("新建 Codex 会话").last().waitFor();
+    await page.screenshot({
+      animations: "disabled",
+      path: join(process.env.DRAWER_SCREENSHOTS, "phone-new-sessions.png"),
+    });
+    await button("关闭面板").click();
+  }
+  await button("新建 Codex 会话").click();
+  await filter("读书笔记").click();
+  await filter("工作区读写").click();
+  await button("在电脑上启动").click();
+  await page.getByRole("alert").filter({ hasText: "测试启动失败" }).last().waitFor();
+  await button("在电脑上启动").click();
+  await page.getByLabel("消息输入框").waitFor();
+  await page.getByLabel("返回会话列表").click();
+  await button("新建 CodeShell 会话").waitFor();
+  assert.deepEqual(creations, Array(2).fill(["codex", "/books", "acceptEdits"]));
   await button("会话与项目").click();
   await tab("时间").waitFor();
   await button("想法草稿").waitFor();
@@ -149,6 +196,15 @@ try {
   await button("codeshell").last().click();
   await button(nativeNames[4]).waitFor();
   assert.equal(await button(nativeNames[5]).count(), 0);
+  await button("在此项目中新建会话").click();
+  await button("新建 Claude Code 会话").last().click();
+  assert.ok(await filter("codeshell").isChecked());
+  await button("在电脑上启动").tap();
+  await page.getByLabel("消息输入框").waitFor();
+  await page.getByLabel("返回会话列表").click();
+  assert.deepEqual(creations.at(-1), ["claude-code", proj.path, "default"]);
+  await button("codeshell").last().click();
+  await button(nativeNames[4]).waitFor();
   if (process.env.DRAWER_SCREENSHOTS)
     await page.screenshot({
       animations: "disabled",
@@ -217,7 +273,7 @@ try {
   await page.getByText("Codex 外部会话在电脑上未开启。", { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: chronological order, inline project expansion and paging, native and external provider filters, scoped CLI open and return.",
+    "PASS: chronological order, inline project expansion and paging, native and external provider filters, scoped CLI open and return, separate Codex and Claude Code launch actions with project selection and retry.",
   );
 } finally {
   await browser.close();

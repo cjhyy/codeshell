@@ -1,3 +1,4 @@
+import { NewSessionActions, type SessionKind } from "./NewSessionActions";
 import { useMemo, useState } from "react";
 import { FlatList, Pressable, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
@@ -45,6 +46,7 @@ export function SessionDrawer({
   onOpen,
   onExternal,
   onCreate,
+  onProjectCreate,
 }: {
   app: RemoteApp;
   api: WorkbenchApi;
@@ -53,7 +55,8 @@ export function SessionDrawer({
   current?: string;
   onOpen: (id: string) => void;
   onExternal: (s: MimiRecentExternalSession) => void;
-  onCreate: (p?: MobileProjectMeta | null) => void;
+  onCreate: (kind: SessionKind) => void;
+  onProjectCreate: (project: MobileProjectMeta | null) => void;
 }) {
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
@@ -144,6 +147,7 @@ export function SessionDrawer({
   return (
     <View style={{ flex: 1 }}>
       <View style={styles.controls}>
+        <NewSessionActions disabled={!online} onCreate={onCreate} />
         <View style={styles.bar}>
           <View style={styles.segment}>
             {(["time", "project"] as const).map((mode) => (
@@ -160,15 +164,6 @@ export function SessionDrawer({
               </Pressable>
             ))}
           </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="新对话"
-            disabled={!online}
-            style={styles.new}
-            onPress={() => onCreate()}
-          >
-            <Feather name="edit-3" size={18} color={colors.text} />
-          </Pressable>
         </View>
         <View style={styles.search}>
           <Feather name="search" size={15} color={colors.muted} />
@@ -242,7 +237,7 @@ export function SessionDrawer({
                     accessibilityLabel={g.project ? "在此项目中新建会话" : "新建无项目会话"}
                     style={styles.new}
                     disabled={!online}
-                    onPress={() => onCreate(g.project ?? null)}
+                    onPress={() => onProjectCreate(g.project ?? null)}
                   >
                     <Feather name="plus" size={17} color={colors.text} />
                   </Pressable>

@@ -48,11 +48,6 @@ export function CliSessionBrowser({
     projectPath: project?.path,
     probe: app.ccProbe,
   });
-  const modeOptions =
-    app.ccCliKind === "codex"
-      ? permissions.map((entry, index) => ({ ...entry, label: codexPermissions[index]! }))
-      : permissions;
-
   return (
     <View style={styles.entry}>
       <Pressable
@@ -123,46 +118,19 @@ export function CliSessionBrowser({
               ))}
             </ScrollView>
             {composing && (
-              <View style={styles.create}>
-                <Text style={ui.muted}>{t("newCliSessionTitle")}</Text>
-                <View style={[styles.row, styles.wrap]}>
-                  {modeOptions.map(({ value, label }) => (
-                    <Pressable
-                      key={value}
-                      accessibilityRole="radio"
-                      accessibilityState={{ checked: value === mode }}
-                      style={value === mode ? ui.button : ui.ghostButton}
-                      onPress={() => setMode(value)}
-                    >
-                      <Text style={value === mode ? ui.buttonText : ui.ghostText}>{t(label)}</Text>
-                    </Pressable>
-                  ))}
-                </View>
-                {mode === "bypassPermissions" && (
-                  <Text style={ui.muted}>{t("cliCreateBypassNote")}</Text>
-                )}
-                {createProblem ? (
-                  <Text style={ui.muted} accessibilityLiveRegion="polite">
-                    {createProblem}
-                  </Text>
-                ) : null}
-                <Pressable
-                  accessibilityRole="button"
-                  style={ui.button}
-                  disabled={!!createProblem || opening}
-                  onPress={() => {
-                    if (createProblem || opening || !project) return;
-                    app.createCcRoom?.(project.path, app.ccCliKind ?? "claude-code", mode);
-                    close();
-                  }}
-                >
-                  <Text style={ui.buttonText}>
-                    {creating
-                      ? t("startingCli", { name: cliKindNames[creating.kind] })
-                      : t("createCliSession")}
-                  </Text>
-                </Pressable>
-              </View>
+              <CliCreateForm
+                kind={app.ccCliKind ?? "claude-code"}
+                mode={mode}
+                setMode={setMode}
+                createProblem={createProblem}
+                opening={opening}
+                creating={!!creating}
+                onSubmit={() => {
+                  if (createProblem || opening || !project) return;
+                  app.createCcRoom?.(project.path, app.ccCliKind ?? "claude-code", mode);
+                  close();
+                }}
+              />
             )}
             <FlatList
               data={online && project && !app.loading.ccSessions ? (app.ccSessions ?? []) : []}
@@ -224,6 +192,65 @@ export function CliSessionBrowser({
           </View>
         </View>
       </Modal>
+    </View>
+  );
+}
+
+export function CliCreateForm({
+  kind,
+  mode,
+  setMode,
+  createProblem,
+  opening,
+  creating,
+  onSubmit,
+}: {
+  kind: CcCliKind;
+  mode: RemoteApp["permissionMode"];
+  setMode: (mode: RemoteApp["permissionMode"]) => void;
+  createProblem?: string;
+  opening: boolean;
+  creating: boolean;
+  onSubmit: () => void;
+}) {
+  const { t } = usePhoneLanguage();
+  const modeOptions =
+    kind === "codex"
+      ? permissions.map((entry, index) => ({ ...entry, label: codexPermissions[index]! }))
+      : permissions;
+
+  return (
+    <View style={styles.create}>
+      <Text style={ui.muted}>{t("permissionMode")}</Text>
+      <View style={[styles.row, styles.wrap]}>
+        {modeOptions.map(({ value, label }) => (
+          <Pressable
+            key={value}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: value === mode }}
+            style={value === mode ? ui.button : ui.ghostButton}
+            onPress={() => setMode(value)}
+          >
+            <Text style={value === mode ? ui.buttonText : ui.ghostText}>{t(label)}</Text>
+          </Pressable>
+        ))}
+      </View>
+      {mode === "bypassPermissions" && <Text style={ui.muted}>{t("cliCreateBypassNote")}</Text>}
+      {createProblem ? (
+        <Text style={ui.muted} accessibilityLiveRegion="polite">
+          {createProblem}
+        </Text>
+      ) : null}
+      <Pressable
+        accessibilityRole="button"
+        style={[ui.button, (!!createProblem || opening) && { opacity: 0.5 }]}
+        disabled={!!createProblem || opening}
+        onPress={onSubmit}
+      >
+        <Text style={ui.buttonText}>
+          {creating ? t("startingCli", { name: cliKindNames[kind] }) : t("createCliSession")}
+        </Text>
+      </Pressable>
     </View>
   );
 }
