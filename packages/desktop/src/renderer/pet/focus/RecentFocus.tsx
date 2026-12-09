@@ -93,12 +93,12 @@ export function RecentFocusMenu({ focus, session }: { focus: FocusData; session:
   const ignored = overview.ignored.includes(session);
   const add = async (item: FocusItemSummary) => {
     setOpen(null);
-    if (await focus.edit({ op: "move", session, item: item.id }))
+    if ((await focus.edit({ op: "move", session, item: item.id })).status === "saved")
       toast({ message: t("focus.recent.added", { title: item.title }) });
   };
   const unignore = async () => {
     setOpen(null);
-    if (await focus.edit({ op: "unignore", session }))
+    if ((await focus.edit({ op: "unignore", session })).status === "saved")
       toast({ message: t("focus.recent.unignored") });
   };
   return (

@@ -31,7 +31,8 @@ export function FocusPane({
   const now = fixedNow ?? Date.now();
   const running = focus.organize?.state === "running";
   const lastRunAt = focus.overview?.status.lastRunAt;
-  const create = async (title: string) => (await focus.edit({ op: "create", title })) !== null;
+  const create = async (title: string) =>
+    (await focus.edit({ op: "create", title })).status === "saved";
   const [mode, setMode] = React.useState<(typeof FOCUS_VIEWS)[number]>("items");
   /** Undefined: the list. Null: 其他. */
   const [selected, setSelected] = React.useState<string | null | undefined>(undefined);

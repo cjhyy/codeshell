@@ -213,7 +213,7 @@ describe("useFocus", () => {
     }
   });
 
-  test("an edit returns what was saved; a newer version, a refusal or a failure is told", async () => {
+  test("an edit says whether it was saved, met a newer version, or was not saved", async () => {
     const fake = install();
     const view = await mount(true);
     try {
@@ -223,7 +223,7 @@ describe("useFocus", () => {
       await act(async () => {
         result = await view.state.current.edit({ op: "create", title: "手机 App" });
       });
-      expect(result).toEqual({ item: ITEM });
+      expect(result).toEqual({ status: "saved", item: ITEM });
       expect(fake.edits).toEqual([{ op: "create", title: "手机 App" }]);
 
       fake.edit = async () => ({ status: "stale", item: ITEM });
@@ -235,7 +235,7 @@ describe("useFocus", () => {
           title: "新名字",
         });
       });
-      expect(result).toBeNull();
+      expect(result).toEqual({ status: "stale" });
       expect(view.state.current.version).toBe(1);
       await waitForRender("the reread", () => fake.reads.length === 2);
       expect(textOf(view.container)).toContain("这个 Focus 刚被改过，已显示最新内容，请再试一次");
@@ -244,7 +244,7 @@ describe("useFocus", () => {
       await act(async () => {
         result = await view.state.current.edit({ op: "create", title: "又一个" });
       });
-      expect(result).toBeNull();
+      expect(result).toEqual({ status: "failed" });
       expect(textOf(view.container)).toContain("进行中的 Focus 已有 100 个，请先结束或合并一些");
 
       fake.edit = async () => {
@@ -253,8 +253,41 @@ describe("useFocus", () => {
       await act(async () => {
         result = await view.state.current.edit({ op: "create", title: "x" });
       });
-      expect(result).toBeNull();
+      expect(result).toEqual({ status: "failed" });
       expect(textOf(view.container)).toContain("保存失败：Invalid Focus edit");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("the item a saved or stale edit brings back is shown before the next read", async () => {
+    const fake = install();
+    const view = await mount(true);
+    try {
+      await waitForRender("the overview", () => view.state.current.overview !== null);
+      // Reads from here on never come back: only the edits' own replies can show anything.
+      fake.read = () => new Promise(() => undefined);
+      const edit = (reply: FocusEditReply) =>
+        act(async () => {
+          fake.edit = async () => reply;
+          await view.state.current.edit({
+            op: "note",
+            item: ITEM.id,
+            expectedRevision: 2,
+            note: "",
+          });
+        });
+      const shown = () => view.state.current.overview?.items[0];
+      await edit({
+        status: "saved",
+        item: { ...ITEM, title: "A", note: "存下的笔记", revision: 3 },
+      });
+      expect(shown()).toMatchObject({ title: "A", note: "存下的笔记", revision: 3, sessions: 0 });
+      await edit({ status: "stale", item: { ...ITEM, title: "别处改的名字", revision: 5 } });
+      expect(shown()).toMatchObject({ title: "别处改的名字", note: "", revision: 5 });
+      // An older version never replaces a newer one.
+      await edit({ status: "saved", item: { ...ITEM, title: "旧的", revision: 4 } });
+      expect(shown()).toMatchObject({ title: "别处改的名字", revision: 5 });
     } finally {
       await view.unmount();
     }
@@ -266,7 +299,9 @@ describe("useFocus", () => {
     try {
       expect(view.state.current.available).toBe(false);
       expect(view.state.current.overview).toBeNull();
-      expect(await view.state.current.edit({ op: "create", title: "x" })).toBeNull();
+      expect(await view.state.current.edit({ op: "create", title: "x" })).toEqual({
+        status: "failed",
+      });
       await view.state.current.organizeNow();
       expect(view.state.current.organize).toBeNull();
     } finally {

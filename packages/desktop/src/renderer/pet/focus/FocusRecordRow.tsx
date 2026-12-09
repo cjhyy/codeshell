@@ -41,7 +41,7 @@ export function FocusRecordRow({
   const status = state ? ` · ${t(`pet.work.state.${state}`)}` : "";
   const run = async (input: FocusEditInput, done?: string) => {
     setPanel(null);
-    if ((await edit(input)) && done) toast({ message: done });
+    if ((await edit(input)).status === "saved" && done) toast({ message: done });
   };
   const text = (
     <>

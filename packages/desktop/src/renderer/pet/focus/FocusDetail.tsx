@@ -17,6 +17,12 @@ import type { FocusOpenTarget } from "./focusSessions";
 import { focusDayTitle } from "./focusText";
 import { useFocusView, type FocusData } from "./useFocus";
 
+/** Text the owner is editing, and the version of the Focus they started from. */
+interface Draft {
+  text: string;
+  revision: number;
+}
+
 /** One Focus, or 其他: its note, its days and their records, and every correction. */
 export function FocusDetail({
   item,
@@ -44,15 +50,17 @@ export function FocusDetail({
   const pages = useFocusPages();
   const { view, error } = useFocusView({ view: "item", item, limit: pages.limit }, version);
   const [panel, setPanel] = React.useState<"rename" | "more" | "merge" | "delete" | null>(null);
-  const [title, setTitle] = React.useState("");
-  const [note, setNote] = React.useState<string | null>(null);
+  const [title, setTitle] = React.useState<Draft>({ text: "", revision: 0 });
+  /** Null: the stored note is shown. */
+  const [note, setNote] = React.useState<Draft | null>(null);
   const [into, setInto] = React.useState<FocusItemSummary | null>(null);
   const summary =
     item === null ? null : (overview.items.find((entry) => entry.id === item) ?? null);
   const save = async (input: FocusEditInput) => {
-    const saved = await edit(input);
-    if (saved) setPanel(null);
-    return saved !== null;
+    const outcome = await edit(input);
+    // Saved, or the Focus had moved on and its newer version is shown: the panel is done.
+    if (outcome.status !== "failed") setPanel(null);
+    return outcome;
   };
 
   return (
@@ -81,7 +89,7 @@ export function FocusDetail({
               data-focus-detail-action="rename"
               className="h-7 px-2 text-xs"
               onClick={() => {
-                setTitle(summary.title);
+                setTitle({ text: summary.title, revision: summary.revision });
                 setPanel("rename");
               }}
             >
@@ -126,27 +134,30 @@ export function FocusDetail({
       {summary && panel === "rename" && (
         <div className="flex items-center gap-1.5">
           <input
-            value={title}
+            value={title.text}
             autoFocus
             maxLength={FOCUS_LIMITS.title}
             aria-label={t("focus.detail.renameLabel")}
             data-focus-rename-input="true"
             className="min-w-0 flex-1 rounded-md border border-border/60 bg-transparent px-2 py-1 text-xs outline-none"
-            onChange={(event) => setTitle(event.target.value)}
+            onChange={(event) => {
+              const text = event.target.value;
+              setTitle((draft) => ({ ...draft, text }));
+            }}
           />
           <Button
             type="button"
             size="sm"
             variant="outline"
             data-focus-rename-save="true"
-            disabled={!title.trim()}
+            disabled={!title.text.trim()}
             className="h-7 px-2 text-xs"
             onClick={() =>
               void save({
                 op: "rename",
                 item: summary.id,
-                expectedRevision: summary.revision,
-                title: title.trim(),
+                expectedRevision: title.revision,
+                title: title.text.trim(),
               })
             }
           >
@@ -215,7 +226,7 @@ export function FocusDetail({
                   expectedRevision: summary.revision,
                   into: into.id,
                 });
-                if (merged) onShowItem(into.id);
+                if (merged.status === "saved") onShowItem(into.id);
               }}
             >
               {t("focus.detail.mergeAction")}
@@ -249,7 +260,7 @@ export function FocusDetail({
                   item: summary.id,
                   expectedRevision: summary.revision,
                 });
-                if (deleted) onBack();
+                if (deleted.status === "saved") onBack();
               }}
             >
               {t("focus.detail.delete")}
@@ -271,30 +282,37 @@ export function FocusDetail({
         <section className="space-y-1">
           <p className="text-[11px] text-muted-foreground">{t("focus.detail.note")}</p>
           <textarea
-            value={note ?? summary.note}
+            value={note?.text ?? summary.note}
             rows={3}
             maxLength={FOCUS_LIMITS.note}
             aria-label={t("focus.detail.note")}
             placeholder={t("focus.detail.notePlaceholder")}
             data-focus-note="true"
             className="w-full resize-y rounded-md border border-border/60 bg-transparent px-2 py-1 text-xs outline-none"
-            onChange={(event) => setNote(event.target.value)}
+            onChange={(event) => {
+              const text = event.target.value;
+              // The version the owner started writing from, kept while they write.
+              setNote((draft) => ({ text, revision: draft?.revision ?? summary.revision }));
+            }}
           />
-          {note !== null && note !== summary.note && (
+          {/* The log keeps a note without its outer spaces: only a real change is offered. */}
+          {note !== null && note.text.trim() !== summary.note && (
             <Button
               type="button"
               size="sm"
               variant="outline"
               data-focus-note-save="true"
               className="h-6 px-2 text-xs"
-              onClick={() =>
-                void save({
+              onClick={async () => {
+                const saved = await save({
                   op: "note",
                   item: summary.id,
-                  expectedRevision: summary.revision,
-                  note,
-                })
-              }
+                  expectedRevision: note.revision,
+                  note: note.text,
+                });
+                // The stored note, or the newer one that met it, takes the draft's place.
+                if (saved.status !== "failed") setNote(null);
+              }}
             >
               {t("focus.detail.noteSave")}
             </Button>

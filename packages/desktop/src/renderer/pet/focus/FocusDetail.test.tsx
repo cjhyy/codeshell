@@ -182,6 +182,76 @@ describe("FocusDetail", () => {
     }
   });
 
+  test("a rename and a note carry the version their editing started from", async () => {
+    const { fake, state } = setup();
+    const view = await open(RELEASE);
+    try {
+      await view.waitForText("这里还没有记录");
+      await view.click("data-focus-detail-action", "rename");
+      await view.type("data-focus-note", "Windows 不签名");
+      // Another window changes this Focus while both edits are open here.
+      state.overview = overview({
+        items: [kit.focusItem(RELEASE, "0.12 发版", { revision: 2, note: "tag 等我点头" })],
+      });
+      await fake.changed();
+      expect(view.props("data-focus-note").value).toBe("Windows 不签名");
+      await view.type("data-focus-rename-input", "0.12 正式版");
+      await view.click("data-focus-rename-save");
+      await view.click("data-focus-note-save");
+      expect(fake.edits).toEqual([
+        { op: "rename", item: RELEASE, expectedRevision: 1, title: "0.12 正式版" },
+        { op: "note", item: RELEASE, expectedRevision: 1, note: "Windows 不签名" },
+      ]);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a saved note leaves no draft; a stale save says so and shows the newest version", async () => {
+    const { fake } = setup();
+    const view = await open(RELEASE);
+    try {
+      await view.waitForText("这里还没有记录");
+      // Reads from here on never come back: what shows is what the edits brought back.
+      fake.read = () => new Promise(() => undefined);
+      await view.type("data-focus-note", "Windows 不签名 ");
+      fake.edit = async () => ({
+        status: "saved",
+        item: kit.focusItem(RELEASE, "0.12 发版", { note: "Windows 不签名", revision: 2 }),
+      });
+      await view.click("data-focus-note-save");
+      expect(view.props("data-focus-note").value).toBe("Windows 不签名");
+      expect(view.has("data-focus-note-save")).toBe(false);
+
+      await view.type("data-focus-note", "我写的");
+      fake.edit = async () => ({
+        status: "stale",
+        item: kit.focusItem(RELEASE, "0.12 发版", { note: "别处写的", revision: 3 }),
+      });
+      await view.click("data-focus-note-save");
+      await view.waitForText("这个 Focus 刚被改过，已显示最新内容，请再试一次");
+      expect(view.props("data-focus-note").value).toBe("别处写的");
+      expect(view.has("data-focus-note-save")).toBe(false);
+
+      await view.click("data-focus-detail-action", "rename");
+      await view.type("data-focus-rename-input", "新名字");
+      fake.edit = async () => ({
+        status: "stale",
+        item: kit.focusItem(RELEASE, "别处改的名字", { note: "别处写的", revision: 4 }),
+      });
+      await view.click("data-focus-rename-save");
+      expect(view.has("data-focus-rename-input")).toBe(false);
+      expect(view.text()).toContain("别处改的名字");
+      expect(fake.edits).toEqual([
+        { op: "note", item: RELEASE, expectedRevision: 1, note: "Windows 不签名 " },
+        { op: "note", item: RELEASE, expectedRevision: 2, note: "我写的" },
+        { op: "rename", item: RELEASE, expectedRevision: 3, title: "新名字" },
+      ]);
+    } finally {
+      await view.unmount();
+    }
+  });
+
   test("merge offers only other open Focuses, confirms, then shows the target; delete goes back", async () => {
     const { fake, state } = setup();
     const view = await open(RELEASE);

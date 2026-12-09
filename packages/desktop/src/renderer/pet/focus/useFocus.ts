@@ -24,6 +24,16 @@ function focusApi(): FocusApi | null {
     : null;
 }
 
+/**
+ * How one change went. `stale`: the Focus had moved on, nothing was stored and
+ * its newer version is shown now. `failed`: refused, or not saved at all. The
+ * toast has already said so in both cases.
+ */
+export type FocusEditOutcome =
+  | { status: "saved"; item?: FocusItem }
+  | { status: "stale" }
+  | { status: "failed" };
+
 export interface FocusData {
   /** False in a window without the Focus calls. */
   available: boolean;
@@ -39,8 +49,18 @@ export interface FocusData {
   reload(): void;
   /** Starts a run, or joins the one in flight. */
   organizeNow(): Promise<void>;
-  /** Saves one change. Null when it was not saved; the toast has already said why. */
-  edit(input: FocusEditInput): Promise<{ item?: FocusItem } | null>;
+  /** Saves one change. */
+  edit(input: FocusEditInput): Promise<FocusEditOutcome>;
+}
+
+/** The overview with one Focus as the log just returned it; a newer version already shown stays. */
+function withItem(overview: FocusOverview | null, item: FocusItem): FocusOverview | null {
+  if (!overview?.items.some((entry) => entry.id === item.id && entry.revision < item.revision))
+    return overview;
+  return {
+    ...overview,
+    items: overview.items.map((entry) => (entry.id === item.id ? { ...entry, ...item } : entry)),
+  };
 }
 
 /**
@@ -108,24 +128,32 @@ export function useFocus(active: boolean): FocusData {
   }, [load, t, toast]);
 
   const edit = React.useCallback(
-    async (input: FocusEditInput): Promise<{ item?: FocusItem } | null> => {
+    async (input: FocusEditInput): Promise<FocusEditOutcome> => {
       const api = focusApi();
-      if (!api) return null;
+      if (!api) return { status: "failed" };
       try {
         const reply = await api.focusEdit(input);
-        if (reply.status === "saved") return reply.item ? { item: reply.item } : {};
+        // What the log returned is shown at once; the read Main's notice asks for brings the rest.
+        if (reply.status !== "refused" && reply.item) {
+          const item = reply.item;
+          setOverview((current) => withItem(current, item));
+        }
+        if (reply.status === "saved")
+          return reply.item ? { status: "saved", item: reply.item } : { status: "saved" };
         if (reply.status === "stale") {
           toast({ message: t("focus.edit.stale") });
           setVersion((value) => value + 1);
           void load();
-        } else toast({ message: focusRefusalText(t, reply.reason), variant: "error" });
+          return { status: "stale" };
+        }
+        toast({ message: focusRefusalText(t, reply.reason), variant: "error" });
       } catch (cause) {
         toast({
           message: t("focus.edit.failed", { error: focusErrorText(cause) }),
           variant: "error",
         });
       }
-      return null;
+      return { status: "failed" };
     },
     [load, t, toast],
   );
