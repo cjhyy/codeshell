@@ -1343,4 +1343,79 @@ describe("system schedule rules", () => {
     expect(s.get("system-brief-evening")).toBeUndefined();
     expect(s.get("system-focus-organize")).toBeUndefined();
   });
+
+  test("retimed or switched off and on while its occurrence runs: the claim still settles", async () => {
+    const s = store();
+    await s.load();
+    const nightly = { ...MORNING, cron: "30 22 * * *", label: "整理 Focus 每天 22:30" };
+    const later = { ...MORNING, cron: "0 23 * * *", label: "整理 Focus 每天 23:00" };
+    const first = await s.setSystemSchedule("system-focus-organize", {
+      when: nightly,
+      state: "active",
+    });
+    const occurrence = first!.wake.occurrence;
+    clock = occurrence;
+    await s.claimOccurrence("system-focus-organize", first!.version, occurrence);
+    clock = occurrence + 5 * 60_000;
+    await s.setSystemSchedule("system-focus-organize", { when: later, state: "active" });
+    await s.setSystemSchedule("system-focus-organize", { when: later, state: "paused" });
+    const again = await s.setSystemSchedule("system-focus-organize", {
+      when: later,
+      state: "active",
+    });
+    expect(again).toMatchObject({ version: 4, wake: { occurrence, status: "claimed" } });
+    const settled = await s.settleOccurrence("system-focus-organize", occurrence, {
+      status: "notified",
+      detail: "已整理 2 个会话，记下 3 条记录。",
+    });
+    // Recorded, then on to the next occurrence under the new time.
+    expect(settled?.wake).toMatchObject({
+      occurrence: Date.UTC(2023, 10, 14, 23, 0),
+      status: "scheduled",
+      previous: { occurrence, status: "notified" },
+    });
+  });
+
+  test("a new time, or switching back on, keeps when it last ran and how", async () => {
+    const s = store();
+    await s.load();
+    const nightly = { ...MORNING, cron: "30 22 * * *", label: "整理 Focus 每天 22:30" };
+    const later = { ...MORNING, cron: "0 23 * * *", label: "整理 Focus 每天 23:00" };
+    const first = await s.setSystemSchedule("system-focus-organize", {
+      when: nightly,
+      state: "active",
+    });
+    const occurrence = first!.wake.occurrence;
+    clock = occurrence;
+    await s.claimOccurrence("system-focus-organize", first!.version, occurrence);
+    clock = occurrence + 5 * 60_000;
+    await s.settleOccurrence("system-focus-organize", occurrence, {
+      status: "notified",
+      detail: "已整理 2 个会话，记下 3 条记录。",
+    });
+    const last = {
+      detail: "已整理 2 个会话，记下 3 条记录。",
+      previous: { occurrence, status: "notified", completedAt: clock },
+    };
+    const moved = await s.setSystemSchedule("system-focus-organize", {
+      when: later,
+      state: "active",
+    });
+    expect(moved?.wake).toMatchObject({
+      occurrence: Date.UTC(2023, 10, 14, 23, 0),
+      status: "scheduled",
+      ...last,
+    });
+    await s.setSystemSchedule("system-focus-organize", { when: later, state: "paused" });
+    clock = Date.UTC(2023, 10, 16, 15, 0);
+    const again = await s.setSystemSchedule("system-focus-organize", {
+      when: later,
+      state: "active",
+    });
+    expect(again?.wake).toMatchObject({
+      occurrence: Date.UTC(2023, 10, 16, 23, 0),
+      status: "scheduled",
+      ...last,
+    });
+  });
 });
