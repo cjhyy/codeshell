@@ -1,3 +1,4 @@
+import { taskInboxGroup } from "../../shared/task-inbox-groups.js";
 import {
   isTaskStatus,
   isTerminalTaskStatus,
@@ -148,17 +149,30 @@ export function shouldReplaceTaskRecord(
   // Equal revisions may refresh controller reachability or clear a stale marker.
   return JSON.stringify(previous) !== JSON.stringify(next);
 }
-export function taskInboxStatusGroup(
-  status: TaskStatus,
-): "waiting" | "running" | "failed" | "done" {
-  if (["waiting", "paused", "interrupted"].includes(status)) return "waiting";
-  if (["queued", "running"].includes(status)) return "running";
-  return status === "failed" ? "failed" : "done";
+/**
+ * Work becomes "interrupted" when its owner went away without finishing it: an
+ * app restart or crash cutting off a running sub-agent, a Mimi delegation that
+ * was stopped partway, or a session halted by the turn limit or a Goal stop.
+ * After a week such records stop appearing in the default view. They are not
+ * deleted: the "all" view still lists and can act on them, and the session
+ * itself stays in the session list.
+ */
+export const STALE_INTERRUPTED_MS = 7 * 24 * 60 * 60 * 1000;
+export function isStaleInterrupted(record: TaskInboxRecordV1, now: number): boolean {
+  return record.status === "interrupted" && record.updatedAt < now - STALE_INTERRUPTED_MS;
+}
+/** The one rule for "visible tasks": not hidden, and not interrupted for over a week. */
+export function isTaskInboxDefaultVisible(record: TaskInboxRecordV1, now: number): boolean {
+  return !record.hidden && !isStaleInterrupted(record, now);
+}
+/** When a currently visible interrupted record will drop out of the default view. */
+export function staleInterruptedExpiry(record: TaskInboxRecordV1): number | undefined {
+  return record.status === "interrupted" ? record.updatedAt + STALE_INTERRUPTED_MS + 1 : undefined;
 }
 export function compareTaskInboxRecords(a: TaskInboxRecordV1, b: TaskInboxRecordV1): number {
-  const priority = { waiting: 0, running: 1, failed: 2, done: 3 };
+  const priority = { waiting: 0, running: 1, failed: 2, interrupted: 3, done: 4 };
   return (
-    priority[taskInboxStatusGroup(a.status)] - priority[taskInboxStatusGroup(b.status)] ||
+    priority[taskInboxGroup(a.status)] - priority[taskInboxGroup(b.status)] ||
     b.updatedAt - a.updatedAt ||
     a.taskKey.localeCompare(b.taskKey)
   );

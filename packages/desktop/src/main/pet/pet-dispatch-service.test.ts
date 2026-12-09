@@ -91,9 +91,9 @@ function imSource(senderId: string) {
 
 describe("PetDispatchService", () => {
   test("uses the shared task view in queries and manager context without accepting a spoofed view", async () => {
-    const taskInbox = taskInboxPetView({
+    const inboxSnapshot = {
       version: 12,
-      errors: [{ source: "background-shell", message: "worker disconnected" }],
+      errors: [{ source: "background-shell" as const, message: "worker disconnected" }],
       records: ["running", "waiting"].map((status, index) =>
         mapTaskInboxRecord({
           source: "session",
@@ -105,7 +105,8 @@ describe("PetDispatchService", () => {
           updatedAt: index + 2,
         }),
       ),
-    });
+    };
+    const taskInbox = taskInboxPetView(inboxSnapshot);
     let managerWorld: Record<string, unknown> | undefined;
     const service = new PetDispatchService({
       metadata: { ensure: async () => ({ petSessionId: "pet-one" }) },
@@ -124,14 +125,14 @@ describe("PetDispatchService", () => {
         },
       },
       hostCwd: "/safe/pet",
-      taskInbox: () => taskInbox,
+      taskInbox: (options) => taskInboxPetView(inboxSnapshot, 100, options),
       worldContext: () => ({ taskInbox: { tasks: [{ taskKey: "spoofed" }] } }),
     });
     expect(await service.dispatch({ type: "get_global_status" })).toMatchObject({ taskInbox });
     expect(await service.dispatch({ type: "list_pending" })).toMatchObject({
       taskInbox: {
         version: 12,
-        total: 2,
+        total: 1,
         staleSources: ["background-shell"],
         tasks: [expect.objectContaining({ taskKey: "session:shared-waiting" })],
       },
