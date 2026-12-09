@@ -234,4 +234,34 @@ describe("focus texts", () => {
       ].join("\n"),
     );
   });
+
+  test("Markdown keeps titles and texts as text", () => {
+    const markdown = focusDayMarkdown(
+      zh,
+      {
+        day: "2026-12-08",
+        text: "1. 先修了 <Dialog> 的焦点",
+        records: [
+          record("codeshell:a", "f1", "修 __init__ 和 *.ts 的导入"),
+          record("codeshell:b", "f1", "- [x](y)"),
+          record("codeshell:c", "f1", "改 focus_summary，PR #792 | a > b"),
+        ],
+      },
+      new Map([["f1", "<Button> 重构 #"]]),
+    );
+    expect(markdown).toBe(
+      [
+        "## 2026-12-08 周二",
+        "",
+        "1\\. 先修了 \\<Dialog> 的焦点",
+        "",
+        "### \\<Button> 重构 \\#",
+        "",
+        "- CS 修 \\_\\_init\\_\\_ 和 \\*.ts 的导入",
+        "- CS - \\[x\\](y)",
+        "- CS 改 focus_summary，PR #792 | a > b",
+        "",
+      ].join("\n"),
+    );
+  });
 });
