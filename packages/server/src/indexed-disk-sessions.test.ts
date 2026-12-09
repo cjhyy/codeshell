@@ -59,6 +59,20 @@ function persist(id: string, mtime: number, state: Record<string, unknown> | nul
   );
 }
 
+test("the sub-agent dispatch description survives the SQLite projection", async () => {
+  persist("child", 5_000, {
+    origin: "subagent",
+    parentSessionId: "parent",
+    cwd: project,
+    title: "long prompt",
+    subAgentContinuation: { description: "Review the cut" },
+  });
+  const params = { limit: 5, sessionId: "child", includeSubagents: true };
+  const indexed = await listIndexedDiskSessions(storage, params);
+  expect(indexed?.sessions[0]?.subagentDescription).toBe("Review the cut");
+  expect(indexed).toStrictEqual(await listDiskSessions(params, root));
+});
+
 test("file and SQLite pages preserve all fields, scope and raw offset semantics across locale ties", async () => {
   const base = { origin: "desktop", parentSessionId: null, cwd: project, title: "展示" };
   const t = 100_000;

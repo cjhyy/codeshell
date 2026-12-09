@@ -119,6 +119,16 @@ export interface TaskInboxSourcesDeps {
 const TERMINAL = new Set(["done", "completed", "failed", "cancelled", "canceled"]);
 const clean = (text: string | undefined, limit = 4096): string | undefined =>
   text?.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, "").slice(0, limit) || undefined;
+/**
+ * A running sub-agent's short description, trimmed and cut by code points the way
+ * the server cuts it for the finished card (disk-session-list.ts), so the title
+ * does not change when the work ends.
+ */
+const DESCRIPTION_LIMIT = 200;
+const description = (text: string | undefined): string | undefined => {
+  const trimmed = text?.trim();
+  return trimmed ? Array.from(trimmed).slice(0, DESCRIPTION_LIMIT).join("") : undefined;
+};
 const revision = (...parts: unknown[]): string =>
   createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 export const backgroundTaskSourceId = (
@@ -442,8 +452,10 @@ export function createTaskInboxSources(deps: TaskInboxSourcesDeps): {
       sessionId,
       parentSessionId: entry.sourceSession.sessionId,
       title:
-        clean(shell?.command ?? (entry.kind !== "shell" ? entry.description : undefined), 1024) ??
-        sourceId,
+        clean(
+          shell?.command ?? (entry.kind !== "shell" ? description(entry.description) : undefined),
+          1024,
+        ) ?? sourceId,
       status,
       capabilities,
       createdAt: startedAt,
@@ -480,7 +492,11 @@ export function createTaskInboxSources(deps: TaskInboxSourcesDeps): {
         sourceId: child.engineSessionId,
         sessionId: child.engineSessionId,
         ...(child.parentSessionId ? { parentSessionId: child.parentSessionId } : {}),
-        title: clean(child.title, 1024) ?? child.engineSessionId,
+        // The dispatch description is what the parent asked for; the child's own title is its prompt.
+        title:
+          clean(child.subagentDescription?.trim(), 1024) ??
+          clean(child.title, 1024) ??
+          child.engineSessionId,
         status,
         capabilities: ["open"],
         createdAt: child.createdAt ?? child.updatedAt,

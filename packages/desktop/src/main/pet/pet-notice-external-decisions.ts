@@ -8,6 +8,7 @@ import {
   type ExternalPendingApproval,
 } from "../external-runtime-approvals.js";
 import { codexNativeApprovalPresentation } from "../external-runtime-codex-approvals.js";
+import type { ApprovalLogVia, ApprovalLogViaSource } from "../../shared/approval-log.js";
 import type {
   ImDecision,
   ImDecisionDeliveryResolver,
@@ -28,8 +29,13 @@ import type {
 /** The approval router as Main reads and answers it (`ExternalRuntimeApprovals`). */
 export interface ExternalDecisionApprovals {
   pendingAll(): ExternalPendingApproval[];
-  /** Answer without a window id, as Main; false when it is no longer pending. */
-  settle(requestId: string, decision: ExternalApprovalDecision): boolean;
+  /** Answer without a window id, as Main; false when it is no longer pending. `via`: who answered. */
+  settle(
+    requestId: string,
+    decision: ExternalApprovalDecision,
+    callerWebContentsId?: number,
+    via?: ApprovalLogViaSource,
+  ): boolean;
   /** Deny it as timed out (its deadline passed), exactly as the router's own timer would. */
   expire(requestId: string): boolean;
 }
@@ -56,8 +62,8 @@ export interface PetExternalDecisions {
   status(sessionId: string, requestId: string): ExternalDecisionStatus | undefined;
   /** The pending external decisions that have somewhere to be prompted. */
   read(): Promise<ImDecision[]>;
-  /** Settle the prompt in the router; throws when it is no longer pending. */
-  approve(entry: ImDecision, decision: ImAnswer): Promise<void>;
+  /** Settle the prompt in the router; throws when it is no longer pending. `via`: who answered. */
+  approve(entry: ImDecision, decision: ImAnswer, via?: ApprovalLogVia): Promise<void>;
   dispose(): void;
 }
 
@@ -156,7 +162,7 @@ export function createExternalDecisions(deps: {
       }
       return result;
     },
-    async approve(entry, decision) {
+    async approve(entry, decision, via) {
       const { sessionId, requestId } = entry.envelope;
       const approvals = deps.source?.approvals();
       // By request id alone the router would settle any Session's prompt.
@@ -166,11 +172,19 @@ export function createExternalDecisions(deps: {
       const settled =
         decision.failure === "timed_out"
           ? approvals.expire(requestId)
-          : approvals.settle(requestId, {
-              approved: decision.approved,
-              ...(decision.answer !== undefined ? { answer: decision.answer } : {}),
-              ...(decision.reason !== undefined ? { reason: decision.reason } : {}),
-            });
+          : approvals.settle(
+              requestId,
+              {
+                approved: decision.approved,
+                ...(decision.answer !== undefined ? { answer: decision.answer } : {}),
+                ...(decision.reason !== undefined ? { reason: decision.reason } : {}),
+                ...(decision.explanation !== undefined
+                  ? { explanation: decision.explanation }
+                  : {}),
+              },
+              undefined,
+              via,
+            );
       if (!settled) throw new Error("the external runtime's prompt is no longer pending");
     },
     dispose() {
@@ -280,8 +294,8 @@ export function withExternalDecisions(
       return (sessionId, requestId) =>
         external.isExternal(sessionId, requestId) ? missed.external : missed.native;
     },
-    approve: (entry, decision) =>
-      owns(entry) ? external.approve(entry, decision) : native.approve(entry, decision),
+    approve: (entry, decision, via) =>
+      owns(entry) ? external.approve(entry, decision, via) : native.approve(entry, decision, via),
     ...(keepWaiting
       ? {
           keepWaiting: (entry: ImDecision) =>

@@ -104,6 +104,8 @@ import { outputMethods } from "./output-methods.js";
 import { bindHostWorker } from "./host-worker.js";
 import { SettingsManager, codeShellHome, registerOpenRouterCatalogCache, sessionsRoot } from "@cjhyy/code-shell-core";
 import { cookieFileOperations } from "../../host/composition/cookie-files.js";
+import { approvalLogOperations, kernelDecisionLog } from "../../host/composition/approval-log.js";
+import { approvalLogWorkbench } from "../../host/composition/approval-log-workbench.js";
 import { linkedFileSourceOperation } from "../../host/composition/linked-file-sources.js";
 import { startupOperations } from "../../host/composition/startup.js";
 import { createSessionIndex } from "@cjhyy/code-shell-server/storage";
@@ -332,6 +334,7 @@ const mimiDispatch = new HostedMimiDispatch(
 );
 let server: DesktopHostServer | undefined;
 const approvals = new HostApprovalState((id, owner) => server?.allows(id, owner) ?? false);
+const decisionLog = kernelDecisionLog(storage, (decision) => approvals.logEntry(decision));
 // Native lifecycle retains the verified roots across Host restarts for its periodic sweep.
 const reportedGitRoots = new Set<string>();
 function reportGitRoot(root: string) {
@@ -372,6 +375,8 @@ const business = new HostBusinessCalls({
     return server.runWorkbenchTerminal(call, grant.signal);
   },
   ...approvals.native,
+  ...approvalLogOperations(storage),
+  "approvalLog/recordDecision": decisionLog["approvalLog/recordDecision"],
   "mimi/tasks": (command, grant) => mimiTasks.run(command, grant),
   ...attention.methods,
   ...segments,
@@ -650,8 +655,9 @@ parent.on("message", ({ data, ports }) => {
       historyFence,
       runOperations,
       output,
-      observeWorkerLine: (line) => approvals.observe(line),
-      workerExited: (generation) => approvals.reset(generation),
+      ...approvals.workerObservers(decisionLog, (error) =>
+        console.warn("[Desktop Host] Approval log", error),
+      ),
       petProjection: projection,
     });
     return;
@@ -726,6 +732,7 @@ parent.on("message", ({ data, ports }) => {
         ...workbenchMemoryEdits(memory, reserveWorkbenchCommit),
         ...workbenchMemoryPromotion(business),
         ...workbenchCatalogEdits(storage, (options) => catalog.list(options), reserveWorkbenchCommit),
+        ...approvalLogWorkbench(storage, reserveWorkbenchCommit),
         ...externalRuntimeWorkbench(
           (request, current) => {
             if (!worker) throw Error("External runtime admission unavailable");

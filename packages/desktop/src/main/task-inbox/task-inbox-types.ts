@@ -1,4 +1,5 @@
 /** Browser-safe wire model. This module must never import a host or filesystem API. */
+import type { TaskInboxGroup } from "../../shared/task-inbox-groups.js";
 export const TASK_SOURCES = [
   "session",
   "legacy-run",
@@ -77,7 +78,7 @@ export interface TaskInboxListQuery {
    */
   groupHead?: number;
 }
-export type TaskInboxGroupCounts = Record<"waiting" | "running" | "failed" | "done", number>;
+export type TaskInboxGroupCounts = Record<TaskInboxGroup, number>;
 export interface TaskInboxListResult extends TaskInboxSnapshot {
   nextCursor?: string;
   /** Present only for a `groupHead` read. */

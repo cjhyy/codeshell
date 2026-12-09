@@ -53,6 +53,8 @@ export function bindHostedExternalRuntime(
       async (request, signal) => {
         const { sessionId, cwd, ownerWebContentsId } = request;
         const mainRoot = request.mainRoot ?? cwd;
+        // Every prompt this start raises names its runtime in the approval log.
+        const runtimeApprovals = approvals.forRuntime(request.kind, cwd);
         const admitted = service.readMainAuthority(mainRoot);
         function assertCurrent() {
           signal.throwIfAborted();
@@ -79,7 +81,7 @@ export function bindHostedExternalRuntime(
             sessionId,
             settingsScope: "full",
             askUser: async (question, options) => {
-              const result = await approvals.request(
+              const result = await runtimeApprovals.request(
                 sessionId,
                 askUserApprovalRequest(question, { ...options }),
                 { signal: options?.signal },
@@ -103,7 +105,7 @@ export function bindHostedExternalRuntime(
             browserAvailable: () => browserAvailable(sessionId),
             services: {
               ...service,
-              requestApproval: (...args) => approvals.request(...args),
+              requestApproval: (...args) => runtimeApprovals.request(...args),
               cancelApprovals: (id) => approvals.cancelSession(id),
             },
             nativePolicy: {

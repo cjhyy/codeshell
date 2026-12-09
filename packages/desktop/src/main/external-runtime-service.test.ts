@@ -3882,6 +3882,7 @@ describe("ExternalRuntimeService", () => {
             },
           ] as never,
         ownerWebContentsId: () => 77,
+        approvalLog: { append: () => undefined, failed: () => undefined },
       });
       const svc = service(
         { external_agent_runtime: true, external_host_tools: true },

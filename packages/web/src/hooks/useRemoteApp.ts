@@ -85,6 +85,7 @@ import {
   maxRoomSeq,
   alignSessionEpoch,
   pruneUnreadSessions,
+  mergeSessionListPage,
   rawApprovalResolvedRoute,
   approvalMatchesRoute,
   approvalRouteKey,
@@ -1469,26 +1470,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           sessionListRequestRef.current = undefined;
           sessionListCursorRef.current = event.nextCursor ?? null;
           setSessionsHasMore(Boolean(event.nextCursor));
-          const refreshedIds = new Set(event.sessions.map((session) => session.id));
-          const retainLoadedSessions =
-            optionsRef.current.sessionCatalog === "all" && Boolean(event.nextCursor);
-          setSessions((previous) =>
-            pending?.append
-              ? [
-                  ...new Map(
-                    [...previous, ...event.sessions].map((session) => [session.id, session]),
-                  ).values(),
-                ]
-              : retainLoadedSessions
-                ? [
-                    ...event.sessions,
-                    // A refreshed first page cannot prove that older loaded
-                    // rows disappeared: new activity may have moved them into
-                    // later pages. Keep them until a complete catalog arrives.
-                    ...previous.filter((session) => !refreshedIds.has(session.id)),
-                  ]
-                : event.sessions,
-          );
+          const merge = {
+            append: Boolean(pending?.append),
+            // A refreshed first page cannot prove that older loaded rows
+            // disappeared: new activity may have moved them into later pages.
+            // Keep them until a complete catalog arrives.
+            retain: optionsRef.current.sessionCatalog === "all" && Boolean(event.nextCursor),
+          };
+          setSessions((previous) => mergeSessionListPage(previous, event, merge));
           // A page/project is only part of the catalog, so its missing ids do
           // not prove that another conversation or its unread marker was deleted.
           setUnreadSessionIds((prev) =>
@@ -1526,7 +1515,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             if (active) setActiveSessionCwd(active.cwd || null);
             // A retained older row keeps its confirmed root (including null).
             // Its absence from a refreshed first page cannot retire that target.
-            else if (!pending?.append && !sessionListScopeRef.current && !retainLoadedSessions)
+            else if (!merge.append && !sessionListScopeRef.current && !merge.retain)
               setActiveSessionCwd(undefined);
           }
           break;
@@ -2168,6 +2157,13 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
               riskLevel?: string;
             }
           | undefined;
+        // Older hosts mirror internal worker requests on the mobile connection.
+        if (
+          typeof rq?.toolName === "string" &&
+          rq.toolName.startsWith("__") &&
+          rq.toolName !== "__ask_user__"
+        )
+          return;
         if (rq) {
           const { summary, risk } = summarizeApproval(rq.args, rq.riskLevel, rq.toolName);
           const askOptions = extractAskUserOptions(rq.args);

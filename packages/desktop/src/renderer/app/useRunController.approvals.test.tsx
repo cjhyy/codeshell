@@ -4,7 +4,6 @@ import { createRoot } from "react-dom/client";
 import type { ApprovalRequestEnvelope } from "../../preload/types";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { INITIAL_STATE } from "../types";
-import type { ApprovalHistoryEntry } from "./appUtils";
 import { useRunController } from "./useRunController";
 
 type Params = Parameters<typeof useRunController>[0];
@@ -128,7 +127,6 @@ async function mount(initial: ApprovalRequestEnvelope[]) {
   const hook = await renderStrictHook(() => {
     const [queue, setQueue] = useState(initial);
     const [approval, setApproval] = useState<ApprovalRequestEnvelope | null>(initial[0] ?? null);
-    const [history, setHistory] = useState<ApprovalHistoryEntry[]>([]);
     const buckets = useRef(new Map(initial.map((entry) => [entry.requestId, "bucket"])));
     const controller = useRunController({
       ...base,
@@ -137,11 +135,10 @@ async function mount(initial: ApprovalRequestEnvelope[]) {
         approvalQueue: queue,
         setApprovalQueue: setQueue,
         setApproval,
-        setApprovalHistory: setHistory,
         approvalBucketsRef: buckets,
       },
     });
-    return { controller, queue, approval, history, setQueue, buckets };
+    return { controller, queue, approval, setQueue, buckets };
   });
   cleanup = hook.unmount;
   return hook;
@@ -191,7 +188,6 @@ describe("accepted approval decisions", () => {
     });
     expect(calls).toHaveLength(1);
     expect(hook.result.current.queue).toEqual([env]);
-    expect(hook.result.current.history).toEqual([]);
     expect(mirrored).toEqual([]);
     await act(async () => {
       first.reject(new Error("offline"));
@@ -200,7 +196,6 @@ describe("accepted approval decisions", () => {
     });
     expect(hook.result.current.queue).toEqual([env]);
     expect(hook.result.current.approval).toBe(env);
-    expect(hook.result.current.history).toEqual([]);
     expect(toasts).toHaveLength(1);
     deliver = async () => ({ result: {} });
     await act(async () => {
@@ -209,12 +204,19 @@ describe("accepted approval decisions", () => {
     });
     expect(calls).toHaveLength(2);
     expect(hook.result.current.queue).toEqual([]);
-    expect(hook.result.current.history).toHaveLength(1);
     expect(mirrored).toEqual([
       { requestId: env.requestId, sessionId: env.sessionId, approved: true },
     ]);
-    expect(calls[1].slice(0, 3)).toEqual(["session", "session", "approve"]);
-    expect(calls[1][5]).toBe("session");
+    // The person's own choice, marked so the approval log keeps it.
+    expect(calls[1]).toEqual([
+      {
+        sessionId: "session",
+        requestId: "session",
+        decision: "approve",
+        scope: "session",
+        manual: true,
+      },
+    ]);
   });
 
   test("treats RPC error envelopes as failures and rejects a conflicting concurrent choice", async () => {
@@ -235,7 +237,6 @@ describe("accepted approval decisions", () => {
     });
     expect(calls).toHaveLength(1);
     expect(hook.result.current.queue).toEqual([env]);
-    expect(hook.result.current.history).toEqual([]);
     expect(mirrored).toEqual([]);
   });
 
@@ -245,8 +246,10 @@ describe("accepted approval decisions", () => {
     const newest = envelope("newest");
     const firstResponse = deferred();
     const secondResponse = deferred();
-    deliver = (sessionId) =>
-      sessionId === "first" ? firstResponse.promise : secondResponse.promise;
+    deliver = (submission) =>
+      (submission as { sessionId?: string }).sessionId === "first"
+        ? firstResponse.promise
+        : secondResponse.promise;
     const hook = await mount([first, second]);
     let a!: Promise<void>;
     let b!: Promise<void>;
@@ -277,8 +280,16 @@ describe("accepted approval decisions", () => {
     });
     expect(hook.result.current.queue).toEqual([newest]);
     expect(hook.result.current.approval).toBe(newest);
-    expect(hook.result.current.history.map((entry) => entry.decision)).toEqual(["approve", "deny"]);
-    expect(calls[1].slice(3)).toEqual(["wrong target", undefined, undefined, undefined]);
+    // A denial sends its reason and never a remembered range.
+    expect(calls[1]).toEqual([
+      {
+        sessionId: "second",
+        requestId: "shared-id",
+        decision: "deny",
+        reason: "wrong target",
+        manual: true,
+      },
+    ]);
   });
 
   test("a failed mobile notification cannot undo or reject an accepted decision", async () => {
@@ -292,7 +303,6 @@ describe("accepted approval decisions", () => {
       await hook.result.current.controller.decideEnvelope(env, "approve");
       await flushMicrotasks();
     });
-    expect(hook.result.current.history).toHaveLength(1);
     expect(hook.result.current.queue).toEqual([]);
     expect(toasts).toEqual([]);
   });
@@ -304,7 +314,6 @@ describe("accepted approval decisions", () => {
       await hook.result.current.controller.decideEnvelope(env, "approve");
       await flushMicrotasks();
     });
-    expect(hook.result.current.history).toHaveLength(1);
     expect(hook.result.current.queue).toEqual([]);
     expect(mirrored).toEqual([]);
   });
@@ -331,7 +340,6 @@ test("recovery retires queued and in-flight approval acknowledgements without re
   });
   expect(calls).toHaveLength(1);
   expect(hook.result.current!.queue).toEqual([]);
-  expect(hook.result.current!.history).toEqual([]);
   expect(mirrored).toEqual([]);
   await act(async () => {
     hook.result.current!.controller.finishOutputHistoryRecovery("bucket");
@@ -356,5 +364,5 @@ test("recovery retirement is scoped to the session even when approval IDs are re
     await hook.result.current!.controller.decideEnvelope(other, "approve");
   });
   expect(calls).toHaveLength(1);
-  expect(calls[0]?.[0]).toBe("other-session");
+  expect(calls[0]?.[0]).toMatchObject({ sessionId: "other-session", manual: true });
 });

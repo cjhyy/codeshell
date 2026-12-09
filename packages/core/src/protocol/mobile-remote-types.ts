@@ -665,6 +665,12 @@ export type MobileServerEvent =
       activeSessionId?: string;
       requestId?: string;
       nextCursor?: string | null;
+      /**
+       * Every session still waiting for a person, on or off this page, so a
+       * client can also clear the badge on rows it loaded earlier. Older hosts
+       * omit it.
+       */
+      awaitingApprovalSessionIds?: string[];
     }
   | { type: "session.history.ok"; sessionId: string; events: unknown[] }
   | {

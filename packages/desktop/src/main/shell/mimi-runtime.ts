@@ -320,6 +320,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       aggregator,
       longTaskCoordinator,
       currentSession,
+      callBusiness: desktopHost.callBusiness,
     });
     // One interpretation of each Session event, handed to the long task and
     // the notice rules (see createSessionOutcomeTap). Which of them reports a
