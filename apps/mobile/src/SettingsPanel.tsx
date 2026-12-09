@@ -468,7 +468,8 @@ export function SettingsPanel({
         (!online ? (
           <Text style={[ui.muted, styles.note]}>连接电脑后可查看和修改工作区配置。</Text>
         ) : !value ? (
-          config.error ? (
+          // The overview's entries do not need this read; only a section waits on it.
+          !section ? null : config.error ? (
             <View style={{ gap: 10 }}>
               <Text style={[ui.muted, styles.note, { color: colors.err }]}>{config.error}</Text>
               <Pressable style={ui.ghostButton} onPress={() => void config.refresh()}>
