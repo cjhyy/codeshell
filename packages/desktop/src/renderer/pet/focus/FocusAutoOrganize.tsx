@@ -1,17 +1,23 @@
 import { Button } from "@/components/ui/button";
 import { useT, type TFunction } from "../../i18n";
 import type { ModelOption } from "../../chat/ModelPill";
-import type { FocusOrganizeSettings } from "../../../shared/focus-settings";
+import type { FocusAutoSettings } from "./useFocusOrganizeSettings";
 
-/** The model the line names: Mimi's, the chosen one by its label, or that the chosen one is gone. */
+/**
+ * The model the line names: Mimi's (by its label when her list has it), the
+ * chosen one by its label, or that the chosen one is gone.
+ */
 function modelText(
   t: TFunction,
-  modelKey: string | undefined,
+  { modelKey, mimiModelKey }: FocusAutoSettings,
   options: readonly ModelOption[],
 ): string {
-  if (modelKey === undefined) return t("focus.auto.mimiModel");
   // The app marks a model key it cannot resolve with an empty provider.
   const usable = options.filter((option) => option.provider !== "");
+  if (modelKey === undefined) {
+    const mimi = usable.find((option) => option.key === mimiModelKey);
+    return mimi ? t("focus.auto.mimiModelNamed", { model: mimi.label }) : t("focus.auto.mimiModel");
+  }
   // No list yet: say a model was chosen, never that it is gone.
   if (usable.length === 0) return t("focus.auto.chosenModel");
   const chosen = usable.find((option) => option.key === modelKey);
@@ -28,7 +34,7 @@ export function FocusAutoOrganize({
   onChange,
 }: {
   /** Null while unread or unreadable: no line. */
-  settings: FocusOrganizeSettings | null;
+  settings: FocusAutoSettings | null;
   modelOptions?: readonly ModelOption[];
   onChange?: () => void;
 }) {
@@ -43,7 +49,7 @@ export function FocusAutoOrganize({
         {settings.enabled
           ? t("focus.auto.on", {
               time: settings.time,
-              model: modelText(t, settings.modelKey, modelOptions),
+              model: modelText(t, settings, modelOptions),
             })
           : t("focus.auto.off")}
       </span>
