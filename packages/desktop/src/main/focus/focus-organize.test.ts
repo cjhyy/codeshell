@@ -629,6 +629,16 @@ describe("runs that end before any session is read", () => {
     expect(f.leased()).toBe(false);
   });
 
+  test("a lease its failed release left behind does not keep this app busy", async () => {
+    // The Host went away while the run was releasing its claim.
+    const f = harness({ segments: [segment("claude:s1")], failOn: "release" });
+    expect(await f.organizer.start("manual")).toMatchObject({ status: "done" });
+    // Another app instance still waits for it to expire ...
+    expect(f.leased()).toBe(true);
+    // ... but this organizer's next run renews its own lease instead of reporting busy.
+    expect(await f.organizer.start("manual")).toMatchObject({ status: "done" });
+  });
+
   test("another instance that took over between batches ends the run; stored batches stay", async () => {
     let plans = 0;
     const f = harness({

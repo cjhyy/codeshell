@@ -181,6 +181,10 @@ function reason(error: unknown): string | undefined {
 export function createFocusOrganizer(deps: FocusOrganizeDeps) {
   const now = deps.now ?? Date.now;
   const newId = deps.newId ?? randomUUID;
+  // One lease owner for this organizer: runs never overlap here (start() joins one in
+  // flight), so a lease a failed release left behind is renewed by the next run instead
+  // of reporting this app as busy for up to 15 minutes.
+  const claim = { owner: newId(), ttlMs: ORGANIZE_LEASE_MS };
   let status: FocusOrganizeStatus = { state: "idle" };
   let running: Promise<FocusOrganizeResult> | undefined;
   /** The log can never fail a run. */
@@ -300,7 +304,6 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
   }
 
   async function run(trigger: FocusTrigger, startedAt: number): Promise<FocusOrganizeResult> {
-    const claim = { owner: newId(), ttlMs: ORGANIZE_LEASE_MS };
     let claimed = false;
     let records = 0;
     let newItems = 0;
