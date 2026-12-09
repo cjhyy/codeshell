@@ -120,6 +120,8 @@ export function FocusList({
             className="min-w-0 flex-1 rounded-md border border-border/60 bg-transparent px-2 py-1 text-xs outline-none"
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
+              // Enter or Escape that ends an IME composition belongs to the IME.
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === "Enter") void create();
               if (event.key === "Escape") setDraft(null);
             }}

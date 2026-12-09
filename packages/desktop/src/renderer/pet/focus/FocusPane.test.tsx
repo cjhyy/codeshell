@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import React from "react";
+import React, { act } from "react";
 import type { FocusItem, FocusOrganizeStatus } from "../../../shared/focus-log";
-import { ensureMiniDom } from "../../test-utils/renderHook";
+import { ensureMiniDom, flushMicrotasks } from "../../test-utils/renderHook";
 ensureMiniDom();
 const kit = await import("../../test-utils/focusFake");
 const { FocusPane } = await import("./FocusPane");
@@ -149,6 +149,35 @@ describe("FocusPane", () => {
         { op: "create", title: "手机 App" },
         { op: "create", title: "手机 App" },
       ]);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("Enter that ends an IME composition does not create the Focus", async () => {
+    const fake = setup();
+    fake.read = async () => kit.focusOverview({ status: { lastRunAt: AT } });
+    const view = await kit.mountWithToasts(pane());
+    try {
+      await view.waitForText("还没有 Focus");
+      await view.click("data-focus-create");
+      await view.type("data-focus-create-input", "手机 shou");
+      const key = (extra: Record<string, unknown>) =>
+        act(async () => {
+          view.props("data-focus-create-input").onKeyDown({
+            key: "Enter",
+            keyCode: 13,
+            nativeEvent: { isComposing: false },
+            ...extra,
+          });
+          await flushMicrotasks();
+        });
+      await key({ keyCode: 229, nativeEvent: { isComposing: true } });
+      await key({ keyCode: 229 });
+      expect(fake.edits).toEqual([]);
+      await view.type("data-focus-create-input", "手机 App");
+      await key({});
+      expect(fake.edits).toEqual([{ op: "create", title: "手机 App" }]);
     } finally {
       await view.unmount();
     }
