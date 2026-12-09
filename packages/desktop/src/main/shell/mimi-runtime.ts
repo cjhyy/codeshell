@@ -57,10 +57,10 @@ import {
   resolvePetDelegatedPermissionMode,
 } from "../../shared/pet-settings.js";
 import {
-  focusOrganizeFromSettings,
   focusOrganizeSettingsPatch,
   type FocusOrganizeChange,
 } from "../../shared/focus-settings.js";
+import { createFocusOrganizeSettings } from "../focus/focus-organize-settings.js";
 import { sessionModelKeyFromSettings } from "../../shared/session-model-default.js";
 import { createExternalRuntimeHostSubmission } from "../external-runtime-host-submission.js";
 import {
@@ -275,24 +275,27 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         currentMimiRuleDocument(),
       );
     };
-    // `pet.focus.organize`, read fresh like the notices' settings (unreadable
-    // reads as the defaults, as theirs does); written like them.
-    const readFocusOrganize = () => {
-      try {
-        return focusOrganizeFromSettings(
-          new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user"),
-        );
-      } catch (error) {
-        dlog("main", "pet.focus.settings_read_failed", { error: String(error) });
-        return focusOrganizeFromSettings(undefined);
-      }
-    };
+    // `pet.focus.organize`, kept briefly like the notices' settings (unreadable
+    // reads as the defaults, as theirs does); written like them. Any settings
+    // change main hears of drops the kept read, and so does every write here.
+    const focusSettings = createFocusOrganizeSettings({
+      readSettings: () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user"),
+      now: Date.now,
+      log: (event, data) => dlog("main", event, data),
+    });
+    notices.onSettingsChange(focusSettings.changed);
+    const readFocusOrganize = focusSettings.read;
     const writeFocusOrganize = async (change: FocusOrganizeChange) => {
-      await desktopHost.callBusiness(
-        "settings/patch",
-        { scope: "user", patch: focusOrganizeSettingsPatch(change) },
-        currentMimiRuleDocument(),
-      );
+      try {
+        await desktopHost.callBusiness(
+          "settings/patch",
+          { scope: "user", patch: focusOrganizeSettingsPatch(change) },
+          currentMimiRuleDocument(),
+        );
+      } finally {
+        // The caller reads back at once, before the host's change notice lands.
+        focusSettings.changed();
+      }
     };
     // Mimi's Notices / Triggers / ManageTrigger / NotificationSettings (design §4.7).
     const mimiNoticeTools = wireMimiNoticeTools({
