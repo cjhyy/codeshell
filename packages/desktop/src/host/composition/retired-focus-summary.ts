@@ -36,18 +36,17 @@ async function remove(file: string): Promise<boolean> {
  * The Focus summary and its usage purpose `focus_summary` are gone. Its cache
  * is derived data. Its receipts no longer pass the ledger's check, so left
  * behind they would mark every usage total incomplete. Both are removed when
- * found; a link is never followed or removed, and a folder only when empty.
- * Returns how many files went.
+ * found. The receipts are reached the way the ledger reaches them: through
+ * links on the way to its `sessions` area, never through a linked receipt
+ * folder or receipt (the ledger skips those too). A link is never removed,
+ * and the folder only when empty. Returns how many files went.
  */
 export async function removeRetiredFocusSummary(root: string = sessionsRoot()): Promise<number> {
   let removed = 0;
   const cache = join(root, SUMMARY_CACHE);
   if ((await kind(cache)) === "file" && (await remove(cache))) removed++;
-  let folder = root;
-  for (const part of SUMMARY_RECEIPTS) {
-    folder = join(folder, part);
-    if ((await kind(folder)) !== "directory") return removed;
-  }
+  const folder = join(root, ...SUMMARY_RECEIPTS);
+  if ((await kind(folder)) !== "directory") return removed;
   for (const name of await readdir(folder)) {
     const file = join(folder, name);
     if (RECEIPT_FILE.test(name) && (await kind(file)) === "file" && (await remove(file))) removed++;

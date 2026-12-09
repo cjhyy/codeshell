@@ -4,12 +4,14 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { UsageLedger } from "@cjhyy/code-shell-core";
 import { removeRetiredFocusSummary } from "./retired-focus-summary.js";
 
 const roots: string[] = [];
@@ -58,7 +60,7 @@ test("keeps whatever is not a receipt file, and the folder holding it", async ()
   expect(readdirSync(receipts(root)).sort()).toEqual([OTHER_RECEIPT, "notes.txt"]);
 });
 
-test.skipIf(process.platform === "win32")("never follows or removes a link", async () => {
+test.skipIf(process.platform === "win32")("keeps linked caches, folders and receipts", async () => {
   const elsewhere = store();
   writeFileSync(join(elsewhere, RECEIPT), "{}");
   writeFileSync(join(elsewhere, "summary.json"), "[]");
@@ -68,24 +70,50 @@ test.skipIf(process.platform === "win32")("never follows or removes a link", asy
   mkdirSync(sessions(linked), { recursive: true });
   symlinkSync(elsewhere, receipts(linked));
   expect(await removeRetiredFocusSummary(linked)).toBe(0);
-  // A folder on the way is a link.
-  const parent = store();
-  mkdirSync(join(elsewhere, "sessions", "focus-analysis"), { recursive: true });
-  writeFileSync(join(elsewhere, "sessions", "focus-analysis", RECEIPT), "{}");
-  symlinkSync(elsewhere, join(parent, ".usage-ledger"));
-  expect(await removeRetiredFocusSummary(parent)).toBe(0);
   // A receipt inside the real folder is a link.
   const inside = store();
   mkdirSync(receipts(inside), { recursive: true });
   symlinkSync(join(elsewhere, RECEIPT), join(receipts(inside), RECEIPT));
   expect(await removeRetiredFocusSummary(inside)).toBe(0);
   expect(readdirSync(receipts(inside))).toEqual([RECEIPT]);
-  expect(readdirSync(elsewhere).sort()).toEqual([RECEIPT, "sessions", "summary.json"]);
-  expect(readdirSync(join(elsewhere, "sessions", "focus-analysis"))).toEqual([RECEIPT]);
+  expect(readdirSync(elsewhere).sort()).toEqual([RECEIPT, "summary.json"]);
+});
+
+test.skipIf(process.platform === "win32")("reaches receipts the way the ledger does", async () => {
+  // The ledger reads and writes through a linked `.usage-ledger`; its receipts would still count.
+  const moved = store();
+  mkdirSync(join(moved, "sessions", "focus-analysis"), { recursive: true });
+  writeFileSync(join(moved, "sessions", "focus-analysis", RECEIPT), "{}");
+  writeFileSync(join(moved, "sessions", "focus-analysis", "notes.txt"), "mine");
+  const root = store();
+  symlinkSync(moved, join(root, ".usage-ledger"));
+  expect(await removeRetiredFocusSummary(root)).toBe(1);
+  expect(readdirSync(join(moved, "sessions", "focus-analysis"))).toEqual(["notes.txt"]);
+  expect(readdirSync(root)).toEqual([".usage-ledger"]);
 });
 
 test("a store without any of it, or no store at all, is fine", async () => {
   const root = store();
   expect(await removeRetiredFocusSummary(root)).toBe(0);
   expect(await removeRetiredFocusSummary(join(root, "missing"))).toBe(0);
+});
+
+test("the usage total is complete again: the cleanup looks where the ledger wrote", async () => {
+  const root = store();
+  // What the removed Focus summary did: bill its accounting id, which has no Session folder.
+  const ledger = new UsageLedger({ sessionsRoot: root });
+  const receipt = ledger.begin(ledger.owner("focus-analysis", "summary"), {
+    provider: "openai",
+    model: "gpt-4o",
+  });
+  ledger.settle(receipt, { promptTokens: 1, completionTokens: 1, totalTokens: 2 });
+  ledger.finish(receipt, "completed");
+  // Throws if the ledger ever keeps such receipts somewhere else.
+  const file = join(receipts(root), `${receipt.requestId}.json`);
+  const stored = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+  writeFileSync(file, JSON.stringify({ ...stored, purpose: "focus_summary" }));
+  const total = () => new UsageLedger({ sessionsRoot: root }).summary({ scope: "store" });
+  expect(total()).toMatchObject({ invalidReceipts: 1, partial: true });
+  expect(await removeRetiredFocusSummary(root)).toBe(1);
+  expect(total()).toMatchObject({ requests: 0, invalidReceipts: 0, partial: false });
 });
