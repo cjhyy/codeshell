@@ -9,6 +9,7 @@ import type { MimiFollowUpOperations } from "./mimi-follow-ups.js";
 import type { GitOperations } from "./git-operations.js";
 import type { LabFileOperations } from "./optimization-lab-project.js";
 import type { PendingApprovalOperations } from "./pending-approvals.js";
+import type { ApprovalLogOperations } from "./approval-log.js";
 import type { RoomHistoryOperations } from "./room-history.js";
 import type { MarketplaceOperations, PluginPackageOperations } from "./plugin-library.js";
 import type { ProfileLibraryOperations } from "./profile-library.js";
@@ -39,6 +40,10 @@ type Operation<F extends (...args: any[]) => Promise<unknown>> = {
 /** Private calls from authenticated Electron adapters. These methods are never
  * registered on a renderer port or exposed by the window preload. */
 export interface ShellBusinessOperations extends CookieFileOperations, AgentDefinitionChanges, MimiAttentionOperations, GoalRecoveryOperations, ProjectMigrationOperations, MimiReplyOperations, MimiProjectionOperations, MimiFollowUpOperations, MarketplaceOperations, PluginPackageOperations, GitOperations, PendingApprovalOperations, LabFileOperations, ConfiguredMcpProbe, RoomHistoryOperations, SkillOperations, MediaProtocolOperations, AttachmentOperations, WechatLoginOperations, ActivityOperations, NativeCcRoomReads, MemoryOperations, PrivateMemoryReads, ProjectRegistryOperations, CatalogEdits, ProfileLibraryOperations {
+  "approvalLog/append": ApprovalLogOperations["approvalLog/append"];
+  "approvalLog/list": ApprovalLogOperations["approvalLog/list"];
+  "approvalLog/importLegacy": ApprovalLogOperations["approvalLog/importLegacy"];
+  "approvalLog/recordDecision": ApprovalLogOperations["approvalLog/recordDecision"];
   "sources/addLinkedFiles": { input: import("./linked-file-sources.js").LinkedFileCommit; result: {sourceIds:string[]} };
   "files/turnHistory": {
     input: { sessionId: string; action: "state" | "undo" | "redo" };

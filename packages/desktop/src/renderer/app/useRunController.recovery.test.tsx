@@ -128,7 +128,6 @@ test("recovery holds pending launch and steer payloads until explicit fresh-ID c
       approvalQueue: [],
       setApprovalQueue: noop,
       setApproval: noop,
-      setApprovalHistory: noop,
       approvalBucketsRef: { current: new Map() },
     },
   };

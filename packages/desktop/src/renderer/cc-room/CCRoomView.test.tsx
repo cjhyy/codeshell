@@ -15,9 +15,18 @@ mock.module("./CCConversationView", () => ({
 
 mock.module("./QuotaPanel", () => ({ QuotaPanel: () => null }));
 
+// Bun keeps the first stand-in for a module for every later file in the same
+// process, so this one carries every export of the real dialog module.
+const passThrough = ({ children }: { children?: React.ReactNode }) =>
+  React.createElement("div", null, children);
 mock.module("@/components/ui/dialog", () => ({
   Dialog: ({ open, children }: { open: boolean; children: React.ReactNode }) =>
     open ? React.createElement("div", null, children) : null,
+  DialogPortal: passThrough,
+  DialogOverlay: passThrough,
+  DialogClose: passThrough,
+  DialogTrigger: passThrough,
+  DialogFooter: passThrough,
   DialogContent: ({ children }: { children: React.ReactNode }) =>
     React.createElement("div", null, children),
   DialogHeader: ({ children }: { children: React.ReactNode }) =>

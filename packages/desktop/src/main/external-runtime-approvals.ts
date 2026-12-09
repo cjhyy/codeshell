@@ -18,6 +18,16 @@
 import type { BrowserWindow } from "electron";
 import { randomUUID } from "node:crypto";
 import { dlog } from "./desktop-logger.js";
+import {
+  approvalLogEntry,
+  approvalLogSubject,
+  deliveredDecision,
+  recordAfterDelivery,
+  type ApprovalLogEntry,
+  type ApprovalLogRuntime,
+  type ApprovalLogSink,
+  type ApprovalLogViaSource,
+} from "../shared/approval-log.js";
 
 /** Mirrors core's ApprovalRequest closely enough for the wire. */
 export interface ExternalApprovalRequest {
@@ -47,6 +57,11 @@ export function askUserApprovalRequest(question: string, options?: Record<string
 export interface ExternalApprovalDecision {
   approved: boolean;
   reason?: string;
+  /**
+   * Main's own wording for the model when the person gave no reason (Mimi's IM
+   * refusal). The runtime receives it as the reason; the log never keeps it.
+   */
+  explanation?: string;
   answer?: string;
   /** Remember the approval for `scope`; set only by {@link parseExternalApprovalDecision}. */
   always?: boolean;
@@ -124,9 +139,23 @@ export function parseExternalApprovalDecision(
   };
 }
 
+/** The runtime start a prompt came from, as the approval log names it. */
+export interface ExternalApprovalRuntime {
+  /** Absent for a runtime the log has no name for. */
+  kind?: ApprovalLogRuntime;
+  cwd: string;
+}
+
+/** Each runtime kind the log names. Any other is kept without one, never as a guess. */
+const LOG_RUNTIMES: Readonly<Record<string, ApprovalLogRuntime>> = Object.freeze({
+  "claude-code": "claude",
+  codex: "codex",
+});
+
 interface Pending {
   sessionId: string;
   request: ExternalApprovalRequest;
+  runtime?: ExternalApprovalRuntime;
   targetWebContentsId: number;
   createdAt: number;
   expiresAt: number;
@@ -144,6 +173,27 @@ interface Pending {
 const APPROVAL_TIMEOUT_MS = 10 * 60_000;
 
 const WITHDRAWN_REASON = "the request was withdrawn before the prompt was answered";
+
+/**
+ * A window's answer (`externalRuntime:approvalDecision`). Only a person's own
+ * click is marked `manual` and logged; full access answering for them is not.
+ */
+export function settleWindowDecision(
+  approvals: Pick<ExternalRuntimeApprovals, "settle"> | null | undefined,
+  payload: Record<string, unknown> | null | undefined,
+  senderWebContentsId: number,
+): boolean {
+  const requestId = typeof payload?.requestId === "string" ? payload.requestId : "";
+  return (
+    !!requestId &&
+    !!approvals?.settle(
+      requestId,
+      parseExternalApprovalDecision(payload),
+      senderWebContentsId,
+      payload?.manual === true ? { kind: "desktop" } : undefined,
+    )
+  );
+}
 
 export class ExternalRuntimeApprovals {
   private readonly pending = new Map<string, Pending>();
@@ -165,8 +215,23 @@ export class ExternalRuntimeApprovals {
       onPendingChange?: (event: ExternalApprovalEvent) => void;
       /** Test seam: the clock a prompt's `createdAt` / deadline is read from. */
       now?: () => number;
+      /** Desktop's local log of people's answers; a record that fails is only reported. */
+      approvalLog: ApprovalLogSink;
     },
   ) {}
+
+  /**
+   * This router as one runtime start asks: every prompt it raises names that
+   * runtime and its workspace in the approval log. Runtime starts get only this.
+   */
+  forRuntime(kind: string, cwd: string): Pick<ExternalRuntimeApprovals, "request"> {
+    const name = Object.hasOwn(LOG_RUNTIMES, kind) ? LOG_RUNTIMES[kind] : undefined;
+    const runtime: ExternalApprovalRuntime = { ...(name ? { kind: name } : {}), cwd };
+    return {
+      request: (sessionId, request, options) =>
+        this.request(sessionId, request, { ...options, runtime }),
+    };
+  }
 
   /**
    * Ask the renderer. Resolves with the user's decision, or a denial when
@@ -179,8 +244,11 @@ export class ExternalRuntimeApprovals {
   request(
     sessionId: string,
     request: ExternalApprovalRequest,
-    /** `signal`: abort withdraws the prompt (its asker, a delegated worker, ended). */
-    options?: { signal?: AbortSignal },
+    /**
+     * `signal`: abort withdraws the prompt (its asker, a delegated worker, ended).
+     * `runtime`: the runtime start that asked, named in the approval log.
+     */
+    options?: { signal?: AbortSignal; runtime?: ExternalApprovalRuntime },
   ): Promise<ExternalApprovalDecision> {
     const signal = options?.signal;
     if (signal?.aborted) return Promise.resolve({ approved: false, reason: WITHDRAWN_REASON });
@@ -212,6 +280,7 @@ export class ExternalRuntimeApprovals {
       this.pending.set(requestId, {
         sessionId,
         request,
+        ...(options?.runtime ? { runtime: options.runtime } : {}),
         targetWebContentsId: target.webContents.id,
         createdAt,
         expiresAt: createdAt + timeoutMs,
@@ -263,12 +332,15 @@ export class ExternalRuntimeApprovals {
   /**
    * Answer a pending prompt. Unknown ids are ignored: a decision arriving after
    * a timeout (or twice) must not throw at the renderer, which cannot know the
-   * prompt already settled.
+   * prompt already settled. `via` names the person who answered, for the
+   * approval log (a phone is named once the answer is delivered); full access
+   * answering for them passes none.
    */
   settle(
     requestId: string,
     decision: ExternalApprovalDecision,
     callerWebContentsId?: number,
+    via?: ApprovalLogViaSource,
   ): boolean {
     const entry = this.pending.get(requestId);
     if (!entry) return false;
@@ -276,7 +348,7 @@ export class ExternalRuntimeApprovals {
       dlog("external-runtime", "approval.wrong_window", { requestId });
       return false;
     }
-    this.finish(requestId, decision, "answered");
+    this.finish(requestId, decision, "answered", via);
     dlog("external-runtime", "approval.settled", { requestId, approved: decision.approved });
     return true;
   }
@@ -298,11 +370,12 @@ export class ExternalRuntimeApprovals {
     requestId: string,
     decision: ExternalApprovalDecision,
     ownerWebContentsId: number,
+    via?: ApprovalLogViaSource,
   ): boolean {
     const entry = this.pending.get(requestId);
     if (!entry || entry.sessionId !== sessionId || entry.targetWebContentsId !== ownerWebContentsId)
       return false;
-    return this.settle(requestId, decision, ownerWebContentsId);
+    return this.settle(requestId, decision, ownerWebContentsId, via);
   }
 
   /**
@@ -384,13 +457,36 @@ export class ExternalRuntimeApprovals {
     requestId: string,
     decision: ExternalApprovalDecision,
     cause: ExternalApprovalCause,
+    via?: ApprovalLogViaSource,
   ): boolean {
     const timedOut = cause === "timed_out";
     const entry = this.pending.get(requestId);
     if (!entry) return false;
     this.pending.delete(requestId);
     clearTimeout(entry.timer);
-    entry.resolve(decision);
+    entry.resolve(deliveredDecision(decision));
+    // Only an answer a person gave is kept; deadlines and withdrawals name nobody.
+    // It is written after the answer is delivered.
+    if (cause === "answered" && via) {
+      const log = this.deps.approvalLog;
+      const at = this.deps.now?.() ?? Date.now();
+      const runtime = entry.runtime;
+      recordAfterDelivery(
+        (record: ApprovalLogEntry) => log.append(record),
+        () =>
+          approvalLogEntry({
+            at,
+            via: typeof via === "function" ? via() : via,
+            decision,
+            subject: approvalLogSubject(entry.request),
+            sessionId: entry.sessionId,
+            requestId,
+            ...(runtime?.kind ? { runtime: runtime.kind } : {}),
+            ...(runtime ? { cwd: runtime.cwd } : {}),
+          }),
+        (error) => log.failed(error),
+      );
+    }
     const target = [...this.deps.windows()].find(
       (window) => !window.isDestroyed() && window.webContents.id === entry.targetWebContentsId,
     );

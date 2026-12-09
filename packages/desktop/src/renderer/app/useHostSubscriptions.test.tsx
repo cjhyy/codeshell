@@ -997,6 +997,23 @@ describe("host subscriptions and recovery", () => {
     expect(approveCalls).toEqual([]);
   });
 
+  test("answers nobody gave by hand are never marked as a person's", async () => {
+    // A closed Quick Chat's late request is denied for it; full access approves another.
+    userSettings = { permissionMode: "bypass" };
+    hook = await renderHook(() => useHostSubscriptions(params));
+    await act(async () => {
+      listeners.get("onApprovalRequest")!({ ...approval("late"), sessionId: "qchat-closed" });
+      listeners.get("onApprovalRequest")!(approval("full-access"));
+      await flushMicrotasks();
+    });
+    expect(approveCalls).toEqual([
+      ["qchat-closed", "late", "deny", "quick chat is no longer active"],
+      ["pinned-1", "full-access", "approve"],
+    ]);
+    // Only the object form carries the marker; none of these calls is one.
+    expect(approveCalls.flat().some((arg) => typeof arg === "object")).toBe(false);
+  });
+
   test("background full access works while the foreground draft has no configuration", async () => {
     params.routing.activeBucketRef.current = "other-project::empty-draft";
     userSettings = { permissionMode: "bypass" };

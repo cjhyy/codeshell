@@ -108,7 +108,6 @@ test.each(["run", "compaction"])("delivers a queued follow-up when its backgroun
       approvalQueue: [],
       setApprovalQueue: noop,
       setApproval: noop,
-      setApprovalHistory: noop,
       approvalBucketsRef: { current: new Map() },
     },
   };

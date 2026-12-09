@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { MobileApprovalAccess } from "../../shared/pending-approvals.js";
+import { logPhoneDecision, phoneVia, type PhoneApprovalLog } from "./approval-log-phone.js";
 import { readMobileSnapshot } from "./read-snapshot.js";
 import {
   buildSessionHistory,
@@ -114,6 +115,8 @@ export interface OrchestratorCtx {
   roomHistory?: import("../../shared/room-history.js").RoomHistoryAccess;
   approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;
   pendingApprovals: Pick<MobileApprovalAccess, "find" | "pendingSessions">;
+  /** Desktop's local log of people's decisions. Recording never changes a decision. */
+  approvalLog: PhoneApprovalLog;
   transcriptSubscriptions?: TranscriptSubscriptionManager;
   getBridge: () => AgentBridge | null;
   mobileSessionCwds: Map<string, string | null>;
@@ -963,6 +966,7 @@ export async function handleClientEvent(
             ...(event.scope ? { scope: event.scope } : {}),
             ...(event.pathScope ? { pathScope: event.pathScope } : {}),
           },
+          phoneVia(ctx.approvalLog, deviceId),
         );
         if (!settled) throw new Error("审批已结束，或不属于当前会话。");
       } catch (error) {
@@ -1027,6 +1031,11 @@ export async function handleClientEvent(
       reply({ type: "error", approvalId: event.approvalId, message: result.message });
       return;
     }
+    logPhoneDecision(ctx.approvalLog, deviceId, {
+      sessionId,
+      requestId: event.approvalId,
+      decision,
+    });
     await ctx.broadcastApprovalResolved({
       ...route,
       approved: event.decision === "approve",

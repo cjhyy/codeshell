@@ -39,6 +39,7 @@ import { startMobileExternalRuntime } from "../mobile-remote/start-external-runt
 import { NativeRemoteTerminals } from "../mobile-remote/native-terminals.js";
 import { bindMobileKeepAwake } from "../mobile-remote/keep-awake.js";
 import { RemoteTerminalPolicy } from "../mobile-remote/remote-terminal-policy.js";
+import { phoneApprovalLog } from "../mobile-remote/approval-log-phone.js";
 import { registerRoomsIpc } from "../rooms-ipc.js";
 import { registerMobileRemoteIpc } from "../mobile-remote-ipc.js";
 import { dlog } from "../desktop-logger.js";
@@ -287,6 +288,11 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     terminals: remoteTerminals,
     uploads: mobileUploads,
     pendingApprovals: pendingMobileApprovals,
+    approvalLog: phoneApprovalLog({
+      callBusiness: desktopHost.callBusiness,
+      devices: mobileDevices,
+      failed: (error) => dlog("main", "mobile.approval_log_failed", { error: String(error) }),
+    }),
     hostedRooms,
     getBridge,
     getExternalRuntimeControl: options.getExternalRuntimeControl,
