@@ -3,8 +3,10 @@ import type { TaskInboxApi } from "../../../preload/task-inbox-api";
 import type {
   FocusEditInput,
   FocusItem,
+  FocusLogResult,
   FocusOrganizeStatus,
   FocusOverview,
+  FocusViewQuery,
 } from "../../../shared/focus-log";
 import { useT } from "../../i18n";
 import { useToast } from "../../ui/ToastProvider";
@@ -137,4 +139,37 @@ export function useFocus(active: boolean): FocusData {
     organizeNow,
     edit,
   };
+}
+
+type FocusPageQuery = Exclude<FocusViewQuery, { view: "overview" }>;
+
+/**
+ * One Focus or the day reports, read when the query changes and again each
+ * time `version` moves. The last page stays shown while the next one loads.
+ */
+export function useFocusView<Q extends FocusPageQuery>(query: Q, version: number) {
+  const key = JSON.stringify(query);
+  const [state, setState] = React.useState<{
+    view: FocusLogResult<{ type: "read"; query: Q }> | null;
+    error: string | null;
+  }>({ view: null, error: null });
+  const sequence = React.useRef(0);
+  React.useEffect(() => {
+    const api = focusApi();
+    if (!api) return;
+    const id = ++sequence.current;
+    api.focusRead(JSON.parse(key) as Q).then(
+      (view) => {
+        if (id === sequence.current) setState({ view, error: null });
+      },
+      (cause: unknown) => {
+        if (id === sequence.current)
+          setState((current) => ({ ...current, error: focusErrorText(cause) }));
+      },
+    );
+    return () => {
+      sequence.current += 1;
+    };
+  }, [key, version]);
+  return state;
 }

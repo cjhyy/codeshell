@@ -1,0 +1,339 @@
+import React from "react";
+import { ChevronLeft, MoreHorizontal } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { useT } from "../../i18n";
+import {
+  FOCUS_LIMITS,
+  focusRecordKey,
+  type FocusEditInput,
+  type FocusItemSummary,
+  type FocusOverview,
+} from "../../../shared/focus-log";
+import type { PetWorkState } from "../petWorkMap";
+import { FocusOlder, useFocusPages } from "./FocusOlder";
+import { FocusPicker } from "./FocusPicker";
+import { FocusRecordRow } from "./FocusRecordRow";
+import type { FocusOpenTarget } from "./focusSessions";
+import { focusDayTitle } from "./focusText";
+import { useFocusView, type FocusData } from "./useFocus";
+
+/** One Focus, or 其他: its note, its days and their records, and every correction. */
+export function FocusDetail({
+  item,
+  overview,
+  version,
+  now,
+  states,
+  edit,
+  onBack,
+  onShowItem,
+  onOpen,
+}: {
+  /** Null: 其他. */
+  item: string | null;
+  overview: FocusOverview;
+  version: number;
+  now: number;
+  states: ReadonlyMap<string, PetWorkState>;
+  edit: FocusData["edit"];
+  onBack: () => void;
+  onShowItem: (item: string) => void;
+  onOpen: (target: FocusOpenTarget) => void;
+}) {
+  const { t } = useT();
+  const pages = useFocusPages();
+  const { view, error } = useFocusView({ view: "item", item, limit: pages.limit }, version);
+  const [panel, setPanel] = React.useState<"rename" | "more" | "merge" | "delete" | null>(null);
+  const [title, setTitle] = React.useState("");
+  const [note, setNote] = React.useState<string | null>(null);
+  const [into, setInto] = React.useState<FocusItemSummary | null>(null);
+  const summary =
+    item === null ? null : (overview.items.find((entry) => entry.id === item) ?? null);
+  const save = async (input: FocusEditInput) => {
+    const saved = await edit(input);
+    if (saved) setPanel(null);
+    return saved !== null;
+  };
+
+  return (
+    <div data-focus-detail={item ?? "other"} className="space-y-3">
+      <div className="flex items-center gap-1">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          data-focus-back="true"
+          className="h-7 gap-0.5 px-1.5 text-xs"
+          onClick={onBack}
+        >
+          <ChevronLeft size={13} aria-hidden="true" />
+          {t("focus.detail.back")}
+        </Button>
+        <h3 className="min-w-0 flex-1 truncate text-sm font-medium">
+          {summary?.title ?? t("focus.list.other")}
+        </h3>
+        {summary && (
+          <>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              data-focus-detail-action="rename"
+              className="h-7 px-2 text-xs"
+              onClick={() => {
+                setTitle(summary.title);
+                setPanel("rename");
+              }}
+            >
+              {t("focus.detail.rename")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              data-focus-detail-action={summary.closed ? "reopen" : "close"}
+              className="h-7 px-2 text-xs"
+              onClick={() =>
+                void save({
+                  op: summary.closed ? "reopen" : "close",
+                  item: summary.id,
+                  expectedRevision: summary.revision,
+                })
+              }
+            >
+              {t(summary.closed ? "focus.detail.reopen" : "focus.detail.close")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              data-focus-detail-action="more"
+              aria-label={t("focus.detail.more")}
+              aria-expanded={panel === "more"}
+              className="h-7 w-7 p-0"
+              onClick={() => setPanel((value) => (value === "more" ? null : "more"))}
+            >
+              <MoreHorizontal size={14} aria-hidden="true" />
+            </Button>
+          </>
+        )}
+      </div>
+      {summary?.closed && (
+        <p className="text-[11px] text-muted-foreground">
+          {`${t("focus.detail.closedBadge")} · ${t("focus.detail.closedHint")}`}
+        </p>
+      )}
+      {summary && panel === "rename" && (
+        <div className="flex items-center gap-1.5">
+          <input
+            value={title}
+            autoFocus
+            maxLength={FOCUS_LIMITS.title}
+            aria-label={t("focus.detail.renameLabel")}
+            data-focus-rename-input="true"
+            className="min-w-0 flex-1 rounded-md border border-border/60 bg-transparent px-2 py-1 text-xs outline-none"
+            onChange={(event) => setTitle(event.target.value)}
+          />
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-focus-rename-save="true"
+            disabled={!title.trim()}
+            className="h-7 px-2 text-xs"
+            onClick={() =>
+              void save({
+                op: "rename",
+                item: summary.id,
+                expectedRevision: summary.revision,
+                title: title.trim(),
+              })
+            }
+          >
+            {t("focus.common.save")}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-7 px-2 text-xs"
+            onClick={() => setPanel(null)}
+          >
+            {t("focus.common.cancel")}
+          </Button>
+        </div>
+      )}
+      {summary && panel === "more" && (
+        <div className="flex flex-wrap gap-1">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-focus-detail-action="merge"
+            className="h-6 px-2 text-xs"
+            onClick={() => {
+              setInto(null);
+              setPanel("merge");
+            }}
+          >
+            {t("focus.detail.merge")}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-focus-detail-action="delete"
+            className="h-6 px-2 text-xs text-status-err"
+            onClick={() => setPanel("delete")}
+          >
+            {t("focus.detail.delete")}
+          </Button>
+        </div>
+      )}
+      {summary && panel === "merge" && !into && (
+        <FocusPicker
+          items={overview.items}
+          exclude={summary.id}
+          onPick={setInto}
+          onCancel={() => setPanel(null)}
+        />
+      )}
+      {summary && panel === "merge" && into && (
+        <div data-focus-confirm="merge" className="space-y-1 text-xs">
+          <p>{t("focus.detail.mergeConfirm", { from: summary.title, into: into.title })}</p>
+          <div className="flex gap-1">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-focus-confirm-yes="merge"
+              className="h-6 px-2 text-xs"
+              onClick={async () => {
+                const merged = await save({
+                  op: "merge",
+                  item: summary.id,
+                  expectedRevision: summary.revision,
+                  into: into.id,
+                });
+                if (merged) onShowItem(into.id);
+              }}
+            >
+              {t("focus.detail.mergeAction")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              data-focus-confirm-no="merge"
+              className="h-6 px-2 text-xs"
+              onClick={() => setPanel(null)}
+            >
+              {t("focus.common.cancel")}
+            </Button>
+          </div>
+        </div>
+      )}
+      {summary && panel === "delete" && (
+        <div data-focus-confirm="delete" className="space-y-1 text-xs">
+          <p>{t("focus.detail.deleteConfirm", { title: summary.title })}</p>
+          <div className="flex gap-1">
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              data-focus-confirm-yes="delete"
+              className="h-6 px-2 text-xs"
+              onClick={async () => {
+                const deleted = await save({
+                  op: "delete",
+                  item: summary.id,
+                  expectedRevision: summary.revision,
+                });
+                if (deleted) onBack();
+              }}
+            >
+              {t("focus.detail.delete")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              data-focus-confirm-no="delete"
+              className="h-6 px-2 text-xs"
+              onClick={() => setPanel(null)}
+            >
+              {t("focus.common.cancel")}
+            </Button>
+          </div>
+        </div>
+      )}
+      {summary && (
+        <section className="space-y-1">
+          <p className="text-[11px] text-muted-foreground">{t("focus.detail.note")}</p>
+          <textarea
+            value={note ?? summary.note}
+            rows={3}
+            maxLength={FOCUS_LIMITS.note}
+            aria-label={t("focus.detail.note")}
+            placeholder={t("focus.detail.notePlaceholder")}
+            data-focus-note="true"
+            className="w-full resize-y rounded-md border border-border/60 bg-transparent px-2 py-1 text-xs outline-none"
+            onChange={(event) => setNote(event.target.value)}
+          />
+          {note !== null && note !== summary.note && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-focus-note-save="true"
+              className="h-6 px-2 text-xs"
+              onClick={() =>
+                void save({
+                  op: "note",
+                  item: summary.id,
+                  expectedRevision: summary.revision,
+                  note,
+                })
+              }
+            >
+              {t("focus.detail.noteSave")}
+            </Button>
+          )}
+        </section>
+      )}
+      {error && (
+        <p role="alert" className="text-xs text-status-err">
+          {t("focus.detail.loadFailed", { error })}
+        </p>
+      )}
+      {!view && !error && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {t("focus.load.loading")}
+        </p>
+      )}
+      {view && view.days.length === 0 && (
+        <p className="text-sm text-muted-foreground">{t("focus.detail.empty")}</p>
+      )}
+      {view?.days.map((day) => (
+        <section key={day.day} data-focus-day={day.day} className="border-t border-border/50 pt-2">
+          <h4 className="text-[11px] font-medium text-muted-foreground">
+            {focusDayTitle(t, day.day, now)}
+          </h4>
+          <ul>
+            {day.records.map((record) => (
+              <FocusRecordRow
+                key={focusRecordKey(record.session, record.day)}
+                record={record}
+                state={states.get(record.session)}
+                items={overview.items}
+                edit={edit}
+                onOpen={onOpen}
+              />
+            ))}
+          </ul>
+        </section>
+      ))}
+      <FocusOlder more={view?.more} limit={pages.limit} onOlder={pages.older} />
+    </div>
+  );
+}

@@ -655,4 +655,89 @@ describe("PetWorldPane", () => {
       restore();
     }
   });
+
+  test("a Focus record opens its session through the workbench's navigation", async () => {
+    const focusId = "11111111-1111-4111-8111-111111111111";
+    const { fake, restore } = installFocusFake({
+      pet: {
+        getDismissedWorkItemIds: async () => ({ revision: 1, dismissedIds: [] }),
+        updateDismissedWorkItemIds: async () => ({ revision: 1, dismissedIds: [] }),
+        onDismissedWorkItemIdsChanged: () => () => undefined,
+      },
+    });
+    fake.read = async (query) =>
+      query.view === "overview"
+        ? {
+            items: [
+              {
+                id: focusId,
+                title: "0.12 发版",
+                note: "",
+                closed: false,
+                revision: 1,
+                createdAt: 1,
+                updatedAt: 1,
+                lastAt: 1_500,
+                sessions: 1,
+              },
+            ],
+            other: { lastAt: 0, sessions: 0 },
+            ignored: [],
+            status: { lastRunAt: 1_500, left: 0, skipped: 0, bytes: 0, full: false },
+          }
+        : {
+            item: null,
+            days: [
+              {
+                day: "2026-12-08",
+                records: [
+                  {
+                    session: "codeshell:s-1",
+                    day: "2026-12-08",
+                    item: focusId,
+                    text: "修提醒回执重复发送",
+                    title: "提醒回执",
+                    source: "codeshell",
+                    at: 1_500,
+                  },
+                ],
+              },
+            ],
+            more: false,
+          };
+    const requests: unknown[] = [];
+    const container = document.createElement("div") as unknown as HTMLElement;
+    const root = createRoot(container);
+    const click = (prop: string, value: string) =>
+      act(async () => {
+        reactPropsOf(findElementByProp(container, prop, value)).onClick();
+        await flushMicrotasks();
+      });
+    try {
+      await act(async () => {
+        root.render(
+          <DialogProvider>
+            <PetWorldPane
+              projection={reclaimed}
+              status="ready"
+              now={2_000}
+              onNavigate={(request) => requests.push(request)}
+            />
+          </DialogProvider>,
+        );
+        await flushMicrotasks();
+      });
+      await click("data-pet-rail-view", "focus");
+      await waitForRender("the Focus list", () =>
+        Boolean(findElementByProp(container, "data-focus-item", focusId)),
+      );
+      await click("data-focus-item", focusId);
+      await waitForRender("the record", () => textOf(container).includes("修提醒回执重复发送"));
+      await click("data-focus-record-open", "codeshell:s-1|2026-12-08");
+      expect(requests).toEqual([{ agentSessionId: "s-1", snapshotVersion: 1, generation: 0 }]);
+    } finally {
+      await act(async () => root.unmount());
+      restore();
+    }
+  });
 });

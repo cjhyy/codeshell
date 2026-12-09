@@ -27,7 +27,7 @@ function setup() {
   return installed.fake;
 }
 function pane() {
-  return <FocusPane active now={NOW} />;
+  return <FocusPane active items={[]} now={NOW} onOpen={() => undefined} />;
 }
 
 describe("FocusPane", () => {

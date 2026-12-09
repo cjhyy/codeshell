@@ -23,6 +23,7 @@ import { buildPetProgress } from "./petProgress";
 import { PetProgressCountsContext, countProgressRows } from "./petProgressCounts";
 import { PetRecentSessions } from "./PetRecentSessions";
 import { FocusPane } from "./focus/FocusPane";
+import type { FocusOpenTarget } from "./focus/focusSessions";
 import { buildPetWorkMap, type PetWorkItem } from "./petWorkMap";
 import { selectPetOverview } from "./petSelectors";
 import type { PetProjectionStatus } from "./petStateReducer";
@@ -205,6 +206,14 @@ export function PetWorldPane({
       generation: projection.generation,
     });
   };
+  const openFocusSession = (target: FocusOpenTarget) => {
+    if (!projection) return;
+    onNavigate?.({
+      ...target,
+      snapshotVersion: projection.version,
+      generation: projection.generation,
+    });
+  };
   const archive = async (item: PetWorkItem) => {
     const archiveSession = window.codeshell.pet.archiveSession;
     if (!archiveSession) throw new Error("Session archive is unavailable");
@@ -290,7 +299,14 @@ export function PetWorldPane({
           onArchive={archive}
         />
       )}
-      {view === "focus" && <FocusPane active={view === "focus"} now={fixedNow} />}
+      {view === "focus" && (
+        <FocusPane
+          active={view === "focus"}
+          items={workMap.allItems ?? []}
+          now={fixedNow}
+          onOpen={openFocusSession}
+        />
+      )}
     </section>
   );
 }
