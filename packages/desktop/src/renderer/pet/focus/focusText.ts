@@ -12,6 +12,11 @@ import {
   type FocusUnread,
   type FocusWeekReport,
 } from "../../../shared/focus-log";
+import {
+  focusMarkdownHeading,
+  focusMarkdownParagraph,
+  focusMarkdownText,
+} from "../../../shared/focus-markdown";
 import type { FocusWeekResult } from "../../../shared/focus-week";
 
 /** Electron's fixed wrapper around an error thrown in Main. */
@@ -232,52 +237,6 @@ export function focusDayGroups(
   return [...groups.values(), ...(other ? [other] : [])];
 }
 
-/** Characters Markdown reads as syntax anywhere in a line: code, emphasis, links, HTML, strikethrough. */
-const MARKDOWN_INLINE = new Set(["\\", "`", "*", "[", "]", "<", "~"]);
-
-const WORD_CHARACTER = /[\p{L}\p{N}]/u;
-
-/**
- * Text written by the owner or a model, escaped so it renders as itself. A report is
- * also pasted as plain text, so only what Markdown would read as syntax is escaped:
- * `_` inside a word, as in a file or variable name, never opens emphasis.
- */
-function markdownText(value: string): string {
-  const chars = [...value];
-  return chars
-    .map((char, at) => {
-      if (MARKDOWN_INLINE.has(char)) return `\\${char}`;
-      const inWord =
-        WORD_CHARACTER.test(chars[at - 1] ?? "") && WORD_CHARACTER.test(chars[at + 1] ?? "");
-      return char === "_" && !inWord ? "\\_" : char;
-    })
-    .join("");
-}
-
-/** A heading drops a closing run of `#`, so a title ending in one keeps it as text. */
-function markdownHeading(value: string): string {
-  const text = markdownText(value).trimEnd();
-  let at = text.length;
-  while (at > 0 && text.charAt(at - 1) === "#") at -= 1;
-  const run = text.length - at;
-  if (run === 0 || (at > 0 && text.charAt(at - 1) !== " ")) return text;
-  return `${text.slice(0, at)}${"\\#".repeat(run)}`;
-}
-
-/** A paragraph of such text; one that would open a list, quote or heading keeps its marker as text. */
-function markdownParagraph(value: string): string {
-  const text = markdownText(value);
-  const first = text.charAt(0);
-  if (first === "-" || first === "+" || first === "#" || first === ">") return `\\${text}`;
-  const blank = (at: number) => at >= text.length || text.charAt(at) === " ";
-  let digits = 0;
-  while (text.charAt(digits) >= "0" && text.charAt(digits) <= "9") digits += 1;
-  const marker = text.charAt(digits);
-  return digits > 0 && (marker === "." || marker === ")") && blank(digits + 1)
-    ? `${text.slice(0, digits)}\\${text.slice(digits)}`
-    : text;
-}
-
 /** One day report as Markdown, with the whole date, for pasting elsewhere. */
 export function focusDayMarkdown(
   t: TFunction,
@@ -288,11 +247,11 @@ export function focusDayMarkdown(
     `## ${t("focus.day.title", { date: day.day, weekday: weekdayOf(t, day.day) })}`,
     "",
   ];
-  if (day.text) lines.push(markdownParagraph(day.text), "");
+  if (day.text) lines.push(focusMarkdownParagraph(day.text), "");
   for (const group of focusDayGroups(t, day.records, titles)) {
-    lines.push(`### ${markdownHeading(group.title)}`, "");
+    lines.push(`### ${focusMarkdownHeading(group.title)}`, "");
     for (const record of group.records)
-      lines.push(`- ${t(`pet.recent.badge.${record.source}`)} ${markdownText(record.text)}`);
+      lines.push(`- ${t(`pet.recent.badge.${record.source}`)} ${focusMarkdownText(record.text)}`);
     lines.push("");
   }
   return `${lines.join("\n").trimEnd()}\n`;

@@ -110,7 +110,8 @@ describe("Focus week report", () => {
         report: report(
           "2026-12-07",
           [
-            "总述 \\[点我\\](https://evil.example) \\<img src=x\\>",
+            // As the layout escapes a model's answer (focus-week-prompt.test.ts).
+            "总述 \\[点我\\](https://evil.example) !\\[x\\](https://evil.example/a.png) \\<img src=x>",
             "### 0.12 发版",
             "- 修导航",
             // A line in the log written by hand: still no link, image or tag.
@@ -128,7 +129,9 @@ describe("Focus week report", () => {
       expect(used.has("H4")).toBe(true);
       expect(used.has("UL")).toBe(true);
       const text = kit.textOf(article);
-      expect(text).toContain("总述 [点我](https://evil.example) <img src=x>");
+      expect(text).toContain(
+        "总述 [点我](https://evil.example) ![x](https://evil.example/a.png) <img src=x>",
+      );
       expect(text).toContain("原样的链接");
       expect(text).toContain("加粗");
     } finally {

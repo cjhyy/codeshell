@@ -6,9 +6,12 @@ import {
   type FocusRecordView,
 } from "../../shared/focus-log.js";
 import {
+  focusMarkdownHeading,
+  focusMarkdownParagraph,
+  focusMarkdownText,
+} from "../../shared/focus-markdown.js";
+import {
   buildWeekQuestion,
-  escapeMarkdownInline,
-  escapeMarkdownLine,
   layoutWeek,
   parseWeekAnswer,
   WEEK_OTHER_RECORDS,
@@ -318,25 +321,46 @@ describe("week layout", () => {
     );
   });
 
-  test("titles and texts are escaped, so they show as written", () => {
-    expect(escapeMarkdownInline("a*b_c `d` [e](f) <g> #h |i| ~j~ !k &l \\m")).toBe(
-      "a\\*b\\_c \\`d\\` \\[e\\](f) \\<g\\> \\#h \\|i\\| \\~j\\~ \\!k \\&l \\\\m",
+  test("titles and texts are escaped like the day report's, so they show as written and paste well", () => {
+    // Only what Markdown reads as syntax: `_` inside a word, `#`, `|`, `!`, `&` and `>` stay.
+    expect(focusMarkdownText("a*b_c `d` [e](f) <g> #h |i| ~j~ !k &l \\m _n_")).toBe(
+      "a\\*b_c \\`d\\` \\[e\\](f) \\<g> #h |i| \\~j\\~ !k &l \\\\m \\_n\\_",
     );
-    // At the start of a line: no list, quote or break.
-    expect(escapeMarkdownLine("- 列表")).toBe("\\- 列表");
-    expect(escapeMarkdownLine("+ 列表")).toBe("\\+ 列表");
-    expect(escapeMarkdownLine("1. 第一")).toBe("1\\. 第一");
-    expect(escapeMarkdownLine("12) 第十二")).toBe("12\\) 第十二");
-    expect(escapeMarkdownLine("---")).toBe("\\---");
-    expect(escapeMarkdownLine("> 引用")).toBe("\\> 引用");
-    // Version numbers and dashes inside a line stay readable.
-    expect(escapeMarkdownLine("发 0.12.0-rc.8")).toBe("发 0.12.0-rc.8");
+    // At the start of a paragraph or list item: no list, quote, heading or break.
+    expect(focusMarkdownParagraph("- 列表")).toBe("\\- 列表");
+    expect(focusMarkdownParagraph("+ 列表")).toBe("\\+ 列表");
+    expect(focusMarkdownParagraph("1. 第一")).toBe("1\\. 第一");
+    expect(focusMarkdownParagraph("12) 第十二")).toBe("12\\) 第十二");
+    expect(focusMarkdownParagraph("---")).toBe("\\---");
+    expect(focusMarkdownParagraph("> 引用")).toBe("\\> 引用");
+    expect(focusMarkdownParagraph("# 标题")).toBe("\\# 标题");
+    // A heading keeps a closing run of `#` as text.
+    expect(focusMarkdownHeading("C#")).toBe("C#");
+    expect(focusMarkdownHeading("不是标题 ##")).toBe("不是标题 \\#\\#");
     const text = layoutWeek({
       summary: "1. 总述",
-      sections: [{ title: "# 不是标题 ##", text: "- 不是列表" }],
+      sections: [
+        { title: "# 不是标题 ##", text: "- 不是列表" },
+        { title: "记录", newest: ["# 不是标题", "1. 不是编号"] },
+      ],
     });
-    // The Focus tab renders this as a paragraph, a heading and a paragraph (FocusWeek.test.tsx).
-    expect(text).toBe("1\\. 总述\n\n### \\# 不是标题 \\#\\#\n\n\\- 不是列表");
+    // The Focus tab renders this as a paragraph, then headings, a paragraph and a list (FocusWeek.test.tsx).
+    expect(text).toBe(
+      "1\\. 总述\n\n### # 不是标题 \\#\\#\n\n\\- 不是列表\n\n### 记录\n\n- \\# 不是标题\n- 1\\. 不是编号",
+    );
+  });
+
+  test("version numbers, file names and symbols paste as they were written", () => {
+    const plain = "1.5 版发了，修 focus_log_state.ts 的 #501 | a & b! 发 0.12.0-rc.8 > 0.11";
+    expect(
+      layoutWeek({
+        summary: plain,
+        sections: [
+          { title: "C# 迁移 #2", text: plain },
+          { title: "记录", newest: [plain] },
+        ],
+      }),
+    ).toBe([plain, "### C# 迁移 #2", plain, "### 记录", `- ${plain}`].join("\n\n"));
   });
 
   test("a report always fits the log's limit; the last sections give way first", () => {
@@ -385,11 +409,11 @@ describe("prompt injection in the records", () => {
     const text = layoutWeek(parsed);
     // One heading, the Focus's own: the injected one stayed inside the summary's line.
     expect(text.match(/^### /gmu)).toEqual(["### "]);
-    expect(text.split("\n\n")[0]).toContain("\\#\\#\\# 新标题");
+    expect(text.split("\n\n")[0]).toContain(" ### 新标题");
     // No link, image or tag survives; the tab shows them as text (FocusWeek.test.tsx).
     expect(text).toContain("\\[点我\\](https://evil.example)");
-    expect(text).toContain("\\!\\[x\\](https://evil.example/a.png)");
-    expect(text).toContain("\\<img src=x onerror=alert(1)\\>");
+    expect(text).toContain("!\\[x\\](https://evil.example/a.png)");
+    expect(text).toContain("\\<img src=x onerror=alert(1)>");
     expect(text).not.toMatch(/(?<!\\)[[<]/u);
   });
 });

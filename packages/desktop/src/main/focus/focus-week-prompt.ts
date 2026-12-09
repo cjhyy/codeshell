@@ -6,6 +6,7 @@ import {
   type FocusItemSummary,
   type FocusRecordView,
 } from "../../shared/focus-log.js";
+import { focusMarkdownHeading, focusMarkdownParagraph } from "../../shared/focus-markdown.js";
 import { parseJsonObject } from "../pet/pet-proactive-models.js";
 
 /** Focuses with a section of their own; records of the others go with the ones in no Focus. */
@@ -167,32 +168,21 @@ export function parseWeekAnswer(raw: string, question: WeekQuestion): WeekAnswer
   };
 }
 
-/** Markdown that shows `text` as it is: no emphasis, code, link, image or HTML. */
-export function escapeMarkdownInline(text: string): string {
-  return text.replace(/[\\`*_[\]<>#|~!&]/gu, "\\$&");
-}
-
-/** Like `escapeMarkdownInline`, for text that starts a line: no list or break either. */
-export function escapeMarkdownLine(text: string): string {
-  return escapeMarkdownInline(text)
-    .replace(/^[-+]/u, "\\$&")
-    .replace(/^(\d{1,9})([.)])/u, "$1\\$2");
-}
-
 /**
  * The report as stored: the summary, then a section per Focus. Every word
- * the model or the owner wrote is escaped. Within `FOCUS_LIMITS.week`: the
- * last sections give way if escaping ever made it longer, and the summary
- * alone always fits.
+ * the model or the owner wrote is escaped the way the day report escapes it
+ * (`shared/focus-markdown.ts`), so a copy pastes as plain text too. Within
+ * `FOCUS_LIMITS.week`: the last sections give way if escaping ever made it
+ * longer, and the summary alone always fits.
  */
 export function layoutWeek(answer: WeekAnswer): string {
-  const blocks = [escapeMarkdownLine(answer.summary)];
+  const blocks = [focusMarkdownParagraph(answer.summary)];
   for (const section of answer.sections)
     blocks.push(
-      `### ${escapeMarkdownInline(section.title)}`,
+      `### ${focusMarkdownHeading(section.title)}`,
       "text" in section
-        ? escapeMarkdownLine(section.text)
-        : section.newest.map((line) => `- ${escapeMarkdownLine(line)}`).join("\n"),
+        ? focusMarkdownParagraph(section.text)
+        : section.newest.map((line) => `- ${focusMarkdownParagraph(line)}`).join("\n"),
     );
   let text = blocks.join("\n\n");
   while (text.length > FOCUS_LIMITS.week && blocks.length > 1) {
