@@ -277,6 +277,93 @@ test("paired phones read recorded usage without a project and query quotas only 
   expect(queries).toEqual(["cli:codex"]);
 });
 
+test("relay phones read usage and refresh quotas, but stay out of global configuration", async () => {
+  const queries: string[] = [];
+  const f = await fixture({
+    usage: {
+      listProviders: () => [{ id: "cli:codex" }],
+      query: async (id) => {
+        queries.push(id);
+        return { provider: "codex" };
+      },
+      history: async (range) => ({ range, totalTokens: 0 }),
+    },
+  });
+  const origin = "https://phone-usage.example";
+  const { port } = await f.startRelay(origin, {
+    hostId: "fixture-host",
+    environmentId: "fixture-environment",
+    accountId: "fixture-account",
+    accountOrigin: "https://account.example.test",
+    listProjects: async () => [],
+    redeem: async () => ({
+      authorizationKind: "passkey-remote",
+      sourceKind: "device",
+      sourceHostId: "fixture-phone",
+      authorizationId: "fixture-phone-authorization",
+      accountId: "fixture-account",
+      rootSessionId: "fixture-root",
+      hostId: "fixture-host",
+      environmentId: "fixture-environment",
+      leaseId: "fixture-lease",
+      expiresAt: Date.now() + 60_000,
+    }),
+  });
+  const visit = (pathname: string, headers: Record<string, string> = {}, body?: object) =>
+    new Promise<{ status: number; headers: import("node:http").IncomingHttpHeaders; body: string }>(
+      (resolve, reject) => {
+        const request = httpRequest(
+          {
+            hostname: "127.0.0.1",
+            port,
+            path: pathname,
+            method: body ? "POST" : "GET",
+            headers: {
+              Host: new URL(origin).host,
+              Origin: origin,
+              ...headers,
+              ...(body ? { "content-type": "application/json" } : {}),
+            },
+          },
+          (response) => {
+            response.setEncoding("utf8");
+            let text = "";
+            response.on("data", (chunk) => (text += chunk));
+            response.on("error", reject);
+            response.on("end", () =>
+              resolve({ status: response.statusCode!, headers: response.headers, body: text }),
+            );
+          },
+        );
+        request.on("error", reject);
+        request.end(body && JSON.stringify(body));
+      },
+    );
+  // The phone's relay entry: a Host-access cookie from the handshake, then the paired-device
+  // cookie from the usual credential exchange.
+  const handshake = await visit("/api/v1/relay/session", {}, { handoff: "U".repeat(43) });
+  expect(handshake.status).toBe(200);
+  const { hostAccessToken, deviceId, secretHash } = JSON.parse(handshake.body);
+  const hostCookie = handshake.headers["set-cookie"]![0]!.split(";", 1)[0]!;
+  const exchanged = await visit(
+    "/api/v1/desktop/session",
+    { "X-CodeShell-Host-Access": hostAccessToken },
+    { deviceId, secretHash },
+  );
+  expect(exchanged.status).toBe(200);
+  const auth = {
+    Cookie: hostCookie + "; " + exchanged.headers["set-cookie"]![0]!.split(";", 1)[0]!,
+  };
+
+  expect(JSON.parse((await visit("/api/v1/usage/providers", auth)).body)).toEqual([
+    { id: "cli:codex" },
+  ]);
+  expect((await visit("/api/v1/usage/history?range=7d", auth)).status).toBe(200);
+  expect((await visit("/api/v1/usage/providers/cli:codex", auth, {})).status).toBe(200);
+  expect(queries).toEqual(["cli:codex"]);
+  expect((await visit("/api/v1/configuration/global/mimi", auth)).status).toBe(403);
+});
+
 test("Mimi is a direct-pair global resource and rechecks authorization before writing", async () => {
   let visible = false;
   let reads = 0;

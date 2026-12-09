@@ -276,9 +276,7 @@ export function SettingsPanel({
         api={api}
         deviceName={deviceName}
         online={online}
-        relay={relay}
-        onBack={back}
-      />
+        onBack={back}      />
     );
   }
   return (

@@ -707,16 +707,19 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
           usage ||
           url.pathname === GLOBAL_CONFIGURATION ||
           url.pathname.startsWith(GLOBAL_CONFIGURATION + "/");
+        // Usage (including an explicit quota refresh) is open to every phone connection the
+        // owner admitted, relay included; only Panel pages stay out. Global configuration
+        // writes remain direct-pair only.
+        if (usage && panelWorkspace)
+          throw new HubConfigurationError(403, "面板页面不能查看本机用量。");
         if (
           global &&
+          !usage &&
           (panelWorkspace ||
             context.accessDeviceId ||
             options.devices.isEphemeralDevice(current.device.id))
         )
-          throw new HubConfigurationError(
-            403,
-            usage ? "请直接配对这台电脑以查看本机用量。" : "请直接配对本机以管理电脑的全局配置。",
-          );
+          throw new HubConfigurationError(403, "请直接配对本机以管理电脑的全局配置。");
         const cwd = global ? "" : await options.resolveWorkspace(input, current.device.id);
         if (
           closed ||
