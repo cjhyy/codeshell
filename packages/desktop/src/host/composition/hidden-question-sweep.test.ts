@@ -1,5 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NOTICE_REPLY_QUESTION_PREFIX } from "../../shared/hidden-questions.js";
@@ -69,3 +78,21 @@ test("a sweep can be given its own prefixes", async () => {
   ]);
   expect(readdirSync(root)).toEqual([`pet-focus-${UUID}`]);
 });
+
+test.skipIf(process.platform === "win32")(
+  "a link with a question's name is neither followed nor removed",
+  async () => {
+    const { root, now, old } = sessionsFolder();
+    const elsewhere = mkdtempSync(join(tmpdir(), "hidden-question-elsewhere-"));
+    roots.push(elsewhere);
+    const receipt = `${"a".repeat(64)}.json`;
+    mkdirSync(join(elsewhere, "usage"));
+    writeFileSync(join(elsewhere, "usage", receipt), "{}\n");
+    utimesSync(elsewhere, old, old);
+    symlinkSync(elsewhere, join(root, `pet-reply-${UUID}`));
+    expect(await removeLeftoverHiddenQuestions(root, now)).toEqual([]);
+    expect(lstatSync(join(root, `pet-reply-${UUID}`)).isSymbolicLink()).toBe(true);
+    // Removing the Session would first move its receipts into the ledger, out of the link's target.
+    expect(readdirSync(join(elsewhere, "usage"))).toEqual([receipt]);
+  },
+);

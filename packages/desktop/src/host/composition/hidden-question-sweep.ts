@@ -1,4 +1,4 @@
-import { readdir, stat } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 import { deleteSessionDir } from "@cjhyy/code-shell-server/storage";
@@ -47,7 +47,8 @@ export async function removeLeftoverHiddenQuestions(
   for (const name of names) {
     if (!isQuestionSession(name, prefixes)) continue;
     try {
-      const info = await stat(join(root, name));
+      // A link is never followed or removed: removing a Session moves its receipts first.
+      const info = await lstat(join(root, name));
       if (!info.isDirectory() || now - info.mtimeMs < LEFTOVER_QUESTION_AGE_MS) continue;
       await deleteSessionDir(name, root);
       removed.push(name);
