@@ -1,23 +1,16 @@
+import { historyPaging } from "./HistoryPaging";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import type { PhoneApp } from "./demo-app";
 import type { MobileMessageDraft } from "./message-draft";
 import { usePhoneLanguage } from "./phone-language";
-import { ChatItemView } from "./ChatItemView";
+import { ChatItemView, transcriptRows, transcriptKey, type TranscriptRow } from "./ChatItemView";
 import { ApprovalCard } from "./ApprovalCard";
 import { SessionChatControls } from "./SessionChatControls";
 import { PhoneComposer } from "./PhoneComposer";
 import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
 import { colors, ui } from "./theme";
-import { newestFirst, transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
-
-type ConversationItem = PhoneApp["chat"]["items"][number];
-
-function itemKey(item: ConversationItem): string {
-  return item.kind === "tool" && (item.sourceRunId || item.agentId)
-    ? JSON.stringify([item.sourceRunId, item.agentId, item.id])
-    : item.id;
-}
+import { transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
 
 export function PhoneConversation({
   app,
@@ -37,9 +30,13 @@ export function PhoneConversation({
   rememberScope: boolean;
 }) {
   const { t } = usePhoneLanguage();
-  const list = useRef<FlatList<ConversationItem>>(null);
+  const list = useRef<FlatList<TranscriptRow>>(null);
   const { sending } = composer;
   const running = app.chat.run === "running" || app.chat.run === "waiting";
+  const rows = useMemo(
+    () => transcriptRows(app.chat.items, running).reverse(),
+    [app.chat.items, running],
+  );
   const room = roomId && app.activeRoom?.id === roomId ? app.activeRoom : undefined;
   const kind = roomId ? "room" : "session";
   const loadingHistory = roomId ? app.loading.roomHistory || !room : app.loading.sessionHistory;
@@ -71,7 +68,6 @@ export function PhoneConversation({
 
   // Newest first: offset zero of the inverted list is the live tail, so the
   // first rendered batch is the latest messages instead of the oldest ones.
-  const rows = useMemo(() => newestFirst(app.chat.items), [app.chat.items]);
   const scroll = useInvertedChatScroll();
   const observedQuestionHint = room?.observing
     ? app.takeOverCcRoom
@@ -79,10 +75,15 @@ export function PhoneConversation({
       : "terminal"
     : undefined;
   const renderItem = useCallback(
-    ({ item }: { item: ConversationItem }) => (
-      <ChatItemView item={item} observedQuestionHint={observedQuestionHint} />
+    ({ item }: { item: TranscriptRow }) => (
+      <ChatItemView
+        item={item}
+        running={running}
+        load={app.loadHistoryDetail}
+        observedQuestionHint={observedQuestionHint}
+      />
     ),
-    [observedQuestionHint],
+    [observedQuestionHint, running, app.loadHistoryDetail],
   );
 
   const send = () => {
@@ -118,24 +119,12 @@ export function PhoneConversation({
         maintainVisibleContentPosition={scroll.maintainVisibleContentPosition}
         style={{ flex: 1 }}
         data={rows}
-        keyExtractor={itemKey}
+        keyExtractor={transcriptKey}
         renderItem={renderItem}
         keyboardShouldPersistTaps="handled"
         onScroll={scroll.onScroll}
         scrollEventThrottle={64}
-        ListFooterComponent={
-          app.historyHasEarlier ? (
-            <Pressable
-              style={[ui.ghostButton, { margin: 12 }]}
-              onPress={() => void app.loadEarlierHistory?.()}
-              disabled={app.historyLoadingEarlier}
-            >
-              <Text style={ui.ghostText}>
-                {app.historyLoadingEarlier ? t("loading") : t("loadEarlier")}
-              </Text>
-            </Pressable>
-          ) : undefined
-        }
+        {...historyPaging(app, loadingHistory)}
         ListEmptyComponent={
           loadingHistory || room?.observing ? undefined : (
             <Text style={[ui.muted, styles.centerText]}>{t("startWithMessage")}</Text>

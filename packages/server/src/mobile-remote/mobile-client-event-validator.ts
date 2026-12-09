@@ -152,6 +152,7 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
       break;
     case "session.create":
       valid =
+        (event.inheritDesktopPermission === undefined || event.inheritDesktopPermission === true) &&
         optionalMember(event.permissionMode, PERMISSION_MODES) &&
         optionalBoundedString(event.clientRequestId, MAX_ID_LENGTH) &&
         (event.cwd === undefined || event.cwd === null || boundedPath(event.cwd)) &&

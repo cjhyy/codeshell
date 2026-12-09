@@ -1,3 +1,4 @@
+import { historyPaging } from "./HistoryPaging";
 import { RoomApprovalInbox } from "./RoomApprovalInbox";
 import Feather from "@expo/vector-icons/Feather";
 import { randomUUID } from "expo-crypto";
@@ -609,23 +610,7 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
               )}
             </View>
           }
-          ListFooterComponent={
-            showing && (app.historyHasEarlier || app.historyEarlierError) ? (
-              <Pressable
-                style={[ui.ghostButton, { margin: 12 }]}
-                onPress={() => void app.loadEarlierHistory?.().catch(() => {})}
-                disabled={app.historyLoadingEarlier || app.loading.sessionHistory || !online}
-              >
-                <Text style={ui.ghostText}>
-                  {app.historyLoadingEarlier
-                    ? "载入中…"
-                    : app.historyEarlierError
-                      ? "载入失败，重试更早的消息"
-                      : "载入更早的消息"}
-                </Text>
-              </Pressable>
-            ) : undefined
-          }
+          {...historyPaging(app, loading)}
           ListEmptyComponent={
             loading || unsettled.length > 0 ? undefined : (
               <Text style={[ui.muted, { textAlign: "center", padding: 24 }]}>

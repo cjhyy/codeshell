@@ -186,6 +186,14 @@ test("directly paired global settings share the desktop user layer and keep proj
     const cookie = await f.authenticate();
     const global = "/api/v1/configuration/global";
     expect((await f.request(global)).status).toBe(401);
+    expect((await f.put(global + "/permissions", cookie, { mode: "invalid" })).status).toBe(400);
+    const changed = await f.put(global + "/permissions", cookie, { mode: "acceptEdits" });
+    expect(changed.status).toBe(200);
+    expect((await changed.json()).defaults.permissionMode).toBe("acceptEdits");
+    expect(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"))).toMatchObject({
+      permissionMode: "accept_edits",
+      permissions: { defaultMode: "acceptEdits" },
+    });
     const view = await (await f.request(global, cookie)).json();
     expect(view.workspace).toMatchObject({ path: "", settingsScope: "user" });
     expect(
@@ -277,7 +285,7 @@ test("paired phones read recorded usage without a project and query quotas only 
   expect(queries).toEqual(["cli:codex"]);
 });
 
-test("relay phones read usage and refresh quotas, but stay out of global configuration", async () => {
+test("relay devices read usage and refresh quotas with their live lease", async () => {
   const queries: string[] = [];
   const f = await fixture({
     usage: {
@@ -361,7 +369,8 @@ test("relay phones read usage and refresh quotas, but stay out of global configu
   expect((await visit("/api/v1/usage/history?range=7d", auth)).status).toBe(200);
   expect((await visit("/api/v1/usage/providers/cli:codex", auth, {})).status).toBe(200);
   expect(queries).toEqual(["cli:codex"]);
-  expect((await visit("/api/v1/configuration/global/mimi", auth)).status).toBe(403);
+  expect((await visit("/api/v1/configuration/global", auth)).status).toBe(200);
+  expect((await visit("/api/v1/configuration/global", { Cookie: hostCookie })).status).toBe(401);
 });
 
 test("Mimi is a direct-pair global resource and rechecks authorization before writing", async () => {
@@ -1164,6 +1173,13 @@ test("native relay opens Panels with a one-use Host ticket and a workspace-scope
   expect(redemption.status).toBe(200);
   const { hostAccessToken, deviceId, secretHash } = JSON.parse(redemption.body);
   const nativeHeaders = { "x-codeshell-host-access": hostAccessToken };
+  const exchanged = await visit("/api/v1/desktop/session", nativeHeaders, { deviceId, secretHash });
+  expect(exchanged.status).toBe(200);
+  const pairedHeaders = {
+    ...nativeHeaders,
+    "x-codeshell-desktop-session": JSON.parse(exchanged.body).desktopSession,
+  };
+  expect((await visit("/api/v1/configuration/global", pairedHeaders)).status).toBe(200);
   const issued = await visit(
     "/api/v1/desktop/panel-entry?workspace=" + encodeURIComponent(workspace),
     nativeHeaders,
@@ -1202,4 +1218,5 @@ test("native relay opens Panels with a one-use Host ticket and a workspace-scope
 
   expect((await visit("/api/v1/relay/session/native/logout", nativeHeaders, {})).status).toBe(200);
   expect((await visit("/api/v1/panels", cookie)).status).toBe(401);
+  expect((await visit("/api/v1/configuration/global", pairedHeaders)).status).not.toBe(200);
 });

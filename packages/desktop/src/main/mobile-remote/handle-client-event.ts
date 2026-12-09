@@ -1,3 +1,4 @@
+import { getTrustCachedSync } from "../trust-store.js";
 import { randomUUID } from "node:crypto";
 import type { MobileApprovalAccess } from "../../shared/pending-approvals.js";
 import { logPhoneDecision, phoneVia, type PhoneApprovalLog } from "./approval-log-phone.js";
@@ -5,6 +6,7 @@ import { readMobileSnapshot } from "./read-snapshot.js";
 import {
   buildSessionHistory,
   dispatchMobileChatTurn,
+  desktopDefaultPermission,
   type ClaimedMobileUpload,
   type MobileClientEvent,
   type MobileServerEvent,
@@ -606,6 +608,14 @@ export async function handleClientEvent(
         selectedProjectId: selection.projectId,
         selectedRootId: selection.rootId,
       };
+      if (event.inheritDesktopPermission) {
+        const cwd = ctx.effectiveMobileRunCwd(nextState);
+        const mode = desktopDefaultPermission(
+          cwd,
+          selection.projectId === null || getTrustCachedSync(cwd) === "trusted",
+        );
+        nextState.permissionMode = mode === "plan" ? "default" : mode;
+      }
       // Publish the device selection only after its fresh command authority is valid.
       if (ctx.newSessionAuthority)
         ctx.externalCommands?.created(

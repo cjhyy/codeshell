@@ -216,6 +216,7 @@ export type MobileClientEvent =
     }
   | {
       type: "session.create";
+      inheritDesktopPermission?: true;
       /** Explicit fresh-session intent, including the initial default. */
       permissionMode?: PermissionMode;
       /** Optional browser request correlation; echoed with the creation acknowledgement. */
@@ -758,6 +759,7 @@ export type MobileServerEvent =
       type: "room.opened";
       roomId: string;
       status: "running" | "missing" | "observing";
+      permissionMode?: "default" | "acceptEdits" | "bypassPermissions";
       /** The room.create requestId this room answers (roomCreate capability). */
       requestId?: string;
     }

@@ -1,10 +1,15 @@
+import { ComputerListHeader } from "./ConnectScreen";
+import { usePhoneLanguage } from "./phone-language";
+import Feather from "@expo/vector-icons/Feather";
 import { EdgeBack } from "./EdgeBack";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   AppState,
   Switch,
   KeyboardAvoidingView,
+  RefreshControl,
+  StyleSheet,
   Platform,
   Pressable,
   ScrollView,
@@ -25,8 +30,8 @@ import type { HostTarget } from "./host-target";
 
 import {
   matchesComputer,
-  readRememberedComputer,
-  writeRememberedComputer,
+  readRememberedComputers,
+  updateRememberedComputers,
   type RememberedComputer,
 } from "./remembered-computer";
 import { CloudWorkspace } from "./CloudWorkspace";
@@ -38,25 +43,55 @@ const AUTO_RECONNECT_RETRIES = 4;
 export function AccountScreen({
   cloud,
   onBack,
+  entry,
+  onGuest,
+  onAddDirect,
+  onAccountChange,
+  onDemo,
   autoReconnect = false,
   currentOrigin,
   onCurrent,
   beforeClaim,
+  directory,
+  onCloud,
+  settingsOnly = false,
+  onSignedOut,
+  beforeLogout,
+  onAccountSettings,
   onConnect,
 }: {
   onBack: () => void;
+  entry?: boolean;
+  onDemo?: () => void;
+  onGuest?: () => void;
+  onAddDirect?: () => void;
+  onAccountChange?: (authenticated: boolean) => void;
+  directory?: ReactNode;
+  onCloud?: () => void;
+  settingsOnly?: boolean;
+  onAccountSettings?: () => void;
+  beforeLogout?: () => Promise<boolean>;
+  onSignedOut?: () => Promise<void>;
   autoReconnect?: boolean;
   currentOrigin?: string;
   onCurrent?: () => void;
   beforeClaim?: () => Promise<boolean>;
 } & (
   | { cloud: true; onConnect?: never }
-  | { cloud?: false; onConnect: (target: HostTarget, remembered?: boolean) => void }
+  | { cloud?: false; onConnect?: (target: HostTarget, remembered?: boolean) => void }
 )) {
+  const { t } = usePhoneLanguage();
   const [api] = useState(mobileAccountClient);
   const [session, setSession] = useState<AccountWebSession>();
-  const [policy, setPolicy] = useState<Awaited<ReturnType<typeof registrationPolicy>>>();
+  const [policy, setPolicy] = useState<Awaited<ReturnType<typeof registrationPolicy>> | null>();
 
+  useEffect(() => {
+    if (session) onAccountChange?.(session.authenticated);
+  }, [session?.authenticated, onAccountChange]);
+
+  const [manage, setManage] = useState(false);
+  const [deletion, setDeletion] = useState(false);
+  const managing = settingsOnly || manage;
   const [register, setRegister] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -68,7 +103,7 @@ export function AccountScreen({
 
   const [codeEntry, setCodeEntry] = useState<{ hostId: string; value: string }>();
   const [remember, setRemember] = useState(true);
-  const [saved, setSaved] = useState<RememberedComputer>();
+  const [saved, setSaved] = useState<RememberedComputer[]>([]);
   const attemptedReconnect = useRef(false);
   const [enrolling, setEnrolling] = useState<WebsiteComputer>();
   const [currentPassword, setCurrentPassword] = useState("");
@@ -127,7 +162,7 @@ export function AccountScreen({
           passcode,
         };
         try {
-          if (!previous) await writeRememberedComputer(ACCOUNT_ORIGIN, accountId, record);
+          await updateRememberedComputers(ACCOUNT_ORIGIN, accountId, { remember: record });
           reconnect = true;
         } catch {
           // Keychain unavailability only skips remembering this successful connection.
@@ -146,9 +181,11 @@ export function AccountScreen({
         // Only a definitive wrong passcode forgets it; `computer_passcode_off`
         // also appears while the relay or computer restarts.
         if (previous && forgetsRememberedPasscode(cause)) {
-          setSaved(undefined);
+          setSaved((items) => items.filter((item) => item.hostId !== host.hostId));
           setCodeEntry({ hostId: host.hostId, value: "" });
-          await writeRememberedComputer(ACCOUNT_ORIGIN, accountId).catch(() => undefined);
+          await updateRememberedComputers(ACCOUNT_ORIGIN, accountId, { forget: host.hostId }).catch(
+            () => undefined,
+          );
           if (operation.signal.aborted) return;
         }
         if (failure?.outcome === "transient" && scheduleAutoRetry())
@@ -195,7 +232,7 @@ export function AccountScreen({
         setSession(signedOut);
         computerRequest.current?.abort();
         setEnrolling(undefined);
-        setSaved(undefined);
+        setSaved([]);
         setCodeEntry(undefined);
         setCurrentPassword("");
         setHosts(undefined);
@@ -207,7 +244,7 @@ export function AccountScreen({
         if (!abort.signal.aborted) setPolicy(value);
       })
       .catch(() => {
-        if (!abort.signal.aborted) setPolicy(undefined);
+        if (!abort.signal.aborted) setPolicy(null);
       });
     void api
       .restoreSession()
@@ -224,12 +261,14 @@ export function AccountScreen({
           const signedOut = { authenticated: false, cloudTarget: null };
           api.setSession(signedOut);
           setSession(signedOut);
-        } else
+        } else {
+          setSession({ authenticated: false, cloudTarget: null });
           setError(
             cause instanceof AccountWebError
               ? cause.message
               : "暂时无法读取登录状态，请检查网络后重试。",
           );
+        }
       });
     return () => {
       live.current = false;
@@ -242,7 +281,7 @@ export function AccountScreen({
 
   useEffect(() => {
     const accountId = session?.account?.id;
-    if (cloud || !accountId) return;
+    if (cloud || managing || !accountId) return;
     let request: AbortController | undefined;
     function loadComputers() {
       request?.abort();
@@ -250,7 +289,7 @@ export function AccountScreen({
       request = abort;
       void Promise.all([
         api.request("/remote-hosts", "GET", undefined, abort.signal),
-        readRememberedComputer(ACCOUNT_ORIGIN, accountId!).catch(() => undefined),
+        readRememberedComputers(ACCOUNT_ORIGIN, accountId!).catch(() => []),
       ])
         .then(([value, remembered]) => {
           if (abort.signal.aborted) return;
@@ -259,8 +298,9 @@ export function AccountScreen({
           setSaved(remembered);
           if (autoReconnect && !attemptedReconnect.current) {
             attemptedReconnect.current = true;
-            const known = list.find((item) => matchesComputer(remembered, item));
-            if (known?.online && remembered) void connectComputer(known, "code", remembered);
+            const last = remembered[0];
+            const known = list.find((item) => matchesComputer(last, item));
+            if (known?.online && last) void connectComputer(known, "code", last);
             else if (known) {
               // The computer is restarting: wait for it instead of giving up.
               console.info("[codeshell] connection", "account.remembered_reconnect", {
@@ -277,7 +317,7 @@ export function AccountScreen({
             setError(cause instanceof Error ? cause.message : "无法读取电脑列表。");
         });
     }
-    setSaved(undefined);
+    setSaved([]);
     setHosts(undefined);
     setCodeEntry(undefined);
     reloadComputers.current = loadComputers;
@@ -292,7 +332,7 @@ export function AccountScreen({
       if (autoRetryTimer.current) clearTimeout(autoRetryTimer.current);
       autoRetryTimer.current = undefined;
     };
-  }, [api, session, cloud, autoReconnect]);
+  }, [api, session, cloud, managing, autoReconnect]);
 
   async function submit() {
     if (working.current || !session) return;
@@ -350,15 +390,21 @@ export function AccountScreen({
     setBusy(true);
     setError("");
     try {
+      if (beforeLogout && !(await beforeLogout()))
+        throw new Error("关闭电脑的后台通知失败，请重试。");
       const next = await api.logoutSession();
       if (session?.account?.id)
-        await writeRememberedComputer(ACCOUNT_ORIGIN, session.account.id).catch(() => undefined);
-      setSaved(undefined);
+        await updateRememberedComputers(ACCOUNT_ORIGIN, session.account.id, "clear").catch(
+          () => undefined,
+        );
+      setSaved([]);
       if (live.current) {
         api.setSession(next);
         setSession(next);
         setHosts(undefined);
         setRegister(false);
+        setDeletion(false);
+        await onSignedOut?.();
       }
     } catch (cause) {
       if (live.current) setError(cause instanceof Error ? cause.message : "退出未成功，请重试。");
@@ -368,30 +414,59 @@ export function AccountScreen({
     }
   }
   const refresh = () => {
+    setPolicy(undefined);
     setError("");
     setAttempt((n) => n + 1);
   };
-  const online = hosts?.filter((host) => host.online && host.publicOrigin !== currentOrigin);
-  const codeHostId =
-    online?.find((host) => host.hostId === codeEntry?.hostId)?.hostId ??
-    (online?.length === 1 ? online[0]?.hostId : undefined);
-  if (cloud && session?.authenticated)
+
+  const projectsEnabled =
+    !!session?.cloudTarget &&
+    policy?.cloudProjects?.enabled === true &&
+    policy.cloudProjects.params?.cloudOrigin === session.cloudTarget.cloudOrigin &&
+    session.overview?.features["cloud.projects"]?.enabled === true &&
+    session.overview.features["cloud.projects"].params?.cloudOrigin ===
+      session.cloudTarget.cloudOrigin;
+  const chatEnabled =
+    policy?.cloudChat?.enabled === true &&
+    session?.overview?.features["cloud.chat"]?.enabled === true;
+  const cloudEnabled = session?.authenticated && (projectsEnabled || chatEnabled);
+  const back = () => {
+    if (deletion) setDeletion(false);
+    else if (manage) setManage(false);
+    else onBack();
+  };
+  if (cloud && session?.authenticated && !managing && !cloudEnabled) {
+    return (
+      <View style={[ui.screen, { padding: 18, gap: 12 }]}>
+        <Pressable style={ui.ghostButton} onPress={onBack}>
+          <Text style={ui.ghostText}>返回电脑</Text>
+        </Pressable>
+        {policy === undefined ? (
+          <ActivityIndicator color={colors.muted} />
+        ) : (
+          <Text style={ui.muted}>
+            {policy ? "当前账号尚未开通云端工作区。" : "暂时无法读取云端权限。"}
+          </Text>
+        )}
+        {policy !== undefined && (
+          <Pressable style={ui.ghostButton} onPress={refresh}>
+            <Text style={ui.ghostText}>重新检查云端权限</Text>
+          </Pressable>
+        )}
+      </View>
+    );
+  }
+  if (cloud && cloudEnabled && !managing && session)
     return (
       <CloudWorkspace
         key={session.session!.id}
         api={api}
         session={session}
-        projectsEnabled={
-          !!session.cloudTarget &&
-          policy?.cloudProjects?.enabled === true &&
-          policy.cloudProjects.params?.cloudOrigin === session.cloudTarget.cloudOrigin &&
-          session.overview?.features["cloud.projects"]?.enabled === true &&
-          session.overview.features["cloud.projects"]?.params?.cloudOrigin ===
-            session.cloudTarget.cloudOrigin
-        }
+        projectsEnabled={projectsEnabled}
+        chatEnabled={chatEnabled}
         accountName={session.account!.displayName || session.account!.username}
         onBack={onBack}
-        onLogout={() => void logout()}
+        onSettings={onAccountSettings ?? (() => setManage(true))}
         busy={busy}
         accountError={error}
       />
@@ -404,233 +479,338 @@ export function AccountScreen({
           behavior={Platform.OS === "ios" ? "padding" : undefined}
         >
           <ScrollView
+            refreshControl={
+              directory ? <RefreshControl refreshing={busy} onRefresh={refresh} /> : undefined
+            }
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={{
               flexGrow: 1,
               width: "100%",
               maxWidth: 600,
               alignSelf: "center",
-              padding: 24,
+              padding: directory ? 16 : 24,
               gap: 14,
             }}
           >
-            <Pressable
-              accessibilityRole="button"
-              onPress={onBack}
-              disabled={busy}
-              style={{ alignSelf: "flex-start", minHeight: 44, justifyContent: "center" }}
-            >
-              <Text style={ui.ghostText}>{cloud ? "返回电脑" : "返回我的电脑"}</Text>
-            </Pressable>
-            <Text
-              accessibilityRole="header"
-              style={{ color: colors.text, fontWeight: "700", fontSize: 28 }}
-            >
-              {session?.authenticated
-                ? "账号里的电脑"
-                : register
-                  ? "注册 CodeShell 账号"
-                  : cloud
-                    ? "登录云端工作区"
-                    : "账号登录"}
-            </Text>
-            {session?.authenticated ? (
+            {directory && !managing && onAddDirect && (
+              <ComputerListHeader onBack={back} onAdd={onAddDirect} />
+            )}
+            {(!entry || managing) && (!directory || managing) && (
+              <Pressable
+                accessibilityRole="button"
+                onPress={back}
+                disabled={busy}
+                style={{ alignSelf: "flex-start", minHeight: 44, justifyContent: "center" }}
+              >
+                <Text style={ui.ghostText}>
+                  {deletion ? "返回账号设置" : managing || directory ? "返回" : "返回我的电脑"}
+                </Text>
+              </Pressable>
+            )}
+            {(!directory || managing) && (
+              <Text
+                accessibilityRole="header"
+                style={{ color: colors.text, fontWeight: "700", fontSize: 28 }}
+              >
+                {deletion
+                  ? "注销账号"
+                  : managing
+                    ? "账号设置"
+                    : directory
+                      ? "切换工作区"
+                      : session?.authenticated
+                        ? "账号里的电脑"
+                        : register
+                          ? "注册 CodeShell 账号"
+                          : cloud
+                            ? "登录云端工作区"
+                            : t("loginHeading")}
+              </Text>
+            )}
+            {!managing && directory}
+            {entry && session?.authenticated && !managing && (
+              <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={onAddDirect}>
+                <Text style={ui.ghostText}>{t("addDirect")}</Text>
+              </Pressable>
+            )}
+            {!directory && !managing && onCloud && cloudEnabled && (
+              <Pressable
+                accessibilityRole="button"
+                style={ui.ghostButton}
+                onPress={onCloud}
+                disabled={busy}
+              >
+                <Text style={ui.ghostText}>云端工作区</Text>
+              </Pressable>
+            )}
+            {session?.authenticated && managing ? (
+              deletion ? (
+                <Text style={ui.muted}>自助注销暂未开放。</Text>
+              ) : (
+                <>
+                  <Text style={ui.text}>
+                    {session.account?.displayName || session.account?.username}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    style={ui.ghostButton}
+                    disabled={busy}
+                    onPress={() => void logout()}
+                  >
+                    <Text style={ui.ghostText}>退出账号</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    style={ui.ghostButton}
+                    disabled={busy}
+                    onPress={() => setDeletion(true)}
+                  >
+                    <Text style={[ui.ghostText, { color: colors.err }]}>注销账号</Text>
+                  </Pressable>
+                </>
+              )
+            ) : session?.authenticated ? (
               <>
                 <Text style={ui.muted}>
-                  {session.account?.displayName || session.account?.username}
+                  账号中继 · {session.account?.displayName || session.account?.username}
                 </Text>
                 {hosts?.length === 0 && (
                   <Text style={ui.muted}>
                     还没有登记在线电脑。打开电脑端的「允许远程访问这台电脑」，或返回「我的电脑」扫码配对。
                   </Text>
                 )}
-                {!hosts && !error && <ActivityIndicator color={colors.accent} />}
-                {hosts?.map((host) => (
-                  <View
-                    key={host.hostId}
-                    style={{
-                      padding: 14,
-                      gap: 10,
-                      backgroundColor: colors.panel,
-                      borderRadius: 14,
-                    }}
-                  >
-                    <Text style={ui.title}>{host.name}</Text>
-                    <Text style={{ color: host.online ? colors.ok : colors.muted }}>
-                      {host.online ? "在线" : "离线"}
-                    </Text>
-                    {currentOrigin === host.publicOrigin ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        style={ui.ghostButton}
-                        onPress={onCurrent}
-                      >
-                        <Text style={ui.ghostText}>返回当前工作台</Text>
-                      </Pressable>
-                    ) : (
-                      <>
-                        {host.online && (
-                          <>
-                            {matchesComputer(saved, host) ? (
-                              <Pressable
-                                accessibilityRole="button"
-                                style={ui.button}
-                                disabled={busy}
-                                onPress={() => void connectComputer(host, "code", saved)}
-                              >
-                                <Text style={ui.buttonText}>{busy ? "正在连接…" : "直接连接"}</Text>
-                              </Pressable>
-                            ) : codeHostId === host.hostId ? (
-                              <View style={{ gap: 8 }}>
-                                <TextInput
-                                  accessibilityLabel="电脑口令"
-                                  secureTextEntry
-                                  autoCorrect={false}
-                                  autoCapitalize="none"
-                                  returnKeyType="go"
-                                  placeholder="输入电脑口令"
-                                  placeholderTextColor={colors.muted}
-                                  maxLength={128}
-                                  style={ui.input}
-                                  editable={!busy}
-                                  value={codeEntry?.hostId === host.hostId ? codeEntry.value : ""}
-                                  onChangeText={(value) =>
-                                    setCodeEntry({ hostId: host.hostId, value })
-                                  }
-                                  onSubmitEditing={() => {
-                                    if (
-                                      codeEntry?.hostId === host.hostId &&
-                                      codeEntry.value.length >= 6
-                                    )
-                                      void connectComputer(host, "code");
-                                  }}
-                                />
+                {!cloud && !hosts && !error && <ActivityIndicator color={colors.accent} />}
+                <View
+                  style={
+                    directory
+                      ? { borderRadius: 12, overflow: "hidden", backgroundColor: colors.panel }
+                      : { gap: 12 }
+                  }
+                >
+                  {hosts
+                    ?.filter((host) => !directory || currentOrigin !== host.publicOrigin)
+                    .map((host) => {
+                      const remembered = saved.find((item) => matchesComputer(item, host));
+                      return (
+                        <View
+                          key={host.hostId}
+                          style={{
+                            padding: 14,
+                            gap: 10,
+                            backgroundColor: colors.panel,
+                            borderRadius: directory ? 0 : 14,
+                            borderBottomWidth: directory ? StyleSheet.hairlineWidth : 0,
+                            borderColor: colors.border,
+                          }}
+                        >
+                          <Pressable
+                            accessibilityRole="button"
+                            style={[ui.row, { gap: 12, minHeight: 44 }]}
+                            onLongPress={
+                              remembered
+                                ? () => setCodeEntry({ hostId: host.hostId, value: "" })
+                                : undefined
+                            }
+                            disabled={busy || (!host.online && !remembered)}
+                            accessibilityLabel={
+                              host.name + "，账号中继，" + (host.online ? "在线" : "离线")
+                            }
+                            onPress={() => {
+                              if (!host.online) return;
+                              if (currentOrigin === host.publicOrigin) onCurrent?.();
+                              else if (remembered) void connectComputer(host, "code", remembered);
+                              else {
+                                setEnrolling(undefined);
+                                setCurrentPassword("");
+                                setCodeEntry({ hostId: host.hostId, value: "" });
+                                if (!host.passcodeAvailable) void connectComputer(host, "passkey");
+                              }
+                            }}
+                          >
+                            <Feather name="monitor" size={19} color={colors.muted} />
+                            <View style={{ flex: 1, gap: 3 }}>
+                              <Text style={ui.text}>{host.name}</Text>
+                              <Text style={ui.muted}>
+                                账号中继 ·{" "}
+                                {currentOrigin === host.publicOrigin
+                                  ? "当前电脑"
+                                  : host.online
+                                    ? "在线"
+                                    : "离线"}
+                              </Text>
+                            </View>
+                            <Feather name="chevron-right" size={16} color={colors.muted} />
+                          </Pressable>
+                          {host.online &&
+                            currentOrigin !== host.publicOrigin &&
+                            (codeEntry?.hostId === host.hostId ||
+                              enrolling?.hostId === host.hostId) && (
+                              <>
+                                <View style={{ gap: 8 }}>
+                                  <TextInput
+                                    accessibilityLabel="电脑口令"
+                                    secureTextEntry
+                                    autoCorrect={false}
+                                    autoCapitalize="none"
+                                    returnKeyType="go"
+                                    placeholder="输入电脑口令"
+                                    placeholderTextColor={colors.muted}
+                                    maxLength={128}
+                                    style={ui.input}
+                                    editable={!busy}
+                                    value={codeEntry?.hostId === host.hostId ? codeEntry.value : ""}
+                                    onChangeText={(value) =>
+                                      setCodeEntry({ hostId: host.hostId, value })
+                                    }
+                                    onSubmitEditing={() => {
+                                      if (
+                                        codeEntry?.hostId === host.hostId &&
+                                        codeEntry.value.length >= 6
+                                      )
+                                        void connectComputer(host, "code");
+                                    }}
+                                  />
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    disabled={
+                                      busy ||
+                                      codeEntry?.hostId !== host.hostId ||
+                                      codeEntry.value.length < 6
+                                    }
+                                    onPress={() => void connectComputer(host, "code")}
+                                    style={ui.button}
+                                  >
+                                    <Text style={ui.buttonText}>用口令连接</Text>
+                                  </Pressable>
+                                  {Platform.OS !== "web" && (
+                                    <View style={[ui.row, { justifyContent: "space-between" }]}>
+                                      <Text style={ui.muted}>记住这台电脑，下次自动连接</Text>
+                                      <Switch
+                                        accessibilityLabel="记住这台电脑，下次自动连接"
+                                        value={remember}
+                                        onValueChange={setRemember}
+                                        disabled={busy}
+                                      />
+                                    </View>
+                                  )}
+                                  {!host.passcodeAvailable && (
+                                    <Text style={ui.muted}>
+                                      首次使用，请在电脑「设置 → 账号」开启电脑口令。
+                                    </Text>
+                                  )}
+                                </View>
                                 <Pressable
                                   accessibilityRole="button"
-                                  disabled={
-                                    busy ||
-                                    codeEntry?.hostId !== host.hostId ||
-                                    codeEntry.value.length < 6
-                                  }
-                                  onPress={() => void connectComputer(host, "code")}
-                                  style={ui.button}
+                                  disabled={busy}
+                                  style={ui.ghostButton}
+                                  onPress={() => {
+                                    setCodeEntry(undefined);
+                                    void connectComputer(host, "passkey");
+                                  }}
                                 >
-                                  <Text style={ui.buttonText}>用口令连接</Text>
+                                  <Text style={ui.ghostText}>改用通行密钥</Text>
                                 </Pressable>
-                                {Platform.OS !== "web" && (
-                                  <View style={[ui.row, { justifyContent: "space-between" }]}>
-                                    <Text style={ui.muted}>记住这台电脑，下次自动连接</Text>
-                                    <Switch
-                                      accessibilityLabel="记住这台电脑，下次自动连接"
-                                      value={remember}
-                                      onValueChange={setRemember}
-                                      disabled={busy}
+                                {enrolling?.hostId === host.hostId && (
+                                  <View style={{ gap: 9 }}>
+                                    <Text style={ui.text}>
+                                      首次使用通行密钥，请用账号原密码确认，然后在 iPhone 上创建。
+                                    </Text>
+                                    <TextInput
+                                      accessibilityLabel="账号原密码"
+                                      style={ui.input}
+                                      placeholderTextColor={colors.muted}
+                                      placeholder="账号原密码"
+                                      autoComplete="current-password"
+                                      autoCorrect={false}
+                                      secureTextEntry
+                                      value={currentPassword}
+                                      onChangeText={setCurrentPassword}
+                                      maxLength={1024}
                                     />
+                                    <Pressable
+                                      accessibilityRole="button"
+                                      disabled={!currentPassword || busy}
+                                      style={ui.button}
+                                      onPress={() => void connectComputer(host, "create")}
+                                    >
+                                      <Text style={ui.buttonText}>创建通行密钥并连接</Text>
+                                    </Pressable>
                                   </View>
                                 )}
-                                {!host.passcodeAvailable && (
-                                  <Text style={ui.muted}>
-                                    首次使用，请在电脑「设置 → 账号」开启电脑口令。
-                                  </Text>
-                                )}
-                              </View>
-                            ) : (
-                              <Pressable
-                                accessibilityRole="button"
-                                disabled={busy}
-                                style={ui.button}
-                                onPress={() => {
-                                  setEnrolling(undefined);
-                                  setCurrentPassword("");
-                                  setCodeEntry({ hostId: host.hostId, value: "" });
-                                  setError("");
-                                }}
-                              >
-                                <Text style={ui.buttonText}>用电脑口令连接</Text>
-                              </Pressable>
+                              </>
                             )}
+                          {remembered && (!directory || codeEntry?.hostId === host.hostId) && (
                             <Pressable
                               accessibilityRole="button"
-                              disabled={busy}
                               style={ui.ghostButton}
-                              onPress={() => {
-                                setCodeEntry(undefined);
-                                void connectComputer(host, "passkey");
+                              disabled={busy}
+                              onPress={async () => {
+                                if (!session.account?.id) return;
+                                attemptedReconnect.current = true;
+                                try {
+                                  setSaved(
+                                    await updateRememberedComputers(
+                                      ACCOUNT_ORIGIN,
+                                      session.account.id,
+                                      { forget: host.hostId },
+                                    ),
+                                  );
+                                  setCodeEntry({ hostId: host.hostId, value: "" });
+                                } catch {
+                                  setError("未能清除钥匙串中的电脑口令，请重试。");
+                                }
                               }}
                             >
-                              <Text style={ui.ghostText}>改用通行密钥</Text>
+                              <Text style={ui.ghostText}>忘记这台电脑</Text>
                             </Pressable>
-                          </>
-                        )}
-                        {enrolling?.hostId === host.hostId && (
-                          <View style={{ gap: 9 }}>
-                            <Text style={ui.text}>
-                              首次使用通行密钥，请用账号原密码确认，然后在 iPhone 上创建。
-                            </Text>
-                            <TextInput
-                              accessibilityLabel="账号原密码"
-                              style={ui.input}
-                              placeholderTextColor={colors.muted}
-                              placeholder="账号原密码"
-                              autoComplete="current-password"
-                              autoCorrect={false}
-                              secureTextEntry
-                              value={currentPassword}
-                              onChangeText={setCurrentPassword}
-                              maxLength={1024}
-                            />
-                            <Pressable
-                              accessibilityRole="button"
-                              disabled={!currentPassword || busy}
-                              style={ui.button}
-                              onPress={() => void connectComputer(host, "create")}
-                            >
-                              <Text style={ui.buttonText}>创建通行密钥并连接</Text>
-                            </Pressable>
-                          </View>
-                        )}
-                      </>
-                    )}
-                    {matchesComputer(saved, host) && (
-                      <Pressable
-                        accessibilityRole="button"
-                        style={ui.ghostButton}
-                        disabled={busy}
-                        onPress={async () => {
-                          if (!session.account?.id) return;
-                          attemptedReconnect.current = true;
-                          try {
-                            await writeRememberedComputer(ACCOUNT_ORIGIN, session.account.id);
-                            setSaved(undefined);
-                            setCodeEntry({ hostId: host.hostId, value: "" });
-                          } catch {
-                            setError("未能清除钥匙串中的电脑口令，请重试。");
-                          }
-                        }}
-                      >
-                        <Text style={ui.ghostText}>忘记这台电脑</Text>
-                      </Pressable>
-                    )}
-                  </View>
-                ))}
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={busy}
-                  style={ui.ghostButton}
-                  onPress={refresh}
-                >
-                  <Text style={ui.ghostText}>刷新电脑列表</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={busy}
-                  style={ui.ghostButton}
-                  onPress={() => void logout()}
-                >
-                  <Text style={ui.ghostText}>退出账号</Text>
-                </Pressable>
+                          )}
+                        </View>
+                      );
+                    })}
+                </View>
+                {directory && cloudEnabled && onCloud && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="云端工作区"
+                    onPress={onCloud}
+                    style={[
+                      ui.row,
+                      {
+                        minHeight: 58,
+                        borderRadius: 12,
+                        paddingHorizontal: 14,
+                        gap: 12,
+                        backgroundColor: colors.panel,
+                      },
+                    ]}
+                  >
+                    <Feather name="cloud" size={20} color={colors.muted} />
+                    <Text style={[ui.text, { flex: 1 }]}>云端工作区</Text>
+                    <Feather name="chevron-right" size={16} color={colors.muted} />
+                  </Pressable>
+                )}
+                {!directory && (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={busy}
+                    style={ui.ghostButton}
+                    onPress={refresh}
+                  >
+                    <Text style={ui.ghostText}>刷新电脑列表</Text>
+                  </Pressable>
+                )}
+                {!directory && (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={busy}
+                    style={ui.ghostButton}
+                    onPress={() => setManage(true)}
+                  >
+                    <Text style={ui.ghostText}>账号设置</Text>
+                  </Pressable>
+                )}
               </>
-            ) : !session ? (
+            ) : !session && !entry ? (
               <>
                 {error ? (
                   <Pressable style={ui.ghostButton} onPress={refresh}>
@@ -682,7 +862,7 @@ export function AccountScreen({
                 )}
                 <Pressable
                   accessibilityRole="button"
-                  disabled={busy}
+                  disabled={busy || !session}
                   style={ui.button}
                   onPress={() => void submit()}
                 >
@@ -712,6 +892,27 @@ export function AccountScreen({
                 )}
               </>
             )}
+            {entry && !session?.authenticated && (
+              <Pressable
+                accessibilityRole="button"
+                style={ui.ghostButton}
+                disabled={busy}
+                onPress={onGuest}
+              >
+                <Text style={ui.ghostText}>{t("skipLogin")}</Text>
+              </Pressable>
+            )}
+            {entry && onDemo && !managing && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("demoStart")}
+                onPress={onDemo}
+                style={[ui.ghostButton, ui.row, { justifyContent: "center", gap: 6 }]}
+              >
+                <Feather name="play-circle" size={16} color={colors.muted} />
+                <Text style={ui.muted}>{t("demoStart")}</Text>
+              </Pressable>
+            )}
             {!!error && (
               <Text accessibilityRole="alert" style={{ color: colors.err }}>
                 {error}
@@ -719,7 +920,7 @@ export function AccountScreen({
             )}
           </ScrollView>
         </KeyboardAvoidingView>
-        <EdgeBack onBack={onBack} />
+        {(!entry || managing) && <EdgeBack onBack={back} />}
       </SafeAreaView>
     </View>
   );

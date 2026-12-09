@@ -1,0 +1,76 @@
+import Feather from "@expo/vector-icons/Feather";
+import { Pressable, StyleSheet, Text, View } from "react-native";
+import type { CcCliKind } from "@codeshell/web/hooks/useRemoteApp";
+import { cliKindNames } from "./cli-room-create";
+import { usePhoneLanguage } from "./phone-language";
+import { colors, ui } from "./theme";
+
+export type SessionKind = "codeshell" | CcCliKind;
+
+export function NewSessionActions({
+  disabled,
+  onCreate,
+}: {
+  disabled: boolean;
+  onCreate: (kind: SessionKind) => void;
+}) {
+  const { t } = usePhoneLanguage();
+  const action = (kind: SessionKind) => {
+    const native = kind === "codeshell";
+    const name = native ? "CodeShell" : cliKindNames[kind];
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("newProviderSession", { name })}
+        disabled={disabled}
+        onPress={() => onCreate(kind)}
+        style={({ pressed }) => [styles.action, (disabled || pressed) && styles.dim]}
+      >
+        <View style={styles.icon}>
+          <Feather name={native ? "message-square" : "terminal"} size={19} color={colors.text} />
+        </View>
+        <Text style={styles.text}>{name}</Text>
+        <Feather name="chevron-right" size={17} color={colors.muted} />
+      </Pressable>
+    );
+  };
+  return (
+    <View style={styles.groups}>
+      <View style={styles.group}>
+        <Text style={ui.muted}>{t("newBuiltInChat")}</Text>
+        {action("codeshell")}
+      </View>
+      <View style={styles.group}>
+        <Text style={ui.muted}>{t("newTerminalChat")}</Text>
+        <View style={styles.actions}>
+          {action("claude-code")}
+          {action("codex")}
+        </View>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  groups: { gap: 24 },
+  group: { gap: 6 },
+  actions: { gap: 1 },
+  action: {
+    ...ui.row,
+    gap: 14,
+    minHeight: 60,
+    paddingHorizontal: 14,
+    backgroundColor: colors.panel,
+    borderRadius: 12,
+  },
+  icon: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    backgroundColor: colors.panelAlt,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  text: { flex: 1, color: colors.text, fontSize: 16, fontWeight: "600" },
+  dim: { opacity: 0.55 },
+});

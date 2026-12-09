@@ -6,8 +6,8 @@ import {
 } from "@codeshell/account-ui/website-devices";
 import { ACCOUNT_ORIGIN, mobileAccountClient } from "./account-client";
 import { claimNativeRelay } from "./relay-session";
-import { readRememberedComputer } from "./remembered-computer";
-import { reclaimRememberedComputer } from "./remembered-reclaim";
+import { readRememberedComputers } from "./remembered-computer";
+import { reclaimRememberedComputer, rememberedForTarget } from "./remembered-reclaim";
 import type { HostTarget } from "./host-target";
 import type { AccountRelayRecovery } from "@codeshell/web/lib/platform";
 
@@ -53,7 +53,10 @@ export function rememberedComputerRecovery(
           api.setSession(session);
           return session.authenticated ? session.account?.id : undefined;
         },
-        readRemembered: (accountId) => readRememberedComputer(ACCOUNT_ORIGIN, accountId),
+        readRemembered: async (accountId) =>
+          (await readRememberedComputers(ACCOUNT_ORIGIN, accountId)).find((item) =>
+            rememberedForTarget(item, target),
+          ),
         listComputers: async (stepSignal) =>
           parseWebsiteComputers(
             await api.request("/remote-hosts", "GET", undefined, stepSignal),

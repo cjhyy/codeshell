@@ -73,18 +73,20 @@ export function CloudWorkspace({
   api,
   session,
   projectsEnabled,
+  chatEnabled,
   accountName,
   onBack,
-  onLogout,
+  onSettings,
   busy,
   accountError,
 }: {
   api: AccountWebClient;
   session: AccountWebSession;
   projectsEnabled: boolean;
+  chatEnabled: boolean;
   accountName: string;
   onBack: () => void;
-  onLogout: () => void;
+  onSettings: () => void;
   busy: boolean;
   accountError: string;
 }) {
@@ -103,6 +105,7 @@ export function CloudWorkspace({
     tasks: randomUUID() as string,
   }));
   useEffect(() => {
+    if (!chatEnabled) return;
     const op = new AbortController();
     setList(undefined);
     setError("");
@@ -121,13 +124,13 @@ export function CloudWorkspace({
         if (!op.signal.aborted) setError(problem(e));
       });
     return () => op.abort();
-  }, [api, mode, revision]);
+  }, [api, mode, revision, chatEnabled]);
   const noun = mode === "tasks" ? "任务" : "对话";
   const open = (item?: CloudDialog) =>
     select({ id: item?.id ?? newIds[mode], title: item?.title || "新" + noun, saved: !!item });
   if (projects && projectsEnabled)
     return <Projects api={api} session={session} onBack={() => setProjects(false)} />;
-  if (configure)
+  if (chatEnabled && configure)
     return (
       <CloudModel
         api={api}
@@ -138,7 +141,7 @@ export function CloudWorkspace({
         }}
       />
     );
-  if (selection)
+  if (chatEnabled && selection)
     return (
       <Conversation
         key={selection.id}
@@ -169,7 +172,7 @@ export function CloudWorkspace({
         <Button title="刷新" onPress={() => refresh((n) => n + 1)} />
       </View>
       {projectsEnabled && <Button title="云端项目" onPress={() => setProjects(true)} />}
-      {(tasks || mode === "tasks") && (
+      {chatEnabled && (tasks || mode === "tasks") && (
         <View style={styles.row}>
           {(["chat", "tasks"] as const).map((value) => (
             <Pressable
@@ -191,7 +194,7 @@ export function CloudWorkspace({
           ))}
         </View>
       )}
-      {list && (
+      {chatEnabled && list && (
         <>
           <Button
             title={"新建" + noun}
@@ -230,7 +233,7 @@ export function CloudWorkspace({
           />
         </>
       )}
-      {!list && !error && <ActivityIndicator color={colors.text} />}
+      {chatEnabled && !list && !error && <ActivityIndicator color={colors.text} />}
       {!!(error || accountError) && (
         <Text accessibilityRole="alert" style={styles.error}>
           {error || accountError}
@@ -238,7 +241,7 @@ export function CloudWorkspace({
       )}
       <View style={styles.row}>
         <Button title="返回电脑" onPress={onBack} />
-        <Button title="退出账号" onPress={onLogout} disabled={busy} />
+        <Button title="账号设置" onPress={onSettings} disabled={busy} />
       </View>
     </ScrollView>
   );

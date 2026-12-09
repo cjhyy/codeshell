@@ -143,6 +143,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       workbench: mobileWorkbench({
         windows: mainWindows,
         list: options.listDiskSessions ?? listDiskSessions,
+        externalSessions: (input) => desktopHost.callBusiness("mobile/externalSessionPage", input),
         recentSessions: () => desktopHost.callBusiness("mimi/recentSessions", { sinceDays: 1 }),
         chat: options.mimiChat,
         ...(options.mimiSessionId && { mimiSessionId: options.mimiSessionId }),

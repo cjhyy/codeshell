@@ -216,7 +216,11 @@ export interface RemoteApp {
   }) => Promise<boolean>;
   stopRun: () => void;
   selectSession: (id: string) => boolean;
-  newSession: (target?: MobileSessionCreateTarget, name?: string) => boolean;
+  newSession: (
+    target?: MobileSessionCreateTarget,
+    name?: string,
+    defaultMode?: PermissionMode | "desktop",
+  ) => boolean;
   /** Omit roots to refresh the current scope; [] selects all projects. */
   refreshSessions: (cwds?: string[]) => void;
   respondApproval: (
@@ -251,7 +255,7 @@ export interface RemoteApp {
   setCcCliKind: (kind: CcCliKind) => void;
   openCcSession: (sessionId: string, cwd: string, mode: PermissionMode, kind?: CcCliKind) => void;
   /** Start a new Host-hosted CLI conversation (roomCreate capability), then view it. */
-  createCcRoom?: (cwd: string, kind: CcCliKind, mode: PermissionMode) => void;
+  createCcRoom?: (cwd: string, kind: CcCliKind, mode?: PermissionMode) => void;
   ccRoomCreateSupported?: boolean;
   /** This tab's room.create, until the Host answers. */
   ccRoomCreating?: CcRoomCreateRequest;
@@ -3028,7 +3032,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   );
 
   const newSession = useCallback(
-    (target?: MobileSessionCreateTarget, name?: string) => {
+    (
+      target?: MobileSessionCreateTarget,
+      name?: string,
+      defaultMode?: PermissionMode | "desktop",
+    ) => {
       const clientRequestId =
         globalThis.crypto?.randomUUID?.() ??
         `mobile-create-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -3040,21 +3048,26 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       // view: offline, a dropped frame used to leave the view on the new target
       // while a later first send fell back to the previous (possibly another
       // project's) session.
-      const permissionMode = permissionModeRef.current;
+      const permissionMode =
+        defaultMode === "desktop" ? "default" : (defaultMode ?? permissionModeRef.current);
+      const modeFields =
+        defaultMode === "desktop"
+          ? { permissionMode, inheritDesktopPermission: true as const }
+          : { permissionMode };
       const created = socket.send(
         stableTarget && typeof stableTarget === "object"
           ? {
               type: "session.create",
               clientRequestId,
-              permissionMode,
+              ...modeFields,
               ...stableTarget,
               ...(name ? { name } : {}),
             }
           : stableTarget === undefined
-            ? { type: "session.create", clientRequestId, permissionMode, ...(name ? { name } : {}) }
+            ? { type: "session.create", clientRequestId, ...modeFields, ...(name ? { name } : {}) }
             : {
                 type: "session.create",
-                permissionMode,
+                ...modeFields,
                 clientRequestId,
                 cwd: stableTarget,
                 ...(name ? { name } : {}),
@@ -3065,6 +3078,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         setNotice(t("mobile.notice.createOffline"));
         return false;
       }
+      permissionModeRef.current = permissionMode;
+      setPermissionModeState(permissionMode);
       // session.create already retires the Host read. A later cancel can revoke
       // the command grant for the newly created chat.
       outputClient.cancel(false);

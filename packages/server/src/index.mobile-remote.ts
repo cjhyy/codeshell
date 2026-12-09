@@ -27,3 +27,5 @@ export * from "./mobile-remote/tunnel-manager.js";
 export * from "./mobile-remote/turn-queue.js";
 export * from "./mobile-remote/types.js";
 export * from "./mobile-remote/viewer-identity.js";
+
+export { desktopDefaultPermission } from "./mobile-remote/desktop-permission.js";

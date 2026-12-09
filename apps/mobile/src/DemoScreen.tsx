@@ -11,7 +11,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { MobileSessionMeta } from "@cjhyy/code-shell-core";
 import { useDemoApp, type PhoneApp } from "./demo-app";
-import { PhoneSettingsButton, usePhoneLanguage } from "./phone-language";
+import { usePhoneLanguage } from "./phone-language";
 import type { PhoneTranslate } from "./phone-messages";
 import { PhoneConversation } from "./PhoneConversation";
 import { MobileMessageDraft } from "./message-draft";
@@ -139,7 +139,6 @@ function Header({
       <Pressable accessibilityRole="button" onPress={onExit} hitSlop={8}>
         <Text style={styles.headerAction}>{t("exitDemo")}</Text>
       </Pressable>
-      <PhoneSettingsButton />
     </View>
   );
 }
