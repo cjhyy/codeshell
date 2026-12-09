@@ -63,7 +63,6 @@ export function FocusRecordRow({
           <button
             type="button"
             data-focus-record-open={key}
-            aria-label={t("focus.record.open", { title: record.title })}
             title={record.title}
             className="min-w-0 flex-1 break-words text-left text-[13px] hover:underline"
             onClick={() => onOpen(target)}
@@ -73,10 +72,13 @@ export function FocusRecordRow({
         ) : (
           <span
             data-focus-record-closed={key}
-            title={t(record.gone ? "focus.record.gone" : "focus.record.noLocation")}
+            title={record.title}
             className="min-w-0 flex-1 break-words text-[13px] text-muted-foreground"
           >
             {text}
+            <span className="block text-[11px]">
+              {t(record.gone ? "focus.record.gone" : "focus.record.noLocation")}
+            </span>
           </span>
         )}
         {menu && (

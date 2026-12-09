@@ -174,12 +174,13 @@ function FocusListRow({
         type="button"
         data-focus-item={id ?? "other"}
         disabled={!onOpen}
-        aria-label={t("focus.list.openAria", { title })}
         className="w-full rounded-lg px-1 py-2 text-left hover:bg-accent/40 disabled:cursor-default disabled:hover:bg-transparent"
         onClick={onOpen}
       >
         <span className="flex min-w-0 items-baseline gap-2">
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{title}</span>
+          <span title={title} className="min-w-0 flex-1 truncate text-[13px] font-medium">
+            {title}
+          </span>
           <span className="shrink-0 text-[11px] text-muted-foreground">{meta}</span>
         </span>
         {last && (
@@ -187,7 +188,9 @@ function FocusListRow({
             <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium">
               {t(`pet.recent.badge.${last.source}`)}
             </span>
-            <span className="min-w-0 truncate">{last.text}</span>
+            <span title={last.text} className="min-w-0 truncate">
+              {last.text}
+            </span>
           </span>
         )}
       </button>

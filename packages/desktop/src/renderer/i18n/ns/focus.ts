@@ -65,7 +65,6 @@ export const focus = {
         create: "新建 Focus",
         createLabel: "新 Focus 的名字",
         createSave: "创建",
-        openAria: "打开 Focus「{title}」",
       },
       detail: {
         back: "返回",
@@ -89,7 +88,6 @@ export const focus = {
       },
       record: {
         menu: "这条记录的操作",
-        open: "打开会话「{title}」",
         gone: "会话已经不在了",
         noLocation: "这条记录没有会话目录，打不开",
         moveTo: "移到别的 Focus…",
@@ -207,7 +205,6 @@ export const focus = {
         create: "New Focus",
         createLabel: "Name of the new Focus",
         createSave: "Create",
-        openAria: "Open Focus “{title}”",
       },
       detail: {
         back: "Back",
@@ -232,7 +229,6 @@ export const focus = {
       },
       record: {
         menu: "Actions for this record",
-        open: "Open session “{title}”",
         gone: "The session is gone",
         noLocation: "This record has no session folder, so it cannot be opened",
         moveTo: "Move to another Focus…",

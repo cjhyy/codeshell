@@ -36,6 +36,7 @@ export function FocusPicker({
               <button
                 type="button"
                 data-focus-pick={item.id}
+                title={item.title}
                 className="w-full truncate rounded-md px-2 py-1 text-left text-xs hover:bg-accent/50"
                 onClick={() => onPick(item)}
               >

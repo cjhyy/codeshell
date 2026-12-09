@@ -134,13 +134,16 @@ describe("FocusDetail", () => {
       expect(opened).toEqual([
         { agentSessionId: "a", external: { cli: "claude", cwd: "/work/app", sessionId: "a" } },
       ]);
+      // A row is read by what it shows; the session's own title is only its tooltip.
+      const row = view.props("data-focus-record-open", "claude:a|2026-12-08");
+      expect(row["aria-label"]).toBeUndefined();
+      expect(row.title).toBe("审批记录 / 后台工作问题排查 的会话");
       expect(view.has("data-focus-record-open", "codeshell:b|2026-12-08")).toBe(false);
-      expect(view.props("data-focus-record-closed", "codeshell:b|2026-12-08").title).toBe(
-        "会话已经不在了",
-      );
-      expect(view.props("data-focus-record-closed", "codex:c|2026-12-07").title).toBe(
-        "这条记录没有会话目录，打不开",
-      );
+      // Why a row does not open is written under it, not hidden in a tooltip.
+      const closed = (key: string) =>
+        kit.textOf(kit.findByProp(view.container, "data-focus-record-closed", key));
+      expect(closed("codeshell:b|2026-12-08")).toContain("会话已经不在了");
+      expect(closed("codex:c|2026-12-07")).toContain("这条记录没有会话目录，打不开");
       await view.click("data-focus-back");
       expect(view.has("data-focus-list")).toBe(true);
     } finally {
@@ -401,6 +404,80 @@ describe("FocusDetail", () => {
       ]);
       await view.waitForText("更早的记录没有显示");
       expect(view.has("data-focus-older")).toBe(false);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a long name can be read in full wherever it is cut short; a list row is read by what it shows", async () => {
+    const LONG = "0.12 发版之后手机端附件上传、审批记录和后台工作显示问题的统一排查与修复";
+    const LAST = "排查附件上传失败后重试按钮不出现，以及审批记录在后台工作列表里重复显示的问题";
+    const { state } = setup();
+    state.overview = overview({
+      items: [
+        kit.focusItem(RELEASE, LONG, {
+          lastAt: NOW,
+          sessions: 3,
+          last: { text: LAST, source: "claude", day: "2026-12-08" },
+        }),
+        kit.focusItem(PHONE, "手机 App", { lastAt: NOW - 1 }),
+      ],
+    });
+    const view = await open(PHONE, {});
+    try {
+      await view.click("data-focus-back");
+      const row = kit.findByProp(view.container, "data-focus-item", RELEASE);
+      expect(kit.reactPropsOf(row)["aria-label"]).toBeUndefined();
+      expect(kit.findByProp(row, "title", LONG)).toBeDefined();
+      expect(kit.findByProp(row, "title", LAST)).toBeDefined();
+
+      await view.click("data-focus-item", PHONE);
+      await view.click("data-focus-detail-action", "more");
+      await view.click("data-focus-detail-action", "merge");
+      expect(view.props("data-focus-pick", RELEASE).title).toBe(LONG);
+
+      await view.click("data-focus-picker-cancel");
+      await view.click("data-focus-back");
+      await view.click("data-focus-item", RELEASE);
+      // The open Focus's own name wraps instead of being cut.
+      expect(view.props("data-focus-detail-title").className).not.toContain("truncate");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("the rename box saves on Enter and closes on Escape, but not while an IME is composing", async () => {
+    const { fake } = setup();
+    const view = await open(RELEASE);
+    const key = (extra: Record<string, unknown>) =>
+      act(async () => {
+        view.props("data-focus-rename-input").onKeyDown({
+          key: "Enter",
+          keyCode: 13,
+          nativeEvent: { isComposing: false },
+          ...extra,
+        });
+        await flushMicrotasks();
+      });
+    try {
+      await view.click("data-focus-detail-action", "rename");
+      await view.type("data-focus-rename-input", "发版 shou");
+      await key({ keyCode: 229, nativeEvent: { isComposing: true } });
+      await key({ key: "Escape", keyCode: 229 });
+      expect(view.has("data-focus-rename-input")).toBe(true);
+      expect(fake.edits).toEqual([]);
+
+      await view.type("data-focus-rename-input", "发版收尾");
+      await key({});
+      expect(fake.edits).toEqual([
+        { op: "rename", item: RELEASE, expectedRevision: 1, title: "发版收尾" },
+      ]);
+      expect(view.has("data-focus-rename-input")).toBe(false);
+
+      await view.click("data-focus-detail-action", "rename");
+      await key({ key: "Escape", keyCode: 27 });
+      expect(view.has("data-focus-rename-input")).toBe(false);
+      expect(fake.edits).toHaveLength(1);
     } finally {
       await view.unmount();
     }

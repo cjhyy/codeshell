@@ -72,6 +72,15 @@ export function FocusDetail({
       setSaving(false);
     }
   };
+  const rename = () => {
+    if (!summary || !title.text.trim()) return;
+    void save({
+      op: "rename",
+      item: summary.id,
+      expectedRevision: title.revision,
+      title: title.text.trim(),
+    });
+  };
 
   return (
     <div data-focus-detail={item ?? "other"} className="space-y-3">
@@ -87,7 +96,11 @@ export function FocusDetail({
           <ChevronLeft size={13} aria-hidden="true" />
           {t("focus.detail.back")}
         </Button>
-        <h3 className="min-w-0 flex-1 truncate text-sm font-medium">
+        {/* The one place a whole name is shown: a long one wraps instead of being cut. */}
+        <h3
+          data-focus-detail-title="true"
+          className="min-w-0 flex-1 break-words text-sm font-medium [overflow-wrap:anywhere]"
+        >
           {summary?.title ?? t("focus.list.other")}
         </h3>
         {summary && (
@@ -156,6 +169,12 @@ export function FocusDetail({
               const text = event.target.value;
               setTitle((draft) => ({ ...draft, text }));
             }}
+            onKeyDown={(event) => {
+              // Enter or Escape that ends an IME composition belongs to the IME.
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === "Enter") rename();
+              if (event.key === "Escape") setPanel(null);
+            }}
           />
           <Button
             type="button"
@@ -164,14 +183,7 @@ export function FocusDetail({
             data-focus-rename-save="true"
             disabled={saving || !title.text.trim()}
             className="h-7 px-2 text-xs"
-            onClick={() =>
-              void save({
-                op: "rename",
-                item: summary.id,
-                expectedRevision: title.revision,
-                title: title.text.trim(),
-              })
-            }
+            onClick={rename}
           >
             {t("focus.common.save")}
           </Button>
