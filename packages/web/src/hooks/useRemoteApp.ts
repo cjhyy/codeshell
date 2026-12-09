@@ -32,6 +32,7 @@ import type {
   OutputHistoryRecoveryResult,
   MobileHistoryDetail,
   MobileTurnQueueState,
+  CcApprovalDecision,
 } from "@cjhyy/code-shell-core";
 import {
   QueuedLocalMessages,
@@ -288,18 +289,12 @@ export interface RemoteApp {
   clearTurnQueue?: () => void;
 }
 
-type CcApprovalDecision = Extract<
-  import("@cjhyy/code-shell-core").MobileClientEvent,
-  { type: "ccRoom.respondApproval" }
->["decision"];
-
 export type MobileSessionCreateTarget =
   | { projectId: string; rootId?: string }
   | { projectId: null }
   | string
   | null;
 
-/** Tools whose grants can be remembered with a path scope (file/dir). */
 /** How long a 一直等 waits for Core's deadline-free republish before it reports failure. */
 const KEEP_WAITING_ACK_MS = 15_000;
 
