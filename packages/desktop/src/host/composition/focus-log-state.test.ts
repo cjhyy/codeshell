@@ -945,4 +945,29 @@ describe("what a view hands out", () => {
       ["claude:s1", "/work/app"],
     ]);
   });
+
+  test("a folder the writer would refuse is left out on replay, and its record stays", () => {
+    const state = emptyFocusState();
+    const event = parseFocusEvent(
+      JSON.stringify(
+        run({
+          records: [
+            { ...record("claude:s1", "2026-12-08", null, T0), cwd: "work/app" },
+            { ...record("codex:s2", "2026-12-08", null, T0), cwd: "/work/a\u0007b" },
+            { ...record("codeshell:s3", "2026-12-08", null, T0), cwd: "/work/app" },
+            { ...record("claude:s4", "2026-12-08", null, T0), cwd: "/work/app" },
+          ],
+        }),
+      ),
+    );
+    applyFocusEvent(state, event!);
+    expect(
+      [...state.records.values()].map((row) => [row.session, "cwd" in row ? row.cwd : "none"]),
+    ).toEqual([
+      ["claude:s1", "none"],
+      ["codex:s2", "none"],
+      ["codeshell:s3", "none"],
+      ["claude:s4", "/work/app"],
+    ]);
+  });
 });

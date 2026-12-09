@@ -3,6 +3,7 @@ import {
   FOCUS_ID,
   FOCUS_LIMITS,
   FOCUS_SESSION,
+  focusCwd,
   focusDay,
   focusRecordKey,
   type FocusDaysView,
@@ -248,8 +249,13 @@ export function applyFocusEvent(state: FocusState, event: FocusEvent): void {
     const key = focusRecordKey(record.session, record.day);
     // Dropped by the owner and covering nothing since: it stays dropped.
     if (record.at <= (state.drops.get(key) ?? -1)) continue;
+    // The window reopens a CLI session in this folder, so it keeps only one the writer
+    // would accept; a CodeShell session opens by its id and keeps none.
+    const { cwd, ...rest } = record;
+    const folder = record.source === "codeshell" ? undefined : focusCwd(cwd);
     state.records.set(key, {
-      ...record,
+      ...rest,
+      ...(folder ? { cwd: folder } : {}),
       item: record.item !== null && state.items.has(record.item) ? record.item : null,
     });
   }
