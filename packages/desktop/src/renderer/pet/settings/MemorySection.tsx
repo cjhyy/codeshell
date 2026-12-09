@@ -4,8 +4,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "../../i18n";
+import type { ModelOption } from "../../chat/ModelPill";
 import type { PetApi } from "../../../preload/pet-api";
 import type { PetJournalEntry, PetMemoryEntry } from "../../../preload/types";
+import { FocusOrganizeField, type FocusOrganizeSettingsApi } from "./FocusOrganizeField";
 
 type MemoryApi = Pick<
   PetApi,
@@ -29,13 +31,22 @@ function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-/** 记忆: the auto-extract switch, what Mimi holds, and the way into the memory center. */
+/**
+ * 记忆: the auto-extract switch, what Mimi holds, the way into the memory
+ * center, and Focus & daily reports (the daily organize and its model).
+ */
 export function MemorySection({
   onOpenMemoryCenter,
   api = defaultApi(),
+  modelOptions,
+  focusApi,
 }: {
   onOpenMemoryCenter: () => void;
   api?: MemoryApi;
+  /** The model picker's options, for the organize model. */
+  modelOptions?: readonly ModelOption[];
+  /** Injected in tests; the user settings otherwise. */
+  focusApi?: FocusOrganizeSettingsApi;
 }) {
   const { t } = useT();
   const [memories, setMemories] = useState<PetMemoryEntry[] | null>(null);
@@ -150,6 +161,7 @@ export function MemorySection({
           </Button>
         </CardContent>
       </Card>
+      <FocusOrganizeField modelOptions={modelOptions} {...(focusApi ? { api: focusApi } : {})} />
     </>
   );
 }

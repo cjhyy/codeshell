@@ -98,7 +98,9 @@ export function PetSettingsPage({
               onOpenSession={onOpenSession}
             />
           )}
-          {section === "memory" && <MemorySection onOpenMemoryCenter={onOpenMemoryCenter} />}
+          {section === "memory" && (
+            <MemorySection onOpenMemoryCenter={onOpenMemoryCenter} modelOptions={modelOptions} />
+          )}
           {section === "connections" && <ChatGatewayPanel />}
         </>
       )}
