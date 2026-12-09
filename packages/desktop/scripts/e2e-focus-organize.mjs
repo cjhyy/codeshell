@@ -200,6 +200,8 @@ async function apiModel() {
       const system = body.messages.find((message) => message.role === "system")?.content;
       if (typeof system !== "string" || !system.includes("帮主人整理工作记录")) return;
       if (body.tools?.length) problems.push("an organize question carried tools");
+      if (body.max_tokens !== 16_000)
+        problems.push("an organize question did not cap its output at 16,000 tokens");
       const input = JSON.parse(
         body.messages.findLast((message) => message.role === "user").content,
       );
