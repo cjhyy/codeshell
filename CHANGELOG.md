@@ -8,6 +8,16 @@ breaking.
 
 ## [Unreleased]
 
+### Added
+
+- Mimi's workbench has a Focus tab. Organize reads recent CodeShell, Claude Code and Codex sessions, files them into Focuses and writes a report for each day. A Focus can be renamed, noted, ended, merged or deleted. A session can be moved to another Focus or left out of later runs, and a single record can be removed. Day reports copy as Markdown. One organize asks the model at most 6 times; with an API model each question may go to the background-task model and then the main model, so at most 12 calls. With nothing new, no model is called.
+- Organize in Recent sessions starts the same run, shows its result with a link to the Focus tab and today's summary, and each row can be added to a Focus or counted in again.
+
+### Removed
+
+- The old Focus page in Activity, its usage per Focus and its summary. The summary's cache and usage receipts are deleted at startup, so they no longer mark usage totals as incomplete.
+- The old summary section in Recent sessions.
+
 ## [0.12.0-rc.8] - 2026-12-09
 
 ### Added
