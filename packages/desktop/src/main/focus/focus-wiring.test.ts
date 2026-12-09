@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { SettingsManager } from "@cjhyy/code-shell-core";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -7,6 +8,7 @@ import { join } from "node:path";
 import { setTestHome } from "../../../../../tests/helpers/test-home.js";
 import { FocusLogStore } from "../../host/composition/focus-log-store.js";
 import type { FocusSegment } from "../../shared/focus-log.js";
+import { resolveNoRepoCwd } from "../no-repo-cwd.js";
 import { focusLeaseOwner } from "./focus-organize.js";
 import { createDesktopFocus, focusModels } from "./focus-wiring.js";
 import { WEEK_SYSTEM_PROMPT } from "./focus-week-prompt.js";
@@ -62,6 +64,8 @@ function setup(
     answers?: string[];
     /** More settings beside Mimi's external model. */
     settings?: object;
+    /** Stands in for each question's settings read. */
+    readSettings?: () => ReturnType<SettingsManager["get"]>;
   } = {},
 ) {
   const answers = [...(options.answers ?? [])];
@@ -132,6 +136,7 @@ function setup(
       }),
     leaseOwner: options.leaseOwner,
     now: () => T0,
+    readSettings: options.readSettings,
   });
   return { focus, store, steps, starts, sent, claims };
 }
@@ -307,6 +312,31 @@ describe("Focus in Main's composition", () => {
     });
     expect(f.steps).toEqual(["log:read", "log:read"]);
     expect(api).toEqual([]);
+  });
+
+  test("a week report reads the settings once: when that read fails, it asks no model, not even Mimi's", async () => {
+    // Read again, the settings would name Codex for Focus and Claude Code for Mimi.
+    let reads = 0;
+    const f = setup({
+      settings: {
+        pet: {
+          chatModelKey: "claude-code/sonnet",
+          focus: { organize: { modelKey: "codex/gpt-6.1-sol" } },
+        },
+      },
+      readSettings: () => {
+        reads += 1;
+        if (reads === 1) throw new Error("Settings briefly unreadable");
+        return new SettingsManager(resolveNoRepoCwd(), "full").get();
+      },
+    });
+    recordThisWeek(f.store);
+    expect(await f.focus.weekly.start("this")).toMatchObject({
+      status: "failed",
+      code: "no-model",
+    });
+    expect(f.steps).toEqual(["log:read", "log:read"]);
+    expect(reads).toBe(1);
   });
 
   test("the sessions are read only once the projects have been reported", async () => {

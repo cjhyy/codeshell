@@ -54,6 +54,8 @@ export function createDesktopFocus(deps: {
   leaseOwner?: string;
   /** The clock a week report takes "this week" from; tests set it. */
   now?: () => number;
+  /** The settings each question reads, once (`focusModels`); tests set it. */
+  readSettings?: () => ReturnType<SettingsManager["get"]>;
 }) {
   const cwd = resolveNoRepoCwd();
   const log: FocusLog = (call) => deps.callBusiness("focus/log", call) as never;
@@ -83,7 +85,7 @@ export function createDesktopFocus(deps: {
   // model, and each question reads the settings once (`focusModels`).
   const models = () =>
     focusModels(cwd, {
-      readSettings: () => new SettingsManager(cwd, "full").get(),
+      readSettings: deps.readSettings ?? (() => new SettingsManager(cwd, "full").get()),
       maxTokens: ORGANIZE_MAX_TOKENS,
       external,
       accounting: {
