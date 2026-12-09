@@ -128,6 +128,15 @@ export interface ApprovalLogOperations {
   };
 }
 
+/** The approvals page reads the log over the workbench port; the Host checks the query as `approvalLog/list` does. */
+export interface ApprovalLogReads {
+  // Picked: a port parameter is a plain record, which an interface is not.
+  "approvals/log": {
+    params: Pick<ApprovalLogQuery, keyof ApprovalLogQuery>;
+    result: ApprovalLogPage;
+  };
+}
+
 export const APPROVAL_LOG_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 export const APPROVAL_LOG_MAX_RECORDS = 5_000;
 /** Longest accepted value per field, in UTF-16 code units. */

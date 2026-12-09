@@ -96,6 +96,7 @@ export type {
   RawTranscriptEvent,
 } from "./session-stream-types";
 import type { SessionCatalogApi } from "../shared/session-catalog";
+import type { ApprovalLogApi } from "./approval-log-api";
 import type {
   PanelAppBindInput,
   PanelAppBindingState,
@@ -1117,6 +1118,8 @@ export interface CodeshellApi
   onDesktopHostStatus?(listener: (status: DesktopHostStatus) => void): () => void;
   /** Main-owned sidebar catalogue and transcript checkpoints. Optional for older hosts. */
   sessionCatalog?: SessionCatalogApi;
+  /** The Host's log of decisions people made; workbench only, no IPC fallback. */
+  approvalLog: ApprovalLogApi;
   /** Read-only bounded Pet projection. */
   pet: PetApi;
   taskInbox: TaskInboxApi;

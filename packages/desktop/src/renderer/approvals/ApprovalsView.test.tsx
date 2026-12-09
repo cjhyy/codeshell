@@ -2,8 +2,16 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { ApprovalRequestEnvelope } from "../../preload/types";
+import type {
+  ApprovalLogPage,
+  ApprovalLogQuery,
+  ApprovalLogRecord,
+} from "../../shared/approval-log";
+import type { SessionIndex } from "../../shared/session-catalog";
+import type { TrackedProject } from "../projects";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { UI_LANGUAGE_STORAGE_KEY } from "../uiLanguage";
+import { OPEN_NOTIFICATION_SESSION_EVENT } from "../app/notificationSessionNavigation";
 
 ensureMiniDom();
 const { ApprovalsView } = await import("./ApprovalsView");
@@ -18,7 +26,8 @@ function props(node: any): Record<string, any> {
 }
 
 function textOf(node: any): string {
-  if (node.nodeType === 3) return node.data ?? node.textContent ?? "";
+  // React updates a text node in place through nodeValue.
+  if (node.nodeType === 3) return node.nodeValue ?? node.data ?? "";
   const children = Array.from(node.childNodes ?? []);
   return children.length ? children.map(textOf).join("") : (node.textContent ?? "");
 }
@@ -31,21 +40,96 @@ function envelope(id: string, command = `command-${id}`): ApprovalRequestEnvelop
   } as ApprovalRequestEnvelope;
 }
 
-type HistoryEntry = React.ComponentProps<typeof ApprovalsView>["history"][number];
+function record(id: string, patch: Partial<ApprovalLogRecord> = {}): ApprovalLogRecord {
+  return {
+    id,
+    at: 1_800_000_000_000,
+    result: "approved",
+    via: { kind: "desktop" },
+    sessionId: "engine-1",
+    requestId: `request-${id}`,
+    toolName: "Bash",
+    summary: `summary-${id}`,
+    ...patch,
+  } as ApprovalLogRecord;
+}
+
+const project: TrackedProject = {
+  id: "project-1",
+  name: "repo",
+  displayName: "Release work",
+  path: "/work/repo",
+  roots: [{ id: "root-1", path: "/work/repo", name: "repo", addedAt: 1 }],
+  primaryRootId: "root-1",
+  addedAt: 1,
+};
+const indices: Record<string, SessionIndex> = {
+  "project-1": {
+    activeSessionId: null,
+    sessions: [
+      {
+        id: "ui-1",
+        engineSessionId: "engine-1",
+        title: "Fix the build",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ],
+  },
+};
+
 let root: Root;
 let container: HTMLElement;
 let storageBefore: PropertyDescriptor | undefined;
+let bridgeBefore: PropertyDescriptor | undefined;
 let language: "zh" | "en";
 let decisions: unknown[][];
+let stored: ApprovalLogRecord[];
+let calls: ApprovalLogQuery[];
+let unreadable: number;
+let failure: Error | undefined;
 
 beforeEach(() => {
   ensureMiniDom();
   language = "zh";
   decisions = [];
+  stored = [];
+  calls = [];
+  unreadable = 0;
+  failure = undefined;
   storageBefore = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  bridgeBefore = Object.getOwnPropertyDescriptor(window, "codeshell");
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
-    value: { getItem: (key: string) => (key === UI_LANGUAGE_STORAGE_KEY ? language : null) },
+    value: {
+      getItem: (key: string) => (key === UI_LANGUAGE_STORAGE_KEY ? language : null),
+      setItem: () => {},
+      removeItem: () => {},
+    },
+  });
+  Object.defineProperty(window, "codeshell", {
+    configurable: true,
+    value: {
+      approvalLog: {
+        list: async (query: ApprovalLogQuery = {}): Promise<ApprovalLogPage> => {
+          calls.push(query);
+          if (failure) throw failure;
+          const matching = stored
+            .filter((row) => !query.via || row.via.kind === query.via)
+            .filter((row) => !query.result || row.result === query.result)
+            .filter((row) => !query.before || row.at < query.before.at);
+          const page = matching.slice(0, query.limit ?? 100);
+          const last = page.at(-1);
+          return {
+            records: page,
+            ...(last && matching.length > page.length
+              ? { next: { at: last.at, id: last.id } }
+              : {}),
+            unreadable,
+          };
+        },
+      },
+    },
   });
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -60,21 +144,35 @@ afterEach(async () => {
   document.body.removeChild(container);
   if (storageBefore) Object.defineProperty(globalThis, "localStorage", storageBefore);
   else Reflect.deleteProperty(globalThis, "localStorage");
+  if (bridgeBefore) Object.defineProperty(window, "codeshell", bridgeBefore);
+  else Reflect.deleteProperty(window, "codeshell");
 });
 
-async function render(queue: ApprovalRequestEnvelope[] = [], history: HistoryEntry[] = []) {
+async function wait(ms = 0) {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    await flushMicrotasks();
+  });
+}
+
+async function render(
+  queue: ApprovalRequestEnvelope[] = [],
+  onDecide: (...args: unknown[]) => void | Promise<void> = (...args) => {
+    decisions.push(args);
+  },
+) {
   await act(async () => {
     root.render(
       <ApprovalsView
         queue={queue}
-        history={history}
-        onDecide={(...args) => {
-          decisions.push(args);
-        }}
+        sessionIndices={indices}
+        projects={[project]}
+        onDecide={onDecide as never}
       />,
     );
     await flushMicrotasks();
   });
+  await wait();
 }
 
 async function click(node: any) {
@@ -82,10 +180,29 @@ async function click(node: any) {
     props(node).onClick();
     await flushMicrotasks();
   });
+  await wait();
 }
 
 function section(index: number) {
   return nodes(container).filter((node) => node.tagName === "SECTION")[index];
+}
+function historyItems() {
+  return nodes(section(1)).filter(
+    (node) => node.tagName === "LI" && props(node)["data-approval-record"],
+  );
+}
+function button(scope: any, label: string) {
+  return nodes(scope).find((node) => node.tagName === "BUTTON" && textOf(node) === label);
+}
+async function choose(label: string, value: string) {
+  const select = nodes(container).find(
+    (node) => node.tagName === "SELECT" && props(node)["aria-label"] === label,
+  );
+  await act(async () => {
+    props(select).onChange({ target: { value } });
+    await flushMicrotasks();
+  });
+  await wait();
 }
 
 describe("ApprovalsView", () => {
@@ -98,131 +215,237 @@ describe("ApprovalsView", () => {
       const heading = nodes(region).find((node) => node.tagName === "H2");
       expect(props(region)["aria-labelledby"]).toBe(props(heading).id);
     }
+    expect(calls).toEqual([{ limit: 50 }]);
     expect(decisions).toEqual([]);
   });
 
   test.each(["zh", "en"] as const)(
-    "localizes history decisions in %s and retains full request and reason tails",
+    "says in %s which decisions are recorded and for how long",
     async (locale) => {
       language = locale;
-      const command = "command-long-segment/".repeat(180) + "COMMAND-TAIL";
-      const reason = "Detailed explanation. ".repeat(70) + "REASON-TAIL";
-      await render(
-        [],
-        [
-          { decision: "approve", envelope: envelope("approved"), at: 1_800_000_000_000 },
-          {
-            decision: "deny",
-            envelope: envelope("denied", command),
-            reason,
-            at: 1_800_000_001_000,
-          },
-        ],
-      );
-      const history = section(1);
-      expect(textOf(history)).toContain(locale === "zh" ? "已批准" : "Approved");
-      expect(textOf(history)).toContain(locale === "zh" ? "已拒绝" : "Denied");
-      const request = nodes(history).find((node) => node.tagName === "PRE");
-      expect(textOf(request)).toBe(command);
-      expect(props(request).tabIndex).toBe(0);
-      expect(props(request)["aria-label"]).toBe(locale === "zh" ? "请求内容" : "Request details");
-      const reasonBlock = nodes(history).find(
-        (node) => node.tagName === "P" && props(node).tabIndex === 0,
-      );
-      expect(textOf(reasonBlock)).toBe(reason);
-      expect(props(reasonBlock)["aria-label"]).toBe(
-        locale === "zh" ? "决定理由" : "Decision reason",
-      );
-      const time = nodes(history).find((node) => node.tagName === "TIME");
-      expect(props(time).dateTime).toBe(new Date(1_800_000_001_000).toISOString());
-      expect(decisions).toEqual([]);
+      await render();
+      const text = textOf(section(1));
+      if (locale === "zh") {
+        expect(text).toContain("只记录人手做出的决定");
+        expect(text).toContain("保留 90 天");
+        expect(text).toContain("自动放行和超时不记");
+        expect(text).toContain("云端项目、CLI 房间、面板任务");
+        expect(text).toContain("插件安装、钩子、MCP 授权、项目信任、待批的记忆");
+      } else {
+        expect(text).toContain("Only decisions a person made are recorded");
+        expect(text).toContain("90 days");
+        expect(text).toContain("cloud projects, CLI rooms and panel tasks");
+      }
     },
   );
 
-  test("sorts history by time, pages older entries, and never mutates the source", async () => {
-    const history: HistoryEntry[] = Array.from({ length: 53 }, (_, index) => ({
-      decision: "approve",
-      envelope: envelope(String(index)),
-      at: 1_800_000_000_000 + index,
-    })).reverse();
-    const original = history.slice();
-    await render([], history);
-    const requests = nodes(section(1)).filter((node) => node.tagName === "PRE");
-    expect(requests).toHaveLength(50);
-    expect(textOf(requests[0])).toBe("command-52");
-    expect(textOf(requests[49])).toBe("command-3");
-    expect(textOf(section(1))).toContain("显示 50 / 53 条记录");
-    await click(
-      nodes(section(1)).find((node) => node.tagName === "BUTTON" && textOf(node) === "加载更多"),
-    );
-    expect(nodes(section(1)).filter((node) => node.tagName === "PRE")).toHaveLength(53);
-    expect(history).toEqual(original);
-    expect(decisions).toEqual([]);
+  test("each record shows its result, where it was decided, the tool and what was asked", async () => {
+    stored = [
+      record("a", {
+        via: { kind: "phone", device: "Kitchen iPad" },
+        scope: "session",
+        pathScope: "file",
+        toolName: "Write",
+        summary: "/work/repo/notes.md",
+      }),
+      record("b", {
+        at: 1_799_999_999_000,
+        result: "denied",
+        reason: "Wrong target",
+        via: { kind: "im", channel: "wechat" },
+      }),
+      record("c", {
+        at: 1_799_999_998_000,
+        result: "answered",
+        answer: "Ship it",
+        toolName: "__ask_user__",
+        summary: "Ready to release?",
+        runtime: "claude",
+        sessionId: "external-0123456789",
+        cwd: "/work/other-app",
+      }),
+      record("d", {
+        at: 1_799_999_997_000,
+        result: "skipped",
+        toolName: "",
+        summary: "",
+        sessionId: "0123456789abcdef",
+        legacy: true,
+      }),
+    ];
+    await render();
+    const [approved, denied, answered, skipped] = historyItems().map(textOf);
+    expect(approved).toContain("已批准");
+    expect(approved).toContain("远程设备「Kitchen iPad」");
+    expect(approved).toContain("Write");
+    expect(approved).toContain("/work/repo/notes.md");
+    expect(approved).toContain("本会话 · 文件");
+    expect(approved).toContain("Fix the build");
+    expect(approved).toContain("Release work");
+    expect(denied).toContain("已拒绝");
+    expect(denied).toContain("IM「个人微信」");
+    expect(denied).toContain("Wrong target");
+    expect(answered).toContain("已回答");
+    expect(answered).toContain("Claude Code");
+    expect(answered).toContain("模型提问");
+    expect(answered).toContain("Ready to release?");
+    expect(answered).toContain("Ship it");
+    expect(answered).toContain("other-app");
+    expect(answered).not.toContain("__ask_user__");
+    expect(skipped).toContain("已跳过");
+    expect(skipped).toContain("本机");
+    expect(skipped).toContain("旧记录");
+    expect(skipped).toContain("详情未知");
+    expect(skipped).toContain("会话已删除或不在本机");
+    expect(skipped).toContain("01234567");
+    expect(skipped).not.toContain("Fix the build");
+    const time = nodes(historyItems()[0]).find((node) => node.tagName === "TIME");
+    expect(props(time).dateTime).toBe(new Date(1_800_000_000_000).toISOString());
   });
 
-  test("search includes raw arguments, sessions and reasons, and filters decisions independently of the live queue", async () => {
+  test("a record's session opens through the window's session navigation", async () => {
+    stored = [record("a")];
+    const opened: unknown[] = [];
+    const listener = (event: Event) => opened.push((event as CustomEvent).detail);
+    window.addEventListener(OPEN_NOTIFICATION_SESSION_EVENT, listener);
+    try {
+      await render();
+      await click(button(historyItems()[0], "打开会话"));
+    } finally {
+      window.removeEventListener(OPEN_NOTIFICATION_SESSION_EVENT, listener);
+    }
+    expect(opened).toEqual([{ sessionId: "engine-1" }]);
+  });
+
+  test("a long summary opens on request and is shown exactly as kept", async () => {
+    const summary = "segment/".repeat(60) + "SUMMARY-TAIL";
+    stored = [record("long", { summary })];
+    await render();
+    const item = historyItems()[0];
+    const toggle = button(item, "展开");
+    expect(props(toggle)["aria-expanded"]).toBe(false);
+    expect(textOf(item)).toContain(summary);
+    await click(toggle);
+    expect(props(button(historyItems()[0], "收起"))["aria-expanded"]).toBe(true);
+  });
+
+  test("records this version cannot read are counted", async () => {
+    unreadable = 4;
+    await render();
+    expect(textOf(section(1))).toContain("有 4 条记录这个版本读不出来，已跳过");
+  });
+
+  test("pages through the Host and filters by source and result there", async () => {
+    stored = Array.from({ length: 53 }, (_, index) =>
+      record(`r${index}`, {
+        at: 1_800_000_000_000 - index,
+        result: index % 2 ? "denied" : "approved",
+        via: index % 3 ? { kind: "desktop" } : { kind: "phone" },
+      }),
+    );
+    await render();
+    expect(historyItems()).toHaveLength(50);
+    await click(button(section(1), "加载更多"));
+    expect(historyItems()).toHaveLength(53);
+    expect(calls[1]).toEqual({
+      limit: 50,
+      before: { at: stored[49].at, id: stored[49].id },
+    });
+    expect(button(section(1), "加载更多")).toBeUndefined();
+    await choose("筛选审批结果", "denied");
+    expect(calls.at(-1)).toEqual({ limit: 50, result: "denied" });
+    expect(historyItems().every((item) => textOf(item).includes("已拒绝"))).toBe(true);
+    await choose("筛选来源", "phone");
+    expect(calls.at(-1)).toEqual({ limit: 50, result: "denied", via: "phone" });
+    expect(historyItems().every((item) => textOf(item).includes("远程设备"))).toBe(true);
+    await choose("筛选来源", "all");
+    await choose("筛选审批结果", "all");
+    expect(calls.at(-1)).toEqual({ limit: 50 });
+  });
+
+  test("search narrows the pending queue and the loaded history on this page only", async () => {
     const pending = envelope("pending");
     pending.request.args = { command: "git status", target: "needle-hidden" };
-    const history: HistoryEntry[] = [
-      { decision: "approve", envelope: envelope("approved", "NEEDLE"), at: 20 },
-      { decision: "deny", envelope: envelope("denied"), reason: "Needle reason", at: 10 },
+    stored = [
+      record("one", { summary: "NEEDLE" }),
+      record("two", { result: "denied", reason: "Needle reason" }),
+      record("three", { summary: "unrelated" }),
     ];
-    await render([pending], history);
+    await render([pending]);
+    const before = calls.length;
     const search = nodes(container).find((node) => node.tagName === "INPUT");
     await act(async () => {
       props(search).onChange({ target: { value: " needle " } });
     });
+    await wait();
     expect(nodes(section(0)).filter((node) => node.tagName === "LI")).toHaveLength(1);
-    expect(nodes(section(1)).filter((node) => node.tagName === "LI")).toHaveLength(2);
-    const filter = nodes(container).find((node) => node.tagName === "SELECT");
+    expect(historyItems()).toHaveLength(2);
+    expect(textOf(section(1))).toContain("匹配 2 / 3 条");
     await act(async () => {
-      props(filter).onChange({ target: { value: "deny" } });
+      props(search).onChange({ target: { value: "fix the build" } });
     });
-    expect(nodes(section(0)).filter((node) => node.tagName === "LI")).toHaveLength(1);
-    expect(nodes(section(1)).filter((node) => node.tagName === "LI")).toHaveLength(1);
-    expect(textOf(section(1))).toContain("Needle reason");
-    await act(async () => {
-      props(search).onChange({ target: { value: "session-1" } });
-    });
-    expect(nodes(section(1)).filter((node) => node.tagName === "LI")).toHaveLength(1);
+    await wait();
+    expect(historyItems()).toHaveLength(3);
     await act(async () => {
       props(search).onChange({ target: { value: "missing" } });
     });
+    await wait();
     expect(textOf(section(0))).toContain("没有匹配的审批记录");
-    expect(textOf(section(0))).not.toContain("没有待处理的工具调用");
     expect(textOf(section(1))).toContain("没有匹配的审批记录");
-    expect(decisions).toEqual([]);
+    expect(calls.length).toBe(before);
   });
 
-  test("opens complete history context lazily and handles malformed timestamps", async () => {
-    const env = envelope("request-context");
-    env.request.args = { command: "safe-summary", payload: "FULL-RAW-TAIL" };
-    await render([], [{ decision: "approve", envelope: env, at: Number.NaN }]);
-    expect(textOf(section(1))).toContain("时间未知");
-    expect(textOf(section(1))).not.toContain("FULL-RAW-TAIL");
-    const details = nodes(section(1)).find((node) => node.tagName === "DETAILS");
-    await act(async () => {
-      props(details).onToggle({ currentTarget: { open: true } });
+  test("a failed read shows a retry, and retrying reads again", async () => {
+    failure = Object.assign(new Error("Desktop Host reconnecting (-32011)"), { code: -32011 });
+    await render();
+    const alert = nodes(section(1)).find((node) => props(node).role === "alert");
+    expect(textOf(alert)).toContain("读取审批记录失败");
+    expect(textOf(alert)).toContain("Desktop Host reconnecting");
+    failure = undefined;
+    stored = [record("a")];
+    await click(button(section(1), "重试"));
+    expect(historyItems()).toHaveLength(1);
+    expect(nodes(section(1)).some((node) => props(node).role === "alert")).toBe(false);
+  });
+
+  test("a decision made here reads the log at once and again a moment later", async () => {
+    const env = envelope("first");
+    await render([env]);
+    expect(calls).toHaveLength(1);
+    await click(button(section(0), "仅本次批准"));
+    expect(decisions).toHaveLength(1);
+    expect(calls).toHaveLength(2);
+    await wait(1_100);
+    expect(calls).toHaveLength(3);
+  });
+
+  test("a request leaving the queue, decided anywhere, reads the log again", async () => {
+    const first = envelope("first");
+    const second = envelope("second");
+    await render([first, second]);
+    expect(calls).toHaveLength(1);
+    await render([first, second, envelope("third")]);
+    expect(calls).toHaveLength(1);
+    await render([second]);
+    expect(calls).toHaveLength(2);
+  });
+
+  test("a failed decision does not read the log again", async () => {
+    const env = envelope("first");
+    await render([env], async () => {
+      throw new Error("offline");
     });
-    expect(textOf(details)).toContain("FULL-RAW-TAIL");
-    expect(textOf(details)).toContain("request-context");
-    expect(textOf(details)).toContain("session-1");
-    const raw = nodes(details).find((node) => node.tagName === "PRE");
-    expect(props(raw).tabIndex).toBe(0);
-    expect(props(raw)["aria-label"]).toBe("原始参数");
+    await click(button(section(0), "仅本次批准"));
+    expect(calls).toHaveLength(1);
   });
 
   test("uses request session identity to keep another session's reused request ID actionable", async () => {
     const first = envelope("reused");
     const second = { ...envelope("reused"), sessionId: "session-2" };
     await render([first]);
-    await click(
-      nodes(section(0)).find((node) => node.tagName === "BUTTON" && textOf(node) === "仅本次批准"),
-    );
+    await click(button(section(0), "仅本次批准"));
     await render([second]);
-    await click(
-      nodes(section(0)).find((node) => node.tagName === "BUTTON" && textOf(node) === "仅本次批准"),
-    );
+    await click(button(section(0), "仅本次批准"));
     expect(decisions.map((decision) => (decision[0] as ApprovalRequestEnvelope).sessionId)).toEqual(
       ["session-1", "session-2"],
     );
@@ -245,14 +468,8 @@ describe("ApprovalsView", () => {
     expect(textOf(items[0])).toContain("command-first");
     expect(textOf(items[1])).toContain("/repo/src/index.ts");
     expect(decisions).toEqual([]);
-    const sessionButton = nodes(items[0]).find(
-      (node) => node.tagName === "BUTTON" && textOf(node) === "本会话一直允许",
-    );
-    const fileButton = nodes(items[1]).find(
-      (node) => node.tagName === "BUTTON" && textOf(node) === "本会话允许写 index.ts",
-    );
-    await click(sessionButton);
-    await click(fileButton);
+    await click(button(items[0], "本会话一直允许"));
+    await click(button(items[1], "本会话允许写 index.ts"));
     expect(decisions).toEqual([
       [first, "approve", undefined, "session", undefined],
       [second, "approve", undefined, "session", "file"],
@@ -265,12 +482,8 @@ describe("ApprovalsView", () => {
     const second = envelope("second");
     await render([first, second]);
     const items = nodes(section(0)).filter((node) => node.tagName === "LI");
-    await click(
-      nodes(items[0]).find((node) => node.tagName === "BUTTON" && textOf(node) === "仅本次批准"),
-    );
-    await click(
-      nodes(items[1]).find((node) => node.tagName === "BUTTON" && textOf(node) === "拒绝"),
-    );
+    await click(button(items[0], "仅本次批准"));
+    await click(button(items[1], "拒绝"));
     expect(decisions).toEqual([
       [first, "approve", undefined, "once", undefined],
       [second, "deny", undefined, undefined, undefined],

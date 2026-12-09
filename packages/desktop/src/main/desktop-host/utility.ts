@@ -103,6 +103,7 @@ import { bindHostWorker } from "./host-worker.js";
 import { SettingsManager, codeShellHome, registerOpenRouterCatalogCache, sessionsRoot } from "@cjhyy/code-shell-core";
 import { cookieFileOperations } from "../../host/composition/cookie-files.js";
 import { approvalLogOperations, kernelDecisionLog } from "../../host/composition/approval-log.js";
+import { approvalLogWorkbench } from "../../host/composition/approval-log-workbench.js";
 import { linkedFileSourceOperation } from "../../host/composition/linked-file-sources.js";
 import { startupOperations } from "../../host/composition/startup.js";
 import { createSessionIndex } from "@cjhyy/code-shell-server/storage";
@@ -723,6 +724,7 @@ parent.on("message", ({ data, ports }) => {
         ...workbenchMemoryEdits(memory, reserveWorkbenchCommit),
         ...workbenchMemoryPromotion(business),
         ...workbenchCatalogEdits(storage, (options) => catalog.list(options), reserveWorkbenchCommit),
+        ...approvalLogWorkbench(storage),
         ...externalRuntimeWorkbench(
           (request, current) => {
             if (!worker) throw Error("External runtime admission unavailable");

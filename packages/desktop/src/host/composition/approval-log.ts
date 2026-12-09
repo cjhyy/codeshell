@@ -168,7 +168,8 @@ function appendInput(input: unknown): ApprovalLogEntry[] {
   });
 }
 
-function listQuery(input: unknown): ApprovalLogQuery {
+/** The one check of a page query, wherever it arrives: the storage thread or the workbench port. */
+export function approvalLogQuery(input: unknown): ApprovalLogQuery {
   if (!isFields(input) || !onlyFields(input, new Set(["limit", "before", "via", "result"])))
     throw Error("Invalid approval log query");
   const { limit, before, via, result } = input;
@@ -290,7 +291,7 @@ export function listApprovalLog(
   input: unknown,
   now = Date.now(),
 ): ApprovalLogPage {
-  const query = listQuery(input);
+  const query = approvalLogQuery(input);
   const cutoff = now - APPROVAL_LOG_RETENTION_MS;
   return change(sessionsRoot, (rows) => {
     let unreadable = 0;

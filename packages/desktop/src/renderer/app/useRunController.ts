@@ -41,7 +41,7 @@ import { goalQuestionOf } from "../goalClock";
 import { resolveStopBucket } from "../stopRouting";
 import { runAfterModelSwitch } from "../modelSwitchRun";
 import { quickChatSessionIdFromBucket, type QuickChatSessionRef } from "../quickChatSession";
-import { browserPartitionForBucket, parsePanelBucket, type ApprovalHistoryEntry } from "./appUtils";
+import { browserPartitionForBucket, parsePanelBucket } from "./appUtils";
 import type { TranscriptsAction, TranscriptsMap } from "../transcriptsReducer";
 import type { ApprovalState, MessagesReducerState, UserMessage } from "../types";
 import { timePhase } from "../perf";
@@ -49,7 +49,6 @@ import type { TrackedProject } from "../projects";
 import type { ViewMode, ViewState } from "../view";
 import type { ApproveChoice, ApprovePathScope } from "../approvals/approvalDecision";
 import { approvalKey } from "../approvals/approvalRecords";
-import { APPROVAL_HISTORY_LIMIT } from "../approvals/useApprovalHistory";
 import type { ApprovalRequestEnvelope, InputAttachmentMeta } from "../../preload/types";
 import { useToast } from "../ui/ToastProvider";
 import { useT } from "../i18n/I18nProvider";
@@ -127,7 +126,6 @@ interface Params {
     approvalQueue: ApprovalRequestEnvelope[];
     setApprovalQueue: Dispatch<SetStateAction<ApprovalRequestEnvelope[]>>;
     setApproval: Dispatch<SetStateAction<ApprovalState>>;
-    setApprovalHistory: Dispatch<SetStateAction<ApprovalHistoryEntry[]>>;
     approvalBucketsRef: MutableRefObject<Map<string, string>>;
   };
 }
@@ -183,8 +181,7 @@ export function useRunController({
     compactingBucketsRef,
     setCompactingBuckets,
   } = runtime;
-  const { approvalQueue, setApprovalQueue, setApproval, setApprovalHistory, approvalBucketsRef } =
-    approvals;
+  const { approvalQueue, setApprovalQueue, setApproval, approvalBucketsRef } = approvals;
   const approvalSubmissionsRef = useRef(
     new Map<string, { signature: string; promise: Promise<void> }>(),
   );
@@ -1525,7 +1522,7 @@ export function useRunController({
     }
     // Keep the request pending until Main/worker accepts the decision. Both
     // chat cards and the activity page can submit the same request, so share
-    // one delivery promise and record the accepted decision exactly once.
+    // one delivery promise and deliver the decision exactly once.
     const submission = Promise.resolve().then(async () => {
       if (!isCurrent()) return;
       // A person's own choice: marked so the approval log keeps it.
@@ -1541,13 +1538,10 @@ export function useRunController({
       if (!isCurrent()) return;
       // The core RPC bridge returns error envelopes without rejecting.
       if (response?.error) throw new Error(response.error.message);
-      const at = Date.now();
+      // The Host logs the accepted decision; the approvals page reads it from there.
       timePhase("approval.decide", () => {
         acknowledgedApprovalIdsRef.current.add(env.requestId);
         setApprovalQueue((current) => current.filter((entry) => approvalKey(entry) !== key));
-        setApprovalHistory((current) =>
-          [...current, { decision, envelope: env, reason, at }].slice(-APPROVAL_HISTORY_LIMIT),
-        );
       });
       // Mirroring is best-effort after acceptance; a disconnected mobile peer
       // must not turn a successful approval into a retryable delivery failure.

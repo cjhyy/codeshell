@@ -4,7 +4,6 @@ import { createRoot } from "react-dom/client";
 import type { ApprovalRequestEnvelope } from "../../preload/types";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { INITIAL_STATE } from "../types";
-import type { ApprovalHistoryEntry } from "./appUtils";
 import { useRunController } from "./useRunController";
 
 type Params = Parameters<typeof useRunController>[0];
@@ -128,7 +127,6 @@ async function mount(initial: ApprovalRequestEnvelope[]) {
   const hook = await renderStrictHook(() => {
     const [queue, setQueue] = useState(initial);
     const [approval, setApproval] = useState<ApprovalRequestEnvelope | null>(initial[0] ?? null);
-    const [history, setHistory] = useState<ApprovalHistoryEntry[]>([]);
     const buckets = useRef(new Map(initial.map((entry) => [entry.requestId, "bucket"])));
     const controller = useRunController({
       ...base,
@@ -137,11 +135,10 @@ async function mount(initial: ApprovalRequestEnvelope[]) {
         approvalQueue: queue,
         setApprovalQueue: setQueue,
         setApproval,
-        setApprovalHistory: setHistory,
         approvalBucketsRef: buckets,
       },
     });
-    return { controller, queue, approval, history, setQueue, buckets };
+    return { controller, queue, approval, setQueue, buckets };
   });
   cleanup = hook.unmount;
   return hook;
@@ -191,7 +188,6 @@ describe("accepted approval decisions", () => {
     });
     expect(calls).toHaveLength(1);
     expect(hook.result.current.queue).toEqual([env]);
-    expect(hook.result.current.history).toEqual([]);
     expect(mirrored).toEqual([]);
     await act(async () => {
       first.reject(new Error("offline"));
@@ -200,7 +196,6 @@ describe("accepted approval decisions", () => {
     });
     expect(hook.result.current.queue).toEqual([env]);
     expect(hook.result.current.approval).toBe(env);
-    expect(hook.result.current.history).toEqual([]);
     expect(toasts).toHaveLength(1);
     deliver = async () => ({ result: {} });
     await act(async () => {
@@ -209,7 +204,6 @@ describe("accepted approval decisions", () => {
     });
     expect(calls).toHaveLength(2);
     expect(hook.result.current.queue).toEqual([]);
-    expect(hook.result.current.history).toHaveLength(1);
     expect(mirrored).toEqual([
       { requestId: env.requestId, sessionId: env.sessionId, approved: true },
     ]);
@@ -243,7 +237,6 @@ describe("accepted approval decisions", () => {
     });
     expect(calls).toHaveLength(1);
     expect(hook.result.current.queue).toEqual([env]);
-    expect(hook.result.current.history).toEqual([]);
     expect(mirrored).toEqual([]);
   });
 
@@ -287,7 +280,6 @@ describe("accepted approval decisions", () => {
     });
     expect(hook.result.current.queue).toEqual([newest]);
     expect(hook.result.current.approval).toBe(newest);
-    expect(hook.result.current.history.map((entry) => entry.decision)).toEqual(["approve", "deny"]);
     // A denial sends its reason and never a remembered range.
     expect(calls[1]).toEqual([
       {
@@ -311,7 +303,6 @@ describe("accepted approval decisions", () => {
       await hook.result.current.controller.decideEnvelope(env, "approve");
       await flushMicrotasks();
     });
-    expect(hook.result.current.history).toHaveLength(1);
     expect(hook.result.current.queue).toEqual([]);
     expect(toasts).toEqual([]);
   });
@@ -323,7 +314,6 @@ describe("accepted approval decisions", () => {
       await hook.result.current.controller.decideEnvelope(env, "approve");
       await flushMicrotasks();
     });
-    expect(hook.result.current.history).toHaveLength(1);
     expect(hook.result.current.queue).toEqual([]);
     expect(mirrored).toEqual([]);
   });
@@ -350,7 +340,6 @@ test("recovery retires queued and in-flight approval acknowledgements without re
   });
   expect(calls).toHaveLength(1);
   expect(hook.result.current!.queue).toEqual([]);
-  expect(hook.result.current!.history).toEqual([]);
   expect(mirrored).toEqual([]);
   await act(async () => {
     hook.result.current!.controller.finishOutputHistoryRecovery("bucket");
