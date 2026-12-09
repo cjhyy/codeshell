@@ -45,6 +45,7 @@ export type PhoneApp = Pick<
   Partial<
     Pick<
       RemoteApp,
+      | "loadHistoryDetail"
       | "runtimeModels"
       | "runtimeModelsLoading"
       | "runtimeModelsError"

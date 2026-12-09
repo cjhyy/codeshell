@@ -115,6 +115,7 @@ try {
   );
   const button = (name) => page.getByRole("button", { name, exact: true });
   await page.goto(url.href);
+  await button("扫码或添加直连电脑").click();
   await page.getByText("粘贴配对链接", { exact: true }).click();
   await page
     .getByLabel("配对链接或电脑地址")

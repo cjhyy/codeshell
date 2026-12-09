@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Linking, Modal, Platform, Pressable, Text, View } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ActivityIndicator, Modal, Pressable, Text, View } from "react-native";
 import { PhoneLanguageProvider, usePhoneLanguage } from "./src/phone-language";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
@@ -15,7 +15,7 @@ import { updateRecentComputer } from "./src/recent-computers";
 import { colors, ui } from "./src/theme";
 
 type Phase =
-  | { kind: "booting" | "cloud" | "demo" }
+  | { kind: "booting" | "cloud" }
   | { kind: "account"; autoReconnect?: boolean }
   | { kind: "connect"; error?: string }
   | { kind: "remote"; target: HostTarget };
@@ -31,7 +31,11 @@ export default function App() {
 function AppContent() {
   const { t } = usePhoneLanguage();
   const [phase, setPhase] = useState<Phase>({ kind: "booting" });
+  const [demo, setDemo] = useState(false);
+  const [guest, setGuest] = useState(true);
+  const onAccountChange = useCallback((authenticated: boolean) => setGuest(!authenticated), []);
   const [lastOrigin, setLastOrigin] = useState<string>();
+  const [forgottenCurrent, setForgottenCurrent] = useState<string>();
   const [currentComputer, setCurrentComputer] = useState<CurrentComputer>();
   const [picker, setPicker] = useState<{
     release: () => Promise<boolean>;
@@ -69,6 +73,7 @@ function AppContent() {
     setPhase({ kind: "booting" });
     try {
       await installHostPlatform(target);
+      setForgottenCurrent(undefined);
       await AsyncStorage.setItem(
         "app.lastConnection",
         target.accountRelay
@@ -101,16 +106,22 @@ function AppContent() {
     void Promise.all([loadLastHost(), AsyncStorage.getItem("app.lastConnection")])
       .then(([target, mode]) => {
         setLastOrigin(target && !target.accountRelay ? target.origin : undefined);
-        if ((mode === "account" || mode === "remembered-account") && Platform.OS !== "web")
-          setPhase({ kind: "account", autoReconnect: mode === "remembered-account" });
-        else if (target) void connect(target);
-        else setPhase({ kind: "connect" });
+        setPhase({ kind: "account", autoReconnect: mode === "remembered-account" });
       })
-      .catch(() => setPhase({ kind: "connect" }));
+      .catch(() => setPhase({ kind: "account" }));
   }, []);
   const chooseAccount = () => {
-    if (Platform.OS === "web") void Linking.openURL("https://codeshell.site/app?target=choose");
-    else setPhase({ kind: "account" });
+    setPicker(undefined);
+    setPhase({ kind: "account" });
+  };
+  const forgetAddress = async (origin: string) => {
+    await updateRecentComputer(origin);
+    if (phase.kind === "remote" && phase.target.origin === origin) setForgottenCurrent(origin);
+    if (origin === lastOrigin) {
+      const last = await loadLastHost();
+      if (last?.origin === origin && !last.accountRelay) await forgetLastHost();
+      setLastOrigin(undefined);
+    }
   };
   const returnToComputer = () => {
     picker?.showPlace?.("computer");
@@ -143,6 +154,8 @@ function AppContent() {
         <RemoteScreen
           key={phase.target.origin}
           target={phase.target}
+          rememberAddress={forgottenCurrent !== phase.target.origin}
+          onAccountChange={onAccountChange}
           onConnectionChange={setCurrentComputer}
           onSwitchHost={(current) => {
             if (!current) {
@@ -166,8 +179,6 @@ function AppContent() {
             );
           }}
         />
-      ) : phase.kind === "demo" ? (
-        <DemoScreen onExit={() => setPhase({ kind: "connect" })} />
       ) : phase.kind === "cloud" ? (
         <SafeAreaView style={ui.screen}>
           <Pressable
@@ -178,10 +189,25 @@ function AppContent() {
           >
             <Text style={ui.ghostText}>切换工作区</Text>
           </Pressable>
-          <AccountScreen cloud onBack={() => setPhase({ kind: "connect" })} />
+          <AccountScreen
+            cloud
+            onAccountChange={onAccountChange}
+            onBack={() => setPhase({ kind: "connect" })}
+          />
         </SafeAreaView>
       ) : phase.kind === "account" ? (
         <AccountScreen
+          entry
+          onDemo={() => setDemo(true)}
+          onAccountChange={onAccountChange}
+          onGuest={() => {
+            setGuest(true);
+            setPhase({ kind: "connect" });
+          }}
+          onAddDirect={() => {
+            setGuest(false);
+            setPhase({ kind: "connect" });
+          }}
           onCloud={openCloud}
           autoReconnect={phase.autoReconnect}
           onBack={() => setPhase({ kind: "connect" })}
@@ -189,10 +215,12 @@ function AppContent() {
         />
       ) : phase.kind === "connect" ? (
         <ConnectScreen
+          guest={guest}
+          onForget={forgetAddress}
           onConnect={connect}
           onAccount={chooseAccount}
           lastOrigin={lastOrigin}
-          onDemo={() => setPhase({ kind: "demo" })}
+          onDemo={guest ? undefined : () => setDemo(true)}
           initialError={phase.error}
         />
       ) : (
@@ -200,21 +228,35 @@ function AppContent() {
           <ActivityIndicator color={colors.muted} />
         </View>
       )}
+      {demo && (
+        <Modal visible onRequestClose={() => setDemo(false)}>
+          <SafeAreaProvider>
+            <DemoScreen onExit={() => setDemo(false)} />
+          </SafeAreaProvider>
+        </Modal>
+      )}
       {picker && (
         <Modal visible animationType="slide" onRequestClose={closePicker}>
           <SafeAreaProvider>
-            {picker.addComputer ? (
+            {picker.addComputer || guest ? (
               <ConnectScreen
+                guest={guest}
+                current={current}
+                onForget={forgetAddress}
                 lastOrigin={lastOrigin}
-                onBack={() => setPicker({ ...picker, addComputer: false })}
-                onAccount={() => setPicker({ ...picker, addComputer: false })}
+                onBack={guest ? closePicker : () => setPicker({ ...picker, addComputer: false })}
+                onAccount={
+                  guest ? chooseAccount : () => setPicker({ ...picker, addComputer: false })
+                }
                 onConnect={selectDirect}
               />
             ) : (
               <AccountScreen
+                onAccountChange={onAccountChange}
                 directory={
                   <>
                     <DirectComputers
+                      onForget={forgetAddress}
                       current={current}
                       onCurrent={returnToComputer}
                       lastOrigin={lastOrigin}

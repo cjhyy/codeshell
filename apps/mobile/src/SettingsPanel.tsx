@@ -165,6 +165,9 @@ export function SettingsPanel({
   section,
   onSection,
   onSwitchComputer,
+  defaultMode,
+  onDefaultMode,
+  onAccountChange,
   beforeAccountLogout,
   onAccountLogout,
   onMimiSettings,
@@ -180,6 +183,9 @@ export function SettingsPanel({
   section: SettingsSection | null;
   onSection: (value: SettingsSection | null) => void;
   onSwitchComputer: () => void;
+  defaultMode: RemoteApp["permissionMode"];
+  onDefaultMode: (mode: RemoteApp["permissionMode"]) => void;
+  onAccountChange: (authenticated: boolean) => void;
   beforeAccountLogout?: () => Promise<boolean>;
   onAccountLogout: () => Promise<void>;
   onMimiSettings: () => void;
@@ -198,6 +204,7 @@ export function SettingsPanel({
     initial: HostConnection | null;
     config: HostConfiguration;
   } | null>(null);
+  const [confirmMode, setConfirmMode] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const select = (next: SettingsTarget) => {
     setChoosing(false);
@@ -255,6 +262,7 @@ export function SettingsPanel({
   if (section === "account")
     return (
       <AccountScreen
+        onAccountChange={onAccountChange}
         settingsOnly
         onBack={back}
         beforeLogout={beforeAccountLogout}
@@ -401,7 +409,8 @@ export function SettingsPanel({
         </Section>
       )}
       {section === "permissions" && (
-        <Section title="权限模式">
+        <Section title="新会话默认权限">
+          <Text style={ui.muted}>用于这部手机在当前电脑上创建的会话。</Text>
           {(["default", "acceptEdits", "bypassPermissions"] as const).map((mode) => (
             <Choice
               key={mode}
@@ -413,11 +422,35 @@ export function SettingsPanel({
                     : "全部放行"
               }
               danger={mode === "bypassPermissions"}
-              selected={app.permissionMode === mode}
-              disabled={!online}
-              onPress={() => app.setPermissionMode(mode)}
+              selected={defaultMode === mode}
+              onPress={() => {
+                setConfirmMode(mode === "bypassPermissions" && defaultMode !== mode);
+                if (mode !== "bypassPermissions") onDefaultMode(mode);
+              }}
             />
           ))}
+          {confirmMode && (
+            <View>
+              <Text style={ui.muted}>{t("bypassCaution")}</Text>
+              <Pressable
+                accessibilityRole="button"
+                style={ui.button}
+                onPress={() => {
+                  onDefaultMode("bypassPermissions");
+                  setConfirmMode(false);
+                }}
+              >
+                <Text style={ui.buttonText}>{t("confirmSwitch")}</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                style={ui.ghostButton}
+                onPress={() => setConfirmMode(false)}
+              >
+                <Text style={ui.ghostText}>{t("cancel")}</Text>
+              </Pressable>
+            </View>
+          )}
         </Section>
       )}
       {configSection &&
@@ -693,11 +726,11 @@ export function SettingsPanel({
           <Section title="会话设置">
             <Line
               icon="shield"
-              title="权限模式"
+              title="新会话默认权限"
               value={
-                app.permissionMode === "acceptEdits"
+                defaultMode === "acceptEdits"
                   ? "自动接受编辑"
-                  : app.permissionMode === "bypassPermissions"
+                  : defaultMode === "bypassPermissions"
                     ? "全部放行"
                     : "每次询问"
               }

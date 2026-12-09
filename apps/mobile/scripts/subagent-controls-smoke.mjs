@@ -1,3 +1,4 @@
+import { pairAsGuest } from "./guest-pairing.mjs";
 // Run against the production Expo Web export at a loopback origin.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -83,10 +84,7 @@ try {
       }
     });
   });
-  await page.goto(url.href);
-  await page.getByText("粘贴配对链接", { exact: true }).click();
-  await page.getByLabel("配对链接或电脑地址").fill(url.origin + "/mobile?pairing=" + "A".repeat(43));
-  await page.getByRole("button", { name: "连接电脑", exact: true }).click();
+  await pairAsGuest(page, url);
   await page.getByRole("button", { name: "继续会话" }).click();
   await page.getByText("子代理", { exact: true }).click();
   await page.getByText("章节摘录", { exact: true }).click();

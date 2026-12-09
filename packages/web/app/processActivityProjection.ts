@@ -46,7 +46,11 @@ function hasAnswer(item: AnswerItem): boolean {
  */
 export function projectProcessActivity(
   items: readonly ChatItem[],
-  { running = false, partial = false }: { running?: boolean; partial?: boolean } = {},
+  {
+    running = false,
+    partial = false,
+    standalone,
+  }: { running?: boolean; partial?: boolean; standalone?: (item: ChatItem) => boolean } = {},
 ): ProcessActivityRow[] {
   const rows: ProcessActivityRow[] = [];
   const counts = new Map<string, number>();
@@ -100,6 +104,12 @@ export function projectProcessActivity(
   };
   let browser: BrowserActivityGroup | undefined;
   items.forEach((item, index) => {
+    if (standalone?.(item)) {
+      flush();
+      browser = undefined;
+      rows.push(item);
+      return;
+    }
     if (item.kind === "tool" && isBrowserActivityTool(item.name) && counts.get(item.id) === 1) {
       flush();
       if (!browser || browser.items[0].agentId !== item.agentId) {

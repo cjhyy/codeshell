@@ -47,6 +47,7 @@ export function Row({
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={detail ? title + "，" + detail : title}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.panelAlt }]}
@@ -188,16 +189,21 @@ export function HostHome({
 }
 
 export function ProjectList({
+  onUnassigned,
   projects,
   online,
   onOpen,
 }: {
+  onUnassigned: () => void;
   projects: MobileProjectMeta[];
   online: boolean;
   onOpen: (project: MobileProjectMeta) => void;
 }) {
   return (
     <FlatList
+      ListHeaderComponent={
+        <Row title="无项目" icon="message-square" disabled={!online} onPress={onUnassigned} />
+      }
       data={projects}
       keyExtractor={(p) => p.id ?? p.path}
       contentContainerStyle={styles.content}

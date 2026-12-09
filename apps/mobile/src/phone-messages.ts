@@ -2,6 +2,25 @@ import type { UILanguage } from "@codeshell/web/lib/uiLanguage";
 import { formatRemaining } from "@codeshell/web/approvalDeadline";
 
 const messages = {
+  skipLogin: ["跳过登录，扫码直连", "Skip sign-in and pair by QR code"],
+  loginHeading: ["账号登录", "Sign in to CodeShell"],
+  addDirect: ["扫码或添加直连电脑", "Scan or add a direct connection"],
+  signInAccount: ["登录账号", "Sign in"],
+  pairingPhoto: ["从相册选取", "Choose from photos"],
+  pairingFile: ["从文件选取", "Choose an image file"],
+  readingPairing: ["正在读取二维码…", "Reading QR code…"],
+  directQrRequired: [
+    "请扫描电脑上用于直连的配对二维码。",
+    "Scan the direct pairing QR code on your computer.",
+  ],
+  noPairingCode: [
+    "图片中没有可用的电脑配对二维码。",
+    "No compatible pairing QR code was found in this image.",
+  ],
+  unreadableQr: [
+    "无法读取二维码，请选取清晰的原图或使用相机扫码。",
+    "Choose a clearer image or scan the code with your camera.",
+  ],
   phoneSettings: ["手机设置", "Phone settings"],
   desktopConnections: ["桌面模型连接", "Desktop model connections"],
   addAttachment: ["添加附件", "Add attachment"],

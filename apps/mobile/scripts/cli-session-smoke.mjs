@@ -1,3 +1,4 @@
+import { pairAsGuest } from "./guest-pairing.mjs";
 // Run against a production Expo Web export served on loopback.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -200,12 +201,7 @@ try {
       }
     });
   });
-  await page.goto(url.href);
-  await page.getByText("粘贴配对链接", { exact: true }).click();
-  await page
-    .getByLabel("配对链接或电脑地址")
-    .fill(url.origin + "/mobile?pairing=" + "A".repeat(43));
-  await page.getByRole("button", { name: "连接电脑", exact: true }).click();
+  await pairAsGuest(page, url);
   await page.getByRole("tab", { name: "Mimi", exact: true }).click();
   await page.getByRole("button", { name: "最近活动" }).click();
   for (const sort of ["按时间", "按项目"]) {

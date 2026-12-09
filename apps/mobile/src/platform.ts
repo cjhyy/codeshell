@@ -30,7 +30,13 @@ import {
 /** Keys holding secrets: Keychain / Keystore on device. */
 const SECRET_KEYS = new Set(["cs.deviceSecret"]);
 /** Keys the shared client stores per Host. */
-const HOST_KEYS = ["cs.deviceId", "cs.deviceSecret", "cs.deviceName", "cs.lastSession"] as const;
+const HOST_KEYS = [
+  "cs.deviceId",
+  "cs.deviceSecret",
+  "cs.deviceName",
+  "cs.lastSession",
+  "cs.defaultPermissionMode",
+] as const;
 const LAST_HOST_KEY = "app.lastHost";
 
 // React Native supports a third WebSocket argument, absent from the DOM declarations.

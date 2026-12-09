@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -12,7 +12,7 @@ import {
 import type { PhoneApp } from "./demo-app";
 import type { MobileMessageDraft } from "./message-draft";
 import { usePhoneLanguage } from "./phone-language";
-import { ChatItemView } from "./ChatItemView";
+import { ChatItemView, transcriptRows, transcriptKey } from "./ChatItemView";
 import { ApprovalCard } from "./ApprovalCard";
 import { SessionChatControls } from "./SessionChatControls";
 import { PhoneComposer } from "./PhoneComposer";
@@ -41,6 +41,7 @@ export function PhoneConversation({
   const atBottom = useRef(true);
   const { sending } = composer;
   const running = app.chat.run === "running" || app.chat.run === "waiting";
+  const rows = useMemo(() => transcriptRows(app.chat.items, running), [app.chat.items, running]);
   const room = roomId && app.activeRoom?.id === roomId ? app.activeRoom : undefined;
   const kind = roomId ? "room" : "session";
   const loadingHistory = roomId ? app.loading.roomHistory || !room : app.loading.sessionHistory;
@@ -104,15 +105,13 @@ export function PhoneConversation({
       <FlatList
         ref={list}
         style={{ flex: 1 }}
-        data={app.chat.items}
-        keyExtractor={(item) =>
-          item.kind === "tool" && (item.sourceRunId || item.agentId)
-            ? JSON.stringify([item.sourceRunId, item.agentId, item.id])
-            : item.id
-        }
+        data={rows}
+        keyExtractor={transcriptKey}
         renderItem={({ item }) => (
           <ChatItemView
             item={item}
+            running={running}
+            load={app.loadHistoryDetail}
             observedQuestionHint={
               room?.observing
                 ? app.takeOverCcRoom

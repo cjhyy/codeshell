@@ -11,13 +11,27 @@ import {
   type RecentComputer,
 } from "./direct-computer-list";
 import { useDirectReachability } from "./use-direct-reachability";
-import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import {
+  Linking,
+  PanResponder,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
+import { pairingImageCodes } from "./pairing-image";
+import * as ImagePicker from "expo-image-picker";
+import * as DocumentPicker from "expo-document-picker";
 import { parseHostInput, type HostTarget } from "./host-target";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { colors, ui } from "./theme";
 
 export function ConnectScreen({
+  guest = false,
+  onForget,
   current,
   onBack,
   initialError,
@@ -26,6 +40,8 @@ export function ConnectScreen({
   lastOrigin,
   onConnect,
 }: {
+  guest?: boolean;
+  onForget: (origin: string) => Promise<void>;
   current?: CurrentComputer;
   onBack?: () => void;
   initialError?: string;
@@ -44,8 +60,8 @@ export function ConnectScreen({
 
   const submit = (value: string) => {
     const target = parseHostInput(value);
-    if (!target) {
-      setError(t("invalidPairing"));
+    if (!target || (guest && (!target.pairingToken || target.relay || target.accountRelay))) {
+      setError(guest ? t("directQrRequired") : t("invalidPairing"));
       return;
     }
     setError(undefined);
@@ -63,6 +79,59 @@ export function ConnectScreen({
     scanningActive.current = true;
     setScanning(true);
   };
+
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      scanningActive.current = false;
+    };
+  }, []);
+  const picking = useRef(false);
+  const [reading, setReading] = useState(false);
+  const pickCode = async (fromFiles: boolean) => {
+    if (picking.current) return;
+    picking.current = true;
+    setReading(true);
+    scanningActive.current = false;
+    setScanning(false);
+    setError(undefined);
+    try {
+      const result = fromFiles
+        ? await DocumentPicker.getDocumentAsync({ type: "image/*", copyToCacheDirectory: true })
+        : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"] });
+      if (result.canceled || !mounted.current) return;
+      const codes = await pairingImageCodes(result.assets[0].uri);
+      if (!mounted.current) return;
+      const value = codes.find((data) => {
+        const target = parseHostInput(data);
+        return target && (!guest || target.pairingToken);
+      });
+      if (value) submit(value);
+      else setError(t("noPairingCode"));
+    } catch {
+      if (mounted.current) setError(t("unreadableQr"));
+    } finally {
+      picking.current = false;
+      if (mounted.current) setReading(false);
+    }
+  };
+  const imageActions = (
+    <View style={ui.row}>
+      {(["pairingPhoto", "pairingFile"] as const).map((label, index) => (
+        <Pressable
+          key={label}
+          accessibilityRole="button"
+          disabled={reading}
+          style={ui.ghostButton}
+          onPress={() => void pickCode(index === 1)}
+        >
+          <Text style={ui.ghostText}>{t(label)}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
 
   const helpLink = (
     <Pressable
@@ -106,6 +175,7 @@ export function ConnectScreen({
           >
             <Text style={ui.ghostText}>{t("cancel")}</Text>
           </Pressable>
+          {imageActions}
           {helpLink}
         </View>
         <EdgeBack
@@ -142,6 +212,7 @@ export function ConnectScreen({
           )}
         </View>
         <DirectComputers
+          onForget={onForget}
           current={current}
           onCurrent={onBack}
           lastOrigin={lastOrigin}
@@ -152,8 +223,8 @@ export function ConnectScreen({
           <View style={styles.group}>
             <Choice
               icon="users"
-              title={t("accountComputers")}
-              detail={t("relayCellular")}
+              title={guest ? t("signInAccount") : t("accountComputers")}
+              detail={guest ? undefined : t("relayCellular")}
               onPress={onAccount}
             />
             <Choice
@@ -163,18 +234,22 @@ export function ConnectScreen({
               detail={t("scanDesktop")}
               onPress={() => void startScan().catch(() => setError(t("cameraUnavailable")))}
             />
-            <Choice
-              divider
-              icon="link"
-              title={t("pasteLink")}
-              detail={t("alsoAddress")}
-              expanded={manual}
-              onPress={() => {
-                setManual(!manual);
-                setError(undefined);
-              }}
-            />
-            {manual && (
+            {imageActions}
+            {reading && <Text style={ui.muted}>{t("readingPairing")}</Text>}
+            {!guest && (
+              <Choice
+                divider
+                icon="link"
+                title={t("pasteLink")}
+                detail={t("alsoAddress")}
+                expanded={manual}
+                onPress={() => {
+                  setManual(!manual);
+                  setError(undefined);
+                }}
+              />
+            )}
+            {!guest && manual && (
               <View style={styles.form}>
                 <TextInput
                   style={ui.input}
@@ -221,12 +296,14 @@ export function ConnectScreen({
 }
 
 export function DirectComputers({
+  onForget,
   current,
   onCurrent,
   lastOrigin,
   onConnect,
 }: {
   current?: CurrentComputer;
+  onForget: (origin: string) => Promise<void>;
   onCurrent?: () => void;
   lastOrigin?: string;
   onConnect: (target: HostTarget) => void;
@@ -263,6 +340,30 @@ export function DirectComputers({
   const allUnreachable = computers.others.every((item) => checks[item.origin] === "unreachable");
   const otherAddressesTitle =
     (allUnreachable ? "暂不可达的地址" : "其他地址") + "（" + computers.others.length + "）";
+  const [opened, setOpened] = useState<string>();
+  const [deleteError, setDeleteError] = useState("");
+  const wrapAddress = (origin: string, child: React.ReactNode, fixed = false) =>
+    fixed ? (
+      child
+    ) : (
+      <SwipeAddress
+        key={origin}
+        open={opened === origin}
+        setOpen={(open) => setOpened(open ? origin : undefined)}
+        remove={async () => {
+          try {
+            await onForget(origin);
+            setRecent((items) => items.filter((entry) => entry.origin !== origin));
+            setDeleteError("");
+            setOpened(undefined);
+          } catch {
+            setDeleteError("删除地址失败，请重试。");
+          }
+        }}
+      >
+        {child}
+      </SwipeAddress>
+    );
   const recentRow = (item: RecentComputer, index: number, showAddress: boolean) => {
     const status = checks[item.origin] ?? "checking";
     const name = computerName(item);
@@ -271,7 +372,8 @@ export function DirectComputers({
         (other) => other.origin !== item.origin && computerName(other) === name,
       ) ||
       (computers.current && computerName(computers.current) === name);
-    return (
+    return wrapAddress(
+      item.origin,
       <Choice
         key={item.origin}
         icon="monitor"
@@ -283,24 +385,33 @@ export function DirectComputers({
         divider={index > 0 || showAddress}
         disabled={status === "unreachable"}
         onPress={() => onConnect({ origin: item.origin })}
-      />
+      />,
     );
   };
   return (
     <>
+      {deleteError && (
+        <Text accessibilityRole="alert" style={styles.error}>
+          {deleteError}
+        </Text>
+      )}
       {computers.current && current && onCurrent && (
         <View style={styles.section}>
           <Text style={styles.label}>{t("currentComputer")}</Text>
           <View style={styles.group}>
-            <Choice
-              icon="monitor"
-              title={computerName(computers.current)}
-              detail={
-                (current.relay ? "账号中继" : "直连") + " · " + currentStatus + " · 返回工作台"
-              }
-              onPress={onCurrent}
-              featured
-            />
+            {wrapAddress(
+              current.origin,
+              <Choice
+                icon="monitor"
+                title={computerName(computers.current)}
+                detail={
+                  (current.relay ? "账号中继" : "直连") + " · " + currentStatus + " · 返回工作台"
+                }
+                onPress={onCurrent}
+                featured
+              />,
+              current.relay || !recent.some((item) => item.origin === current.origin),
+            )}
           </View>
         </View>
       )}
@@ -343,6 +454,45 @@ export function DirectComputers({
         </View>
       )}
     </>
+  );
+}
+
+function SwipeAddress({
+  open,
+  setOpen,
+  remove,
+  children,
+}: {
+  open: boolean;
+  setOpen: (value: boolean) => void;
+  remove: () => Promise<void>;
+  children: React.ReactNode;
+}) {
+  const responder = PanResponder.create({
+    onMoveShouldSetPanResponderCapture: (_, gesture) =>
+      Math.abs(gesture.dx) > 14 && Math.abs(gesture.dx) > 1.5 * Math.abs(gesture.dy),
+    onPanResponderRelease: (_, gesture) => {
+      if (Math.abs(gesture.dx) > 28) setOpen(gesture.dx < 0);
+    },
+  });
+  return (
+    <View style={styles.swipe} {...responder.panHandlers}>
+      <View style={{ flex: 1 }}>{children}</View>
+      {open ? (
+        <Pressable accessibilityRole="button" style={styles.remove} onPress={() => void remove()}>
+          <Text style={{ color: "white" }}>删除地址</Text>
+        </Pressable>
+      ) : (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="管理地址"
+          style={styles.more}
+          onPress={() => setOpen(true)}
+        >
+          <Feather name="more-horizontal" size={18} color={colors.muted} />
+        </Pressable>
+      )}
+    </View>
   );
 }
 
@@ -403,6 +553,9 @@ function Choice({
 }
 
 const styles = StyleSheet.create({
+  swipe: { flexDirection: "row", alignItems: "stretch", ...{ touchAction: "pan-y" } },
+  remove: { backgroundColor: colors.err, paddingHorizontal: 16, justifyContent: "center" },
+  more: { width: 44, alignItems: "center", justifyContent: "center" },
   container: {
     flexGrow: 1,
     width: "100%",

@@ -26,6 +26,10 @@ try {
   page.on("websocket", (socket) => unexpected.push("WebSocket " + socket.url()));
   await page.route("**/*", (route) => {
     const request = route.request();
+    if (new URL(request.url()).origin === "https://codeshell.site")
+      return route.fulfill({
+        json: { authenticated: false, cloudTarget: null, registrationAllowed: false },
+      });
     if (
       new URL(request.url()).origin !== url.origin ||
       (demoStarted && ["fetch", "xhr"].includes(request.resourceType()))
@@ -95,6 +99,7 @@ try {
     new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort(),
   );
   await localized.goto(url.href);
+  await localized.getByRole("button", { name: "Skip sign-in and pair by QR code" }).click();
   await localized.getByText("My computers", { exact: true }).waitFor();
   await localized.getByRole("button", { name: "Phone settings" }).click();
   await localized.getByRole("button", { name: "App language" }).click();
@@ -102,6 +107,7 @@ try {
   await localized.getByRole("button", { name: "关闭", exact: true }).click();
   await localized.getByText("我的电脑", { exact: true }).waitFor();
   await localized.reload();
+  await localized.getByRole("button", { name: "跳过登录，扫码直连" }).click();
   await localized.getByText("我的电脑", { exact: true }).waitFor();
   await localized.getByRole("button", { name: "手机设置" }).click();
   await localized.getByRole("button", { name: "界面语言" }).click();

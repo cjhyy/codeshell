@@ -35,7 +35,7 @@ import { MimiWorkspace } from "./MimiWorkspace";
 import { workbenchApi } from "./workbench-api";
 import { PanelsTool } from "./PanelsTool";
 import { NativeTerminal } from "./NativeTerminal";
-import { ChatItemView, transcriptRows, type TranscriptRow } from "./ChatItemView";
+import { ChatItemView, transcriptKey, transcriptRows, type TranscriptRow } from "./ChatItemView";
 import { AccountScreen } from "./AccountScreen";
 import { ChatSettings, modelRoute, NATIVE_PREFIX } from "./ChatSettings";
 import {
@@ -70,30 +70,34 @@ function modelChoice(choice: string, label: string): PhoneModelChoice | undefine
     ? { kind: "native", id: choice.slice(NATIVE_PREFIX.length), label }
     : { kind: "external", id: choice, label };
 }
-function projectName(cwd: string | null | undefined): string {
-  if (!cwd) return "无项目";
-  return cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
-}
-
 type Place = "computer" | "cloud";
 type WorkbenchTab = "chat" | "mimi" | "settings";
 
 type DotPage = "dot" | "panels" | "terminal";
-type Sheet = "sessions" | "projects" | "chat-settings" | { page: DotPage; sessionId: string };
+type Sheet =
+  | "create"
+  | "sessions"
+  | "projects"
+  | "chat-settings"
+  | { page: DotPage; sessionId: string };
 
-type Page = { kind: "home" | "sessions" | "projects" } | { kind: "project"; key: string };
+type Page = { kind: "home" | "sessions" | "projects" } | { kind: "project"; key?: string };
 
 export function RemoteScreen({
   target,
+  rememberAddress,
   onSwitchHost,
+  onAccountChange,
   onConnectionChange,
   onDisconnect,
 }: {
   target: HostTarget;
+  rememberAddress: boolean;
   onSwitchHost: (current?: {
     release: () => Promise<boolean>;
     showPlace: (place: Place) => void;
   }) => void;
+  onAccountChange: (authenticated: boolean) => void;
   onConnectionChange: (computer: CurrentComputer) => void;
   onDisconnect: (reason?: string) => void;
 }) {
@@ -149,6 +153,10 @@ export function RemoteScreen({
   const pendingModel = useRef<{ choice: string; label: string; text: string }>(undefined);
 
   const { origin } = target;
+  const [defaultMode, setDefaultMode] = useState<RemoteApp["permissionMode"]>(() => {
+    const saved = remotePlatform().storage()?.getItem("cs.defaultPermissionMode");
+    return saved === "acceptEdits" || saved === "bypassPermissions" ? saved : "default";
+  });
   const api = useMemo(() => workbenchApi(origin), [origin]);
   const environmentId = target.relay?.environmentId ?? app.hostIdentity?.environmentId;
   const deviceName = target.relay?.name ?? app.hostIdentity?.name ?? new URL(origin).host;
@@ -160,9 +168,9 @@ export function RemoteScreen({
       relay: relay,
       status: app.status,
     });
-    if (!relay && app.status === "online")
+    if (rememberAddress && !relay && app.status === "online")
       void updateRecentComputer(origin, deviceName, environmentId).catch(() => {});
-  }, [origin, deviceName, environmentId, relay, app.status, onConnectionChange]);
+  }, [origin, deviceName, environmentId, relay, app.status, onConnectionChange, rememberAddress]);
   const [lastSession, setLastSession] = useState<{ id: string; title?: string } | null>(() => {
     const id = remotePlatform().storage()?.getItem("cs.lastSession");
     return id ? { id } : null;
@@ -307,15 +315,22 @@ export function RemoteScreen({
     return () => listener.remove();
   }, [back]);
 
-  const openSession = (id?: string, target?: MobileProjectMeta) => {
+  const openSession = (id?: string, target?: MobileProjectMeta | null) => {
     if (app.status !== "online") return;
+    if (!id && target === undefined) {
+      setSheet("create");
+      return;
+    }
     const opened = id
       ? id === app.activeSessionId || app.selectSession(id)
       : app.newSession(
           target?.id ? { projectId: target.id } : (target?.path ?? { projectId: null }),
+          undefined,
+          defaultMode,
         );
     if (opened) {
       if (id && id === app.activeSessionId && !app.loading.sessionHistory) app.reloadHistory?.();
+      setSheet(null);
       sessionOrigin.current = tab;
       setSettingsTarget(null);
       setPlace("computer");
@@ -324,6 +339,15 @@ export function RemoteScreen({
     }
   };
 
+  const openUnassigned = () => {
+    setSelection(undefined);
+    setSheet(null);
+    setSettingsTarget(null);
+    app.refreshSessions([]);
+    setPlace("computer");
+    setTab("chat");
+    setPage({ kind: "project" });
+  };
   const openProject = (item: MobileProjectMeta) => {
     if (app.status !== "online") return;
     setSettingsTarget({ kind: "project", cwd: item.path });
@@ -473,7 +497,7 @@ export function RemoteScreen({
                 : view === "chat"
                   ? selectedTitle || "新会话"
                   : view === "project"
-                    ? project?.name || "项目"
+                    ? project?.name || "无项目"
                     : view === "projects"
                       ? "项目"
                       : "会话"
@@ -518,7 +542,12 @@ export function RemoteScreen({
             />
           </View>
           {tab === "chat" && view === "chat" && (
-            <View style={[ui.row, { justifyContent: "flex-end", paddingLeft: 16 }]}>
+            <View style={[ui.row, { paddingLeft: 16, gap: 8 }]}>
+              <Text style={[ui.muted, { flex: 1 }]} numberOfLines={1}>
+                {currentProject
+                  ? "项目 · " + (currentProject.name || currentProject.path)
+                  : "无项目"}
+              </Text>
               {view === "chat" &&
                 app.status === "online" &&
                 sessionId &&
@@ -567,6 +596,12 @@ export function RemoteScreen({
             />
           ) : tab === "settings" ? (
             <SettingsPanel
+              defaultMode={defaultMode}
+              onDefaultMode={(mode) => {
+                remotePlatform().storage()?.setItem("cs.defaultPermissionMode", mode);
+                setDefaultMode(mode);
+              }}
+              onAccountChange={onAccountChange}
               onMimiSettings={() => setMimiSettings(true)}
               key={targetScope.kind === "global" ? "global" : "project-" + (targetScope.cwd ?? "")}
               target={targetScope}
@@ -597,6 +632,7 @@ export function RemoteScreen({
             />
           ) : view === "projects" ? (
             <ProjectList
+              onUnassigned={openUnassigned}
               projects={app.projects}
               online={app.status === "online"}
               onOpen={openProject}
@@ -606,7 +642,7 @@ export function RemoteScreen({
               app={app}
               project={project}
               scoped={view === "project"}
-              onOpen={(id) => openSession(id, project)}
+              onOpen={(id) => openSession(id, project ?? (view === "project" ? null : undefined))}
             />
           ) : app.subagents?.view?.kind === "session" ? (
             <SubagentScreen
@@ -631,7 +667,7 @@ export function RemoteScreen({
                   label: model?.label ?? "",
                   text: draft.text,
                 };
-                openSession(undefined, currentProject);
+                openSession(undefined, currentProject ?? null);
               }}
               onSettings={() => setSheet("chat-settings")}
             />
@@ -719,15 +755,17 @@ export function RemoteScreen({
       {sheet && (
         <WorkbenchSheet
           title={
-            sheet === "chat-settings"
-              ? "对话设置"
-              : picker
-                ? "会话与项目"
-                : sheet === "dot"
-                  ? "Dot"
-                  : sheet === "panels"
-                    ? "面板"
-                    : "终端"
+            sheet === "create"
+              ? "新会话 · 选择项目"
+              : sheet === "chat-settings"
+                ? "对话设置"
+                : picker
+                  ? "会话与项目"
+                  : sheet === "dot"
+                    ? "Dot"
+                    : sheet === "panels"
+                      ? "面板"
+                      : "终端"
           }
           subtitle={[deviceName, dotSheet ? selectedTitle || "未命名会话" : currentProject?.name]
             .filter(Boolean)
@@ -735,12 +773,19 @@ export function RemoteScreen({
           side={picker ? "left" : sheet === "dot" || sheet === "chat-settings" ? "right" : "full"}
           onClose={closeSheet}
           onBack={
-            !picker && sheet !== "dot" && sheet !== "chat-settings"
+            !picker && sheet !== "create" && sheet !== "dot" && sheet !== "chat-settings"
               ? () => openDotPage("dot")
               : undefined
           }
         >
-          {sheet === "chat-settings" ? (
+          {sheet === "create" ? (
+            <ProjectList
+              projects={app.projects}
+              online={app.status === "online"}
+              onUnassigned={() => openSession(undefined, null)}
+              onOpen={(item) => openSession(undefined, item)}
+            />
+          ) : sheet === "chat-settings" ? (
             <ChatSettings
               app={app}
               api={api}
@@ -772,6 +817,7 @@ export function RemoteScreen({
               </View>
               {sheet === "projects" ? (
                 <ProjectList
+                  onUnassigned={openUnassigned}
                   projects={app.projects}
                   online={app.status === "online"}
                   onOpen={(item) => {
@@ -978,15 +1024,16 @@ function SessionList({
   const needle = query.trim().toLowerCase();
   const sessions = (
     scoped
-      ? app.sessions.filter((s) => project && projectForCwd(s.cwd, app.projects) === project)
+      ? app.sessions.filter((s) => projectForCwd(s.cwd, app.projects) === project)
       : app.sessions
   ).filter(
     (s) =>
       !needle ||
       (s.title || "").toLowerCase().includes(needle) ||
-      projectName(s.cwd).toLowerCase().includes(needle),
+      (projectForCwd(s.cwd, app.projects)?.name || "无项目").toLowerCase().includes(needle) ||
+      s.cwd?.toLowerCase().includes(needle),
   );
-  const canCreate = app.status === "online" && (!scoped || !!project);
+  const canCreate = app.status === "online";
   const renderItem = useCallback(
     ({ item }: { item: MobileSessionMeta }) => {
       const unread = app.unreadSessionIds.has(item.id);
@@ -1007,7 +1054,7 @@ function SessionList({
           </View>
           <View style={[ui.row, { marginTop: 2 }]}>
             <Text style={[ui.muted, { flex: 1 }]} numberOfLines={1}>
-              {projectName(item.cwd)}
+              {projectForCwd(item.cwd, app.projects)?.name || "无项目"}
               {item.model ? ` · ${item.model}` : ""}
             </Text>
             <Text style={ui.muted}>
@@ -1017,7 +1064,7 @@ function SessionList({
         </Pressable>
       );
     },
-    [app.unreadSessionIds, openSessionId, app.status, onOpen],
+    [app.projects, app.unreadSessionIds, openSessionId, app.status, onOpen],
   );
 
   return (
@@ -1042,7 +1089,9 @@ function SessionList({
         </View>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={scoped ? "在此项目中新建会话" : "新对话"}
+          accessibilityLabel={
+            scoped ? (project ? "在此项目中新建会话" : "新建无项目会话") : "新对话"
+          }
           style={[styles.newButton, !canCreate && { opacity: 0.5 }]}
           onPress={() => onOpen()}
           disabled={!canCreate}
@@ -1062,6 +1111,18 @@ function SessionList({
           />
         }
         onEndReached={() => app.sessionsHasMore && app.loadMoreSessions?.()}
+        ListFooterComponent={
+          app.sessionsHasMore ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={app.loading.sessions}
+              onPress={() => app.loadMoreSessions?.()}
+              style={ui.ghostButton}
+            >
+              <Text style={ui.ghostText}>加载更多会话</Text>
+            </Pressable>
+          ) : undefined
+        }
         ListEmptyComponent={
           <Text style={[ui.muted, styles.centerText]}>
             {app.status === "online"
@@ -1098,12 +1159,16 @@ function ChatView({
   list: React.RefObject<FlatList<TranscriptRow> | null>;
 }) {
   // Offset zero is the live tail, even before variable-height Markdown rows are measured.
-  const rows = useMemo(() => transcriptRows(app.chat.items).reverse(), [app.chat.items]);
+
   const [showJump, setShowJump] = useState(false);
   const { t } = usePhoneLanguage();
   const { sending } = composer;
   const online = app.status === "online" && !app.loading.sessionHistory && !app.outputHistoryFailed;
   const running = app.chat.run === "running" || app.chat.run === "waiting";
+  const rows = useMemo(
+    () => transcriptRows(app.chat.items, running).reverse(),
+    [app.chat.items, running],
+  );
   const approvals = app.approvals.filter(
     (a) => !a.roomId && (!a.sessionId || a.sessionId === sessionId),
   );
@@ -1117,9 +1182,9 @@ function ChatView({
   };
   const renderItem = useCallback(
     ({ item }: { item: TranscriptRow }) => (
-      <ChatItemView item={item} load={app.loadHistoryDetail} />
+      <ChatItemView item={item} load={app.loadHistoryDetail} running={running} />
     ),
-    [app.loadHistoryDetail],
+    [app.loadHistoryDetail, running],
   );
 
   const send = () => {
@@ -1151,7 +1216,7 @@ function ChatView({
         maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 80 }}
         style={{ flex: 1 }}
         data={rows}
-        keyExtractor={(item) => item.id}
+        keyExtractor={transcriptKey}
         renderItem={renderItem}
         contentContainerStyle={{ paddingTop: 8, paddingBottom: 12 }}
         onScroll={onScroll}

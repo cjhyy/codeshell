@@ -1,3 +1,4 @@
+import { pairAsGuest } from "./guest-pairing.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 const { chromium } = createRequire(
@@ -92,12 +93,7 @@ try {
   const dot = page.getByRole("button", { name: "打开 Dot", exact: true });
   const text = (value) => page.getByText(value, { exact: true }).filter({ visible: true });
   const close = () => page.getByRole("button", { name: "关闭面板", exact: true }).click();
-  await page.goto(url.href);
-  await text("粘贴配对链接").click();
-  await page
-    .getByLabel("配对链接或电脑地址")
-    .fill(url.origin + "/mobile?pairing=" + "A".repeat(43));
-  await page.getByRole("button", { name: "连接电脑", exact: true }).click();
+  await pairAsGuest(page, url);
   await text("最近项目").waitFor();
   assert.equal(await dot.count(), 0);
   await text("测试项目").click();

@@ -1,3 +1,4 @@
+import { PhoneSettingsButton, usePhoneLanguage } from "./phone-language";
 import { EdgeBack } from "./EdgeBack";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -34,6 +35,11 @@ import { colors, ui } from "./theme";
 export function AccountScreen({
   cloud,
   onBack,
+  entry,
+  onGuest,
+  onAddDirect,
+  onAccountChange,
+  onDemo,
   autoReconnect = false,
   currentOrigin,
   onCurrent,
@@ -47,6 +53,11 @@ export function AccountScreen({
   onConnect,
 }: {
   onBack: () => void;
+  entry?: boolean;
+  onDemo?: () => void;
+  onGuest?: () => void;
+  onAddDirect?: () => void;
+  onAccountChange?: (authenticated: boolean) => void;
   directory?: ReactNode;
   onCloud?: () => void;
   settingsOnly?: boolean;
@@ -61,9 +72,14 @@ export function AccountScreen({
   | { cloud: true; onConnect?: never }
   | { cloud?: false; onConnect?: (target: HostTarget, remembered?: boolean) => void }
 )) {
+  const { t } = usePhoneLanguage();
   const [api] = useState(mobileAccountClient);
   const [session, setSession] = useState<AccountWebSession>();
   const [policy, setPolicy] = useState<Awaited<ReturnType<typeof registrationPolicy>> | null>();
+
+  useEffect(() => {
+    if (session) onAccountChange?.(session.authenticated);
+  }, [session?.authenticated, onAccountChange]);
 
   const [manage, setManage] = useState(false);
   const [deletion, setDeletion] = useState(false);
@@ -214,12 +230,14 @@ export function AccountScreen({
           const signedOut = { authenticated: false, cloudTarget: null };
           api.setSession(signedOut);
           setSession(signedOut);
-        } else
+        } else {
+          setSession({ authenticated: false, cloudTarget: null });
           setError(
             cause instanceof AccountWebError
               ? cause.message
               : "暂时无法读取登录状态，请检查网络后重试。",
           );
+        }
       });
     return () => {
       live.current = false;
@@ -327,7 +345,8 @@ export function AccountScreen({
     setBusy(true);
     setError("");
     try {
-      if (beforeLogout && !(await beforeLogout())) throw new Error("关闭电脑的后台通知失败，请重试。");
+      if (beforeLogout && !(await beforeLogout()))
+        throw new Error("关闭电脑的后台通知失败，请重试。");
       const next = await api.logoutSession();
       if (session?.account?.id)
         await updateRememberedComputers(ACCOUNT_ORIGIN, session.account.id, "clear").catch(
@@ -425,16 +444,23 @@ export function AccountScreen({
               gap: 14,
             }}
           >
-            <Pressable
-              accessibilityRole="button"
-              onPress={back}
-              disabled={busy}
-              style={{ alignSelf: "flex-start", minHeight: 44, justifyContent: "center" }}
-            >
-              <Text style={ui.ghostText}>
-                {deletion ? "返回账号设置" : managing || directory ? "返回" : "返回我的电脑"}
-              </Text>
-            </Pressable>
+            {(!entry || managing) && (
+              <Pressable
+                accessibilityRole="button"
+                onPress={back}
+                disabled={busy}
+                style={{ alignSelf: "flex-start", minHeight: 44, justifyContent: "center" }}
+              >
+                <Text style={ui.ghostText}>
+                  {deletion ? "返回账号设置" : managing || directory ? "返回" : "返回我的电脑"}
+                </Text>
+              </Pressable>
+            )}
+            {entry && !managing && (
+              <View style={{ alignSelf: "flex-end" }}>
+                <PhoneSettingsButton />
+              </View>
+            )}
             <Text
               accessibilityRole="header"
               style={{ color: colors.text, fontWeight: "700", fontSize: 28 }}
@@ -451,9 +477,14 @@ export function AccountScreen({
                         ? "注册 CodeShell 账号"
                         : cloud
                           ? "登录云端工作区"
-                          : "账号登录"}
+                          : t("loginHeading")}
             </Text>
             {!managing && directory}
+            {entry && session?.authenticated && !managing && (
+              <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={onAddDirect}>
+                <Text style={ui.ghostText}>{t("addDirect")}</Text>
+              </Pressable>
+            )}
             {!managing && onCloud && cloudEnabled && (
               <Pressable
                 accessibilityRole="button"
@@ -685,7 +716,7 @@ export function AccountScreen({
                   </Pressable>
                 )}
               </>
-            ) : !session ? (
+            ) : !session && !entry ? (
               <>
                 {error ? (
                   <Pressable style={ui.ghostButton} onPress={refresh}>
@@ -737,7 +768,7 @@ export function AccountScreen({
                 )}
                 <Pressable
                   accessibilityRole="button"
-                  disabled={busy}
+                  disabled={busy || !session}
                   style={ui.button}
                   onPress={() => void submit()}
                 >
@@ -767,6 +798,21 @@ export function AccountScreen({
                 )}
               </>
             )}
+            {entry && !session?.authenticated && (
+              <Pressable
+                accessibilityRole="button"
+                style={ui.ghostButton}
+                disabled={busy}
+                onPress={onGuest}
+              >
+                <Text style={ui.ghostText}>{t("skipLogin")}</Text>
+              </Pressable>
+            )}
+            {entry && onDemo && !managing && (
+              <Pressable accessibilityRole="button" onPress={onDemo} style={ui.ghostButton}>
+                <Text style={ui.muted}>{t("demoStart")}</Text>
+              </Pressable>
+            )}
             {!!error && (
               <Text accessibilityRole="alert" style={{ color: colors.err }}>
                 {error}
@@ -774,7 +820,7 @@ export function AccountScreen({
             )}
           </ScrollView>
         </KeyboardAvoidingView>
-        <EdgeBack onBack={back} />
+        {(!entry || managing) && <EdgeBack onBack={back} />}
       </SafeAreaView>
     </View>
   );
