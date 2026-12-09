@@ -276,8 +276,41 @@ describe("a pinned model", () => {
         return "{}";
       },
     });
-    await expect(models[0]!(request())).rejects.toThrow("the chosen model is not available");
+    await expect(models[0]!(request())).rejects.toThrow("所选模型已不可用");
     expect(calls).toBe(0);
+  });
+
+  test("a pinned external key that fails is an error, never an API model", async () => {
+    let native = 0;
+    const models = createReplyModels("/unused", {
+      modelKey: "codex/gpt-6.1-sol",
+      readSettings: () => settings(),
+      external: async () => {
+        throw new Error("External quota unavailable");
+      },
+      callNative: async () => {
+        native++;
+        return "{}";
+      },
+    });
+    expect(models).toHaveLength(1);
+    await expect(models[0]!(request())).rejects.toThrow("External quota unavailable");
+    expect(native).toBe(0);
+  });
+
+  test("an empty key pins nothing: Mimi's external runtime still answers alone", async () => {
+    const options = {
+      modelKey: "",
+      readSettings: () => settings({ pet: { chatModelKey: "codex/gpt-6.1-sol" } }),
+      external: async () => "{}",
+      callNative: async () => {
+        throw new Error("Native inference must not run");
+      },
+    };
+    expect(replyModelChannel("/unused", options)).toBe("external");
+    const models = createReplyModels("/unused", options);
+    expect(models).toHaveLength(1);
+    expect(await models[0]!(request())).toBe("{}");
   });
 });
 

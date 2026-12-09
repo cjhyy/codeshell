@@ -9,6 +9,8 @@ export interface ExternalReplyModelKind {
   traceSource: string;
   /** Hidden Session id prefix; a random UUID follows. */
   sessionPrefix: string;
+  /** What errors call this question; defaults to the notice reply. */
+  label?: string;
   /** Remove what the stopped hidden Session left in CodeShell's own store. */
   discard?(sessionId: string): Promise<void>;
 }
@@ -26,17 +28,18 @@ export function createPetExternalReplyModel(deps: {
   kind?: ExternalReplyModelKind;
 }): ExternalReplyModel {
   const kind = deps.kind ?? NOTICE_REPLY;
+  const label = kind.label ?? "通知回复";
   return async (modelKey, { systemPrompt, user, signal }) => {
     signal.throwIfAborted();
     const parsed = parseExternalRuntimeModelKey(modelKey);
-    if (!parsed?.model) throw new Error("外部通知回复模型配置无效，未切换到 API 模型。");
+    if (!parsed?.model) throw new Error(`外部${label}模型配置无效，未切换到 API 模型。`);
     const service = deps.service();
-    if (!service) throw new Error("外部通知回复模型尚未就绪，未切换到 API 模型。");
+    if (!service) throw new Error(`外部${label}模型尚未就绪，未切换到 API 模型。`);
     const sessionId = `${kind.sessionPrefix}${randomUUID()}`;
     const assertCurrent = () => {
       signal.throwIfAborted();
       if (deps.service()?.epoch !== service.epoch)
-        throw new Error("通知回复运行环境已改变，请重试。");
+        throw new Error(`${label}运行环境已改变，请重试。`);
     };
     let stopping: Promise<void> | undefined;
     const stop = () => (stopping ??= service.stop(sessionId));
@@ -46,14 +49,12 @@ export function createPetExternalReplyModel(deps: {
     });
     void aborted.catch(() => undefined);
     const onAbort = () => {
-      rejectAbort(signal.reason ?? new Error("通知回复解读已取消。"));
+      rejectAbort(signal.reason ?? new Error(`${label}解读已取消。`));
       void stop().catch(() => undefined);
     };
     signal.addEventListener("abort", onAbort, { once: true });
-    let started = false;
     try {
       assertCurrent();
-      started = true;
       await Promise.race([
         service.ensure({
           kind: parsed.kind,
@@ -78,13 +79,13 @@ export function createPetExternalReplyModel(deps: {
         aborted,
       ]);
       assertCurrent();
-      if (!outcome.ok) throw new Error(outcome.text || "外部通知回复解读失败，未切换到 API 模型。");
+      if (!outcome.ok) throw new Error(outcome.text || `外部${label}解读失败，未切换到 API 模型。`);
       return outcome.text ?? "";
     } finally {
       signal.removeEventListener("abort", onAbort);
       await stop();
       // Only after the runtime is gone, and never instead of the answer or its error.
-      if (started) await kind.discard?.(sessionId).catch(() => undefined);
+      await kind.discard?.(sessionId).catch(() => undefined);
     }
   };
 }

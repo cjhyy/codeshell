@@ -39,10 +39,15 @@ export interface ReplyModelOptions {
   ) => Promise<string>;
 }
 
+/** An empty key pins nothing: the chain follows Mimi as if none was given. */
+function pinnedModelKey(options: Pick<ReplyModelOptions, "modelKey">): string | undefined {
+  return options.modelKey || undefined;
+}
+
 /** The pinned model, else Mimi's own, else the default session model. */
 function selectedModelKey(settings: Settings, options: Pick<ReplyModelOptions, "modelKey">) {
   return (
-    options.modelKey ??
+    pinnedModelKey(options) ??
     petChatModelKeyFromSettings(settings) ??
     sessionModelKeyFromSettings(settings)
   );
@@ -65,8 +70,8 @@ export function replyModelChannel(
   const selected = selectedModelKey(settings, options);
   if (parseExternalRuntimeModelKey(selected)) return "external";
   const usable = (pick: string | undefined) => resolveLLMConfigForTag(settings, "text", pick);
-  if (options.modelKey)
-    return usable(options.modelKey)?.modelKey === options.modelKey ? "api" : "none";
+  const pinned = pinnedModelKey(options);
+  if (pinned) return usable(pinned)?.modelKey === pinned ? "api" : "none";
   return (usable(resolveAuxKey(settings)) ?? usable(selected ?? undefined)) ? "api" : "none";
 }
 
@@ -92,7 +97,7 @@ export function createReplyModels(cwd: string, options: ReplyModelOptions = {}):
     return [
       async (request) => {
         request.signal.throwIfAborted();
-        if (!options.external) throw new Error("外部通知回复模型尚未就绪，未切换到 API 模型。");
+        if (!options.external) throw new Error("外部模型尚未就绪，未切换到 API 模型。");
         return options.external(selected!, request);
       },
     ];
@@ -121,13 +126,14 @@ export function createReplyModels(cwd: string, options: ReplyModelOptions = {}):
     async (request) => {
       request.signal.throwIfAborted();
       const resolved = resolveLLMConfigForTag(settings, "text", pick);
-      if (!resolved) throw new Error("no text model is configured");
+      if (!resolved) throw new Error("未配置可用的文本模型。");
       // A pinned connection that no longer resolves must not become another one.
-      if (exact && resolved.modelKey !== pick) throw new Error("the chosen model is not available");
+      if (exact && resolved.modelKey !== pick)
+        throw new Error("所选模型已不可用，未换用其他模型。");
       // The same model as the one tried before: asking it again cannot help.
       const earlier = deduplicate ? resolveLLMConfigForTag(settings, "text", aux) : null;
       if (earlier && JSON.stringify(earlier) === JSON.stringify(resolved))
-        throw new Error("same model as the auxiliary one");
+        throw new Error("与辅助模型相同，无需重复询问。");
       const run = () => callNative(resolved, request, { maxTokens: options.maxTokens ?? 1_000 });
       const accounting = options.accounting;
       const sessionId = accounting?.sessionId();
@@ -140,5 +146,6 @@ export function createReplyModels(cwd: string, options: ReplyModelOptions = {}):
           )
         : run();
     };
-  return options.modelKey ? [call(options.modelKey, false, true)] : [call(aux), call(main, true)];
+  const pinned = pinnedModelKey(options);
+  return pinned ? [call(pinned, false, true)] : [call(aux), call(main, true)];
 }

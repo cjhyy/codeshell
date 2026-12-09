@@ -22,6 +22,8 @@ function harness(
     ensureGate?: Promise<void>;
     ensureFailure?: string;
     kind?: Parameters<typeof createPetExternalReplyModel>[0]["kind"];
+    /** Records stops here too, so their order against a discard can be checked. */
+    order?: string[];
   } = {},
 ) {
   const starts: ExternalRuntimeControlStartRequest[] = [];
@@ -49,6 +51,7 @@ function harness(
     },
     stop: async (sessionId: string) => {
       stops.push(sessionId);
+      options.order?.push(`stop:${sessionId}`);
     },
   } as unknown as Pick<ExternalRuntimeControl, "epoch" | "ensure" | "send" | "stop">;
   const model = createPetExternalReplyModel({
@@ -196,7 +199,7 @@ describe("a Focus organize question", () => {
 
   test("runs under its own preset and trace, and its hidden Session is removed after it stops", async () => {
     const order: string[] = [];
-    const f = harness({ kind: kind(order) });
+    const f = harness({ kind: kind(order), order });
     const result = f.model("codex/gpt-6.1-sol", {
       ...REQUEST,
       signal: new AbortController().signal,
@@ -212,8 +215,19 @@ describe("a Focus organize question", () => {
     expect(order).toEqual([]);
     f.pending.get(start.sessionId)!.resolve({ ok: true, reason: "completed", text: "{}" });
     expect(await result).toBe("{}");
-    expect(f.stops).toEqual([start.sessionId]);
-    expect(order).toEqual([`discard:${start.sessionId}`]);
+    expect(order).toEqual([`stop:${start.sessionId}`, `discard:${start.sessionId}`]);
+  });
+
+  test("a question cancelled while the model answers is stopped first, then removed", async () => {
+    const order: string[] = [];
+    const f = harness({ kind: kind(order), order });
+    const controller = new AbortController();
+    const result = f.model("codex/gpt-6.1-sol", { ...REQUEST, signal: controller.signal });
+    await f.sent;
+    const id = f.sends[0]!.sessionId;
+    controller.abort(new Error("Organize timed out"));
+    await expect(result).rejects.toThrow("Organize timed out");
+    expect(order).toEqual([`stop:${id}`, `discard:${id}`]);
   });
 
   test("a failed or cancelled question is removed too, and a failed removal never hides the outcome", async () => {
@@ -236,6 +250,67 @@ describe("a Focus organize question", () => {
     await f.sent;
     f.pending.get(f.sends[0]!.sessionId)!.resolve({ ok: true, reason: "completed", text: "{}" });
     expect(await result).toBe("{}");
+  });
+
+  test("the removal has finished by the time the question returns", async () => {
+    const order: string[] = [];
+    const f = harness({
+      kind: kind(order, async (id) => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        order.push(`discard:${id}`);
+      }),
+    });
+    const result = f.model("codex/gpt-6.1-sol", {
+      ...REQUEST,
+      signal: new AbortController().signal,
+    });
+    await f.sent;
+    f.pending.get(f.sends[0]!.sessionId)!.resolve({ ok: true, reason: "completed", text: "{}" });
+    await result;
+    expect(order).toEqual([`discard:${f.sends[0]!.sessionId}`]);
+  });
+
+  test("a kind with a label names itself in its errors, not the notice reply", async () => {
+    const order: string[] = [];
+    const labelled = { ...kind(order), label: "Focus 整理" };
+    const bad = harness({ kind: labelled });
+    const message = async (run: () => Promise<string>) =>
+      run().then(
+        () => "",
+        (error: Error) => error.message,
+      );
+    const invalid = await message(() =>
+      bad.model("codex/", { ...REQUEST, signal: new AbortController().signal }),
+    );
+    expect(invalid).toContain("Focus 整理");
+    expect(invalid).not.toContain("通知回复");
+    const unavailable = createPetExternalReplyModel({
+      service: () => null,
+      cwd: "/unused",
+      kind: labelled,
+    });
+    const notReady = await message(() =>
+      unavailable("codex/gpt-6.1-sol", { ...REQUEST, signal: new AbortController().signal }),
+    );
+    expect(notReady).toContain("Focus 整理");
+    expect(notReady).not.toContain("通知回复");
+    const f = harness({ kind: labelled });
+    const result = f.model("codex/gpt-6.1-sol", {
+      ...REQUEST,
+      signal: new AbortController().signal,
+    });
+    await f.sent;
+    f.pending.get(f.sends[0]!.sessionId)!.resolve({ ok: false, reason: "model_error", text: "" });
+    const failed = await message(() => result);
+    expect(failed).toContain("Focus 整理");
+    expect(failed).not.toContain("通知回复");
+    const g = harness({ kind: labelled });
+    const controller = new AbortController();
+    const cancelled = g.model("codex/gpt-6.1-sol", { ...REQUEST, signal: controller.signal });
+    await g.sent;
+    controller.abort();
+    const text = await message(() => cancelled);
+    expect(text).not.toContain("通知回复");
   });
 
   test("a question that never reached the runtime leaves nothing to remove", async () => {
