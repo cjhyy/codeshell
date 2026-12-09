@@ -198,7 +198,10 @@ try {
   releaseManager.resolve();
   const appendRaw = await Promise.race([appendReceipt.promise, deadline]);
   assert.equal(JSON.parse(appendRaw).status, "queued", appendRaw);
-  assert.equal((await manager).delegation?.taskId, task.id);
+  const managerReply = await manager;
+  assert.equal(managerReply.delegation?.taskId, task.id);
+  // Mimi's shared Session has no owning window; its Run must still finalize.
+  assert.equal(managerReply.result?.reason, "completed", JSON.stringify(managerReply).slice(-1500));
   assert.equal((await dispatch()).delegation?.taskId, task.id);
   assert.equal(workRequests, 1);
   assert.equal((await readRows()).length, 1);
@@ -220,7 +223,8 @@ try {
   ]);
   assert.equal(state.status, "unchanged", JSON.stringify(state));
   assert.ok(state.allowedActions.includes("cancel"), JSON.stringify(state));
-  await later;
+  const laterReply = await later;
+  assert.equal(laterReply.result?.reason, "completed", JSON.stringify(laterReply).slice(-1500));
   releaseWork.resolve();
   await Promise.race([appended.promise, deadline]);
   console.log(
