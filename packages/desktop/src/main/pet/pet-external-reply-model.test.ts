@@ -365,3 +365,82 @@ describe("a Focus organize question", () => {
     expect(order).toEqual([]);
   });
 });
+
+describe("what a notice reply says when it fails", () => {
+  type Service = Pick<ExternalRuntimeControl, "epoch" | "ensure" | "send" | "stop">;
+  const service = (overrides: Partial<Record<keyof Service, unknown>> = {}) =>
+    ({
+      epoch: 1,
+      ensure: async () => ({}),
+      send: async () => ({ ok: true, reason: "completed", text: "{}" }),
+      stop: async () => undefined,
+      ...overrides,
+    }) as unknown as Service;
+  const reason = (run: Promise<unknown>) =>
+    run.then(
+      () => "answered",
+      (error: Error) => error.message,
+    );
+  const signal = () => new AbortController().signal;
+
+  /** A signal that aborts without a reason, as a caller's own cancel can. */
+  class BareSignal extends EventTarget {
+    aborted = false;
+    reason = undefined;
+    throwIfAborted() {}
+    abort() {
+      this.aborted = true;
+      this.dispatchEvent(new Event("abort"));
+    }
+  }
+
+  test("each failure says its whole sentence", async () => {
+    const ready = createPetExternalReplyModel({ service: () => service(), cwd: "/unused" });
+    expect(await reason(ready("codex/", { ...REQUEST, signal: signal() }))).toBe(
+      "外部通知回复模型配置无效，未切换到 API 模型。",
+    );
+
+    const missing = createPetExternalReplyModel({ service: () => null, cwd: "/unused" });
+    expect(await reason(missing("codex/gpt-6.1-sol", { ...REQUEST, signal: signal() }))).toBe(
+      "外部通知回复模型尚未就绪，未切换到 API 模型。",
+    );
+
+    // The runtime is replaced while the hidden Session starts.
+    let current: Service = service({
+      ensure: async () => {
+        current = service({ epoch: 2 });
+        return {};
+      },
+    });
+    const replaced = createPetExternalReplyModel({ service: () => current, cwd: "/unused" });
+    expect(await reason(replaced("codex/gpt-6.1-sol", { ...REQUEST, signal: signal() }))).toBe(
+      "通知回复运行环境已改变，请重试。",
+    );
+
+    const bare = new BareSignal();
+    const never = createPetExternalReplyModel({
+      service: () =>
+        service({
+          send: () => {
+            queueMicrotask(() => bare.abort());
+            return new Promise(() => {});
+          },
+        }),
+      cwd: "/unused",
+    });
+    expect(
+      await reason(
+        never("codex/gpt-6.1-sol", { ...REQUEST, signal: bare as unknown as AbortSignal }),
+      ),
+    ).toBe("通知回复解读已取消。");
+
+    const silent = createPetExternalReplyModel({
+      service: () =>
+        service({ send: async () => ({ ok: false, reason: "model_error", text: "" }) }),
+      cwd: "/unused",
+    });
+    expect(await reason(silent("codex/gpt-6.1-sol", { ...REQUEST, signal: signal() }))).toBe(
+      "外部通知回复解读失败，未切换到 API 模型。",
+    );
+  });
+});
