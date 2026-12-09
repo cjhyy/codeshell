@@ -81,7 +81,7 @@ export function RecentFocusResult({
 
 /**
  * A recent session's Focus menu: 加入 Focus… pins the session to a Focus;
- * a left-out session shows 不计入 and can count again. The pieces sit in the
+ * a left-out session shows 不计入 and offers only to count it again. The pieces sit in the
  * row's wrapping flex line; the open menu takes a line of its own.
  */
 export function RecentFocusMenu({ focus, session }: { focus: FocusData; session: string }) {
@@ -125,16 +125,19 @@ export function RecentFocusMenu({ focus, session }: { focus: FocusData; session:
       </Button>
       {open === "menu" && (
         <div className="flex basis-full flex-wrap gap-1 pl-10">
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            data-pet-recent-focus-action="add"
-            className="h-6 px-2 text-xs"
-            onClick={() => setOpen("pick")}
-          >
-            {t("focus.recent.add")}
-          </Button>
+          {/* A left-out session is never read, so a pin would file nothing: count it in first. */}
+          {!ignored && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              data-pet-recent-focus-action="add"
+              className="h-6 px-2 text-xs"
+              onClick={() => setOpen("pick")}
+            >
+              {t("focus.recent.add")}
+            </Button>
+          )}
           {ignored && (
             <Button
               type="button"

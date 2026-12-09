@@ -158,6 +158,8 @@ describe("Focus in recent sessions", () => {
       await view.waitForText("已加入「0.12 发版」。还没整理过的会话，下次整理时归入。");
 
       await view.click("data-pet-recent-focus-menu", "claude:cc-1");
+      // Pinning a left-out session would file nothing; it has to count again first.
+      expect(view.has("data-pet-recent-focus-action", "add")).toBe(false);
       await view.click("data-pet-recent-focus-action", "unignore");
       await view.waitForText("已恢复计入，下次整理会读这个会话");
       expect(fake.edits).toEqual([
