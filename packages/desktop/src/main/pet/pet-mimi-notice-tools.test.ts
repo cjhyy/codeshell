@@ -10,6 +10,10 @@ import {
   PET_NOTIFICATION_SETTINGS_QUERY_ACTION,
   PET_TRIGGERS_QUERY_ACTION,
 } from "@cjhyy/code-shell-pet/protocol";
+import {
+  focusOrganizeFromSettings,
+  type FocusOrganizeChange,
+} from "../../shared/focus-settings.js";
 import type { HostActionHandler } from "../host-action-dispatch.js";
 import type { ImGatewayOwnerChannel } from "../im-gateway-service.js";
 import type { PetHostActionContext } from "./pet-dispatch-service.js";
@@ -138,11 +142,16 @@ function fixture() {
     settings.value = { pet: { ...pet, notifications: merge(current, notifications) } };
     created.settingsChanged();
   };
+  const focusWrites: FocusOrganizeChange[] = [];
   const controls: PetNoticeControls = createPetNoticeControls({
     notices: created,
     ownerChannels: () => channels,
     goals: { readActiveGoal: () => undefined },
     writeNotificationSettings,
+    focusOrganize: () => focusOrganizeFromSettings(settings.value),
+    writeFocusOrganize: async (change) => {
+      focusWrites.push(change);
+    },
     now: () => clock,
   });
   const handlers = new Map<string, HostActionHandler>();
@@ -166,7 +175,7 @@ function fixture() {
     now: () => clock,
     timezoneOffsetMin: () => OFFSET,
   });
-  return { wiring: created, controls, settings, writes, handlers, ledger, tools };
+  return { wiring: created, controls, settings, writes, focusWrites, handlers, ledger, tools };
 }
 
 function draft(overrides: Partial<NoticeRecordInput> = {}): NoticeRecordInput {
@@ -440,6 +449,21 @@ describe("Triggers and settings queries", () => {
       actions: ["pause", "cancel"],
     });
     expect(JSON.stringify(result)).not.toContain("owner-dm");
+  });
+
+  test("the daily Focus organize is the settings', not one of Mimi's triggers", async () => {
+    const f = fixture();
+    const triggers = (await read(f, PET_TRIGGERS_QUERY_ACTION)).triggers as Array<{ id: string }>;
+    expect(triggers.map((row) => row.id)).not.toContain("system-focus-organize");
+    // The owner's rule list still shows it.
+    expect((await f.controls.getState()).rules?.map((row) => row.id)).toContain(
+      "system-focus-organize",
+    );
+    const change = f.tools.hostActions.noticeTriggerMutation!;
+    await expect(
+      change({ ruleId: "system-focus-organize", action: "enable" }, DESKTOP),
+    ).rejects.toThrow("找不到这条提醒");
+    expect(f.focusWrites).toEqual([]);
   });
 
   test("ended rules only on request", async () => {

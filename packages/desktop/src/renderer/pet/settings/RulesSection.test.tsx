@@ -79,6 +79,21 @@ const SYSTEM: PetNoticeRuleSummary[] = [
   },
 ];
 
+const FOCUS: PetNoticeRuleSummary = {
+  id: "system-focus-organize",
+  version: 2,
+  kind: "system-focus",
+  state: "active",
+  source: "system",
+  dailyAt: "22:30",
+  schedule: { cron: "30 22 * * *", timezone: "Asia/Shanghai", nextAt: NEXT },
+  lastFiredAt: LAST,
+  lastOutcome: "failed",
+  target: { kind: "focus" },
+  actions: ["pause"],
+  updatedAt: 6,
+};
+
 const SESSION: PetNoticeRuleSummary = {
   id: "rule-session",
   version: 2,
@@ -250,6 +265,24 @@ describe("Mimi settings › 规则与跟进", () => {
     const [ended] = find(container, "data-pet-rule", "rule-ended");
     expect(text(ended)).toContain("已提醒");
     expect(find(ended, "data-rule-action")).toHaveLength(0);
+  });
+
+  test("the daily Focus organize is one of Mimi's own: where its result goes, and its switch", async () => {
+    const view = await mount({ rules: [...SYSTEM, FOCUS] });
+    const [row] = find(view.container, "data-pet-rule", "system-focus-organize");
+    expect(text(row)).toContain("每天整理 Focus");
+    expect(text(row)).toContain("Mimi 自带");
+    expect(text(row)).toContain("每天 22:30");
+    expect(text(row)).toContain("整理结果在 Focus 标签里，不发消息");
+    expect(text(find(row, "data-rule-next")[0])).toContain(`下次 ${ruleTime(NEXT, "zh")}`);
+    // It tells no one: the last run organized, or it did not.
+    expect(text(find(row, "data-rule-last")[0])).toBe(`上次 ${ruleTime(LAST, "zh")}：没整理成`);
+    const [pause] = find(row, "data-rule-action", "pause");
+    expect(pause.getAttribute("aria-label")).toBe("暂停“每天整理 Focus”");
+    await click(pause);
+    expect(view.calls).toEqual([
+      { ruleId: "system-focus-organize", expectedVersion: 2, action: "pause" },
+    ]);
   });
 
   test("lists are labelled and each action button names its rule", async () => {

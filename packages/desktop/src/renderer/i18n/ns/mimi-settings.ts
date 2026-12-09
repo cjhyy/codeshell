@@ -69,6 +69,7 @@ export const mimiSettings = {
           morning: "晨报",
           evening: "收工小结",
           heartbeat: "心跳",
+          focusOrganize: "每天整理 Focus",
         },
         source: {
           owner: "自己设的",
@@ -108,6 +109,7 @@ export const mimiSettings = {
           chatDirect: "回到{channel}私聊",
           chatGroup: "回到{channel}群聊",
           notReady: "（未就绪）",
+          focus: "整理结果在 Focus 标签里，不发消息",
         },
         last: "上次 {time}：{outcome}",
         outcome: {
@@ -115,6 +117,8 @@ export const mimiSettings = {
           launched: "已续办",
           failed: "没发出",
           unknown: "结果待核实",
+          organized: "已整理",
+          notOrganized: "没整理成",
         },
         action: {
           pause: "暂停",
@@ -256,6 +260,7 @@ export const mimiSettings = {
           morning: "Morning brief",
           evening: "Evening wrap-up",
           heartbeat: "Heartbeat",
+          focusOrganize: "Daily Focus organize",
         },
         source: {
           binding: "Linked conversation",
@@ -295,6 +300,7 @@ export const mimiSettings = {
           chatDirect: "Back to the {channel} direct chat",
           chatGroup: "Back to the {channel} group chat",
           notReady: " (not ready)",
+          focus: "Results appear in the Focus tab; nothing is sent",
         },
         last: "Last {time}: {outcome}",
         outcome: {
@@ -302,6 +308,8 @@ export const mimiSettings = {
           launched: "continued",
           failed: "not sent",
           unknown: "result unconfirmed",
+          organized: "organized",
+          notOrganized: "not organized",
         },
         action: {
           pause: "Pause",

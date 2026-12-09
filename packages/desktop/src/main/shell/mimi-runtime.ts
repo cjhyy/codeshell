@@ -56,7 +56,11 @@ import {
   petMemoryAutoExtractSettingsPatch,
   resolvePetDelegatedPermissionMode,
 } from "../../shared/pet-settings.js";
-import { focusOrganizeFromSettings } from "../../shared/focus-settings.js";
+import {
+  focusOrganizeFromSettings,
+  focusOrganizeSettingsPatch,
+  type FocusOrganizeChange,
+} from "../../shared/focus-settings.js";
 import { sessionModelKeyFromSettings } from "../../shared/session-model-default.js";
 import { createExternalRuntimeHostSubmission } from "../external-runtime-host-submission.js";
 import {
@@ -272,7 +276,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       );
     };
     // `pet.focus.organize`, read fresh like the notices' settings (unreadable
-    // reads as the defaults, as theirs does).
+    // reads as the defaults, as theirs does); written like them.
     const readFocusOrganize = () => {
       try {
         return focusOrganizeFromSettings(
@@ -282,6 +286,13 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         dlog("main", "pet.focus.settings_read_failed", { error: String(error) });
         return focusOrganizeFromSettings(undefined);
       }
+    };
+    const writeFocusOrganize = async (change: FocusOrganizeChange) => {
+      await desktopHost.callBusiness(
+        "settings/patch",
+        { scope: "user", patch: focusOrganizeSettingsPatch(change) },
+        currentMimiRuleDocument(),
+      );
     };
     // Mimi's Notices / Triggers / ManageTrigger / NotificationSettings (design §4.7).
     const mimiNoticeTools = wireMimiNoticeTools({
@@ -529,6 +540,8 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         goals: sessionStore,
         proactive: () => petProactive.status(),
         writeNotificationSettings: writePetNotificationSettings,
+        focusOrganize: readFocusOrganize,
+        writeFocusOrganize,
         cancelFollowUp: (followUpId, expectedRevision) =>
           followUpHost({ action: "cancel", followUpId, expectedRevision }),
       })),
