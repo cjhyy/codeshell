@@ -363,7 +363,7 @@ describe("week layout", () => {
     ).toBe([plain, "### C# 迁移 #2", plain, "### 记录", `- ${plain}`].join("\n\n"));
   });
 
-  test("a report always fits the log's limit; the last sections give way first", () => {
+  test("a report always fits the log's limit; paragraphs get shorter before a section gives way", () => {
     const sections = Array.from({ length: WEEK_SECTIONS_MAX }, (_, n) => ({
       title: `${"*".repeat(30)}${n}`,
       text: "<".repeat(350),
@@ -371,8 +371,22 @@ describe("week layout", () => {
     const text = layoutWeek({ summary: "[".repeat(500), sections });
     expect(text.length).toBeLessThanOrEqual(FOCUS_LIMITS.week);
     expect(text.startsWith("\\[".repeat(500))).toBe(true);
-    expect(text).toContain(`${"\\*".repeat(30)}0`);
-    expect(text).not.toContain(`${"\\*".repeat(30)}${WEEK_SECTIONS_MAX - 1}`);
+    // Every Focus keeps its heading; its paragraph was cut, and says so.
+    expect(text.match(/^### /gmu)).toHaveLength(WEEK_SECTIONS_MAX);
+    expect(text).toContain(`${"\\*".repeat(30)}${WEEK_SECTIONS_MAX - 1}`);
+    const paragraphs = text.split("\n\n").filter((block) => block.startsWith("\\<"));
+    expect(paragraphs).toHaveLength(WEEK_SECTIONS_MAX);
+    for (const paragraph of paragraphs) expect(paragraph.endsWith("…")).toBe(true);
+    // A Focus shown by its records keeps its heading the same way.
+    const listed = layoutWeek({
+      summary: "[".repeat(500),
+      sections: sections.map(({ title }) => ({
+        title,
+        newest: ["<".repeat(160), "<".repeat(160)],
+      })),
+    });
+    expect(listed.length).toBeLessThanOrEqual(FOCUS_LIMITS.week);
+    expect(listed.match(/^### /gmu)).toHaveLength(WEEK_SECTIONS_MAX);
     // Within the limits the model is asked to keep, nothing gives way.
     const usual = layoutWeek({
       summary: "总".repeat(500),

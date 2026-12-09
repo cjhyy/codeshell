@@ -168,26 +168,39 @@ export function parseWeekAnswer(raw: string, question: WeekQuestion): WeekAnswer
   };
 }
 
+/** Paragraph lengths tried, longest first, until a report fits the log's limit. */
+const SECTION_CUTS = [SECTION_MAX, 280, 220, 160, 100, 60];
+
 /**
  * The report as stored: the summary, then a section per Focus. Every word
  * the model or the owner wrote is escaped the way the day report escapes it
  * (`shared/focus-markdown.ts`), so a copy pastes as plain text too. Within
- * `FOCUS_LIMITS.week`: the last sections give way if escaping ever made it
- * longer, and the summary alone always fits.
+ * `FOCUS_LIMITS.week`, the paragraphs get shorter, each cut one ending in
+ * "…", before any section gives way: every Focus asked about keeps its
+ * heading. The summary alone always fits.
  */
 export function layoutWeek(answer: WeekAnswer): string {
-  const blocks = [focusMarkdownParagraph(answer.summary)];
-  for (const section of answer.sections)
-    blocks.push(
+  const blocks = (cut: number) => [
+    focusMarkdownParagraph(answer.summary),
+    ...answer.sections.flatMap((section) => [
       `### ${focusMarkdownHeading(section.title)}`,
       "text" in section
-        ? focusMarkdownParagraph(section.text)
-        : section.newest.map((line) => `- ${focusMarkdownParagraph(line)}`).join("\n"),
-    );
-  let text = blocks.join("\n\n");
-  while (text.length > FOCUS_LIMITS.week && blocks.length > 1) {
-    blocks.splice(-2, 2);
-    text = blocks.join("\n\n");
+        ? focusMarkdownParagraph(focusLine(section.text, cut))
+        : section.newest
+            .map((line) => `- ${focusMarkdownParagraph(focusLine(line, cut))}`)
+            .join("\n"),
+    ]),
+  ];
+  for (const cut of SECTION_CUTS) {
+    const text = blocks(cut).join("\n\n");
+    if (text.length <= FOCUS_LIMITS.week) return text;
+  }
+  // Only text made almost wholly of escaped characters gets here.
+  const kept = blocks(SECTION_CUTS.at(-1)!);
+  let text = kept.join("\n\n");
+  while (text.length > FOCUS_LIMITS.week && kept.length > 1) {
+    kept.splice(-2, 2);
+    text = kept.join("\n\n");
   }
   return text;
 }
