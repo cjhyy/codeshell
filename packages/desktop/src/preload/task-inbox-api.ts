@@ -5,6 +5,13 @@ import type {
   FocusTaskInboxRequest,
   FocusUsage,
 } from "../shared/focus-items.js";
+import type {
+  FocusEditInput,
+  FocusEditReply,
+  FocusLogResult,
+  FocusOrganizeStatus,
+  FocusViewQuery,
+} from "../shared/focus-log.js";
 import type { IpcRenderer, IpcRendererEvent } from "electron";
 import type {
   TaskInboxRecordV1,
@@ -37,6 +44,13 @@ export interface TaskInboxApi {
   focusSource?(key: string): Promise<TaskInboxRecordV1 | null>;
   focusSources?(query?: TaskInboxQuery): Promise<TaskInboxListResult>;
   focus?(input: FocusCommand): Promise<FocusReply>;
+  /** The Mimi workbench's Focus: one view of the log. */
+  focusRead?<Q extends FocusViewQuery>(
+    query: Q,
+  ): Promise<FocusLogResult<{ type: "read"; query: Q }>>;
+  focusEdit?(edit: FocusEditInput): Promise<FocusEditReply>;
+  /** "start" begins a run or joins the one in flight; both answer with the current status. */
+  focusOrganize?(action: "start" | "status"): Promise<FocusOrganizeStatus>;
   list(query?: TaskInboxQuery): Promise<TaskInboxListResult>;
   get(taskKey: string): Promise<TaskInboxRecordV1 | null>;
   act(input: {
@@ -77,6 +91,9 @@ export function createTaskInboxApi(
     focusSource: (key) => focus("source", key),
     focusSources: (query) => focus("sources", query),
     focus: (input) => focus("items", input),
+    focusRead: (query) => focus("read", query),
+    focusEdit: (edit) => focus("edit", edit),
+    focusOrganize: (action) => focus("organize", action),
     list: list ? (query) => list(query, listIpc) : listIpc,
     get: get ? (key) => get(key, getIpc) : getIpc,
     intent: sendIntent,

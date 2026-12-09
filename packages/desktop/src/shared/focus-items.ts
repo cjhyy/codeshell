@@ -27,7 +27,17 @@ export type FocusReply = { items: FocusItem[] } | { status: "saved" | "stale"; i
 
 export interface FocusTaskInboxRequest {
   type: "focus";
-  operation: "view" | "summary" | "usage" | "source" | "sources" | "items";
+  operation:
+    | "view"
+    | "summary"
+    | "usage"
+    | "source"
+    | "sources"
+    | "items"
+    // The Mimi workbench's Focus (shared/focus-log.ts); these work with the task inbox off.
+    | "read"
+    | "edit"
+    | "organize";
   input?: unknown;
 }
 

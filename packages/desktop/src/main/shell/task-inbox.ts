@@ -21,6 +21,7 @@ import {
 import { createTaskInboxService } from "../task-inbox/task-inbox-service.js";
 import { createTaskInboxBackgroundHost } from "../task-inbox/task-inbox-background-host.js";
 import { registerTaskInboxIpc } from "../task-inbox/task-inbox-ipc.js";
+import { createDesktopFocus } from "../focus/focus-wiring.js";
 
 /** Connect live native executors and the document-scoped UI to the durable Host projection. */
 export function createDesktopTaskInbox({
@@ -33,6 +34,7 @@ export function createDesktopTaskInbox({
   taskInboxAutomationSessions,
   taskInboxDisposers,
   appRendererNavigation,
+  mimiSessionId,
 }: {
   desktopHost: Pick<
     ReturnType<typeof createDesktopHost>,
@@ -52,6 +54,8 @@ export function createDesktopTaskInbox({
   taskInboxAutomationSessions: Map<string, string>;
   taskInboxDisposers: Array<() => void>;
   appRendererNavigation: Pick<AppRendererNavigation, "assertSender">;
+  /** Mimi's own Session, once known: Focus charges its API-model calls there. */
+  mimiSessionId(): string | undefined;
 }) {
   const { listDiskSessions, automation: cron } = desktopHost;
   async function listAllDiskSessions(
@@ -172,6 +176,12 @@ export function createDesktopTaskInbox({
     enabled: taskInboxEnabled,
     onError: (error) => dlog("main", "task-inbox.projection.failed", { error: String(error) }),
   });
+  const focus = createDesktopFocus({
+    callBusiness: desktopHost.callBusiness,
+    externalControl: () => externalRuntime.control,
+    windows: () => [...mainWindows],
+    mimiSessionId,
+  });
   taskInboxDisposers.push(
     registerTaskInboxIpc(
       ipcMain,
@@ -192,6 +202,7 @@ export function createDesktopTaskInbox({
             return false;
           }
         },
+        actions: focus.actions,
       },
     ),
   );

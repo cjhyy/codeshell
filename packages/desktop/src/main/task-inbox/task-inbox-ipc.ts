@@ -57,6 +57,8 @@ export function registerTaskInboxIpc(
     summarize(input: FocusSummaryInput, signal: AbortSignal): Promise<FocusSummaryReply>;
     usage(input: FocusUsageQuery): Promise<FocusUsage>;
     authorize(record: TaskInboxRecordV1): Promise<boolean>;
+    /** Operations that stay available while the task inbox is disabled. */
+    actions?: Readonly<Record<string, (input: unknown) => unknown>>;
   },
 ): () => void {
   const channels: string[] = [];
@@ -66,7 +68,7 @@ export function registerTaskInboxIpc(
   >();
   const focusViews = new FocusViews();
   const pages = createTaskInboxPages((visibility) => service.reconcile(visibility));
-  const assertSender = (event: IpcMainInvokeEvent) => {
+  const assertFrame = (event: IpcMainInvokeEvent) => {
     if (
       !event.senderFrame ||
       !windows().some((window) => !window.isDestroyed() && window.webContents === event.sender) ||
@@ -76,15 +78,31 @@ export function registerTaskInboxIpc(
       throw new Error("Task inbox requires an application window");
     }
     validateFrame?.(event);
+  };
+  const assertSender = (event: IpcMainInvokeEvent) => {
+    assertFrame(event);
     if (!enabled()) throw new Error("Task inbox is disabled");
+  };
+  const isFocusRequest = (input: unknown): input is FocusTaskInboxRequest =>
+    !!input && typeof input === "object" && "type" in input && input.type === "focus";
+  /** The Mimi workbench's Focus operation this request names, if it names one. */
+  const openFocusAction = (input: unknown) => {
+    const operation = isFocusRequest(input) ? input.operation : undefined;
+    return typeof operation === "string" &&
+      focus?.actions &&
+      Object.hasOwn(focus.actions, operation)
+      ? focus.actions[operation]
+      : undefined;
   };
   const handle = (
     channel: string,
     action: (event: IpcMainInvokeEvent, input: unknown) => unknown,
+    needsInbox: (input: unknown) => boolean = () => true,
   ) => {
     channels.push(channel);
     ipc.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
-      assertSender(event);
+      assertFrame(event);
+      if (needsInbox(args[0]) && !enabled()) throw new Error("Task inbox is disabled");
       if (args.length > 1) throw new Error("Invalid task inbox arguments");
       return action(event, args[0]);
     });
@@ -270,19 +288,25 @@ export function registerTaskInboxIpc(
   handle("taskInbox:list", (event, input) =>
     pages.list(event.senderFrame!, parseTaskInboxListQuery(input), () => assertSender(event)),
   );
-  handle("taskInbox:intent", (event, input) => {
-    if (input && typeof input === "object" && "type" in input && input.type === "focus") {
-      const request = input as FocusTaskInboxRequest;
-      if (Object.keys(request).some((key) => !["type", "operation", "input"].includes(key)))
-        throw Error("Invalid Focus task inbox request");
-      const action = focusActions.get(request.operation);
-      if (!action) throw Error("Focus operation is unavailable");
-      return action(event, request.input);
-    }
-    return withCaller(event, () =>
-      service.applyIntent(parseTaskInboxIntent(input), () => assertSender(event)),
-    );
-  });
+  handle(
+    "taskInbox:intent",
+    (event, input) => {
+      if (isFocusRequest(input)) {
+        const request = input;
+        if (Object.keys(request).some((key) => !["type", "operation", "input"].includes(key)))
+          throw Error("Invalid Focus task inbox request");
+        const open = openFocusAction(request);
+        if (open) return open(request.input);
+        const action = focusActions.get(request.operation);
+        if (!action) throw Error("Focus operation is unavailable");
+        return action(event, request.input);
+      }
+      return withCaller(event, () =>
+        service.applyIntent(parseTaskInboxIntent(input), () => assertSender(event)),
+      );
+    },
+    (input) => !openFocusAction(input),
+  );
   handle("taskInbox:get", (_event, input) => {
     const key = checkedTaskText(input, "key", 1100);
     return service.get(key) ?? null;
