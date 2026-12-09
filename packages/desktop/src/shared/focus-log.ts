@@ -356,6 +356,13 @@ export type FocusOrganizeStatus =
       last?: FocusOrganizeResult;
     };
 
+/** A window's Focus request on `taskInbox:intent`; it works with the task inbox off. */
+export interface FocusTaskInboxRequest {
+  type: "focus";
+  operation: "read" | "edit" | "organize";
+  input?: unknown;
+}
+
 export interface FocusDigests {
   /** Oldest first, at most `limit`. */
   segments: FocusSegment[];

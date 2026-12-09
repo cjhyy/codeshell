@@ -44,7 +44,7 @@ import {
 } from "./focus-log-state.js";
 
 const LEGACY_MAX_BYTES = 1024 * 1024;
-/** The old store never held more (`focus-items.ts`); this many still fit one import line. */
+/** The old store (`.focus-v1.json`) never held more; this many still fit one import line. */
 const LEGACY_MAX_ITEMS = 256;
 const LEASE_FILE = ".focus-organize-lease.json";
 

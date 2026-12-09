@@ -1,4 +1,3 @@
-import { createFocusSummaryService } from "../../host/composition/focus-summary.js";
 import type { PetDispatchOptions } from "../pet/pet-dispatch-service.js";
 import { DeferredMemoryRecovery } from "../../host/composition/startup-memory-host.js";
 import { externalRuntimeWorkbench } from "../../host/composition/external-runtime-workbench.js";
@@ -361,7 +360,6 @@ const directSettings = workbenchSettings(
   (requestId, effects) => parent.postMessage({ type: "settings-committed", requestId, effects }),
 );
 const memory = memoryOperations(storage, dreams);
-const summarizeFocus = createFocusSummaryService();
 const business = new HostBusinessCalls({
   ...startupOperations,
   ...cookieFileOperations(storage),
@@ -457,24 +455,6 @@ const business = new HostBusinessCalls({
   "transcripts/mobileInput": async (input) =>
     (await (await storage).request<"delivered" | "absent" | "unknown">("transcripts/mobileInput", input)) ?? "unknown",
   "transcripts/context": transcriptContextOperation(storage),
-  "focus/summary": (input, grant) => summarizeFocus(input,grant.signal),
-  "focus/usage": async (input, grant) => {
-    const owner = await storage;
-    grant.assertCurrent();
-    const result = await owner.request<import("../../shared/focus-items.js").FocusUsage>("focus/usage", input);
-    if (!result) throw Error("Focus usage unavailable");
-    return result;
-  },
-  "focus/items": async (input, grant) => {
-    const owner = await storage;
-    grant.assertCurrent();
-    const result = await owner.request<import("../../shared/focus-items.js").FocusReply>(
-      "focus/items",
-      { input, permit: grant.permit },
-    );
-    if (!result) throw Error("Focus storage unavailable");
-    return result;
-  },
   "focus/log": async (input, grant) => {
     const owner = await storage;
     grant.assertCurrent();

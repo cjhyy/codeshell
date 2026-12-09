@@ -1,4 +1,3 @@
-import { getSessionWorkspaceAuthorityForUi } from "../session-workspace-service.js";
 import { app, ipcMain, type BrowserWindow } from "electron";
 import { resolve } from "node:path";
 import {
@@ -196,20 +195,7 @@ export function createDesktopTaskInbox({
       taskInboxEnabled,
       (event) => appRendererNavigation.assertSender(event),
       desktopHost.withDocumentCaller,
-      {
-        call: (input) => desktopHost.callBusiness("focus/items", input),
-        usage: (input) => desktopHost.callBusiness("focus/usage", input),
-        summarize: (input,signal) => desktopHost.callBusiness("focus/summary",input,signal),
-        authorize: async (record) => {
-          if (!record.sessionId) return true;
-          try {
-            return (await getSessionWorkspaceAuthorityForUi(record.sessionId)).rootStatus === "ok";
-          } catch {
-            return false;
-          }
-        },
-        actions: focus.actions,
-      },
+      { actions: focus.actions },
     ),
   );
 
