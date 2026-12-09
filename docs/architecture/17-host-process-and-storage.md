@@ -206,6 +206,7 @@ L3 的目录查询继续使用已有的目录修改时间和 ID 游标，兼容�
 - **旧版本遇到更新的 schema**：只退回扫描目录（JSON 模式），不隔离、不改名 `current/`，新版本的索引原样保留。只有真正的损坏才隔离。
 - **历史验收记录**：早期 [macOS arm64 降级实测](evidence/l4-downgrade-macos-arm64.json)覆盖 0.12.0-rc.1 到 0.11.0-rc.7，作为历史记录保留，不再是发布门槛。
 - **退役的 Focus 摘要**：旧 Focus 页的摘要缓存 `sessions/.focus-summary-v1.json` 是派生数据。它的用量收据在 `sessions/.usage-ledger/sessions/focus-analysis/` 下；用途 `focus_summary` 已经从账本里删掉，这些收据通不过校验，留着会让每个用量合计都显示「数据不完整」。Host 的启动维护（`startup/quickChats`）找到就删：链接不跟随也不删，收据目录空了才删，失败就等下次启动。「最近会话」旧的整理结果只在 Host 内存里，没有要清的。[清理](../../packages/desktop/src/host/composition/retired-focus-summary.ts)
+- **隐藏问答会话**：Mimi 在外部运行时上问的每个隐藏问题各用一个会话：Focus 整理是 `pet-focus-<UUID>`，通知回复、通知的重要性、主动简报和心跳是 `pet-reply-<UUID>`。会话目录里有问过的内容。Focus 的会话在运行时停掉后就删；通知回复的问完不删。退出、崩溃或停不掉时留下的，以及通知回复的，由启动维护（`startup/quickChats`）删掉超过 15 分钟没有改动的：整理的问题 180 秒就停，其他最多 30 秒，正在问的删不到。[清扫](../../packages/desktop/src/host/composition/hidden-question-sweep.ts)
 
 ### 4.5 用户意图的持久化
 

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import { NOTICE_REPLY_QUESTION_PREFIX } from "../../shared/hidden-questions.js";
 import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { ExternalReplyModel } from "./pet-notice-reply-models.js";
 
@@ -38,7 +39,7 @@ const NOTICE_REPLY_MESSAGES: ExternalReplyMessages = {
 const NOTICE_REPLY: ExternalReplyModelKind = {
   preset: "pet-notice-reply",
   traceSource: "pet-notice-reply-external",
-  sessionPrefix: "pet-reply-",
+  sessionPrefix: NOTICE_REPLY_QUESTION_PREFIX,
 };
 
 /** Hidden, tool-free interpreter calls never share Mimi's conversation or cancel one another. */

@@ -9,7 +9,7 @@ import {
 import { loadProjects } from "../../main/recents-store.js";
 import { resolveNoRepoCwd } from "../../main/no-repo-cwd.js";
 import { assertDesktopSessionId } from "../../main/session-validation.js";
-import { removeLeftoverFocusQuestions } from "./focus-question-sweep.js";
+import { removeLeftoverHiddenQuestions } from "./hidden-question-sweep.js";
 import { removeRetiredFocusSummary } from "./retired-focus-summary.js";
 import type { BusinessMethods } from "./business-calls.js";
 
@@ -28,14 +28,14 @@ export const startupOperations = {
   "startup/settingsSchema"() {
     writeSettingsSchemaFile(join(userHome(), ".code-shell"), { pet: PetSettingsSchema });
   },
-  // Hidden Focus questions are the same kind of leftover as a quick chat.
+  // Hidden question Sessions (Focus organize, notice replies) are leftovers like a quick chat.
   "startup/quickChats": async () => {
     // Not Sessions, so not in the result. Best effort: the next start tries again.
     await removeRetiredFocusSummary().catch(() => 0);
     return [
       ...(await cleanupStaleQuickChatSessions()),
       // Best effort: a sweep that cannot read the folder leaves the quick chats' result alone.
-      ...(await removeLeftoverFocusQuestions().catch(() => [])),
+      ...(await removeLeftoverHiddenQuestions().catch(() => [])),
     ];
   },
   async "startup/cleanupAttachments"({ sessionId }, grant) {
