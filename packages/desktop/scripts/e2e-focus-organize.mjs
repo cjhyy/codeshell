@@ -17,7 +17,16 @@
  */
 /* global window */
 import assert from "node:assert/strict";
-import { appendFile, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
@@ -313,6 +322,13 @@ async function apiModel() {
       await mkdir(join(file, ".."), { recursive: true });
       await writeFile(file, "{}");
     }
+    // A notice reply's hidden question Session from an earlier run, holding what it was asked.
+    const leftover = join(sessionsDir, "pet-reply-44444444-4444-4444-8444-444444444444");
+    await mkdir(leftover, { recursive: true });
+    await writeFile(join(leftover, "transcript.jsonl"), "{}\n");
+    const hourAgo = new Date(Date.now() - 60 * 60_000);
+    await utimes(leftover, hourAgo, hourAgo);
+    retired.push(leftover);
     // The first window asks whether to trust its folder; that answer is not what this tests.
     await seedViewOnlyWorkbench(isolated);
     const fixture = await prepareConfinedElectronFixture({
