@@ -9,7 +9,7 @@ export class WorkbenchCapabilityMissing extends Error {}
 export function workbenchApi(origin: string) {
   let auth: Promise<void> | undefined;
   const platform = remotePlatform();
-  const nativeRelay = !!platform.nativeAccountRelay;
+  let transport = platform.nativeAccountRelay;
   let desktopSession: string | undefined;
   async function withDeadline<T>(
     ms: number,
@@ -42,6 +42,7 @@ export function workbenchApi(origin: string) {
     signal?: AbortSignal,
     method?: "PUT" | "POST",
   ) => {
+    const nativeRelay = !!platform.nativeAccountRelay;
     const relay = nativeRelay || platform.requireAccountRelay;
     const fetchHost = relay ? platform.fetch : nativeFetch;
     const response = await fetchHost(relay ? path : origin + path, {
@@ -80,11 +81,18 @@ export function workbenchApi(origin: string) {
     return response.json();
   };
   async function ready() {
+    // A native link can reconnect through the remembered computer's cookie relay.
+    const current = platform.nativeAccountRelay;
+    if (transport !== current) {
+      transport = current;
+      auth = undefined;
+      desktopSession = undefined;
+    }
     auth ??= withDeadline(10000, "连接电脑超时，请重试。", (signal) =>
       request("/api/v1/desktop/session", remoteDeviceCredential(), undefined, signal),
     ).then(
       (session) => {
-        if (nativeRelay) {
+        if (current && transport === current) {
           if (typeof session?.desktopSession !== "string")
             throw new Error("请更新电脑端以使用中继工作台。");
           desktopSession = session.desktopSession;

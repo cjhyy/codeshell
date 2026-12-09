@@ -1,23 +1,10 @@
 import { Platform } from "react-native";
 import * as SecureStore from "expo-secure-store";
-import type { WebsiteComputer } from "@codeshell/account-ui/website-devices";
+import type { RememberedComputer } from "./remembered-reclaim";
+export { matchesComputer, type RememberedComputer } from "./remembered-reclaim";
 import { hostStorageKey } from "./host-target";
 
-export type RememberedComputer = Pick<
-  WebsiteComputer,
-  "hostId" | "environmentId" | "publicOrigin"
-> & {
-  passcode: string;
-};
-
 const options = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
-export function matchesComputer(saved: RememberedComputer | undefined, host: WebsiteComputer) {
-  return (
-    saved?.hostId === host.hostId &&
-    saved.environmentId === host.environmentId &&
-    saved.publicOrigin === host.publicOrigin
-  );
-}
 function isRemembered(value: unknown): value is RememberedComputer {
   if (!value || typeof value !== "object") return false;
   const item = value as Partial<RememberedComputer>;

@@ -24,6 +24,7 @@ import { ACCOUNT_ORIGIN, mobileAccountClient, registrationPolicy } from "./accou
 import { claimComputer, createFirstPasskey } from "./computer-passkey";
 import { claimNativeRelay } from "./relay-session";
 import { claimComputerWithPasscode } from "./relay-reclaim";
+import { classifyReclaimFailure, forgetsRememberedPasscode } from "./remembered-reclaim";
 import { relayFetch } from "./platform";
 import type { HostTarget } from "./host-target";
 
@@ -35,6 +36,9 @@ import {
 } from "./remembered-computer";
 import { CloudWorkspace } from "./CloudWorkspace";
 import { colors, ui } from "./theme";
+
+/** Transient failures retried on a cold-start remembered reconnect. */
+const AUTO_RECONNECT_RETRIES = 4;
 
 export function AccountScreen({
   cloud,
@@ -168,11 +172,15 @@ export function AccountScreen({
       onConnect(target, reconnect);
     } catch (cause) {
       if (!operation.signal.aborted) {
-        if (
-          previous &&
-          cause instanceof AccountWebError &&
-          ["computer_passcode_incorrect", "computer_passcode_off"].includes(cause.code ?? "")
-        ) {
+        const failure = previous ? classifyReclaimFailure(cause) : undefined;
+        if (failure)
+          console.info("[codeshell] connection", "account.remembered_reconnect", {
+            ...failure,
+            auto: autoReconnect,
+          });
+        // Only a definitive wrong passcode forgets it; `computer_passcode_off`
+        // also appears while the relay or computer restarts.
+        if (previous && forgetsRememberedPasscode(cause)) {
           setSaved((items) => items.filter((item) => item.hostId !== host.hostId));
           setCodeEntry({ hostId: host.hostId, value: "" });
           await updateRememberedComputers(ACCOUNT_ORIGIN, accountId, { forget: host.hostId }).catch(
@@ -180,7 +188,9 @@ export function AccountScreen({
           );
           if (operation.signal.aborted) return;
         }
-        if (cause instanceof AccountWebError && cause.code === "passkey_not_configured")
+        if (failure?.outcome === "transient" && scheduleAutoRetry())
+          setError("电脑暂时无法连接，正在重试…");
+        else if (cause instanceof AccountWebError && cause.code === "passkey_not_configured")
           setEnrolling(host);
         else setError(cause instanceof Error ? cause.message : "无法打开这台电脑。");
       }
@@ -193,6 +203,23 @@ export function AccountScreen({
   }
   const live = useRef(false);
   const working = useRef(false);
+  const reloadComputers = useRef<(() => void) | undefined>(undefined);
+  const autoRetries = useRef(0);
+  const autoRetryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** Cold-start reconnects retry transient failures a few times with backoff. */
+  function scheduleAutoRetry(): boolean {
+    if (!autoReconnect || autoRetries.current >= AUTO_RECONNECT_RETRIES) return false;
+    const delay = Math.min(2000 * 2 ** autoRetries.current, 15_000);
+    autoRetries.current += 1;
+    if (autoRetryTimer.current) clearTimeout(autoRetryTimer.current);
+    autoRetryTimer.current = setTimeout(() => {
+      autoRetryTimer.current = undefined;
+      if (!live.current || computerRequest.current) return;
+      attemptedReconnect.current = false;
+      reloadComputers.current?.();
+    }, delay);
+    return true;
+  }
 
   useEffect(() => {
     live.current = true;
@@ -271,8 +298,18 @@ export function AccountScreen({
           setSaved(remembered);
           if (autoReconnect && !attemptedReconnect.current) {
             attemptedReconnect.current = true;
-            const host = list.find((item) => item.online && matchesComputer(remembered[0], item));
-            if (host && remembered[0]) void connectComputer(host, "code", remembered[0]);
+            const last = remembered[0];
+            const known = list.find((item) => matchesComputer(last, item));
+            if (known?.online && last) void connectComputer(known, "code", last);
+            else if (known) {
+              // The computer is restarting: wait for it instead of giving up.
+              console.info("[codeshell] connection", "account.remembered_reconnect", {
+                outcome: "transient",
+                reason: "computer_offline",
+                auto: true,
+              });
+              scheduleAutoRetry();
+            }
           }
         })
         .catch((cause) => {
@@ -283,6 +320,7 @@ export function AccountScreen({
     setSaved([]);
     setHosts(undefined);
     setCodeEntry(undefined);
+    reloadComputers.current = loadComputers;
     loadComputers();
     const subscription = AppState.addEventListener("change", (state) => {
       if (state === "active" && !computerRequest.current) loadComputers();
@@ -290,6 +328,9 @@ export function AccountScreen({
     return () => {
       subscription.remove();
       request?.abort();
+      if (reloadComputers.current === loadComputers) reloadComputers.current = undefined;
+      if (autoRetryTimer.current) clearTimeout(autoRetryTimer.current);
+      autoRetryTimer.current = undefined;
     };
   }, [api, session, cloud, managing, autoReconnect]);
 

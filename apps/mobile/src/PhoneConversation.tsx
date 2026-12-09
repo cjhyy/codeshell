@@ -1,15 +1,16 @@
 import { historyPaging } from "./HistoryPaging";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import type { PhoneApp } from "./demo-app";
 import type { MobileMessageDraft } from "./message-draft";
 import { usePhoneLanguage } from "./phone-language";
-import { ChatItemView, transcriptRows, transcriptKey } from "./ChatItemView";
+import { ChatItemView, transcriptRows, transcriptKey, type TranscriptRow } from "./ChatItemView";
 import { ApprovalCard } from "./ApprovalCard";
 import { SessionChatControls } from "./SessionChatControls";
 import { PhoneComposer } from "./PhoneComposer";
 import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
 import { colors, ui } from "./theme";
+import { transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
 
 export function PhoneConversation({
   app,
@@ -29,7 +30,7 @@ export function PhoneConversation({
   rememberScope: boolean;
 }) {
   const { t } = usePhoneLanguage();
-  const list = useRef<FlatList>(null);
+  const list = useRef<FlatList<TranscriptRow>>(null);
   const { sending } = composer;
   const running = app.chat.run === "running" || app.chat.run === "waiting";
   const rows = useMemo(
@@ -65,6 +66,26 @@ export function PhoneConversation({
     sending,
   ]);
 
+  // Newest first: offset zero of the inverted list is the live tail, so the
+  // first rendered batch is the latest messages instead of the oldest ones.
+  const scroll = useInvertedChatScroll();
+  const observedQuestionHint = room?.observing
+    ? app.takeOverCcRoom
+      ? "terminalThenTakeOver"
+      : "terminal"
+    : undefined;
+  const renderItem = useCallback(
+    ({ item }: { item: TranscriptRow }) => (
+      <ChatItemView
+        item={item}
+        running={running}
+        load={app.loadHistoryDetail}
+        observedQuestionHint={observedQuestionHint}
+      />
+    ),
+    [observedQuestionHint, running, app.loadHistoryDetail],
+  );
+
   const send = () => {
     if (!canSend) return;
     list.current?.scrollToOffset({ offset: 0, animated: false });
@@ -92,27 +113,17 @@ export function PhoneConversation({
         </View>
       ) : null}
       <FlatList
-        inverted
-        maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 80 }}
+        {...transcriptPaint(roomId ?? sessionId, loadingHistory)}
         ref={list}
+        inverted
+        maintainVisibleContentPosition={scroll.maintainVisibleContentPosition}
         style={{ flex: 1 }}
         data={rows}
         keyExtractor={transcriptKey}
-        renderItem={({ item }) => (
-          <ChatItemView
-            item={item}
-            running={running}
-            load={app.loadHistoryDetail}
-            observedQuestionHint={
-              room?.observing
-                ? app.takeOverCcRoom
-                  ? "terminalThenTakeOver"
-                  : "terminal"
-                : undefined
-            }
-          />
-        )}
+        renderItem={renderItem}
         keyboardShouldPersistTaps="handled"
+        onScroll={scroll.onScroll}
+        scrollEventThrottle={64}
         {...historyPaging(app, loadingHistory)}
         ListEmptyComponent={
           loadingHistory || room?.observing ? undefined : (
