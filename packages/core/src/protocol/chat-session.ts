@@ -42,6 +42,8 @@ export interface TurnOpts {
   onStream?: (event: StreamEvent) => void;
   /** User-facing text persisted beside the full model-facing task. */
   displayText?: string;
+  /** Publish identified protocol input once its run owns the durable user anchor. */
+  echoDisplayTextOnStart?: boolean;
   /** Goal mode for this turn — forwarded to engine.run (loop-until-done).
    *  String objective or full GoalConfig (objective + optional budgets). */
   goal?: string | import("../goal/lifecycle.js").GoalConfig;
@@ -640,6 +642,7 @@ export class ChatSession {
       const onStream = next.opts.onStream ?? this.defaultOnStream;
       // Capture identity per queued run, including automatic background wakeups.
       // A late callback must never borrow the identity of this.active's next run.
+      let echoDisplayText = next.opts.echoDisplayTextOnStart ? next.opts.displayText : undefined;
       let runId: string | undefined;
       let clientMessageId = next.opts.clientMessageId;
       const trigger = next.opts.trigger;
@@ -653,6 +656,11 @@ export class ChatSession {
           runId = event.runId;
           next.runId = runId;
           clientMessageId = event.clientMessageId;
+          // Admission to the queue may precede this input's journal entry by an entire turn.
+          if (echoDisplayText && runId && clientMessageId === next.opts.clientMessageId) {
+            onStream?.({ type: "session_user_message", text: echoDisplayText, clientMessageId });
+            echoDisplayText = undefined;
+          }
         }
         onStream?.(
           (runId || clientMessageId) && !("agentId" in event && event.agentId !== undefined)
@@ -711,7 +719,10 @@ export class ChatSession {
         approvalRouter: next.opts.approvalRouter,
         trigger: next.opts.trigger,
       } satisfies EngineRunOptions &
-        Record<keyof Omit<TurnOpts, "onStream" | "assertCanStart">, unknown>;
+        Record<
+          keyof Omit<TurnOpts, "onStream" | "echoDisplayTextOnStart" | "assertCanStart">,
+          unknown
+        >;
       const ownerEngine = this.engine;
       const stopEpoch = this.cancellationEpoch;
       const result = await ownerEngine.run(next.task, runOptions);

@@ -1,3 +1,4 @@
+import { HistoryRecovery } from "./HistoryRecovery";
 import { historyPaging } from "./HistoryPaging";
 import { MobilePushSettings, useNotificationOpen } from "./MobilePushSettings";
 import Feather from "@expo/vector-icons/Feather";
@@ -1327,11 +1328,31 @@ function ChatView({
           <Text style={[ui.muted, { marginLeft: 8 }]}>正在载入会话…</Text>
         </View>
       ) : null}
-      {app.outputHistoryFailed && !app.loading.sessionHistory && (
+      {app.activeSessionId === sessionId &&
+      !app.activeRoomId &&
+      app.getSessionOutputRecoveryPlan &&
+      app.applySessionOutputRecovery ? (
+        <HistoryRecovery
+          key={app.outputRecoveryIdentity ?? sessionId}
+          sessionId={sessionId}
+          identity={app.outputRecoveryIdentity ?? sessionId}
+          failed={!!app.outputHistoryFailed}
+          historicalGap={app.outputHistoricalGap}
+          disabled={app.status !== "online" || sending || app.loading.sessionHistory}
+          reloading={app.loading.sessionHistory}
+          plan={app.getSessionOutputRecoveryPlan}
+          apply={app.applySessionOutputRecovery}
+          reload={app.reloadHistory}
+          onApplied={() => {
+            composer.retireDeliveryIdentity();
+            refreshDraft();
+          }}
+        />
+      ) : app.outputHistoryFailed && !app.loading.sessionHistory ? (
         <Text style={[ui.muted, styles.loading]} accessibilityRole="alert">
           未能同步最新消息，点「加载最新内容」可重试。
         </Text>
-      )}
+      ) : null}
       <FlatList
         {...transcriptPaint(sessionId, loadingHistory && !preview.stale)}
         ref={list}
@@ -1393,7 +1414,7 @@ function ChatView({
                 <Pressable
                   accessibilityRole="button"
                   style={ui.ghostButton}
-                  disabled={app.status !== "online"}
+                  disabled={!online}
                   onPress={() => app.retryQueuedTurn?.(entry.id)}
                 >
                   <Text style={ui.ghostText}>重新发送</Text>

@@ -33,7 +33,8 @@ export const core = {
     externalFiles: {
       missing: "完成时已不存在",
       linked: "linked 工作树",
-      outside: "工作区外",
+      outside: "父会话工作区外",
+      outsideWithTask: "父会话工作区外 · 子任务目录 {cwd}",
       legacy: "旧记录 · 外部代理",
     },
     cloudManager: {
@@ -262,7 +263,8 @@ export const core = {
     externalFiles: {
       missing: "Missing at completion",
       linked: "Linked worktree",
-      outside: "Outside workspace",
+      outside: "Outside parent workspace",
+      outsideWithTask: "Outside parent workspace · Task directory {cwd}",
       legacy: "Legacy · external agent",
     },
     cloudManager: {

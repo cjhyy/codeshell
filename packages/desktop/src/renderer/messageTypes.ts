@@ -348,6 +348,8 @@ export interface AskUserMessage {
 export interface ExternalFileOrigin {
   kind: "external-agent";
   sourceId: string;
+  /** Working directory reported at completion, for display only. */
+  taskCwd?: string;
   cli?: "claude" | "codex";
   observedAt?: number;
   ref?: ExternalChangedFileRef;
