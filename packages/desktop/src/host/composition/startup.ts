@@ -42,11 +42,19 @@ export const startupOperations = {
           code: (error as NodeJS.ErrnoException | undefined)?.code ?? "unknown",
         }),
     );
-    return [
-      ...(await cleanupStaleQuickChatSessions()),
-      // Best effort: a sweep that cannot read the folder leaves the quick chats' result alone.
-      ...(await removeLeftoverHiddenQuestions().catch(() => [])),
-    ];
+    // Not awaited: a quick chat waits for this call (15 s at most), and one start can find
+    // every notice reply of the last run. Only old ones go, so new questions are safe.
+    void removeLeftoverHiddenQuestions().then(
+      (removed) => {
+        if (removed.length)
+          dlog("desktop-host", "hidden_questions.leftovers_removed", { removed: removed.length });
+      },
+      (error: unknown) =>
+        dlog("desktop-host", "hidden_questions.sweep_failed", {
+          code: (error as NodeJS.ErrnoException | undefined)?.code ?? "unknown",
+        }),
+    );
+    return cleanupStaleQuickChatSessions();
   },
   async "startup/cleanupAttachments"({ sessionId }, grant) {
     if (sessionId !== undefined) assertDesktopSessionId(sessionId);
