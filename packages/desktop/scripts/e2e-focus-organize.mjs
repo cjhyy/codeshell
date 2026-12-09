@@ -397,7 +397,8 @@ async function apiModel() {
     await pane.locator('[data-focus-create="true"]').click();
     await pane.locator('[data-focus-create-input="true"]').fill(PHONE);
     await pane.locator('[data-focus-create-save="true"]').click();
-    await pane.getByRole("button", { name: `打开 Focus「${PHONE}」` }).waitFor();
+    // A row is read by what it shows: its name, count and latest record.
+    await pane.locator("[data-focus-item]").getByText(PHONE, { exact: true }).waitFor();
     overview = await read(win, { view: "overview" });
     const phone = overview.items.find((item) => item.title === PHONE).id;
     const codexRecord = `codex:${CODEX}|${today}`;
