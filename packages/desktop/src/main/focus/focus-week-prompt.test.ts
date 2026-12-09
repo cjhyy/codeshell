@@ -171,6 +171,19 @@ describe("week question", () => {
   });
 });
 
+describe("week prompt", () => {
+  test("asks each Focus's state in its own words, without its title or a word that dates the report", () => {
+    // The heading already names the Focus.
+    expect(WEEK_SYSTEM_PROMPT).toContain("不要在开头重复这个 Focus 的标题");
+    // Done, going and not started are told apart; planned work is not "going".
+    expect(WEEK_SYSTEM_PROMPT).toContain("写成还在进行");
+    expect(WEEK_SYSTEM_PROMPT).toContain("还没动手的，写成还没开始，不要写成进行中");
+    expect(WEEK_SYSTEM_PROMPT).not.toContain("记录里看不出做完的，写成还在进行");
+    // Read after the week is over, "this week" would name the wrong one.
+    expect(WEEK_SYSTEM_PROMPT).toContain("不要写「本周」「这周」「上周」这类说法");
+  });
+});
+
 describe("week answer: structure only", () => {
   test("a usable answer keeps one paragraph per Focus, in the question's order", () => {
     const parsed = parseWeekAnswer(
