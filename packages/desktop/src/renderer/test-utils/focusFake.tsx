@@ -1,7 +1,8 @@
 /**
  * Tests of the Focus views only: a fake `window.codeshell.taskInbox` with the
- * four Focus calls, a mount under the real ToastProvider (its toasts render
- * inside the container), and lookups in the mini DOM. The app never imports it.
+ * four Focus calls (five with the week report's), a mount under the real
+ * ToastProvider (its toasts render inside the container), and lookups in the
+ * mini DOM. The app never imports it.
  */
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -13,6 +14,7 @@ import type {
   FocusOverview,
   FocusViewQuery,
 } from "../../shared/focus-log";
+import type { FocusWeekRequest, FocusWeekStatus } from "../../shared/focus-week";
 import { ToastProvider } from "../ui/ToastProvider";
 import { ensureMiniDom, flushMicrotasks, waitForRender } from "./renderHook";
 
@@ -86,12 +88,22 @@ export interface FocusFake {
   read: (query: FocusViewQuery) => Promise<unknown>;
   organize: (action: "start" | "status") => Promise<FocusOrganizeStatus>;
   edit: (input: FocusEditInput) => Promise<FocusEditReply>;
+  /** Only with `{ week: true }`. */
+  weeks: FocusWeekRequest[];
+  week: (request: FocusWeekRequest) => Promise<FocusWeekStatus>;
   /** Main's change notice, inside act. */
   changed(): Promise<void>;
 }
 
-/** Replaces `window.codeshell` with the Focus calls plus `extra`; `restore` puts it back. */
-export function installFocusFake(extra: Record<string, unknown> = {}) {
+/**
+ * Replaces `window.codeshell` with the Focus calls plus `extra`; `restore`
+ * puts it back. `week` adds the week report's call; without it 日报 shows no
+ * week section and reads nothing for one.
+ */
+export function installFocusFake(
+  extra: Record<string, unknown> = {},
+  options: { week?: boolean } = {},
+) {
   ensureMiniDom();
   const testWindow = window as unknown as Record<string, any>;
   const original = testWindow.codeshell;
@@ -103,6 +115,8 @@ export function installFocusFake(extra: Record<string, unknown> = {}) {
     read: async () => focusOverview(),
     organize: async () => ({ state: "idle" }),
     edit: async () => ({ status: "saved" }),
+    weeks: [],
+    week: async () => ({ state: "idle" }),
     changed: () =>
       act(async () => {
         for (const listener of [...listeners]) listener();
@@ -128,6 +142,14 @@ export function installFocusFake(extra: Record<string, unknown> = {}) {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
+      ...(options.week
+        ? {
+            focusWeek: (request: FocusWeekRequest) => {
+              fake.weeks.push(request);
+              return fake.week(request);
+            },
+          }
+        : {}),
     },
   };
   const restore = () => {

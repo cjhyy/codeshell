@@ -2,6 +2,7 @@ import type { TFunction, TranslationKey } from "../../i18n";
 import {
   FOCUS_LIMITS,
   focusDay,
+  focusShiftDay,
   type FocusEditRefusal,
   type FocusExternalFailure,
   type FocusOrganizeResult,
@@ -9,7 +10,9 @@ import {
   type FocusOverview,
   type FocusRecordView,
   type FocusUnread,
+  type FocusWeekReport,
 } from "../../../shared/focus-log";
+import type { FocusWeekResult } from "../../../shared/focus-week";
 
 /** Electron's fixed wrapper around an error thrown in Main. */
 const IPC_PREFIX = /^Error invoking remote method '[^']+': (?:Error: )?/;
@@ -293,4 +296,63 @@ export function focusDayMarkdown(
     lines.push("");
   }
   return `${lines.join("\n").trimEnd()}\n`;
+}
+
+/** A week as "12-01 ~ 12-07"; whole dates when either end is in another year. */
+export function focusWeekRange(monday: string, now: number): string {
+  const sunday = focusShiftDay(monday, 6);
+  const year = focusDay(now).slice(0, 4);
+  return monday.startsWith(year) && sunday.startsWith(year)
+    ? `${monday.slice(5)} ~ ${sunday.slice(5)}`
+    : `${monday} ~ ${sunday}`;
+}
+
+/** A week report as Markdown, under a heading with the whole dates, for pasting elsewhere. */
+export function focusWeekMarkdown(t: TFunction, report: FocusWeekReport): string {
+  const title = t("focus.week.markdownTitle", {
+    from: report.week,
+    to: focusShiftDay(report.week, 6),
+  });
+  return `## ${title}\n\n${report.text.trimEnd()}\n`;
+}
+
+export type FocusFailedWeek = Extract<FocusWeekResult, { status: "failed" }>;
+
+const WEEK_EXTERNAL_FAILURES = {
+  "invalid-model": "focus.week.failure.external.invalidModel",
+  "not-ready": "focus.week.failure.external.notReady",
+  changed: "focus.week.failure.external.changed",
+  cancelled: "focus.week.failure.external.cancelled",
+  "no-answer": "focus.week.failure.external.noAnswer",
+} as const satisfies Record<Exclude<FocusExternalFailure, "reported">, TranslationKey>;
+
+/** As `providerText`, for a week report. */
+function weekProviderText(t: TFunction, failed: FocusFailedWeek): string {
+  const detail = failed.detail?.trim();
+  if (failed.by !== "external" || !failed.external) return t("focus.week.failure.provider");
+  if (failed.external !== "reported") return t(WEEK_EXTERNAL_FAILURES[failed.external]);
+  return detail
+    ? t("focus.week.failure.providerDetail", { detail })
+    : t("focus.week.failure.provider");
+}
+
+/**
+ * Why a week report was not written, in the window's language: only an external
+ * runtime's own words are shown as they are. An external model's failure says
+ * no API model stood in.
+ */
+export function focusWeekFailureText(t: TFunction, failed: FocusFailedWeek): string {
+  const noFallback = failed.by === "external" ? t("focus.failure.noFallback") : "";
+  switch (failed.code) {
+    case "no-model":
+      return t("focus.week.failure.noModel");
+    case "invalid-answer":
+      return t("focus.week.failure.invalidAnswer");
+    case "timeout":
+      return t("focus.week.failure.timeout") + noFallback;
+    case "provider":
+      return weekProviderText(t, failed) + noFallback;
+    case "storage":
+      return t("focus.week.failure.storage");
+  }
 }

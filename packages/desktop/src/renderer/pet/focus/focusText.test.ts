@@ -16,7 +16,11 @@ import {
   focusRelativeDay,
   focusStatusView,
   focusTime,
+  focusWeekFailureText,
+  focusWeekMarkdown,
+  focusWeekRange,
   type FocusFailedRun,
+  type FocusFailedWeek,
 } from "./focusText";
 
 const zh: TFunction = (key, params) => translate("zh", key, params);
@@ -307,5 +311,89 @@ describe("focus texts", () => {
         "",
       ].join("\n"),
     );
+  });
+});
+
+describe("week report text", () => {
+  test("a week's range is short within this year and whole when it reaches another", () => {
+    expect(focusWeekRange("2026-12-07", NOW)).toBe("12-07 ~ 12-13");
+    expect(focusWeekRange("2026-12-28", NOW)).toBe("2026-12-28 ~ 2027-01-03");
+    expect(focusWeekRange("2025-12-29", NOW)).toBe("2025-12-29 ~ 2026-01-04");
+    expect(focusWeekRange("2025-12-01", NOW)).toBe("2025-12-01 ~ 2025-12-07");
+  });
+
+  test("a copied report has the whole dates in its heading, in the window's language", () => {
+    const report = {
+      week: "2026-12-07",
+      text: "总述\n\n### 0.12 发版\n\n收尾\n",
+      at: NOW,
+      by: "api" as const,
+    };
+    expect(focusWeekMarkdown(zh, report)).toBe(
+      "## 2026-12-07 ~ 2026-12-13 周报\n\n总述\n\n### 0.12 发版\n\n收尾\n",
+    );
+    expect(focusWeekMarkdown(en, report).split("\n")[0]).toBe(
+      "## Weekly report 2026-12-07 – 2026-12-13",
+    );
+  });
+
+  test("each failure says why in the window's language; an external model's says no API model stood in", () => {
+    const failed = (
+      code: FocusFailedWeek["code"],
+      extra: Pick<FocusFailedWeek, "detail" | "by" | "external"> = {},
+    ): FocusFailedWeek => ({ status: "failed", at: NOW, week: "2026-12-07", code, ...extra });
+    expect(focusWeekFailureText(zh, failed("no-model"))).toBe(
+      "周报生成失败：请先在设置里选择后台任务模型",
+    );
+    expect(focusWeekFailureText(zh, failed("invalid-answer", { by: "external" }))).toBe(
+      "周报生成失败：模型的回答格式不对",
+    );
+    expect(focusWeekFailureText(zh, failed("timeout", { by: "external" }))).toBe(
+      "周报生成失败：模型没有按时回答（没有改用 API 模型）",
+    );
+    expect(focusWeekFailureText(zh, failed("timeout", { by: "api" }))).toBe(
+      "周报生成失败：模型没有按时回答",
+    );
+    // What a provider or the store reported stays in the log, never in the window.
+    expect(
+      focusWeekFailureText(zh, failed("provider", { by: "api", detail: "401 invalid api key" })),
+    ).toBe("周报生成失败：模型调用出错");
+    expect(focusWeekFailureText(zh, failed("storage", { detail: "EACCES" }))).toBe(
+      "周报生成失败：读写 Focus 记录出错",
+    );
+    // An external question's own reasons, each in the window's language.
+    const external = (extra: Pick<FocusFailedWeek, "detail" | "external">) =>
+      failed("provider", { by: "external", ...extra });
+    expect(
+      focusWeekFailureText(
+        zh,
+        external({ external: "not-ready", detail: "the external runtime is not ready" }),
+      ),
+    ).toBe("周报生成失败：外部模型还没准备好（没有改用 API 模型）");
+    expect(focusWeekFailureText(zh, external({ external: "invalid-model" }))).toBe(
+      "周报生成失败：Mimi 的外部模型设置无效（没有改用 API 模型）",
+    );
+    expect(focusWeekFailureText(zh, external({ external: "changed" }))).toBe(
+      "周报生成失败：外部模型的运行环境变了，请重试（没有改用 API 模型）",
+    );
+    expect(focusWeekFailureText(zh, external({ external: "cancelled" }))).toBe(
+      "周报生成已取消（没有改用 API 模型）",
+    );
+    expect(focusWeekFailureText(zh, external({ external: "no-answer" }))).toBe(
+      "周报生成失败：外部模型没有给出回答（没有改用 API 模型）",
+    );
+    expect(focusWeekFailureText(en, external({ external: "not-ready" }))).toBe(
+      "The weekly report failed: the external model is not ready yet (no API model was used instead)",
+    );
+    // Only the runtime's own words are shown as they are.
+    expect(
+      focusWeekFailureText(zh, external({ external: "reported", detail: "Codex 未登录" })),
+    ).toBe("周报生成失败：Codex 未登录（没有改用 API 模型）");
+    expect(focusWeekFailureText(zh, external({ detail: "spawn codex ENOENT" }))).toBe(
+      "周报生成失败：模型调用出错（没有改用 API 模型）",
+    );
+    expect(
+      focusWeekFailureText(en, external({ external: "reported", detail: "not signed in" })),
+    ).toBe("The weekly report failed: not signed in (no API model was used instead)");
   });
 });

@@ -11,9 +11,13 @@ import { FocusRecordRow } from "./FocusRecordRow";
 import type { FocusOpenTarget } from "./focusSessions";
 import { FocusReadFailed } from "./FocusStatusLine";
 import { focusDayGroups, focusDayMarkdown, focusDayTitle } from "./focusText";
+import { FocusWeek } from "./FocusWeek";
 import { useFocusView, type FocusData } from "./useFocus";
 
-/** 日报: newest day first, its summary, then what each Focus did that day; 其他 last. */
+/**
+ * 日报: 「生成周报」 and the newest week report on top, then the newest day
+ * first, its summary, then what each Focus did that day; 其他 last.
+ */
 export function FocusDays({
   overview,
   version,
@@ -43,6 +47,7 @@ export function FocusDays({
 
   return (
     <div data-focus-days="true" className="space-y-3">
+      <FocusWeek version={version} now={now} />
       {error && <FocusReadFailed text={t("focus.days.loadFailed")} read="days" onRetry={retry} />}
       {!view && !error && (
         <p role="status" className="text-xs text-muted-foreground">
