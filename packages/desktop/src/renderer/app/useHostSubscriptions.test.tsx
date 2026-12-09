@@ -1951,6 +1951,34 @@ describe("host subscriptions and recovery", () => {
     expect(busy.has(bucket)).toBe(false);
   });
 
+  test("a Mimi delegation announced after its mirrored run completed stays idle", async () => {
+    const id = "pinned-2";
+    const bucket = bucketKey("project", id);
+    params.routing.engineToBucketRef.current.set(id, bucket);
+    hook = await renderHook(() => {
+      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
+      params.services.dispatch = dispatch;
+      params.routing.transcriptsRef.current = transcripts;
+      useHostSubscriptions(params);
+    });
+    const send = (event: unknown) => listeners.get("onStreamEvent")!({ sessionId: id, event });
+    // Each delegation into the reused Session is announced only after Host
+    // acceptance, on a different channel from its mirrored output.
+    for (const turn of ["first", "second"]) {
+      const meta = { ...announcement(id), clientMessageId: `pet-delegation:${turn}` };
+      const run = { runId: `run-${turn}`, clientMessageId: meta.clientMessageId };
+      await act(async () => {
+        send({ type: "session_user_message", text: meta.prompt, ...run });
+        send({ ...run, type: "session_started", sessionId: id, promptTokens: 0 });
+        send({ ...run, type: "text_delta", text: `Reply ${turn}` });
+        send({ ...run, type: "turn_complete", reason: "completed" });
+        listeners.get("onPetDelegationSession")!(meta);
+        await flushMicrotasks();
+      });
+      expect(busy.has(bucket)).toBe(false);
+    }
+  });
+
   test("preserves a delegated run that starts and finishes before its sidebar placement resolves", async () => {
     const placement = deferred<unknown[]>();
     resolveCwds = () => placement.promise;

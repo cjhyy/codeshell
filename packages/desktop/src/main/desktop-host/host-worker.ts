@@ -293,6 +293,7 @@ export function bindHostWorker(
           | {
               sessionId?: string;
               task?: string;
+              displayText?: string;
               clientMessageId?: string;
               attachments?: InputAttachmentMeta[];
             }
@@ -310,7 +311,8 @@ export function bindHostWorker(
           const release = observers.observeMobileRun(frame.id, sessionId, {
             type: "session_user_message",
             sessionId,
-            text: params.task,
+            // A Mimi delegation's task begins with a model-only brief.
+            text: typeof params.displayText === "string" ? params.displayText : params.task,
             clientMessageId: params.clientMessageId,
             attachments: params.attachments?.map((attachment) => ({
               name: attachment.originalName ?? basename(attachment.path),
