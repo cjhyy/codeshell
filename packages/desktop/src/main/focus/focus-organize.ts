@@ -205,6 +205,19 @@ type Failure = {
 type Answered = { channel: FocusChannel; answer: OrganizeAnswer };
 type Stored = Pick<FocusRunBody, "by" | "newItems" | "records" | "days">;
 
+/**
+ * CodeShell sessions pinned to an open Focus, the newest pins when there are too
+ * many: the Host lists them whatever started them. A pin to an ended Focus fixes
+ * nothing, so its session is left to what the Host lists anyway.
+ */
+function pinnedSessions(plan: FocusPlan): string[] {
+  const open = new Set(plan.items.map((item) => item.id));
+  return Object.entries(plan.pins)
+    .filter(([session, item]) => session.startsWith("codeshell:") && open.has(item))
+    .map(([session]) => session)
+    .slice(-FOCUS_LIMITS.planSessions);
+}
+
 function reason(error: unknown): string | undefined {
   return focusLine(error instanceof Error ? error.message : String(error ?? ""), 300) || undefined;
 }
@@ -391,12 +404,14 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
       const channel = deps.models().channel;
       if (channel === "none") return failed({ code: "no-model" });
       let digests: FocusDigests;
+      const pinned = pinnedSessions(plan);
       try {
         digests = await deps.digests({
           now: startedAt,
           since: plan.since,
           seen: plan.seen,
           ignored: plan.ignored,
+          ...(pinned.length ? { pinned } : {}),
           limit: ORGANIZE_BATCHES_MAX * FOCUS_LIMITS.recordsPerRun,
         });
       } catch (error) {

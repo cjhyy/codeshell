@@ -180,6 +180,19 @@ describe("Focus log input", () => {
     expect(request({}).since).toBe(now - 1000);
   });
 
+  test("a digest request may name the pinned CodeShell sessions, counted and checked", () => {
+    const now = Date.UTC(2026, 11, 8, 4);
+    const request = (patch: Record<string, unknown>) =>
+      focusDigestRequest({ now, since: now - 1000, seen: {}, ignored: [], limit: 60, ...patch });
+    expect(request({})).not.toHaveProperty("pinned");
+    expect(request({ pinned: ["codeshell:cron-1"] }).pinned).toEqual(["codeshell:cron-1"]);
+    const many = Array.from({ length: FOCUS_LIMITS.planSessions + 1 }, (_, n) => `codeshell:s${n}`);
+    expect(request({ pinned: many.slice(1) }).pinned).toHaveLength(FOCUS_LIMITS.planSessions);
+    // Only CodeShell sessions are listed by the Host; the others are read whatever started them.
+    for (const pinned of [many, "codeshell:a", [1], ["claude:abc"], ["codeshell:../x"]])
+      expect(() => request({ pinned })).toThrow("Invalid Focus");
+  });
+
   test("unknown fields are rejected at every level", () => {
     const row = {
       session: "claude:abc",

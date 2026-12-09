@@ -446,7 +446,7 @@ const business = new HostBusinessCalls({
   },
   "focus/digests": async (input, grant) => {
     const request = focusDigestRequest(input);
-    const native = await listFocusNativeSessions((options) => catalog.list(options), request.since);
+    const native = await listFocusNativeSessions((options) => catalog.list(options), request);
     grant.assertCurrent();
     return historyWorker.focusDigests({ request, native });
   },

@@ -31,10 +31,11 @@ export const FOCUS_LIMITS = {
   lookbackMs: 14 * 24 * 60 * 60_000,
   firstLookbackMs: 7 * 24 * 60 * 60_000,
   /**
-   * Sessions one organize run hands the session reader: its newest marks, and
-   * the ignored sessions. A mark past it is left out (that session is only read
-   * again); an ignore past it is refused, because leaving one out would hand
-   * that session to a model.
+   * Sessions one organize run hands the session reader: its newest marks, the
+   * ignored sessions, and the CodeShell sessions pinned to an open Focus. A mark
+   * past it is left out (that session is only read again); an ignore past it is
+   * refused, because leaving one out would hand that session to a model; a pin
+   * past it is left out (only its record is not made).
    */
   planSessions: 5_000,
 } as const;
@@ -285,6 +286,12 @@ export interface FocusDigestRequest {
   since: number;
   seen: Record<string, number>;
   ignored: string[];
+  /**
+   * CodeShell sessions the owner pinned to an open Focus. The Host lists them
+   * whatever started them; it otherwise lists only those started in the desktop
+   * app, so a pinned automation run would never be read. Only when there are any.
+   */
+  pinned?: string[];
   limit: number;
 }
 
@@ -702,8 +709,21 @@ export function focusLogCall(input: unknown): FocusLogCall {
 /** The plan and the read it starts are a moment apart. */
 const DIGEST_SINCE_SLACK_MS = 60_000;
 
+function nativeSessionRef(value: unknown): string {
+  const session = sessionRef(value);
+  if (!session.startsWith("codeshell:")) throw Error("Invalid Focus digest request");
+  return session;
+}
+
 export function focusDigestRequest(input: unknown): FocusDigestRequest {
-  const value = fields(input, "Focus digest request", ["now", "since", "seen", "ignored", "limit"]);
+  const value = fields(input, "Focus digest request", [
+    "now",
+    "since",
+    "seen",
+    "ignored",
+    "pinned",
+    "limit",
+  ]);
   const seenInput = value.seen;
   if (!seenInput || typeof seenInput !== "object" || Array.isArray(seenInput))
     throw Error("Invalid Focus digest request");
@@ -725,6 +745,16 @@ export function focusDigestRequest(input: unknown): FocusDigestRequest {
     ),
     seen,
     ignored: list(value.ignored, "Focus digest request", FOCUS_LIMITS.planSessions, sessionRef),
+    ...(value.pinned === undefined
+      ? {}
+      : {
+          pinned: list(
+            value.pinned,
+            "Focus digest request",
+            FOCUS_LIMITS.planSessions,
+            nativeSessionRef,
+          ),
+        }),
     limit: limit as number,
   };
 }

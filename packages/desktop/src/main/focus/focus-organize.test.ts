@@ -9,6 +9,8 @@ import {
   type FocusDaysView,
   type FocusDigestRequest,
   type FocusDigests,
+  type FocusEditInput,
+  type FocusEditReply,
   type FocusLogCall,
   type FocusOverview,
   type FocusPlan,
@@ -217,6 +219,29 @@ describe("one organize run", () => {
     // "Last organized" and what is left move on even when nothing was new.
     expect(f.overview().status).toMatchObject({ lastRunAt: T0, by: "external", left: 0 });
     expect(f.traces).toEqual([{ event: "finished", status: "empty", at: T0, trigger: "manual" }]);
+  });
+
+  test("CodeShell sessions pinned to an open Focus go with the read, whatever started them", async () => {
+    const f = harness();
+    const edit = (input: FocusEditInput) =>
+      f.store.run({ type: "edit", edit: input }, permit()) as FocusEditReply;
+    const created = (title: string) => {
+      const reply = edit({ op: "create", title });
+      return reply.status === "saved" ? reply.item!.id : "";
+    };
+    const release = created("发版");
+    const old = created("旧版迁移");
+    edit({ op: "move", session: "codeshell:cron-1", item: release });
+    edit({ op: "move", session: "claude:cc-1", item: release });
+    edit({ op: "move", session: "codeshell:cron-2", item: old });
+    expect(edit({ op: "close", item: old, expectedRevision: 1 })).toMatchObject({
+      status: "saved",
+    });
+    await f.organizer.start("manual");
+    // An ended Focus takes nothing new, so the run it was pinned for is not read for it.
+    expect(f.requests).toEqual([
+      expect.objectContaining({ ignored: [], pinned: ["codeshell:cron-1"] }),
+    ]);
   });
 
   test("records, day summaries and marks of a batch are stored as one line", async () => {

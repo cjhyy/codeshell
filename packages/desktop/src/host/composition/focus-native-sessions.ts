@@ -1,4 +1,5 @@
 import type { ListSessions } from "../../shared/disk-session-query.js";
+import type { FocusDigestRequest } from "../../shared/focus-log.js";
 
 /** A CodeShell session the Host's index already decided is the owner's own work. */
 export interface FocusNativeSession {
@@ -17,15 +18,17 @@ const MAX_PAGES = 100;
 const ACTIVE_MARGIN_MS = 24 * 60 * 60_000;
 
 /**
- * Root sessions the owner started in the desktop app, newest first, back to
- * `since`, archived ones included. The index never lists Mimi's own or hidden
- * question sessions (kind pet), quick chats or terminal sessions; automation
- * runs and sub-agents are dropped here.
+ * Root sessions the owner started in the desktop app, and the ones the owner
+ * pinned to a Focus whatever started them (an automation run), newest first,
+ * back to `since`, archived ones included. The index never lists Mimi's own or
+ * hidden question sessions (kind pet), quick chats or terminal sessions; other
+ * automation runs, and every sub-agent, are dropped here.
  */
 export async function listFocusNativeSessions(
   list: ListSessions,
-  since: number,
+  { since, pinned = [] }: Pick<FocusDigestRequest, "since" | "pinned">,
 ): Promise<FocusNativeSession[]> {
+  const kept = new Set(pinned);
   const sessions: FocusNativeSession[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < MAX_PAGES; page += 1) {
@@ -36,7 +39,9 @@ export async function listFocusNativeSessions(
     });
     for (const row of result.sessions) {
       if (row.updatedAt < since - ACTIVE_MARGIN_MS) return sessions;
-      if (row.origin !== "desktop" || row.parentSessionId) continue;
+      // A sub-agent's work belongs to its parent's record.
+      if (row.parentSessionId || row.origin === "subagent") continue;
+      if (row.origin !== "desktop" && !kept.has(`codeshell:${row.engineSessionId}`)) continue;
       sessions.push({
         id: row.engineSessionId,
         title: row.title,
