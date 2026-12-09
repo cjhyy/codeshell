@@ -60,6 +60,11 @@ export {
   type PetTriggerMutationRequest,
 } from "./notice-tools-protocol.js";
 export {
+  PET_FOCUS_QUERY_ACTION,
+  parsePetFocusQuery,
+  type PetFocusQuery,
+} from "./focus-tools-protocol.js";
+export {
   LOCAL_PET_OWNER,
   type PendingDecisionKind,
   type PendingDecisionProjection,

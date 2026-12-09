@@ -96,6 +96,14 @@
     "contractFingerprint": "8ef4d424db550029361ef273214c0ee8ce9080a41843aebbb3c4a57291a5bb1b"
   },
   {
+    "tool": "Focus",
+    "kind": "host-loopback",
+    "status": "exposed",
+    "requires": "mimi-host",
+    "reason": "Reads bounded Focus records (open Focuses, one Focus's note and records, day and week reports) through the current Mimi turn's Host reader. Main checks the Mimi Session and live owner authorization before and after reading. It cannot edit a note, create a Focus or start organizing.",
+    "contractFingerprint": "bfc93c3b40ea15f4c0611d7cb8152a573a89f4ca66657253c3037d5d2ed6dfa4"
+  },
+  {
     "tool": "FollowUps",
     "kind": "host-loopback",
     "status": "exposed",

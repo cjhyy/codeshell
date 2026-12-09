@@ -1,0 +1,174 @@
+import { parsePetFocusQuery } from "@cjhyy/code-shell-pet/protocol";
+import {
+  focusDay,
+  focusLine,
+  focusShiftDay,
+  type FocusRecordView,
+} from "../../shared/focus-log.js";
+import type { FocusLog } from "../focus/focus-ipc.js";
+import { hostTimezoneOffsetMin } from "./pet-notice-policy.js";
+import { localIsoTime } from "./pet-notice-reply-interpreter.js";
+
+/**
+ * What Mimi's read-only Focus tool sees (design §9): the open Focuses, one
+ * Focus's note and latest records, the day reports and the newest week
+ * report, read from the log on the Host's storage thread when she asks.
+ * Every answer is bounded; no session folder ever leaves main. Times are
+ * owner-local ISO.
+ */
+
+/** Open Focuses in one `list`. */
+export const MIMI_FOCUS_LIST_MAX = 30;
+/** Records in one `get`. */
+export const MIMI_FOCUS_RECORDS_MAX = 30;
+/**
+ * Records in one `day`, over all its days, newest day first. With every field
+ * at its limit a `day` answer stays well under what the tool accepts.
+ */
+export const MIMI_FOCUS_DAY_RECORDS_MAX = 40;
+const LIST_NOTE_MAX = 200;
+const SESSION_TITLE_MAX = 80;
+
+export interface MimiFocusReadsDeps {
+  /** The log on the Host's storage thread. */
+  log: FocusLog;
+  now?: () => number;
+  timezoneOffsetMin?: (ms: number) => number;
+}
+
+export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
+  const now = deps.now ?? Date.now;
+  const offset = deps.timezoneOffsetMin ?? hostTimezoneOffsetMin;
+  const iso = (ms: number) => localIsoTime(ms, offset(ms));
+
+  /** A record as Mimi reads it: what was done, when, and in which session. */
+  const record = (row: FocusRecordView) => ({
+    day: row.day,
+    at: iso(row.at),
+    text: row.text,
+    source: row.source,
+    session: focusLine(row.title, SESSION_TITLE_MAX),
+    // A CodeShell session can be looked up with Sessions; another app's cannot.
+    ...(row.source === "codeshell" ? { sessionId: row.session.slice("codeshell:".length) } : {}),
+    ...(row.project ? { project: row.project } : {}),
+    ...(row.gone ? { gone: true } : {}),
+  });
+
+  async function list() {
+    const overview = await deps.log({ type: "read", query: { view: "overview" } });
+    // The overview lists the open Focuses first, latest activity first.
+    const open = overview.items.filter((item) => !item.closed);
+    return {
+      now: iso(now()),
+      ...(overview.status.lastRunAt !== undefined
+        ? { lastOrganizedAt: iso(overview.status.lastRunAt) }
+        : {}),
+      focuses: open.slice(0, MIMI_FOCUS_LIST_MAX).map((item) => {
+        const note = focusLine(item.note, LIST_NOTE_MAX);
+        return {
+          id: item.id,
+          title: item.title,
+          lastActiveAt: iso(item.lastAt),
+          sessions: item.sessions,
+          ...(item.last ? { latest: { day: item.last.day, text: item.last.text } } : {}),
+          ...(note ? { note } : {}),
+        };
+      }),
+      ...(open.length > MIMI_FOCUS_LIST_MAX ? { more: open.length - MIMI_FOCUS_LIST_MAX } : {}),
+      ended: overview.items.length - open.length,
+      ...(overview.other.sessions
+        ? {
+            notInAnyFocus: {
+              sessions: overview.other.sessions,
+              lastActiveAt: iso(overview.other.lastAt),
+            },
+          }
+        : {}),
+    };
+  }
+
+  async function get(item: string) {
+    // Each day holds at least one record, so the newest 30 days hold the newest 30 records.
+    const view = await deps.log({
+      type: "read",
+      query: { view: "item", item, limit: MIMI_FOCUS_RECORDS_MAX },
+    });
+    const focus = view.item!;
+    // Newest day first, newest first within a day, as the view hands them out.
+    const records = view.days.flatMap((day) => day.records);
+    return {
+      focus: {
+        id: focus.id,
+        title: focus.title,
+        ended: focus.closed,
+        note: focus.note,
+        createdAt: iso(focus.createdAt),
+        updatedAt: iso(focus.updatedAt),
+      },
+      records: records.slice(0, MIMI_FOCUS_RECORDS_MAX).map(record),
+      ...(records.length > MIMI_FOCUS_RECORDS_MAX || view.more ? { more: true } : {}),
+    };
+  }
+
+  async function days(last: string, count: number) {
+    const first = focusShiftDay(last, 1 - count);
+    const [view, overview] = await Promise.all([
+      deps.log({
+        type: "read",
+        query: { view: "days", before: focusShiftDay(last, 1), limit: count },
+      }),
+      deps.log({ type: "read", query: { view: "overview" } }),
+    ]);
+    const titles = new Map(overview.items.map((item) => [item.id, item.title] as const));
+    let left = MIMI_FOCUS_DAY_RECORDS_MAX;
+    return {
+      from: first,
+      to: last,
+      days: view.days
+        .filter((day) => day.day >= first)
+        .map((day) => {
+          const shown = day.records.slice(0, left);
+          left -= shown.length;
+          return {
+            day: day.day,
+            ...(day.text ? { summary: day.text } : {}),
+            records: shown.map((row) => ({
+              focus: row.item === null ? null : (titles.get(row.item) ?? null),
+              ...record(row),
+            })),
+            ...(day.records.length > shown.length
+              ? { moreRecords: day.records.length - shown.length }
+              : {}),
+          };
+        }),
+    };
+  }
+
+  async function week() {
+    const { report } = await deps.log({ type: "read", query: { view: "week" } });
+    return {
+      report: report
+        ? {
+            from: report.week,
+            to: focusShiftDay(report.week, 6),
+            writtenAt: iso(report.at),
+            text: report.text,
+          }
+        : null,
+    };
+  }
+
+  return {
+    /** `PET_FOCUS_QUERY_ACTION`: args already shaped by the tool, re-validated here. */
+    async focusQuery(args: Record<string, unknown>): Promise<unknown> {
+      const query = parsePetFocusQuery(args);
+      if (!query) throw new Error("invalid Focus query");
+      if (query.action === "list") return list();
+      if (query.action === "get") return get(query.item);
+      if (query.action === "day") return days(query.day ?? focusDay(now()), query.days);
+      return week();
+    },
+  };
+}
+
+export type MimiFocusReads = ReturnType<typeof createMimiFocusReads>;

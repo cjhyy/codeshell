@@ -166,6 +166,9 @@ function fixture() {
     isMimiSession: (id) => id === MIMI,
     ledger,
     queryTasks: async () => ({ tasks: [] }),
+    focusLog: async () => {
+      throw Error("Focus is not read in these tests");
+    },
     controls: () => controls,
     settingsView: () => created.settingsView(),
     writeNotificationSettings,
