@@ -11,6 +11,7 @@ import { resolveNoRepoCwd } from "../../main/no-repo-cwd.js";
 import { assertDesktopSessionId } from "../../main/session-validation.js";
 import { removeLeftoverHiddenQuestions } from "./hidden-question-sweep.js";
 import { removeRetiredFocusSummary } from "./retired-focus-summary.js";
+import { dlog } from "../../main/desktop-logger.js";
 import type { BusinessMethods } from "./business-calls.js";
 
 async function knownWorkspaces(): Promise<string[]> {
@@ -31,7 +32,16 @@ export const startupOperations = {
   // Hidden question Sessions (Focus organize, notice replies) are leftovers like a quick chat.
   "startup/quickChats": async () => {
     // Not Sessions, so not in the result. Best effort: the next start tries again.
-    await removeRetiredFocusSummary().catch(() => 0);
+    // Counts and error codes only: a left-behind receipt keeps every usage total incomplete.
+    await removeRetiredFocusSummary().then(
+      (removed) => {
+        if (removed) dlog("desktop-host", "focus_summary.retired_removed", { removed });
+      },
+      (error: unknown) =>
+        dlog("desktop-host", "focus_summary.retired_cleanup_failed", {
+          code: (error as NodeJS.ErrnoException | undefined)?.code ?? "unknown",
+        }),
+    );
     return [
       ...(await cleanupStaleQuickChatSessions()),
       // Best effort: a sweep that cannot read the folder leaves the quick chats' result alone.
