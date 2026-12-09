@@ -343,6 +343,7 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
               source,
               title: titleOf(session) || session.sessionId,
               project: projectOf(session.cwd),
+              cwd: session.cwd,
               state: !tail.turnOpen
                 ? "done"
                 : now - session.lastModified <= RUNNING_QUIET_MS

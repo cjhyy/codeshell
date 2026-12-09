@@ -3,11 +3,13 @@ import {
   FOCUS_ID,
   FOCUS_LIMITS,
   FOCUS_SESSION,
+  focusCwd,
   focusDay,
   focusRecordKey,
   type FocusDaysView,
   type FocusEdit,
   type FocusEditInput,
+  type FocusEditRefusal,
   type FocusEvent,
   type FocusItem,
   type FocusItemSummary,
@@ -15,6 +17,7 @@ import {
   type FocusOverview,
   type FocusPlan,
   type FocusRecord,
+  type FocusRecordView,
   type FocusRunBody,
 } from "../../shared/focus-log.js";
 
@@ -32,6 +35,11 @@ export interface FocusState {
   seen: Map<string, number>;
   /** Focuses merged away, and where they went. */
   merged: Map<string, string>;
+  /**
+   * When the owner last dropped each `(session, day)` record. A record that
+   * covers nothing later never comes back, whoever stored it.
+   */
+  drops: Map<string, number>;
   /** When the first run was stored; the lookback never reaches further back than it did. */
   firstRunAt?: number;
   lastRun?: { at: number; trigger: "manual" | "schedule"; by: "external" | "api"; left: number };
@@ -50,6 +58,7 @@ export function emptyFocusState(): FocusState {
     ignored: new Set(),
     seen: new Map(),
     merged: new Map(),
+    drops: new Map(),
     skipped: 0,
   };
 }
@@ -198,7 +207,11 @@ function applyEdit(state: FocusState, edit: FocusEdit, at: number): void {
     else state.nots.delete(edit.session);
   } else if (edit.op === "ignore") state.ignored.add(edit.session);
   else if (edit.op === "unignore") state.ignored.delete(edit.session);
-  else if (edit.op === "drop") state.records.delete(focusRecordKey(edit.session, edit.day));
+  else if (edit.op === "drop") {
+    const key = focusRecordKey(edit.session, edit.day);
+    state.records.delete(key);
+    state.drops.set(key, Math.max(state.drops.get(key) ?? 0, at));
+  }
 }
 
 /** Apply one event. Rows that do not fit are skipped; an event never throws. */
@@ -229,11 +242,20 @@ export function applyFocusEvent(state: FocusState, event: FocusEvent): void {
       typeof record.title !== "string" ||
       !Number.isSafeInteger(record.at) ||
       (record.source !== "codeshell" && record.source !== "claude" && record.source !== "codex") ||
-      (record.project !== undefined && typeof record.project !== "string")
+      (record.project !== undefined && typeof record.project !== "string") ||
+      (record.cwd !== undefined && typeof record.cwd !== "string")
     )
       continue;
-    state.records.set(focusRecordKey(record.session, record.day), {
-      ...record,
+    const key = focusRecordKey(record.session, record.day);
+    // Dropped by the owner and covering nothing since: it stays dropped.
+    if (record.at <= (state.drops.get(key) ?? -1)) continue;
+    // The window reopens a CLI session in this folder, so it keeps only one the writer
+    // would accept; a CodeShell session opens by its id and keeps none.
+    const { cwd, ...rest } = record;
+    const folder = record.source === "codeshell" ? undefined : focusCwd(cwd);
+    state.records.set(key, {
+      ...rest,
+      ...(folder ? { cwd: folder } : {}),
       item: record.item !== null && state.items.has(record.item) ? record.item : null,
     });
   }
@@ -330,29 +352,51 @@ function page(days: string[], before: string | undefined, limit: number | undefi
   return { days: ordered.slice(0, size), more: ordered.length > size };
 }
 
+/** Tells whether a session is gone. Only the storage thread asks the disk. */
+export type FocusGone = (session: string) => boolean;
+
+/** A copy, so no caller ever holds the state's own record. */
+function viewOf(record: FocusRecord, gone?: FocusGone): FocusRecordView {
+  return gone?.(record.session) ? { ...record, gone: true } : { ...record };
+}
+
 export function focusItemView(
   state: FocusState,
   item: string | null,
   before?: string,
   limit?: number,
+  gone?: FocusGone,
 ): FocusItemView {
   if (item !== null && !state.items.has(item)) throw Error("Focus is unavailable");
   const days = byDay([...state.records.values()].filter((record) => record.item === item));
   const shown = page([...days.keys()], before, limit);
   return {
     item: item === null ? null : { ...state.items.get(item)! },
-    days: shown.days.map((day) => ({ day, records: days.get(day)! })),
+    days: shown.days.map((day) => ({
+      day,
+      records: days.get(day)!.map((record) => viewOf(record, gone)),
+    })),
     more: shown.more,
   };
 }
 
-export function focusDaysView(state: FocusState, before?: string, limit?: number): FocusDaysView {
+/** Only days that still have a record; a day's text stays in the log either way. */
+export function focusDaysView(
+  state: FocusState,
+  before?: string,
+  limit?: number,
+  gone?: FocusGone,
+): FocusDaysView {
   const days = byDay([...state.records.values()]);
-  const shown = page([...new Set([...days.keys(), ...state.days.keys()])], before, limit);
+  const shown = page([...days.keys()], before, limit);
   return {
     days: shown.days.map((day) => {
       const text = state.days.get(day)?.text;
-      return { day, ...(text ? { text } : {}), records: days.get(day) ?? [] };
+      return {
+        day,
+        ...(text ? { text } : {}),
+        records: days.get(day)!.map((record) => viewOf(record, gone)),
+      };
     }),
     more: shown.more,
   };
@@ -414,6 +458,22 @@ export function focusPlan(state: FocusState, now: number, bytes: number): FocusP
   };
 }
 
+/** A change the newest state does not allow. The message is for logs; the reason is for people. */
+export class FocusEditRefused extends Error {
+  readonly reason: FocusEditRefusal;
+  constructor(reason: FocusEditRefusal, message: string) {
+    super(message);
+    this.name = "FocusEditRefused";
+    this.reason = reason;
+  }
+}
+
+function openCount(state: FocusState): number {
+  let open = 0;
+  for (const item of state.items.values()) if (!item.closed) open += 1;
+  return open;
+}
+
 /** A user change checked against the newest state: what to store, or the item that moved on. */
 export function checkFocusEdit(
   state: FocusState,
@@ -421,8 +481,8 @@ export function checkFocusEdit(
   newId: () => string,
 ): { stale: FocusItem } | { edit: FocusEdit; item?: string } {
   if (edit.op === "create") {
-    if ([...state.items.values()].filter((item) => !item.closed).length >= FOCUS_LIMITS.openItems)
-      throw Error("Focus is full");
+    if (openCount(state) >= FOCUS_LIMITS.openItems)
+      throw new FocusEditRefused("full", "Focus is full");
     const item = newId();
     return { edit: { op: "create", item, title: edit.title }, item };
   }
@@ -434,27 +494,30 @@ export function checkFocusEdit(
       !state.ignored.has(edit.session) &&
       state.ignored.size >= FOCUS_LIMITS.planSessions
     )
-      throw Error("Focus cannot ignore more sessions");
+      throw new FocusEditRefused("ignored-full", "Focus cannot ignore more sessions");
     if (edit.op === "drop") {
       if (!state.records.has(focusRecordKey(edit.session, edit.day)))
-        throw Error("Focus record is unavailable");
+        throw new FocusEditRefused("record-unavailable", "Focus record is unavailable");
       return { edit };
     }
     if (edit.op === "move") {
       if (edit.item !== null) {
         const target = state.items.get(edit.item);
-        if (!target) throw Error("Focus is unavailable");
-        if (target.closed) throw Error("Focus is closed");
+        if (!target) throw new FocusEditRefused("unavailable", "Focus is unavailable");
+        if (target.closed) throw new FocusEditRefused("closed", "Focus is closed");
       }
       return { edit, ...(edit.item ? { item: edit.item } : {}) };
     }
     return { edit };
   }
   const current = state.items.get(edit.item);
-  if (!current) throw Error("Focus is unavailable");
+  if (!current) throw new FocusEditRefused("unavailable", "Focus is unavailable");
   if (current.revision !== edit.expectedRevision) return { stale: { ...current } };
   if (edit.op === "merge") {
-    if (!state.items.has(edit.into)) throw Error("Focus is unavailable");
+    const into = state.items.get(edit.into);
+    if (!into) throw new FocusEditRefused("unavailable", "Focus is unavailable");
+    // Like a move: an ended Focus takes nothing new.
+    if (into.closed) throw new FocusEditRefused("closed", "Focus is closed");
     return { edit: { op: "merge", item: edit.item, into: edit.into }, item: edit.into };
   }
   if (edit.op === "rename")
@@ -462,13 +525,17 @@ export function checkFocusEdit(
   if (edit.op === "note")
     return { edit: { op: "note", item: edit.item, note: edit.note }, item: edit.item };
   if (edit.op === "delete") return { edit: { op: "delete", item: edit.item } };
+  // Reopening counts toward the open bound, like creating.
+  if (edit.op === "reopen" && current.closed && openCount(state) >= FOCUS_LIMITS.openItems)
+    throw new FocusEditRefused("full", "Focus is full");
   return { edit: { op: edit.op, item: edit.item }, item: edit.item };
 }
 
 /**
  * One organize batch checked against the newest state, just before it is
  * stored. The owner's corrections win, closed and removed Focuses take no new
- * record, and a new Focus with an existing open title becomes that one.
+ * record, a new Focus with an existing open title becomes that one, and a
+ * record that was dropped since or is older than the stored one is left out.
  */
 export function settleFocusRun(state: FocusState, run: FocusRunBody): FocusRunBody {
   const open = [...state.items.values()].filter((item) => !item.closed);
@@ -502,7 +569,15 @@ export function settleFocusRun(state: FocusState, run: FocusRunBody): FocusRunBo
     return item && !item.closed ? end : null;
   };
   const records = run.records
-    .filter((record) => !state.ignored.has(record.session))
+    .filter((record) => {
+      if (state.ignored.has(record.session)) return false;
+      const key = focusRecordKey(record.session, record.day);
+      // Dropped since, and covering nothing later: it stays dropped.
+      if (record.at <= (state.drops.get(key) ?? -1)) return false;
+      // Another instance stored newer work for this (session, day) meanwhile.
+      const stored = state.records.get(key);
+      return !stored || record.at >= stored.at;
+    })
     .map((record) => {
       const pin = state.pins.get(record.session);
       let item = usable(pin ?? record.item);

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   FOCUS_LIMITS,
   focusDay,
@@ -8,6 +8,7 @@ import {
   type FocusChannel,
   type FocusDigestRequest,
   type FocusDigests,
+  type FocusExternalFailure,
   type FocusLogCall,
   type FocusLogResult,
   type FocusOrganizeFailure,
@@ -15,11 +16,14 @@ import {
   type FocusOrganizeStatus,
   type FocusPlan,
   type FocusRunBody,
+  type FocusRunReply,
   type FocusSegment,
   type FocusTrigger,
+  type FocusUnread,
 } from "../../shared/focus-log.js";
+import { ExternalReplyError } from "../pet/pet-external-reply-model.js";
 import type { ReplyModel } from "../pet/pet-notice-reply-interpreter.js";
-import { askModels } from "../pet/pet-proactive-models.js";
+import { askModels, ModelTimeoutError, SameModelSkipped } from "../pet/pet-proactive-models.js";
 import {
   buildOrganizeBatch,
   ORGANIZE_SYSTEM_PROMPT,
@@ -57,6 +61,33 @@ export interface FocusOrganizeDeps {
   now?: () => number;
   newId?: () => string;
   timeoutMs?: number;
+  /**
+   * Who holds the lease. The same for this app's data folder across restarts
+   * (`focusLeaseOwner`), so a lease left by a run that never finished is
+   * renewed instead of waited out; a fresh id when not given.
+   */
+  owner?: string;
+}
+
+/** A UUID-shaped lease owner that stays the same for one app data folder. */
+export function focusLeaseOwner(userDataPath: string): string {
+  const hex = createHash("sha256").update(`focus-lease:${userDataPath}`).digest("hex");
+  return hex.slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+}
+
+/** Sources this run could not read, or read only in part; undefined when it read everything. */
+export function focusUnread(digests: FocusDigests): FocusUnread | undefined {
+  const external = ["claude", "codex"] as const;
+  const failed = external.filter((source) => {
+    const state = digests.sources[source];
+    return state.enabled && state.error !== undefined;
+  });
+  const truncated = [
+    ...(digests.native?.truncated ? (["codeshell"] as const) : []),
+    ...external.filter((source) => digests.sources[source].truncated),
+  ];
+  if (!failed.length && !truncated.length) return undefined;
+  return { ...(failed.length ? { failed } : {}), ...(truncated.length ? { truncated } : {}) };
 }
 
 /** What one segment adds to a question, with room for its line already written and its Focus hints. */
@@ -164,9 +195,28 @@ interface Tally {
   missing: number;
 }
 
-type Failure = { code: FocusOrganizeFailure; detail?: string };
+/** `by`: which kind of model failed, when one was asked; `external`: its question's own reason. */
+type Failure = {
+  code: FocusOrganizeFailure;
+  detail?: string;
+  by?: FocusChannel;
+  external?: FocusExternalFailure;
+};
 type Answered = { channel: FocusChannel; answer: OrganizeAnswer };
 type Stored = Pick<FocusRunBody, "by" | "newItems" | "records" | "days">;
+
+/**
+ * CodeShell sessions pinned to an open Focus, the newest pins when there are too
+ * many: the Host lists them whatever started them. A pin to an ended Focus fixes
+ * nothing, so its session is left to what the Host lists anyway.
+ */
+function pinnedSessions(plan: FocusPlan): string[] {
+  const open = new Set(plan.items.map((item) => item.id));
+  return Object.entries(plan.pins)
+    .filter(([session, item]) => session.startsWith("codeshell:") && open.has(item))
+    .map(([session]) => session)
+    .slice(-FOCUS_LIMITS.planSessions);
+}
 
 function reason(error: unknown): string | undefined {
   return focusLine(error instanceof Error ? error.message : String(error ?? ""), 300) || undefined;
@@ -183,8 +233,9 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
   const newId = deps.newId ?? randomUUID;
   // One lease owner for this organizer: runs never overlap here (start() joins one in
   // flight), so a lease a failed release left behind is renewed by the next run instead
-  // of reporting this app as busy for up to 15 minutes.
-  const claim = { owner: newId(), ttlMs: ORGANIZE_LEASE_MS };
+  // of reporting this app as busy for up to 15 minutes. Given one per data folder, the
+  // same holds after a restart.
+  const claim = { owner: deps.owner ?? newId(), ttlMs: ORGANIZE_LEASE_MS };
   let status: FocusOrganizeStatus = { state: "idle" };
   let running: Promise<FocusOrganizeResult> | undefined;
   /** The log can never fail a run. */
@@ -238,12 +289,24 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
       },
       timeoutMs: deps.timeoutMs ?? ORGANIZE_TIMEOUT_MS,
       onError: (error) => {
-        failure = error;
+        // A fallback skipped as the same model says nothing about why that model failed.
+        if (!(error instanceof SameModelSkipped)) failure = error;
       },
     });
     if (answer) return { channel, answer };
     // A model that answered in the wrong shape is a different problem from one that never answered.
-    return answers ? { code: "invalid-answer" } : { code: "provider", detail: reason(failure) };
+    if (answers) return { code: "invalid-answer", by: channel };
+    // A timeout is told by the error askModels reports, never by its text.
+    if (failure instanceof ModelTimeoutError) return { code: "timeout", by: channel };
+    // An external question's own reason, so a window can say it in its language; never read from its words.
+    const external: FocusExternalFailure | undefined =
+      failure instanceof ExternalReplyError ? failure.code : undefined;
+    return {
+      code: "provider",
+      by: channel,
+      detail: reason(failure),
+      ...(external ? { external } : {}),
+    };
   }
 
   async function organizeBatch(
@@ -309,15 +372,19 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
     let newItems = 0;
     let left = 0;
     let dropped = 0;
-    const failed = ({ code, detail }: Failure): FocusOrganizeResult => ({
+    let unread: FocusUnread | undefined;
+    const failed = ({ code, detail, by, external }: Failure): FocusOrganizeResult => ({
       status: "failed",
       at: now(),
       trigger,
       code,
       ...(detail ? { detail } : {}),
+      ...(by ? { by } : {}),
+      ...(external ? { external } : {}),
       records,
       left,
       ...(dropped ? { dropped } : {}),
+      ...(unread ? { unread } : {}),
     });
     try {
       let plan: FocusPlan;
@@ -333,28 +400,60 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
       if (plan.busy) return failed({ code: "busy" });
       claimed = true;
       if (plan.full && trigger === "schedule") return failed({ code: "full" });
-      if (deps.models().channel === "none") return failed({ code: "no-model" });
-      const digests = await deps.digests({
-        now: startedAt,
-        since: plan.since,
-        seen: plan.seen,
-        ignored: plan.ignored,
-        limit: ORGANIZE_BATCHES_MAX * FOCUS_LIMITS.recordsPerRun,
-      });
+      // Each question takes its own snapshot; this one only says whether there is a model at all.
+      const channel = deps.models().channel;
+      if (channel === "none") return failed({ code: "no-model" });
+      let digests: FocusDigests;
+      const pinned = pinnedSessions(plan);
+      try {
+        digests = await deps.digests({
+          now: startedAt,
+          since: plan.since,
+          seen: plan.seen,
+          ignored: plan.ignored,
+          ...(pinned.length ? { pinned } : {}),
+          limit: ORGANIZE_BATCHES_MAX * FOCUS_LIMITS.recordsPerRun,
+        });
+      } catch (error) {
+        // The sessions could not be read; the log is fine.
+        return failed({ code: "read", detail: reason(error) });
+      }
+      unread = focusUnread(digests);
       const usable = storable(digests.segments);
       dropped = usable.dropped;
-      if (!usable.kept.length)
-        return { status: "empty", at: now(), trigger, ...(dropped ? { dropped } : {}) };
+      if (!usable.kept.length) {
+        // Stored even so: "last organized" and what is left stay current.
+        await deps.log({
+          type: "run",
+          run: {
+            trigger,
+            by: channel,
+            newItems: [],
+            records: [],
+            days: [],
+            seen: [],
+            left: digests.left,
+          },
+        });
+        return {
+          status: "empty",
+          at: now(),
+          trigger,
+          ...(dropped ? { dropped } : {}),
+          ...(unread ? { unread } : {}),
+        };
+      }
       const batches = cutBatches(usable.kept).slice(0, ORGANIZE_BATCHES_MAX);
       left = digests.left + usable.kept.length;
       const sessions = new Set<string>();
+      /** Focuses the stored records went to. */
+      const reached = new Set<string>();
       for (const [index, all] of batches.entries()) {
         progress(trigger, startedAt, index + 1, batches.length);
-        if (index > 0) {
-          // Renew the claim and see what the last batch, and the owner, changed meanwhile.
-          plan = await deps.log({ type: "plan", now: now(), claim });
-          if (plan.busy) return failed({ code: "busy" });
-        }
+        // Renew the claim and see what the owner, and the last batch, changed since the plan
+        // was read: a line the owner dropped meanwhile must not reach the model as `already`.
+        plan = await deps.log({ type: "plan", now: now(), claim });
+        if (plan.busy) return failed({ code: "busy" });
         // A session ignored since the excerpts were read is not told to a model.
         const ignored = new Set(plan.ignored);
         const segments = all.filter((segment) => !ignored.has(segment.session));
@@ -379,7 +478,7 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
         const seen = new Map<string, number>();
         for (const segment of segments)
           seen.set(segment.session, Math.max(seen.get(segment.session) ?? 0, segment.to));
-        let saved: { records: number; newItems: number };
+        let saved: FocusRunReply;
         try {
           saved = await deps.log({
             type: "run",
@@ -398,6 +497,7 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
         left -= all.length;
         records += saved.records;
         newItems += saved.newItems;
+        for (const item of saved.items) reached.add(item);
         for (const segment of segments) sessions.add(segment.session);
       }
       return {
@@ -407,8 +507,10 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
         sessions: sessions.size,
         records,
         newItems,
+        items: reached.size,
         left,
         ...(dropped ? { dropped } : {}),
+        ...(unread ? { unread } : {}),
       };
     } catch (error) {
       return failed({ code: "storage", detail: reason(error) });

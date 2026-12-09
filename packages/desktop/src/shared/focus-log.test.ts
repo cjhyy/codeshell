@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   FOCUS_LIMITS,
+  focusCwd,
   focusDay,
   focusDigestRequest,
   focusEditInput,
@@ -179,6 +180,19 @@ describe("Focus log input", () => {
     expect(request({}).since).toBe(now - 1000);
   });
 
+  test("a digest request may name the pinned CodeShell sessions, counted and checked", () => {
+    const now = Date.UTC(2026, 11, 8, 4);
+    const request = (patch: Record<string, unknown>) =>
+      focusDigestRequest({ now, since: now - 1000, seen: {}, ignored: [], limit: 60, ...patch });
+    expect(request({})).not.toHaveProperty("pinned");
+    expect(request({ pinned: ["codeshell:cron-1"] }).pinned).toEqual(["codeshell:cron-1"]);
+    const many = Array.from({ length: FOCUS_LIMITS.planSessions + 1 }, (_, n) => `codeshell:s${n}`);
+    expect(request({ pinned: many.slice(1) }).pinned).toHaveLength(FOCUS_LIMITS.planSessions);
+    // Only CodeShell sessions are listed by the Host; the others are read whatever started them.
+    for (const pinned of [many, "codeshell:a", [1], ["claude:abc"], ["codeshell:../x"]])
+      expect(() => request({ pinned })).toThrow("Invalid Focus");
+  });
+
   test("unknown fields are rejected at every level", () => {
     const row = {
       session: "claude:abc",
@@ -280,6 +294,8 @@ describe("Focus log input", () => {
         text: lone.repeat(FOCUS_LIMITS.record),
         title: lone.repeat(FOCUS_LIMITS.sessionTitle),
         project: lone.repeat(FOCUS_LIMITS.project),
+        // The widest folder: every unit takes three bytes in UTF-8.
+        cwd: "/" + "中".repeat(FOCUS_LIMITS.cwd - 1),
         source: "claude",
         at: Number.MAX_SAFE_INTEGER,
       })),
@@ -294,6 +310,7 @@ describe("Focus log input", () => {
       left: Number.MAX_SAFE_INTEGER,
     });
     expect(run.records[0]!.text).toBe("\ufffd".repeat(FOCUS_LIMITS.record));
+    expect(run.records[0]!.cwd).toHaveLength(FOCUS_LIMITS.cwd);
     const line = JSON.stringify({
       v: 1,
       id: ITEM,
@@ -353,5 +370,55 @@ describe("Focus log input", () => {
     expect(focusLine("abcdef", 0)).toBe("");
     expect(focusLine("abcdef", -3)).toBe("");
     expect(focusLine("abcdef", 1)).toBe("…");
+  });
+
+  test("a day must be a real calendar day", () => {
+    const drop = (day: string) => () => focusEditInput({ op: "drop", session: "claude:s1", day });
+    for (const bad of ["2026-02-31", "2026-02-29", "2026-04-31", "2026-13-01", "2026-12-00"])
+      expect(drop(bad)).toThrow("Invalid Focus day");
+    for (const good of ["2024-02-29", "2026-12-31", "2026-01-01"])
+      expect(drop(good)()).toEqual({ op: "drop", session: "claude:s1", day: good });
+  });
+
+  test("only a CLI session's record keeps a folder: absolute, one line, bounded", () => {
+    const body = (patch: Record<string, unknown>) => ({
+      trigger: "manual",
+      by: "api",
+      newItems: [],
+      records: [
+        {
+          session: "codex:s1",
+          day: "2026-12-08",
+          item: null,
+          text: "做了事",
+          title: "会话",
+          source: "codex",
+          at: 1,
+          ...patch,
+        },
+      ],
+      days: [],
+      seen: [],
+      left: 0,
+    });
+    expect(focusRunBody(body({ cwd: "/work/app" })).records[0]!.cwd).toBe("/work/app");
+    expect(focusRunBody(body({ cwd: "C:\\work\\app" })).records[0]!.cwd).toBe("C:\\work\\app");
+    expect(focusRunBody(body({})).records[0]).not.toHaveProperty("cwd");
+    for (const cwd of [
+      "work/app",
+      "",
+      "/a\nb",
+      "/a\u0000b",
+      "/\ud800",
+      "/" + "x".repeat(FOCUS_LIMITS.cwd),
+      42,
+    ])
+      expect(() => focusRunBody(body({ cwd }))).toThrow("Invalid Focus record");
+    // A CodeShell session opens by its id alone.
+    expect(() =>
+      focusRunBody(body({ session: "codeshell:s1", source: "codeshell", cwd: "/work/app" })),
+    ).toThrow("Invalid Focus record");
+    expect(focusCwd("/" + "x".repeat(FOCUS_LIMITS.cwd - 1))).toHaveLength(FOCUS_LIMITS.cwd);
+    expect(focusCwd("relative")).toBeUndefined();
   });
 });

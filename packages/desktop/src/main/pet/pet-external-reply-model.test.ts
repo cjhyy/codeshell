@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { createPetExternalReplyModel } from "./pet-external-reply-model.js";
+import { createPetExternalReplyModel, ExternalReplyError } from "./pet-external-reply-model.js";
+import { FOCUS_QUESTION_PREFIX } from "../../shared/focus-log.js";
 import type { DesktopExternalRuntimeTurnInput } from "../external-runtime-service.js";
 import type {
   ExternalRuntimeControl,
@@ -64,6 +65,27 @@ function harness(
     kind: options.kind,
   });
   return { model, starts, sends, stops, pending, started: started.promise, sent: sent.promise };
+}
+
+/**
+ * A signal that aborts without a reason, as a caller's own cancel can. It keeps its
+ * own listeners: a renderer suite in the same process replaces the global Event.
+ */
+class BareSignal {
+  aborted = false;
+  reason = undefined;
+  private readonly listeners = new Set<() => void>();
+  throwIfAborted() {}
+  addEventListener(_type: string, listener: () => void) {
+    this.listeners.add(listener);
+  }
+  removeEventListener(_type: string, listener: () => void) {
+    this.listeners.delete(listener);
+  }
+  abort() {
+    this.aborted = true;
+    for (const listener of [...this.listeners]) listener();
+  }
 }
 
 const REQUEST = {
@@ -193,7 +215,7 @@ describe("a Focus organize question", () => {
   const kind = (order: string[], discard?: (id: string) => Promise<void>) => ({
     preset: "focus-organize" as const,
     traceSource: "focus-organize-external",
-    sessionPrefix: "pet-focus-",
+    sessionPrefix: FOCUS_QUESTION_PREFIX,
     discard:
       discard ??
       (async (id: string) => {
@@ -296,47 +318,142 @@ describe("a Focus organize question", () => {
     expect(order).toEqual([`discard:${f.sends[0]!.sessionId}`]);
   });
 
-  test("a kind with a label names itself in its errors, not the notice reply", async () => {
+  test("a kind with its own messages says them, never the notice reply's", async () => {
     const order: string[] = [];
-    const labelled = { ...kind(order), label: "Focus 整理" };
-    const bad = harness({ kind: labelled });
+    const messages = {
+      invalidModel: "设置无效",
+      notReady: "没准备好",
+      changed: "环境变了",
+      cancelled: "取消了",
+      failed: "没有回答",
+    };
+    const own = { ...kind(order), messages };
     const message = async (run: () => Promise<string>) =>
       run().then(
         () => "",
         (error: Error) => error.message,
       );
-    const invalid = await message(() =>
-      bad.model("codex/", { ...REQUEST, signal: new AbortController().signal }),
+    const signal = () => new AbortController().signal;
+    const bad = harness({ kind: own });
+    expect(await message(() => bad.model("codex/", { ...REQUEST, signal: signal() }))).toBe(
+      "设置无效",
     );
-    expect(invalid).toContain("Focus 整理");
-    expect(invalid).not.toContain("通知回复");
     const unavailable = createPetExternalReplyModel({
       service: () => null,
       cwd: "/unused",
-      kind: labelled,
+      kind: own,
     });
-    const notReady = await message(() =>
-      unavailable("codex/gpt-6.1-sol", { ...REQUEST, signal: new AbortController().signal }),
+    expect(
+      await message(() => unavailable("codex/gpt-6.1-sol", { ...REQUEST, signal: signal() })),
+    ).toBe("没准备好");
+    let epoch = 1;
+    const moving = createPetExternalReplyModel({
+      service: () =>
+        ({
+          epoch,
+          ensure: async () => {
+            epoch = 2;
+            return {};
+          },
+          send: async () => ({ ok: true, reason: "completed", text: "{}" }),
+          stop: async () => undefined,
+        }) as never,
+      cwd: "/unused",
+      kind: own,
+    });
+    expect(await message(() => moving("codex/gpt-6.1-sol", { ...REQUEST, signal: signal() }))).toBe(
+      "环境变了",
     );
-    expect(notReady).toContain("Focus 整理");
-    expect(notReady).not.toContain("通知回复");
-    const f = harness({ kind: labelled });
-    const result = f.model("codex/gpt-6.1-sol", {
-      ...REQUEST,
-      signal: new AbortController().signal,
-    });
+    const f = harness({ kind: own });
+    const result = f.model("codex/gpt-6.1-sol", { ...REQUEST, signal: signal() });
     await f.sent;
     f.pending.get(f.sends[0]!.sessionId)!.resolve({ ok: false, reason: "model_error", text: "" });
-    const failed = await message(() => result);
-    expect(failed).toContain("Focus 整理");
-    expect(failed).not.toContain("通知回复");
-    const g = harness({ kind: labelled });
-    const controller = new AbortController();
-    const cancelled = g.model("codex/gpt-6.1-sol", { ...REQUEST, signal: controller.signal });
-    await g.sent;
-    controller.abort();
-    const text = await message(() => cancelled);
-    expect(text).not.toContain("通知回复");
+    expect(await message(() => result)).toBe("没有回答");
+    // The notice reply keeps its own words, exactly.
+    const notice = createPetExternalReplyModel({ service: () => null, cwd: "/unused" });
+    expect(await message(() => notice("codex/gpt-6.1-sol", { ...REQUEST, signal: signal() }))).toBe(
+      "外部通知回复模型尚未就绪，未切换到 API 模型。",
+    );
+  });
+
+  test("each failure carries its reason; only the runtime's own words are marked as its own", async () => {
+    const own = {
+      ...kind([]),
+      messages: {
+        invalidModel: "设置无效",
+        notReady: "没准备好",
+        changed: "环境变了",
+        cancelled: "取消了",
+        failed: "没有回答",
+      },
+    };
+    const signal = () => new AbortController().signal;
+    const why = (run: Promise<unknown>) =>
+      run.then(
+        () => "answered",
+        (error: unknown) =>
+          error instanceof ExternalReplyError
+            ? `${error.code}: ${error.message}`
+            : `other: ${(error as Error).message}`,
+      );
+    const bad = harness({ kind: own });
+    expect(await why(bad.model("codex/", { ...REQUEST, signal: signal() }))).toBe(
+      "invalid-model: 设置无效",
+    );
+    const missing = createPetExternalReplyModel({ service: () => null, cwd: "/unused", kind: own });
+    expect(await why(missing("codex/gpt-6.1-sol", { ...REQUEST, signal: signal() }))).toBe(
+      "not-ready: 没准备好",
+    );
+    let epoch = 1;
+    const moving = createPetExternalReplyModel({
+      service: () =>
+        ({
+          epoch,
+          ensure: async () => {
+            epoch = 2;
+            return {};
+          },
+          send: async () => ({ ok: true, reason: "completed", text: "{}" }),
+          stop: async () => undefined,
+        }) as never,
+      cwd: "/unused",
+      kind: own,
+    });
+    expect(await why(moving("codex/gpt-6.1-sol", { ...REQUEST, signal: signal() }))).toBe(
+      "changed: 环境变了",
+    );
+    const bare = new BareSignal();
+    const never = createPetExternalReplyModel({
+      service: () =>
+        ({
+          epoch: 1,
+          ensure: async () => ({}),
+          send: () => {
+            queueMicrotask(() => bare.abort());
+            return new Promise(() => {});
+          },
+          stop: async () => undefined,
+        }) as never,
+      cwd: "/unused",
+      kind: own,
+    });
+    expect(
+      await why(never("codex/gpt-6.1-sol", { ...REQUEST, signal: bare as unknown as AbortSignal })),
+    ).toBe("cancelled: 取消了");
+    const ended = async (text: string) => {
+      const f = harness({ kind: own });
+      const result = f.model("codex/gpt-6.1-sol", { ...REQUEST, signal: signal() });
+      await f.sent;
+      f.pending.get(f.sends[0]!.sessionId)!.resolve({ ok: false, reason: "model_error", text });
+      return why(result);
+    };
+    expect(await ended("")).toBe("no-answer: 没有回答");
+    expect(await ended("Codex 未登录")).toBe("reported: Codex 未登录");
+    // A runtime that could not start or take the question has no reason of the question's own.
+    const broken = harness({ kind: own, ensureFailure: "spawn codex ENOENT" });
+    expect(await why(broken.model("codex/gpt-6.1-sol", { ...REQUEST, signal: signal() }))).toBe(
+      "other: spawn codex ENOENT",
+    );
   });
 
   test("a question that never reached the runtime leaves nothing to remove", async () => {
@@ -348,5 +465,73 @@ describe("a Focus organize question", () => {
       f.model("codex/gpt-6.1-sol", { ...REQUEST, signal: controller.signal }),
     ).rejects.toThrow("Already expired");
     expect(order).toEqual([]);
+  });
+});
+
+describe("what a notice reply says when it fails", () => {
+  type Service = Pick<ExternalRuntimeControl, "epoch" | "ensure" | "send" | "stop">;
+  const service = (overrides: Partial<Record<keyof Service, unknown>> = {}) =>
+    ({
+      epoch: 1,
+      ensure: async () => ({}),
+      send: async () => ({ ok: true, reason: "completed", text: "{}" }),
+      stop: async () => undefined,
+      ...overrides,
+    }) as unknown as Service;
+  const reason = (run: Promise<unknown>) =>
+    run.then(
+      () => "answered",
+      (error: Error) => error.message,
+    );
+  const signal = () => new AbortController().signal;
+
+  test("each failure says its whole sentence", async () => {
+    const ready = createPetExternalReplyModel({ service: () => service(), cwd: "/unused" });
+    expect(await reason(ready("codex/", { ...REQUEST, signal: signal() }))).toBe(
+      "外部通知回复模型配置无效，未切换到 API 模型。",
+    );
+
+    const missing = createPetExternalReplyModel({ service: () => null, cwd: "/unused" });
+    expect(await reason(missing("codex/gpt-6.1-sol", { ...REQUEST, signal: signal() }))).toBe(
+      "外部通知回复模型尚未就绪，未切换到 API 模型。",
+    );
+
+    // The runtime is replaced while the hidden Session starts.
+    let current: Service = service({
+      ensure: async () => {
+        current = service({ epoch: 2 });
+        return {};
+      },
+    });
+    const replaced = createPetExternalReplyModel({ service: () => current, cwd: "/unused" });
+    expect(await reason(replaced("codex/gpt-6.1-sol", { ...REQUEST, signal: signal() }))).toBe(
+      "通知回复运行环境已改变，请重试。",
+    );
+
+    const bare = new BareSignal();
+    const never = createPetExternalReplyModel({
+      service: () =>
+        service({
+          send: () => {
+            queueMicrotask(() => bare.abort());
+            return new Promise(() => {});
+          },
+        }),
+      cwd: "/unused",
+    });
+    expect(
+      await reason(
+        never("codex/gpt-6.1-sol", { ...REQUEST, signal: bare as unknown as AbortSignal }),
+      ),
+    ).toBe("通知回复解读已取消。");
+
+    const silent = createPetExternalReplyModel({
+      service: () =>
+        service({ send: async () => ({ ok: false, reason: "model_error", text: "" }) }),
+      cwd: "/unused",
+    });
+    expect(await reason(silent("codex/gpt-6.1-sol", { ...REQUEST, signal: signal() }))).toBe(
+      "外部通知回复解读失败，未切换到 API 模型。",
+    );
   });
 });

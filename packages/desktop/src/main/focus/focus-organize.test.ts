@@ -4,18 +4,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FocusLogStore } from "../../host/composition/focus-log-store.js";
 import {
+  FOCUS_ID,
   FOCUS_LIMITS,
   type FocusDaysView,
   type FocusDigestRequest,
+  type FocusDigests,
+  type FocusEditInput,
+  type FocusEditReply,
   type FocusLogCall,
   type FocusOverview,
   type FocusPlan,
   type FocusSegment,
 } from "../../shared/focus-log.js";
+import { ExternalReplyError } from "../pet/pet-external-reply-model.js";
 import { createReplyModels, replyModelChannel } from "../pet/pet-notice-reply-models.js";
 import {
   createFocusOrganizer,
   cutBatches,
+  focusLeaseOwner,
   ORGANIZE_LEASE_MS,
   ORGANIZE_QUESTION_CHARS,
   ORGANIZE_SEGMENT_CHARS,
@@ -198,7 +204,7 @@ describe("cutting batches", () => {
 });
 
 describe("one organize run", () => {
-  test("no new activity asks no model and stores nothing", async () => {
+  test("no new activity asks no model; the run is still stored", async () => {
     const f = harness();
     expect(await f.organizer.start("manual")).toEqual({
       status: "empty",
@@ -206,12 +212,36 @@ describe("one organize run", () => {
       trigger: "manual",
     });
     expect(f.asked).toEqual([]);
-    expect(f.kinds()).toEqual(["plan", "release"]);
+    expect(f.kinds()).toEqual(["plan", "run", "release"]);
     expect(f.requests).toEqual([
       { now: T0, since: T0 - 7 * 24 * 60 * 60_000, seen: {}, ignored: [], limit: 60 },
     ]);
-    expect(f.overview().status.lastRunAt).toBeUndefined();
+    // "Last organized" and what is left move on even when nothing was new.
+    expect(f.overview().status).toMatchObject({ lastRunAt: T0, by: "external", left: 0 });
     expect(f.traces).toEqual([{ event: "finished", status: "empty", at: T0, trigger: "manual" }]);
+  });
+
+  test("CodeShell sessions pinned to an open Focus go with the read, whatever started them", async () => {
+    const f = harness();
+    const edit = (input: FocusEditInput) =>
+      f.store.run({ type: "edit", edit: input }, permit()) as FocusEditReply;
+    const created = (title: string) => {
+      const reply = edit({ op: "create", title });
+      return reply.status === "saved" ? reply.item!.id : "";
+    };
+    const release = created("发版");
+    const old = created("旧版迁移");
+    edit({ op: "move", session: "codeshell:cron-1", item: release });
+    edit({ op: "move", session: "claude:cc-1", item: release });
+    edit({ op: "move", session: "codeshell:cron-2", item: old });
+    expect(edit({ op: "close", item: old, expectedRevision: 1 })).toMatchObject({
+      status: "saved",
+    });
+    await f.organizer.start("manual");
+    // An ended Focus takes nothing new, so the run it was pinned for is not read for it.
+    expect(f.requests).toEqual([
+      expect.objectContaining({ ignored: [], pinned: ["codeshell:cron-1"] }),
+    ]);
   });
 
   test("records, day summaries and marks of a batch are stored as one line", async () => {
@@ -229,9 +259,10 @@ describe("one organize run", () => {
       sessions: 2,
       records: 3,
       newItems: 0,
+      items: 0,
       left: 0,
     });
-    expect(f.kinds()).toEqual(["plan", "run", "release"]);
+    expect(f.kinds()).toEqual(["plan", "plan", "run", "release"]);
     expect(f.asked).toHaveLength(1);
     expect(f.plan().seen).toEqual({ "claude:s1": T0 + 9_000, "codex:s2": T0 + 3_000 });
     expect(f.days().days.map((day) => [day.day, day.text, day.records.length])).toEqual([
@@ -249,8 +280,8 @@ describe("one organize run", () => {
       records: 60,
       left: 10,
     });
-    // The claim is renewed, and the plan read again, before every later batch.
-    expect(f.kinds()).toEqual(["plan", "run", "plan", "run", "plan", "run", "release"]);
+    // The claim is renewed, and the plan read again, before every batch: the first one too.
+    expect(f.kinds()).toEqual(["plan", "plan", "run", "plan", "run", "plan", "run", "release"]);
     expect(f.asked.map((question) => question.segments.length)).toEqual([20, 20, 20]);
     const runs = f.calls.flatMap((call) => (call.type === "run" ? [call.run] : []));
     expect(runs.map((run) => [run.trigger, run.records.length, run.left])).toEqual([
@@ -279,13 +310,14 @@ describe("one organize run", () => {
       at: T0,
       trigger: "manual",
       code: "provider",
+      by: "external",
       detail: "额度用完了 请稍后再试",
       records: 20,
       left: 44,
     });
     // The third batch is never asked: its sessions could otherwise pass the failed one.
     expect(f.asked).toHaveLength(2);
-    expect(f.kinds()).toEqual(["plan", "run", "plan", "release"]);
+    expect(f.kinds()).toEqual(["plan", "plan", "run", "plan", "release"]);
     expect(Object.keys(f.plan().seen)).toHaveLength(20);
     expect(f.overview().status.left).toBe(44);
   });
@@ -298,7 +330,7 @@ describe("one organize run", () => {
       records: 0,
       left: 1,
     });
-    expect(f.kinds()).toEqual(["plan", "release"]);
+    expect(f.kinds()).toEqual(["plan", "plan", "release"]);
     expect(f.plan().seen).toEqual({});
     expect(f.traces).toEqual([
       {
@@ -323,6 +355,7 @@ describe("one organize run", () => {
         at: T0,
         trigger: "manual",
         code: "invalid-answer",
+        by: "external",
         records: 0,
         left: 1,
       },
@@ -548,6 +581,24 @@ describe("one organize run", () => {
     expect(native).toBe(0);
     expect(f.plan().seen).toEqual({});
   });
+
+  test("an external question's own reason comes with its failure, for the window to say", async () => {
+    const run = (error: Error) =>
+      harness({ segments: [segment("claude:s1")], answers: [error] }).organizer.start("manual");
+    expect(
+      await run(new ExternalReplyError("not-ready", "the external runtime is not ready")),
+    ).toMatchObject({ status: "failed", code: "provider", by: "external", external: "not-ready" });
+    expect(await run(new ExternalReplyError("reported", "Codex 未登录"))).toMatchObject({
+      code: "provider",
+      by: "external",
+      external: "reported",
+      detail: "Codex 未登录",
+    });
+    // Any other error has no reason a window could name; what it said stays for the log.
+    const other = await run(new Error("spawn codex ENOENT"));
+    expect(other).toMatchObject({ code: "provider", detail: "spawn codex ENOENT" });
+    expect(other).not.toHaveProperty("external");
+  });
 });
 
 describe("runs that end before any session is read", () => {
@@ -608,7 +659,7 @@ describe("runs that end before any session is read", () => {
       records: 0,
       left: 3,
     });
-    expect(f.kinds()).toEqual(["plan", "run", "release"]);
+    expect(f.kinds()).toEqual(["plan", "plan", "run", "release"]);
     expect(f.leased()).toBe(false);
   });
 
@@ -643,7 +694,7 @@ describe("runs that end before any session is read", () => {
     let plans = 0;
     const f = harness({
       segments: spread(2, 20),
-      plan: (plan) => (++plans === 2 ? { ...plan, busy: true } : plan),
+      plan: (plan) => (++plans === 3 ? { ...plan, busy: true } : plan),
     });
     expect(await f.organizer.start("manual")).toMatchObject({
       status: "failed",
@@ -652,7 +703,7 @@ describe("runs that end before any session is read", () => {
       left: 20,
     });
     expect(f.asked).toHaveLength(1);
-    expect(f.kinds()).toEqual(["plan", "run", "plan", "release"]);
+    expect(f.kinds()).toEqual(["plan", "plan", "run", "plan", "release"]);
   });
 });
 
@@ -684,6 +735,7 @@ describe("what one batch can hold", () => {
       sessions: 2,
       records: 2,
       newItems: 0,
+      items: 0,
       left: 0,
       dropped: 3,
     });
@@ -786,11 +838,61 @@ describe("what one batch can hold", () => {
 });
 
 describe("what changes while a run is going", () => {
+  test("a line the owner drops while the sessions are read is not handed back", async () => {
+    let drop = () => {};
+    const f = harness({
+      // The model does what the prompt asks: it writes `already` and the new activity together.
+      answers: [
+        (question) => ({
+          records: question.segments.map((row) => ({
+            ref: row.ref,
+            item: null,
+            text: [row.already, "接着做完了"].filter(Boolean).join("；"),
+          })),
+        }),
+      ],
+      patch: {
+        digests: async () => {
+          // The run has read its plan; the owner drops the line now, and the session goes on.
+          drop();
+          return {
+            segments: [segment("claude:s1")],
+            left: 0,
+            sources: { claude: { enabled: true }, codex: { enabled: true } },
+          };
+        },
+      },
+    });
+    const earlier = {
+      session: "claude:s1",
+      day: "2026-12-08",
+      item: null,
+      text: "主人删掉的那句",
+      title: "claude:s1 的标题",
+      source: "claude" as const,
+      at: T0 - 60_000,
+    };
+    const run = { trigger: "manual" as const, by: "external" as const, newItems: [] };
+    f.store.run(
+      { type: "run", run: { ...run, records: [earlier], days: [], seen: [], left: 0 } },
+      permit(),
+    );
+    drop = () => {
+      const edit = { op: "drop" as const, session: "claude:s1", day: "2026-12-08" };
+      expect(f.store.run({ type: "edit", edit }, permit())).toEqual({ status: "saved" });
+    };
+    expect(await f.organizer.start("manual")).toMatchObject({ status: "done", records: 1 });
+    expect(f.asked[0]!.segments[0]!.already).toBeUndefined();
+    expect(f.days().days.flatMap((day) => day.records.map((row) => row.text))).toEqual([
+      "接着做完了",
+    ]);
+  });
+
   test("a session ignored after the first batch is left out of the later questions", async () => {
     let plans = 0;
     const f = harness({
       segments: spread(2, 20),
-      plan: (plan) => (++plans === 2 ? { ...plan, ignored: ["claude:d1n0"] } : plan),
+      plan: (plan) => (++plans === 3 ? { ...plan, ignored: ["claude:d1n0"] } : plan),
     });
     expect(await f.organizer.start("manual")).toMatchObject({ status: "done" });
     expect(f.asked).toHaveLength(2);
@@ -851,9 +953,203 @@ describe("what changes while a run is going", () => {
       },
     });
     // Only the run's timeout aborts this model; without it the run would never end.
-    expect(await f.organizer.start("manual")).toMatchObject({ status: "failed", code: "provider" });
+    expect(await f.organizer.start("manual")).toMatchObject({
+      status: "failed",
+      code: "timeout",
+      by: "external",
+    });
     expect(aborted).toBe(true);
     const claim = f.calls.find((call) => call.type === "plan");
     expect(claim).toMatchObject({ claim: { ttlMs: ORGANIZE_LEASE_MS } });
+  });
+});
+
+describe("API models that fail", () => {
+  // One API connection and no separate background model: the auxiliary question and
+  // the main one resolve to the same model, so the second is skipped.
+  const settings = {
+    credentials: [{ id: "fixture-key", catalogId: "openai", apiKey: "unused-fixture-key" }],
+    modelConnections: [
+      {
+        id: "main",
+        catalogId: "openai",
+        tag: "text",
+        model: "gpt-4o",
+        credentialId: "fixture-key",
+      },
+    ],
+    defaults: { text: "main" },
+  } as never;
+  const api = (callNative: (signal: AbortSignal) => Promise<string>) => {
+    const options = {
+      readSettings: () => settings,
+      callNative: (_config: unknown, request: { signal: AbortSignal }) =>
+        callNative(request.signal),
+    };
+    return () => ({
+      channel: replyModelChannel("/unused", options),
+      models: createReplyModels("/unused", options),
+    });
+  };
+
+  test("a model that never answers is a timeout, not the skipped fallback", async () => {
+    let asked = 0;
+    const f = harness({
+      segments: [segment("claude:s1")],
+      patch: {
+        timeoutMs: 20,
+        models: api((signal) => {
+          asked += 1;
+          return new Promise<string>((_, reject) =>
+            signal.addEventListener("abort", () => reject(new Error("aborted"))),
+          );
+        }),
+      },
+    });
+    expect(await f.organizer.start("manual")).toMatchObject({
+      status: "failed",
+      code: "timeout",
+      by: "api",
+    });
+    expect(asked).toBe(1);
+  });
+
+  test("a provider error is told in its own words", async () => {
+    const f = harness({
+      segments: [segment("claude:s1")],
+      patch: {
+        models: api(async () => {
+          throw new Error("401 invalid api key");
+        }),
+      },
+    });
+    expect(await f.organizer.start("manual")).toMatchObject({
+      status: "failed",
+      code: "provider",
+      by: "api",
+      detail: "401 invalid api key",
+    });
+  });
+});
+
+describe("what a run reports", () => {
+  const read = (digests: Partial<FocusDigests>) => async (): Promise<FocusDigests> => ({
+    segments: [],
+    left: 0,
+    sources: { claude: { enabled: true }, codex: { enabled: true } },
+    ...digests,
+  });
+
+  test("sessions that cannot be read are a read failure, and the claim is released", async () => {
+    const f = harness({
+      patch: {
+        digests: async () => {
+          throw new Error("history reader stopped");
+        },
+      },
+    });
+    expect(await f.organizer.start("manual")).toEqual({
+      status: "failed",
+      at: T0,
+      trigger: "manual",
+      code: "read",
+      detail: "history reader stopped",
+      records: 0,
+      left: 0,
+    });
+    expect(f.kinds()).toEqual(["plan", "release"]);
+  });
+
+  test("sources this run could not read, or read only in part, come with the result", async () => {
+    const partly = harness({
+      patch: {
+        digests: read({
+          segments: [segment("claude:s1")],
+          sources: {
+            claude: { enabled: true, truncated: true },
+            codex: { enabled: true, error: "EACCES" },
+          },
+          native: { truncated: true },
+        }),
+      },
+    });
+    expect(await partly.organizer.start("manual")).toMatchObject({
+      status: "done",
+      unread: { failed: ["codex"], truncated: ["codeshell", "claude"] },
+    });
+    // Before the projects are known the Host reads no CLI session; the owner hears of it.
+    const early = harness({
+      patch: {
+        digests: read({
+          sources: {
+            claude: { enabled: true, error: "project list not loaded" },
+            codex: { enabled: false },
+          },
+        }),
+      },
+    });
+    expect(await early.organizer.start("manual")).toEqual({
+      status: "empty",
+      at: T0,
+      trigger: "manual",
+      unread: { failed: ["claude"] },
+    });
+    // A source that is off was not left unread; a clean read reports nothing.
+    const clean = harness({ segments: [segment("claude:s1")] });
+    expect(await clean.organizer.start("manual")).not.toHaveProperty("unread");
+  });
+
+  test("a done run says how many Focuses its records went to", async () => {
+    const f = harness({
+      segments: [segment("claude:a"), segment("claude:b"), segment("claude:c")],
+      answers: [
+        (question) => ({
+          newItems: [
+            { key: "n1", title: "一" },
+            { key: "n2", title: "二" },
+          ],
+          records: [
+            { ref: question.segments[0]!.ref, item: "n1", text: "做了一" },
+            { ref: question.segments[1]!.ref, item: "n1", text: "又做了一" },
+            { ref: question.segments[2]!.ref, item: "n2", text: "做了二" },
+          ],
+        }),
+      ],
+    });
+    expect(await f.organizer.start("manual")).toMatchObject({
+      status: "done",
+      records: 3,
+      newItems: 2,
+      items: 2,
+    });
+  });
+
+  test("a lease owner kept across restarts renews the lease a stopped run left behind", async () => {
+    const owner = focusLeaseOwner("/fixture/user-data");
+    expect(owner).toMatch(FOCUS_ID);
+    expect(focusLeaseOwner("/fixture/user-data")).toBe(owner);
+    expect(focusLeaseOwner("/fixture/other")).not.toBe(owner);
+    // The app quit while releasing: its lease is still in place.
+    const before = harness({
+      segments: [segment("claude:s1")],
+      failOn: "release",
+      patch: { owner },
+    });
+    expect(await before.organizer.start("manual")).toMatchObject({ status: "done" });
+    expect(before.leased()).toBe(true);
+    const restart = (patch: Partial<FocusOrganizeDeps>) =>
+      createFocusOrganizer({
+        log: async (call) => before.open().run(call, permit()) as never,
+        digests: read({}),
+        models: () => ({ channel: "api", models: [] }),
+        changed: () => undefined,
+        now: () => T0,
+        ...patch,
+      });
+    // Another app data folder waits it out ...
+    expect(await restart({}).start("manual")).toMatchObject({ status: "failed", code: "busy" });
+    // ... the same one takes it over at once.
+    expect(await restart({ owner }).start("manual")).toMatchObject({ status: "empty" });
+    expect(before.leased()).toBe(false);
   });
 });

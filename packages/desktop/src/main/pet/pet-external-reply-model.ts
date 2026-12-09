@@ -1,24 +1,71 @@
 import { randomUUID } from "node:crypto";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import {
+  NOTICE_REPLY_QUESTION_PREFIX,
+  type HiddenQuestionPrefix,
+} from "../../shared/hidden-questions.js";
 import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { ExternalReplyModel } from "./pet-notice-reply-models.js";
+
+/**
+ * Why a hidden question got no answer. `reported`: the runtime ended the turn
+ * and said why, and the error's message is its own words; every other reason
+ * is CodeShell's, and its message is the kind's own sentence.
+ */
+export type ExternalReplyFailure =
+  | "invalid-model"
+  | "not-ready"
+  | "changed"
+  | "cancelled"
+  | "no-answer"
+  | "reported";
+
+/** A hidden question's own failure, told by its reason so a caller never reads its words. */
+export class ExternalReplyError extends Error {
+  readonly code: ExternalReplyFailure;
+  constructor(code: ExternalReplyFailure, message: string) {
+    super(message);
+    this.name = "ExternalReplyError";
+    this.code = code;
+  }
+}
+
+/** What a hidden question's errors say, each a whole sentence of its own. */
+export interface ExternalReplyMessages {
+  invalidModel: string;
+  notReady: string;
+  /** The runtime changed while the question was out. */
+  changed: string;
+  /** Only when the caller aborted without a reason. */
+  cancelled: string;
+  /** The runtime ended the turn without an answer and said nothing. */
+  failed: string;
+}
 
 /** What one kind of hidden question runs as; the default is the notice-reply interpreter. */
 export interface ExternalReplyModelKind {
   preset: "pet-notice-reply" | "focus-organize";
   traceSource: string;
-  /** Hidden Session id prefix; a random UUID follows. */
-  sessionPrefix: string;
-  /** What errors call this question; defaults to the notice reply. */
-  label?: string;
+  /** Hidden Session id prefix, one the start-up sweep knows; a random UUID follows. */
+  sessionPrefix: HiddenQuestionPrefix;
+  /** What its errors say; defaults to the notice reply's. */
+  messages?: ExternalReplyMessages;
   /** Remove what the stopped hidden Session left in CodeShell's own store. */
   discard?(sessionId: string): Promise<void>;
 }
 
+const NOTICE_REPLY_MESSAGES: ExternalReplyMessages = {
+  invalidModel: "外部通知回复模型配置无效，未切换到 API 模型。",
+  notReady: "外部通知回复模型尚未就绪，未切换到 API 模型。",
+  changed: "通知回复运行环境已改变，请重试。",
+  cancelled: "通知回复解读已取消。",
+  failed: "外部通知回复解读失败，未切换到 API 模型。",
+};
+
 const NOTICE_REPLY: ExternalReplyModelKind = {
   preset: "pet-notice-reply",
   traceSource: "pet-notice-reply-external",
-  sessionPrefix: "pet-reply-",
+  sessionPrefix: NOTICE_REPLY_QUESTION_PREFIX,
 };
 
 /** Hidden, tool-free interpreter calls never share Mimi's conversation or cancel one another. */
@@ -28,18 +75,18 @@ export function createPetExternalReplyModel(deps: {
   kind?: ExternalReplyModelKind;
 }): ExternalReplyModel {
   const kind = deps.kind ?? NOTICE_REPLY;
-  const label = kind.label ?? "通知回复";
+  const messages = kind.messages ?? NOTICE_REPLY_MESSAGES;
   return async (modelKey, { systemPrompt, user, signal }) => {
     signal.throwIfAborted();
     const parsed = parseExternalRuntimeModelKey(modelKey);
-    if (!parsed?.model) throw new Error(`外部${label}模型配置无效，未切换到 API 模型。`);
+    if (!parsed?.model) throw new ExternalReplyError("invalid-model", messages.invalidModel);
     const service = deps.service();
-    if (!service) throw new Error(`外部${label}模型尚未就绪，未切换到 API 模型。`);
+    if (!service) throw new ExternalReplyError("not-ready", messages.notReady);
     const sessionId = `${kind.sessionPrefix}${randomUUID()}`;
     const assertCurrent = () => {
       signal.throwIfAborted();
       if (deps.service()?.epoch !== service.epoch)
-        throw new Error(`${label}运行环境已改变，请重试。`);
+        throw new ExternalReplyError("changed", messages.changed);
     };
     let stopping: Promise<void> | undefined;
     const stop = () => (stopping ??= service.stop(sessionId));
@@ -49,7 +96,7 @@ export function createPetExternalReplyModel(deps: {
     });
     void aborted.catch(() => undefined);
     const onAbort = () => {
-      rejectAbort(signal.reason ?? new Error(`${label}解读已取消。`));
+      rejectAbort(signal.reason ?? new ExternalReplyError("cancelled", messages.cancelled));
       void stop().catch(() => undefined);
     };
     signal.addEventListener("abort", onAbort, { once: true });
@@ -79,7 +126,10 @@ export function createPetExternalReplyModel(deps: {
         aborted,
       ]);
       assertCurrent();
-      if (!outcome.ok) throw new Error(outcome.text || `外部${label}解读失败，未切换到 API 模型。`);
+      if (!outcome.ok)
+        throw outcome.text
+          ? new ExternalReplyError("reported", outcome.text)
+          : new ExternalReplyError("no-answer", messages.failed);
       return outcome.text ?? "";
     } finally {
       signal.removeEventListener("abort", onAbort);

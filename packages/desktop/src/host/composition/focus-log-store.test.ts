@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireLockOnPath } from "@cjhyy/code-shell-core/internal";
 import type {
+  FocusDaysView,
   FocusEditReply,
   FocusItemView,
   FocusOverview,
@@ -161,6 +162,7 @@ test("a change first replays what another process appended", () => {
     status: "saved",
     records: 1,
     newItems: 0,
+    items: [],
   });
   const other = first.run(
     { type: "read", query: { view: "item", item: null } },
@@ -341,6 +343,7 @@ test("an over-long note is refused; the largest valid run still fits in one line
     status: "saved",
     records: 20,
     newItems: 3,
+    items: [id(1), id(2), id(3)],
   });
   const last = readFileSync(file, "utf8").trim().split("\n").at(-1)!;
   expect(Buffer.byteLength(last)).toBeLessThan(64 * 1024);
@@ -781,4 +784,102 @@ test("claiming or releasing a lease neither seals the log's torn tail nor needs 
   // A change still ends the torn line before it writes.
   create(store, "之后的事");
   expect(kinds(file)).toEqual(["edit", null, "edit"]);
+});
+
+test("a refused change says why and stores nothing", () => {
+  const { file, open } = fixture();
+  const store = open();
+  const item = create(store, "0.12 发版");
+  store.run({ type: "edit", edit: { op: "close", item: item.id, expectedRevision: 1 } }, permit());
+  const before = readFileSync(file, "utf8");
+  const edit = (change: unknown) => store.run({ type: "edit", edit: change }, permit());
+  expect(edit({ op: "move", session: "claude:s1", item: item.id })).toEqual({
+    status: "refused",
+    reason: "closed",
+  });
+  expect(edit({ op: "drop", session: "claude:s1", day: "2026-12-08" })).toEqual({
+    status: "refused",
+    reason: "record-unavailable",
+  });
+  expect(
+    edit({
+      op: "rename",
+      item: "bbbbbbbb-0000-4000-8000-000000000002",
+      expectedRevision: 1,
+      title: "x",
+    }),
+  ).toEqual({ status: "refused", reason: "unavailable" });
+  expect(readFileSync(file, "utf8")).toBe(before);
+  // A malformed change is still an error: the window never sends one.
+  expect(() => edit({ op: "nope" })).toThrow("Invalid Focus edit");
+});
+
+test("a stored run names the Focuses its records went to", () => {
+  const { open } = fixture();
+  const store = open();
+  const item = create(store, "0.12 发版");
+  expect(store.run({ type: "run", run: runBody(item.id) }, permit())).toEqual({
+    status: "saved",
+    records: 1,
+    newItems: 0,
+    items: [item.id],
+  });
+});
+
+test("a read marks the CodeShell sessions whose folder is gone, and only those", () => {
+  const { root, open } = fixture();
+  const store = open();
+  mkdirSync(join(root, "here"));
+  const row = (session: string, source: "codeshell" | "claude") => ({
+    session,
+    day: "2026-12-08",
+    item: null,
+    text: "做了事",
+    title: session,
+    source,
+    at: T0,
+  });
+  store.run(
+    {
+      type: "run",
+      run: {
+        ...runBody(null),
+        records: [
+          row("codeshell:here", "codeshell"),
+          row("codeshell:gone", "codeshell"),
+          row("claude:elsewhere", "claude"),
+        ],
+        seen: [],
+      },
+    },
+    permit(),
+  );
+  const marked = (view: FocusItemView | FocusDaysView) =>
+    view.days
+      .flatMap((day) => day.records)
+      .filter((record) => record.gone)
+      .map((record) => record.session);
+  const other = store.run(
+    { type: "read", query: { view: "item", item: null } },
+    permit(),
+  ) as FocusItemView;
+  const days = store.run({ type: "read", query: { view: "days" } }, permit()) as FocusDaysView;
+  expect(marked(other)).toEqual(["codeshell:gone"]);
+  expect(marked(days)).toEqual(["codeshell:gone"]);
+});
+
+test("a dropped record does not come back from a batch read before the drop", () => {
+  const { open } = fixture();
+  const store = open();
+  store.run({ type: "run", run: runBody(null) }, permit());
+  expect(
+    store.run(
+      { type: "edit", edit: { op: "drop", session: "claude:s1", day: "2026-12-08" } },
+      permit(),
+    ),
+  ).toEqual({ status: "saved" });
+  // The same batch again, as an organize run that read the session before the drop.
+  expect(store.run({ type: "run", run: runBody(null) }, permit())).toMatchObject({ records: 0 });
+  const days = open().run({ type: "read", query: { view: "days" } }, permit()) as FocusDaysView;
+  expect(days.days).toEqual([]);
 });

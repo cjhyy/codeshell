@@ -1,5 +1,6 @@
 import {
   FOCUS_LIMITS,
+  focusCwd,
   focusDay,
   focusLine,
   type FocusSegment,
@@ -23,6 +24,8 @@ export interface FocusSegmentSession {
   source: FocusSource;
   title: string;
   project?: string;
+  /** A Claude Code or Codex session's folder, so its records can open it again. */
+  cwd?: string;
   /** The session's state now; only its latest day carries it. */
   state: FocusSegmentState;
   /** The read started inside the file, so the oldest new activity may be missing. */
@@ -65,6 +68,8 @@ export function focusSegments(
   const ordered = [...days.keys()].sort();
   const title = focusLine(scrub(session.title), FOCUS_LIMITS.sessionTitle) || session.session;
   const project = focusLine(session.project, FOCUS_LIMITS.project);
+  // A CodeShell session opens by its id; a folder the log would refuse is left out.
+  const cwd = session.source === "codeshell" ? undefined : focusCwd(session.cwd);
   return ordered.map((day, index) => {
     const rows = days.get(day)!;
     const asked = rows.filter((row) => row.role === "user");
@@ -81,6 +86,7 @@ export function focusSegments(
       day,
       title,
       ...(project ? { project } : {}),
+      ...(cwd ? { cwd } : {}),
       prompts: shown.map((row) => focusLine(scrub(row.text), FOCUS_PROMPT_MAX)).filter(Boolean),
       ...(reply ? { reply } : {}),
       state: index === ordered.length - 1 ? session.state : "unknown",

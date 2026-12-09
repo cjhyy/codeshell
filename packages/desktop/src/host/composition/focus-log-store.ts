@@ -1,6 +1,7 @@
 import {
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   fsyncSync,
   mkdirSync,
@@ -32,16 +33,18 @@ import {
   checkFocusEdit,
   emptyFocusState,
   focusDaysView,
+  FocusEditRefused,
   focusItemView,
   focusOverview,
   focusPlan,
   parseFocusEvent,
   settleFocusRun,
+  type FocusGone,
   type FocusState,
 } from "./focus-log-state.js";
 
 const LEGACY_MAX_BYTES = 1024 * 1024;
-/** The old store never held more (`focus-items.ts`); this many still fit one import line. */
+/** The old store (`.focus-v1.json`) never held more; this many still fit one import line. */
 const LEGACY_MAX_ITEMS = 256;
 const LEASE_FILE = ".focus-organize-lease.json";
 
@@ -100,6 +103,20 @@ export class FocusLogStore {
     this.leaseFile = join(sessionsRoot, LEASE_FILE);
   }
 
+  /** CodeShell sessions whose folder is gone. Asks the disk at most once per session for one read. */
+  private goneSessions(): FocusGone {
+    const known = new Map<string, boolean>();
+    return (session) => {
+      if (!session.startsWith("codeshell:")) return false;
+      let gone = known.get(session);
+      if (gone === undefined) {
+        gone = !existsSync(join(this.sessionsRoot, session.slice("codeshell:".length)));
+        known.set(session, gone);
+      }
+      return gone;
+    };
+  }
+
   run(input: unknown, permit: Int32Array): FocusLogReply {
     const call = focusLogCall(input);
     if (call.type === "read" || (call.type === "plan" && !call.claim)) {
@@ -107,9 +124,10 @@ export class FocusLogStore {
       if (call.type === "plan") return focusPlan(this.state, call.now, this.bytes);
       const query = call.query;
       if (query.view === "overview") return focusOverview(this.state, this.bytes);
+      const gone = this.goneSessions();
       return query.view === "item"
-        ? focusItemView(this.state, query.item, query.before, query.limit)
-        : focusDaysView(this.state, query.before, query.limit);
+        ? focusItemView(this.state, query.item, query.before, query.limit, gone)
+        : focusDaysView(this.state, query.before, query.limit, gone);
     }
     this.ensureFile();
     const lock: NonNullable<FocusLogStoreOptions["lock"]> =
@@ -164,7 +182,14 @@ export class FocusLogStore {
       }
       const base = { v: 1 as const, id: this.newId(), at: this.now() };
       if (call.type === "edit") {
-        const checked = checkFocusEdit(this.state, call.edit, () => this.newId());
+        let checked: ReturnType<typeof checkFocusEdit>;
+        try {
+          checked = checkFocusEdit(this.state, call.edit, () => this.newId());
+        } catch (error) {
+          // The window shows why; nothing is stored.
+          if (error instanceof FocusEditRefused) return { status: "refused", reason: error.reason };
+          throw error;
+        }
         if ("stale" in checked) return { status: "stale", item: checked.stale };
         this.append({ ...base, kind: "edit", edit: checked.edit }, permit);
         const item = checked.item ? this.state.items.get(checked.item) : undefined;
@@ -172,7 +197,14 @@ export class FocusLogStore {
       }
       const run = settleFocusRun(this.state, call.run);
       this.append({ ...base, kind: "run", ...run }, permit);
-      return { status: "saved", records: run.records.length, newItems: run.newItems.length };
+      const items = new Set<string>();
+      for (const record of run.records) if (record.item) items.add(record.item);
+      return {
+        status: "saved",
+        records: run.records.length,
+        newItems: run.newItems.length,
+        items: [...items],
+      };
     } finally {
       release();
     }

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   FOCUS_LIMITS,
   type FocusEdit,
+  type FocusEditInput,
   type FocusEvent,
   type FocusRecord,
   type FocusRunBody,
@@ -11,11 +12,13 @@ import {
   checkFocusEdit,
   emptyFocusState,
   focusDaysView,
+  FocusEditRefused,
   focusItemView,
   focusOverview,
   focusPlan,
   parseFocusEvent,
   settleFocusRun,
+  type FocusState,
 } from "./focus-log-state.js";
 
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -677,5 +680,294 @@ describe("settling a run: titles and notes", () => {
       edit({ op: "note", item: A, note: `第一行\n第二行${"x".repeat(300)}` }, T0 + 2),
     );
     expect(focusPlan(state, T0 + 10, 0).items[0]!.note.startsWith("第一行\n第二行")).toBe(true);
+  });
+});
+
+describe("what the owner dropped stays dropped", () => {
+  const body = (records: FocusRecord[]): FocusRunBody => ({
+    trigger: "manual",
+    by: "api",
+    newItems: [],
+    records,
+    days: [],
+    seen: records.map((row) => ({ session: row.session, at: row.at })),
+    left: 0,
+  });
+
+  test("a batch read before the drop brings nothing back; later activity does", () => {
+    const state = seeded();
+    applyFocusEvent(state, edit({ op: "drop", session: "claude:s1", day: "2026-12-08" }, T0 + 10));
+    expect(state.records.has("claude:s1|2026-12-08")).toBe(false);
+    const before = settleFocusRun(state, body([record("claude:s1", "2026-12-08", A, T0 + 5)]));
+    expect(before.records).toEqual([]);
+    // Its mark still moves on: that activity is not read again.
+    expect(before.seen).toEqual([{ session: "claude:s1", at: T0 + 5 }]);
+    const later = settleFocusRun(state, body([record("claude:s1", "2026-12-08", A, T0 + 20)]));
+    expect(later.records.map((row) => row.at)).toEqual([T0 + 20]);
+  });
+
+  test("replaying the log keeps the drop, whoever stored the run", () => {
+    const state = seeded();
+    applyFocusEvent(state, edit({ op: "drop", session: "claude:s1", day: "2026-12-08" }, T0 + 10));
+    applyFocusEvent(
+      state,
+      run({ records: [record("claude:s1", "2026-12-08", A, T0 + 5)] }, T0 + 30),
+    );
+    expect(state.records.has("claude:s1|2026-12-08")).toBe(false);
+    applyFocusEvent(
+      state,
+      run({ records: [record("claude:s1", "2026-12-08", A, T0 + 20)] }, T0 + 40),
+    );
+    expect(state.records.get("claude:s1|2026-12-08")!.at).toBe(T0 + 20);
+    applyFocusEvent(state, edit({ op: "drop", session: "claude:s1", day: "2026-12-08" }, T0 + 50));
+    applyFocusEvent(state, edit({ op: "drop", session: "claude:s1", day: "2026-12-08" }, T0 + 45));
+    expect(state.drops.get("claude:s1|2026-12-08")).toBe(T0 + 50);
+  });
+
+  test("a record older than the stored one is left out; the same time still rewrites it", () => {
+    const state = seeded();
+    const settled = settleFocusRun(
+      state,
+      body([
+        { ...record("claude:s1", "2026-12-08", B, T0 - 50), text: "旧计划写的" },
+        { ...record("codex:s2", "2026-12-08", B, T0 - 1000), text: "同一时刻重写" },
+      ]),
+    );
+    expect(settled.records.map((row) => row.text)).toEqual(["同一时刻重写"]);
+  });
+
+  test("a day whose records were all dropped leaves the day report until it has one again", () => {
+    const state = seeded();
+    applyFocusEvent(state, edit({ op: "drop", session: "claude:s1", day: "2026-12-08" }, T0 + 10));
+    applyFocusEvent(state, edit({ op: "drop", session: "codex:s2", day: "2026-12-08" }, T0 + 11));
+    expect(focusDaysView(state).days.map((day) => day.day)).toEqual(["2026-12-07"]);
+    applyFocusEvent(
+      state,
+      run({ records: [record("claude:s1", "2026-12-08", A, T0 + 20)] }, T0 + 30),
+    );
+    expect(focusDaysView(state).days[0]).toMatchObject({
+      day: "2026-12-08",
+      text: "主要在收尾发版。",
+    });
+  });
+});
+
+describe("edits the state does not allow", () => {
+  const reason = (state: FocusState, change: FocusEditInput) => {
+    try {
+      checkFocusEdit(state, change, () => C);
+      return "allowed";
+    } catch (error) {
+      return error instanceof FocusEditRefused ? error.reason : `threw ${String(error)}`;
+    }
+  };
+
+  function crowded() {
+    const state = emptyFocusState();
+    const ids = Array.from(
+      { length: FOCUS_LIMITS.openItems },
+      (_, n) => `eeeeeeee-0000-4000-8000-${String(n).padStart(12, "0")}`,
+    );
+    applyFocusEvent(state, {
+      v: 1,
+      id: "import",
+      at: T0,
+      kind: "import",
+      items: ids.map((id, n) => ({ id, title: `第 ${n} 件`, closed: false })),
+    });
+    return { state, ids };
+  }
+
+  test("each refusal carries its reason; the message stays for logs", () => {
+    const state = seeded();
+    applyFocusEvent(state, edit({ op: "close", item: B }));
+    expect(reason(state, { op: "move", session: "codex:s2", item: B })).toBe("closed");
+    expect(reason(state, { op: "move", session: "codex:s2", item: C })).toBe("unavailable");
+    expect(reason(state, { op: "merge", item: A, expectedRevision: 1, into: B })).toBe("closed");
+    expect(reason(state, { op: "merge", item: A, expectedRevision: 1, into: C })).toBe(
+      "unavailable",
+    );
+    expect(reason(state, { op: "rename", item: C, expectedRevision: 1, title: "x" })).toBe(
+      "unavailable",
+    );
+    expect(reason(state, { op: "drop", session: "codex:s2", day: "2026-01-01" })).toBe(
+      "record-unavailable",
+    );
+    expect(() =>
+      checkFocusEdit(state, { op: "move", session: "codex:s2", item: B }, () => C),
+    ).toThrow("Focus is closed");
+  });
+
+  test("with a hundred open Focuses, creating and reopening are refused", () => {
+    const { state, ids } = crowded();
+    expect(reason(state, { op: "create", title: "第 101 件" })).toBe("full");
+    applyFocusEvent(state, edit({ op: "close", item: ids[0]! }));
+    expect(reason(state, { op: "create", title: "第 101 件" })).toBe("allowed");
+    applyFocusEvent(state, edit({ op: "create", item: C, title: "第 101 件" }, T0 + 2));
+    expect(reason(state, { op: "reopen", item: ids[0]!, expectedRevision: 2 })).toBe("full");
+    // Reopening one that is open changes no count.
+    expect(reason(state, { op: "reopen", item: ids[1]!, expectedRevision: 1 })).toBe("allowed");
+    applyFocusEvent(state, edit({ op: "close", item: ids[1]! }, T0 + 3));
+    expect(reason(state, { op: "reopen", item: ids[0]!, expectedRevision: 2 })).toBe("allowed");
+  });
+
+  test("with the most sessions already left out, leaving out one more is refused", () => {
+    const state = emptyFocusState();
+    for (let n = 0; n < FOCUS_LIMITS.planSessions; n += 1) state.ignored.add(`claude:s${n}`);
+    expect(reason(state, { op: "ignore", session: "codex:new" })).toBe("ignored-full");
+    // One already left out changes no count.
+    expect(reason(state, { op: "ignore", session: "claude:s1" })).toBe("allowed");
+  });
+
+  test("a run past a hundred open Focuses sends its new Focus's records to Other", () => {
+    const { state } = crowded();
+    const settled = settleFocusRun(state, {
+      trigger: "manual",
+      by: "api",
+      newItems: [{ id: C, title: "新的事" }],
+      records: [record("claude:s9", "2026-12-09", C, T0 + DAY)],
+      days: [],
+      seen: [],
+      left: 0,
+    });
+    expect(settled.newItems).toEqual([]);
+    expect(settled.records[0]!.item).toBeNull();
+  });
+});
+
+describe("corrections the earlier tests left out", () => {
+  const settle = (
+    state: FocusState,
+    records: FocusRecord[],
+    newItems: FocusRunBody["newItems"] = [],
+  ) =>
+    settleFocusRun(state, {
+      trigger: "manual",
+      by: "api",
+      newItems,
+      records,
+      days: [],
+      seen: [],
+      left: 0,
+    });
+
+  test("moving a session back to its Focus drops that exclusion", () => {
+    const state = seeded();
+    applyFocusEvent(state, edit({ op: "move", session: "claude:s1", item: B }));
+    applyFocusEvent(state, edit({ op: "move", session: "claude:s1", item: A }, T0 + 2));
+    expect(state.pins.get("claude:s1")).toBe(A);
+    expect([...state.nots.get("claude:s1")!]).toEqual([B]);
+    expect(
+      focusItemView(state, A)
+        .days.flatMap((day) => day.records)
+        .map((row) => row.session),
+    ).toEqual(["claude:s1", "claude:s1"]);
+  });
+
+  test("moving a pinned session that has no record yet keeps it out of the old pin", () => {
+    const state = seeded();
+    applyFocusEvent(state, edit({ op: "move", session: "claude:s7", item: A }));
+    expect(state.nots.has("claude:s7")).toBe(false);
+    applyFocusEvent(state, edit({ op: "move", session: "claude:s7", item: B }, T0 + 2));
+    expect(state.pins.get("claude:s7")).toBe(B);
+    expect([...state.nots.get("claude:s7")!]).toEqual([A]);
+  });
+
+  test("a new Focus whose only record was pinned or ignored away is not created", () => {
+    const state = seeded();
+    applyFocusEvent(state, edit({ op: "move", session: "claude:s1", item: B }));
+    applyFocusEvent(state, edit({ op: "ignore", session: "codex:s2" }, T0 + 2));
+    const fresh = [{ id: C, title: "新的事" }];
+    const pinned = settle(state, [record("claude:s1", "2026-12-09", C, T0 + DAY)], fresh);
+    expect(pinned.newItems).toEqual([]);
+    expect(pinned.records[0]!.item).toBe(B);
+    const ignored = settle(state, [record("codex:s2", "2026-12-09", C, T0 + DAY)], fresh);
+    expect(ignored.newItems).toEqual([]);
+    expect(ignored.records).toEqual([]);
+  });
+
+  test("a plan carries each open Focus's three newest records, newest first, and every exclusion", () => {
+    const state = emptyFocusState();
+    applyFocusEvent(
+      state,
+      run({
+        newItems: [
+          { id: A, title: "0.12 发版" },
+          { id: B, title: "手机 App" },
+        ],
+        records: [1, 2, 3, 4, 5].map((n) => ({
+          ...record(`claude:r${n}`, "2026-12-08", A, T0 + n),
+          text: `第 ${n} 件`,
+        })),
+      }),
+    );
+    applyFocusEvent(state, edit({ op: "move", session: "claude:r5", item: B }, T0 + 10));
+    const plan = focusPlan(state, T0 + 20, 0);
+    expect(plan.items.find((item) => item.id === A)!.recent).toEqual([
+      "第 4 件",
+      "第 3 件",
+      "第 2 件",
+    ]);
+    expect(plan.nots).toEqual({ "claude:r5": [A] });
+  });
+});
+
+describe("what a view hands out", () => {
+  test("copies, with gone sessions marked", () => {
+    const state = seeded();
+    const gone = (session: string) => session === "codeshell:s3";
+    const other = focusItemView(state, null, undefined, undefined, gone);
+    expect(other.days[0]!.records[0]).toMatchObject({ session: "codeshell:s3", gone: true });
+    other.days[0]!.records[0]!.text = "改掉了";
+    expect(state.records.get("codeshell:s3|2026-12-07")!.text).toBe("codeshell:s3 做了事");
+    const marked = focusDaysView(state, undefined, undefined, gone)
+      .days.flatMap((day) => day.records)
+      .filter((row) => row.gone)
+      .map((row) => row.session);
+    expect(marked).toEqual(["codeshell:s3"]);
+    expect(focusItemView(state, A).days[0]!.records[0]).not.toHaveProperty("gone");
+  });
+
+  test("a record whose folder is not a string is skipped on replay, the rest stay", () => {
+    const state = emptyFocusState();
+    const event = parseFocusEvent(
+      JSON.stringify(
+        run({
+          records: [
+            { ...record("claude:s1", "2026-12-08", null, T0), cwd: "/work/app" },
+            { ...record("claude:s2", "2026-12-08", null, T0), cwd: 7 as never },
+          ],
+        }),
+      ),
+    );
+    applyFocusEvent(state, event!);
+    expect([...state.records.values()].map((row) => [row.session, row.cwd])).toEqual([
+      ["claude:s1", "/work/app"],
+    ]);
+  });
+
+  test("a folder the writer would refuse is left out on replay, and its record stays", () => {
+    const state = emptyFocusState();
+    const event = parseFocusEvent(
+      JSON.stringify(
+        run({
+          records: [
+            { ...record("claude:s1", "2026-12-08", null, T0), cwd: "work/app" },
+            { ...record("codex:s2", "2026-12-08", null, T0), cwd: "/work/a\u0007b" },
+            { ...record("codeshell:s3", "2026-12-08", null, T0), cwd: "/work/app" },
+            { ...record("claude:s4", "2026-12-08", null, T0), cwd: "/work/app" },
+          ],
+        }),
+      ),
+    );
+    applyFocusEvent(state, event!);
+    expect(
+      [...state.records.values()].map((row) => [row.session, "cwd" in row ? row.cwd : "none"]),
+    ).toEqual([
+      ["claude:s1", "none"],
+      ["codex:s2", "none"],
+      ["codeshell:s3", "none"],
+      ["claude:s4", "/work/app"],
+    ]);
   });
 });

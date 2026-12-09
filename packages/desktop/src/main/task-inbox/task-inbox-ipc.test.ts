@@ -80,19 +80,18 @@ function setup(focus?: Parameters<typeof registerTaskInboxIpc>[6], enabled?: () 
 }
 
 describe("task inbox private IPC", () => {
-  test("Focus and ordinary intents share the authenticated task inbox entry point", async () => {
-    const commands: unknown[] = [];
+  test("Focus requests and ordinary intents share the authenticated task inbox entry point", async () => {
+    const asked: unknown[] = [];
     const state = setup({
-      async call(command) {
-        commands.push(command);
-        return { items: [] };
+      actions: {
+        read: async (input) => {
+          asked.push(input);
+          return { items: [] };
+        },
       },
-      summarize: async () => { throw Error("Unexpected Focus summary"); },
-      usage: async () => { throw Error("Unexpected Focus usage"); },
-      authorize: async () => false,
     });
     const handle = state.handlers.get("taskInbox:intent")!;
-    const request = { type: "focus", operation: "items", input: { type: "list" } };
+    const request = { type: "focus", operation: "read", input: { view: "overview" } };
     expect([...state.handlers.keys()].some((name) => name.startsWith("taskInbox:focus"))).toBe(false);
     expect(() => handle({ ...state.event, senderFrame: {} }, request)).toThrow(
       "application window",
@@ -103,55 +102,53 @@ describe("task inbox private IPC", () => {
     expect(() => handle(state.event, { ...request, owner: 7 })).toThrow(
       "Invalid Focus task inbox request",
     );
-    expect(commands).toEqual([]);
+    expect(() => handle(state.event, request, "extra")).toThrow("Invalid task inbox arguments");
+    expect(asked).toEqual([]);
     expect(await handle(state.event, request)).toEqual({ items: [] });
-    expect(commands).toEqual([{ type: "list" }]);
+    expect(asked).toEqual([{ view: "overview" }]);
     expect(await handle(state.event, { type: "clear" })).toEqual({ status: "ok" });
     state.dispose();
   });
 
-  test("the workbench's Focus operations work with the task inbox off, for application windows only", async () => {
-    const asked: unknown[] = [];
+  test("only the workbench's three Focus operations are left, and none needs the task inbox", async () => {
+    let inbox = false;
     const state = setup(
       {
-        call: async () => ({ items: [] }),
-        summarize: async () => {
-          throw Error("Unexpected Focus summary");
-        },
-        usage: async () => {
-          throw Error("Unexpected Focus usage");
-        },
-        authorize: async () => false,
         actions: {
-          read: async (input) => {
-            asked.push(input);
-            return { items: [] };
-          },
+          read: async () => ({ items: [] }),
+          edit: async () => ({ status: "saved" }),
+          organize: async () => ({ state: "idle" }),
         },
       },
-      () => false,
+      () => inbox,
     );
     const handle = state.handlers.get("taskInbox:intent")!;
-    const read = { type: "focus", operation: "read", input: { view: "overview" } };
-    expect(await handle(state.event, read)).toEqual({ items: [] });
-    expect(asked).toEqual([{ view: "overview" }]);
-    expect(() => handle({ ...state.event, senderFrame: {} }, read)).toThrow("application window");
-    expect(() => handle(state.event, { ...read, owner: 7 })).toThrow(
-      "Invalid Focus task inbox request",
-    );
-    expect(() => handle(state.event, read, "extra")).toThrow("Invalid task inbox arguments");
-    // Everything else on the channel still needs the inbox: old Focus operations and task intents.
-    expect(() =>
-      handle(state.event, { type: "focus", operation: "items", input: { type: "list" } }),
-    ).toThrow("Task inbox is disabled");
-    expect(() => handle(state.event, { type: "focus", operation: "toString" })).toThrow(
-      "Task inbox is disabled",
-    );
+    const focus = (operation: string, input?: unknown) => ({ type: "focus", operation, input });
+    expect(await handle(state.event, focus("read", { view: "overview" }))).toEqual({ items: [] });
+    expect(await handle(state.event, focus("edit", {}))).toEqual({ status: "saved" });
+    expect(await handle(state.event, focus("organize", "status"))).toEqual({ state: "idle" });
+    // The old Focus page's operations are gone, with the inbox off and on.
+    const old = ["view", "summary", "usage", "source", "sources", "items", "toString"];
+    for (const operation of old)
+      expect(() => handle(state.event, focus(operation))).toThrow("Focus operation is unavailable");
+    // Everything that is not Focus still needs the inbox.
     expect(() => handle(state.event, { type: "clear" })).toThrow("Task inbox is disabled");
     expect(() => state.handlers.get("taskInbox:list")!(state.event)).toThrow(
       "Task inbox is disabled",
     );
-    expect(asked).toHaveLength(1);
+    inbox = true;
+    for (const operation of old)
+      expect(() => handle(state.event, focus(operation))).toThrow("Focus operation is unavailable");
+    expect(await handle(state.event, { type: "clear" })).toEqual({ status: "ok" });
+    state.dispose();
+  });
+
+  test("without the workbench's operations every Focus request is unavailable", () => {
+    const state = setup();
+    const handle = state.handlers.get("taskInbox:intent")!;
+    expect(() => handle(state.event, { type: "focus", operation: "read" })).toThrow(
+      "Focus operation is unavailable",
+    );
     state.dispose();
   });
 

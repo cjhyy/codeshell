@@ -441,6 +441,7 @@ describe("readFocusDigests", () => {
       digests.segments.map((segment) => ({
         session: segment.session,
         project: segment.project,
+        cwd: segment.cwd,
         prompts: segment.prompts,
         reply: segment.reply,
         state: segment.state,
@@ -449,6 +450,7 @@ describe("readFocusDigests", () => {
       {
         session: "claude:11111111-1111-4111-8111-111111111111",
         project: "app",
+        cwd: "/work/app",
         prompts: ["修登录问题"],
         reply: "已修好，token=[REDACTED]",
         state: "done",
@@ -456,6 +458,7 @@ describe("readFocusDigests", () => {
       {
         session: "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         project: "phone",
+        cwd: "/work/phone",
         prompts: ["附件上传失败后重试"],
         reply: "加了重试。",
         state: "unknown",
@@ -1258,7 +1261,7 @@ describe("which CodeShell sessions are the owner's own work", () => {
       asked.push(options);
       return pages[asked.length - 1]! as never;
     };
-    expect(await listFocusNativeSessions(list, NOW - 7 * DAY)).toEqual([
+    expect(await listFocusNativeSessions(list, { since: NOW - 7 * DAY })).toEqual([
       { id: "a", title: "标题 a", cwd: "/work/codeshell", status: "active" },
       { id: "archived", title: "标题 archived", cwd: "/work/codeshell" },
       { id: "edge", title: "标题 edge", cwd: "/work/codeshell" },
@@ -1286,7 +1289,7 @@ describe("which CodeShell sessions are the owner's own work", () => {
     );
     for (let at = NOW; at > since - DAY; at -= 5 * 60_000)
       rows.push(row(`auto-${at}`, at, { origin: "automation" }));
-    const listed = await listFocusNativeSessions(pagesOf(rows), since);
+    const listed = await listFocusNativeSessions(pagesOf(rows), { since });
     expect(listed.map((session) => session.id)).toEqual(rows.slice(0, 7).map((one) => one.id));
     expect(listed.some((session) => session.truncated)).toBe(false);
     const digests = await fixture().read({ native: listed, scopes: { claude: null, codex: null } });
@@ -1297,7 +1300,7 @@ describe("which CodeShell sessions are the owner's own work", () => {
     const rows = [row("desk", NOW - HOUR)];
     for (let index = 0; index < 100 * 200 + 50; index += 1)
       rows.push(row(`auto-${index}`, NOW - HOUR - 1 - index, { origin: "automation" }));
-    const listed = await listFocusNativeSessions(pagesOf(rows), NOW - 7 * DAY);
+    const listed = await listFocusNativeSessions(pagesOf(rows), { since: NOW - 7 * DAY });
     expect(listed).toEqual([
       { id: "desk", title: "标题 desk", cwd: "/work/codeshell", truncated: true },
     ]);

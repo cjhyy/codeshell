@@ -23,6 +23,18 @@ import { createFocusOrganizer } from "./focus-organize.js";
 const ORGANIZE_MAX_TOKENS = 16_000;
 
 /**
+ * For the log only, never the notice reply's words: a window tells each failure
+ * by its reason (`FocusExternalFailure`), in its own language.
+ */
+const FOCUS_QUESTION_MESSAGES = {
+  invalidModel: "Mimi's external model setting is not valid",
+  notReady: "the external runtime is not ready",
+  changed: "the external runtime changed while the question was out",
+  cancelled: "the organize question was cancelled",
+  failed: "the external runtime ended the turn without an answer",
+};
+
+/**
  * Main's composition of Focus: the log and session reads live in the Host,
  * the model question is asked from here (starting an external runtime is
  * authorized in Main), and windows hear `taskInbox:focusChanged`.
@@ -35,6 +47,8 @@ export function createDesktopFocus(deps: {
   mimiSessionId(): string | undefined;
   /** Reports the registered projects to the Host's external-session readers, as Mimi does. */
   reportProjects(): Promise<void>;
+  /** The organize lease's owner, the same for this app's data folder across restarts. */
+  leaseOwner?: string;
 }) {
   const cwd = resolveNoRepoCwd();
   const log: FocusLog = (call) => deps.callBusiness("focus/log", call) as never;
@@ -55,7 +69,7 @@ export function createDesktopFocus(deps: {
       preset: "focus-organize",
       traceSource: "focus-organize-external",
       sessionPrefix: FOCUS_QUESTION_PREFIX,
-      label: "Focus 整理",
+      messages: FOCUS_QUESTION_MESSAGES,
       // Each question leaves a hidden Session behind; the CLI's own record is not ours to remove.
       discard: (sessionId) => deps.callBusiness("sessions/deleteFiles", { sessionId }),
     },
@@ -95,6 +109,7 @@ export function createDesktopFocus(deps: {
       return { channel: replyModelChannel(cwd, options), models: createReplyModels(cwd, options) };
     },
     changed,
+    owner: deps.leaseOwner,
     // Counts only (focus-organize.ts): which batch, how many questions and answers, how it ended.
     trace: ({ event, ...counts }) => dlog("main", `focus.organize.${event}`, counts),
   });

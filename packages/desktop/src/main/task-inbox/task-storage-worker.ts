@@ -1,5 +1,3 @@
-import { focusUsage } from "../../host/composition/focus-usage.js";
-import { storeFocusItems } from "../../host/composition/focus-items.js";
 import { FocusLogStore } from "../../host/composition/focus-log-store.js";
 import { runCookieFileWork } from "../../host/composition/cookie-files.js";
 import { commitLinkedFileSources, type LinkedFileWork } from "../../host/composition/linked-file-sources.js";
@@ -106,11 +104,6 @@ await serveSessionIndexWorker({
       return readTranscriptContext(ctx.sessionsRoot, payload as Parameters<typeof readTranscriptContext>[1]);
     if (command === "usage/reconcile" || command === "usage/summary")
       return usageIndexCommand(ctx, command, payload);
-    if (command === "focus/usage") return focusUsage(ctx,payload as import("../../shared/focus-items.js").FocusUsageQuery);
-    if (command === "focus/items") {
-      const { input, permit } = payload as { input: unknown; permit: Int32Array };
-      return storeFocusItems(ctx.sessionsRoot, input, permit);
-    }
     if (command === "focus/log") {
       const { input, permit } = payload as { input: unknown; permit: Int32Array };
       focusLog ??= new FocusLogStore(ctx.sessionsRoot);

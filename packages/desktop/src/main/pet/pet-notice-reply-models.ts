@@ -9,6 +9,7 @@ import { petChatModelKeyFromSettings } from "../../shared/pet-settings.js";
 import { sessionModelKeyFromSettings } from "../../shared/session-model-default.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import type { ReplyModel } from "./pet-notice-reply-interpreter.js";
+import { SameModelSkipped } from "./pet-proactive-models.js";
 import { withDesktopSessionModelTrace } from "../auxiliary-model-tracing.js";
 
 type ReplyRequest = Parameters<ReplyModel>[0];
@@ -133,7 +134,7 @@ export function createReplyModels(cwd: string, options: ReplyModelOptions = {}):
       // The same model as the one tried before: asking it again cannot help.
       const earlier = deduplicate ? resolveLLMConfigForTag(settings, "text", aux) : null;
       if (earlier && JSON.stringify(earlier) === JSON.stringify(resolved))
-        throw new Error("与辅助模型相同，无需重复询问。");
+        throw new SameModelSkipped();
       const run = () => callNative(resolved, request, { maxTokens: options.maxTokens ?? 1_000 });
       const accounting = options.accounting;
       const sessionId = accounting?.sessionId();
