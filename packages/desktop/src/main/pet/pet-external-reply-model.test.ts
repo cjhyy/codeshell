@@ -21,6 +21,8 @@ function harness(
   options: {
     ensureGate?: Promise<void>;
     ensureFailure?: string;
+    stopFailure?: string;
+    sendFailure?: string;
     kind?: Parameters<typeof createPetExternalReplyModel>[0]["kind"];
     /** Records stops here too, so their order against a discard can be checked. */
     order?: string[];
@@ -44,6 +46,7 @@ function harness(
     },
     send: (sessionId: string, input: DesktopExternalRuntimeTurnInput) => {
       sends.push({ sessionId, input });
+      if (options.sendFailure) return Promise.reject(new Error(options.sendFailure));
       const outcome = deferred<ExternalRuntimeTurnOutcome>();
       pending.set(sessionId, outcome);
       sent.resolve();
@@ -52,6 +55,7 @@ function harness(
     stop: async (sessionId: string) => {
       stops.push(sessionId);
       options.order?.push(`stop:${sessionId}`);
+      if (options.stopFailure) throw new Error(options.stopFailure);
     },
   } as unknown as Pick<ExternalRuntimeControl, "epoch" | "ensure" | "send" | "stop">;
   const model = createPetExternalReplyModel({
@@ -250,6 +254,28 @@ describe("a Focus organize question", () => {
     await f.sent;
     f.pending.get(f.sends[0]!.sessionId)!.resolve({ ok: true, reason: "completed", text: "{}" });
     expect(await result).toBe("{}");
+  });
+
+  test("a failing stop keeps the answer, or the send's own error, and skips the removal", async () => {
+    const order: string[] = [];
+    const ok = harness({ kind: kind(order), order, stopFailure: "stop failed" });
+    const result = ok.model("codex/gpt-6.1-sol", {
+      ...REQUEST,
+      signal: new AbortController().signal,
+    });
+    await ok.sent;
+    ok.pending.get(ok.sends[0]!.sessionId)!.resolve({ ok: true, reason: "completed", text: "{}" });
+    expect(await result).toBe("{}");
+    expect(order).toEqual([`stop:${ok.sends[0]!.sessionId}`]);
+
+    const bad = harness({
+      kind: kind(order),
+      stopFailure: "stop failed",
+      sendFailure: "send failed",
+    });
+    await expect(
+      bad.model("codex/gpt-6.1-sol", { ...REQUEST, signal: new AbortController().signal }),
+    ).rejects.toThrow("send failed");
   });
 
   test("the removal has finished by the time the question returns", async () => {

@@ -83,9 +83,14 @@ export function createPetExternalReplyModel(deps: {
       return outcome.text ?? "";
     } finally {
       signal.removeEventListener("abort", onAbort);
-      await stop();
+      // A stop that fails never replaces the answer or the original error. The runtime may
+      // still be alive then, so its Session is left for the startup sweep instead of removed.
+      const stopped = await stop().then(
+        () => true,
+        () => false,
+      );
       // Only after the runtime is gone, and never instead of the answer or its error.
-      await kind.discard?.(sessionId).catch(() => undefined);
+      if (stopped) await kind.discard?.(sessionId).catch(() => undefined);
     }
   };
 }
