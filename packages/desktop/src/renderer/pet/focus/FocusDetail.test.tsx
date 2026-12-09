@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import React from "react";
-import type { FocusItemView, FocusOverview, FocusRecordView } from "../../../shared/focus-log";
+import React, { act } from "react";
+import type {
+  FocusEditReply,
+  FocusItemView,
+  FocusOverview,
+  FocusRecordView,
+} from "../../../shared/focus-log";
 import type { PetWorkItem } from "../petWorkMap";
 import type { FocusOpenTarget } from "./focusSessions";
-import { ensureMiniDom } from "../../test-utils/renderHook";
+import { ensureMiniDom, flushMicrotasks } from "../../test-utils/renderHook";
 ensureMiniDom();
 const kit = await import("../../test-utils/focusFake");
 const { FocusPane } = await import("./FocusPane");
@@ -247,6 +252,45 @@ describe("FocusDetail", () => {
         { op: "note", item: RELEASE, expectedRevision: 2, note: "我写的" },
         { op: "rename", item: RELEASE, expectedRevision: 3, title: "新名字" },
       ]);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a change on its way takes no second click", async () => {
+    const { fake } = setup();
+    let finish: (reply: FocusEditReply) => void = () => undefined;
+    fake.edit = () => new Promise((resolve) => (finish = resolve));
+    const answer = (reply: FocusEditReply) =>
+      act(async () => {
+        finish(reply);
+        await flushMicrotasks();
+      });
+    const view = await open(RELEASE);
+    try {
+      await view.waitForText("这里还没有记录");
+      await view.click("data-focus-detail-action", "close");
+      expect(view.props("data-focus-detail-action", "close").disabled).toBe(true);
+      await view.click("data-focus-detail-action", "close");
+      await answer({ status: "saved" });
+      expect(view.props("data-focus-detail-action", "close").disabled).toBe(false);
+
+      await view.type("data-focus-note", "Windows 不签名");
+      await view.click("data-focus-note-save");
+      expect(view.props("data-focus-note-save").disabled).toBe(true);
+      // What is typed while the note is on its way would be lost when it lands.
+      expect(view.props("data-focus-note").readOnly).toBe(true);
+      await view.click("data-focus-note-save");
+      await answer({ status: "saved" });
+
+      await view.click("data-focus-detail-action", "more");
+      await view.click("data-focus-detail-action", "delete");
+      await view.click("data-focus-confirm-yes", "delete");
+      expect(view.props("data-focus-confirm-yes", "delete").disabled).toBe(true);
+      await view.click("data-focus-confirm-yes", "delete");
+      expect(fake.edits.map((edit) => edit.op)).toEqual(["close", "note", "delete"]);
+      await answer({ status: "saved" });
+      await view.waitFor("the list", () => view.has("data-focus-list"));
     } finally {
       await view.unmount();
     }

@@ -15,7 +15,7 @@ import { FocusPicker } from "./FocusPicker";
 import { FocusRecordRow } from "./FocusRecordRow";
 import type { FocusOpenTarget } from "./focusSessions";
 import { focusDayTitle } from "./focusText";
-import { useFocusView, type FocusData } from "./useFocus";
+import { useFocusView, type FocusData, type FocusEditOutcome } from "./useFocus";
 
 /** Text the owner is editing, and the version of the Focus they started from. */
 interface Draft {
@@ -54,13 +54,22 @@ export function FocusDetail({
   /** Null: the stored note is shown. */
   const [note, setNote] = React.useState<Draft | null>(null);
   const [into, setInto] = React.useState<FocusItemSummary | null>(null);
+  /** A change is on its way: its buttons wait, so a second click cannot send it again. */
+  const [saving, setSaving] = React.useState(false);
   const summary =
     item === null ? null : (overview.items.find((entry) => entry.id === item) ?? null);
-  const save = async (input: FocusEditInput) => {
-    const outcome = await edit(input);
-    // Saved, or the Focus had moved on and its newer version is shown: the panel is done.
-    if (outcome.status !== "failed") setPanel(null);
-    return outcome;
+  /** Undefined: not sent, another change is still on its way. */
+  const save = async (input: FocusEditInput): Promise<FocusEditOutcome | undefined> => {
+    if (saving) return undefined;
+    setSaving(true);
+    try {
+      const outcome = await edit(input);
+      // Saved, or the Focus had moved on and its newer version is shown: the panel is done.
+      if (outcome.status !== "failed") setPanel(null);
+      return outcome;
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -100,6 +109,7 @@ export function FocusDetail({
               size="sm"
               variant="ghost"
               data-focus-detail-action={summary.closed ? "reopen" : "close"}
+              disabled={saving}
               className="h-7 px-2 text-xs"
               onClick={() =>
                 void save({
@@ -139,6 +149,7 @@ export function FocusDetail({
             maxLength={FOCUS_LIMITS.title}
             aria-label={t("focus.detail.renameLabel")}
             data-focus-rename-input="true"
+            readOnly={saving}
             className="min-w-0 flex-1 rounded-md border border-border/60 bg-transparent px-2 py-1 text-xs outline-none"
             onChange={(event) => {
               const text = event.target.value;
@@ -150,7 +161,7 @@ export function FocusDetail({
             size="sm"
             variant="outline"
             data-focus-rename-save="true"
-            disabled={!title.text.trim()}
+            disabled={saving || !title.text.trim()}
             className="h-7 px-2 text-xs"
             onClick={() =>
               void save({
@@ -218,6 +229,7 @@ export function FocusDetail({
               size="sm"
               variant="outline"
               data-focus-confirm-yes="merge"
+              disabled={saving}
               className="h-6 px-2 text-xs"
               onClick={async () => {
                 const merged = await save({
@@ -226,7 +238,7 @@ export function FocusDetail({
                   expectedRevision: summary.revision,
                   into: into.id,
                 });
-                if (merged.status === "saved") onShowItem(into.id);
+                if (merged?.status === "saved") onShowItem(into.id);
               }}
             >
               {t("focus.detail.mergeAction")}
@@ -253,6 +265,7 @@ export function FocusDetail({
               size="sm"
               variant="destructive"
               data-focus-confirm-yes="delete"
+              disabled={saving}
               className="h-6 px-2 text-xs"
               onClick={async () => {
                 const deleted = await save({
@@ -260,7 +273,7 @@ export function FocusDetail({
                   item: summary.id,
                   expectedRevision: summary.revision,
                 });
-                if (deleted.status === "saved") onBack();
+                if (deleted?.status === "saved") onBack();
               }}
             >
               {t("focus.detail.delete")}
@@ -288,6 +301,8 @@ export function FocusDetail({
             aria-label={t("focus.detail.note")}
             placeholder={t("focus.detail.notePlaceholder")}
             data-focus-note="true"
+            // What is typed while the note is on its way would be lost when it lands.
+            readOnly={saving}
             className="w-full resize-y rounded-md border border-border/60 bg-transparent px-2 py-1 text-xs outline-none"
             onChange={(event) => {
               const text = event.target.value;
@@ -302,6 +317,7 @@ export function FocusDetail({
               size="sm"
               variant="outline"
               data-focus-note-save="true"
+              disabled={saving}
               className="h-6 px-2 text-xs"
               onClick={async () => {
                 const saved = await save({
@@ -311,7 +327,7 @@ export function FocusDetail({
                   note: note.text,
                 });
                 // The stored note, or the newer one that met it, takes the draft's place.
-                if (saved.status !== "failed") setNote(null);
+                if (saved && saved.status !== "failed") setNote(null);
               }}
             >
               {t("focus.detail.noteSave")}
