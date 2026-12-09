@@ -303,7 +303,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       isMimiSession: (sessionId) => sessionId === mimiSessionId,
       ledger: notices.ledger,
       queryTasks: (query) => longTaskStore.query(query),
-      focusLog: (call) => desktopHost.callBusiness("focus/log", call) as never,
+      focusRead: (call) => desktopHost.callBusiness("focus/log", call) as never,
       controls: () => petNoticeControls,
       settingsView: notices.settingsView,
       writeNotificationSettings: writePetNotificationSettings,

@@ -1,6 +1,11 @@
 import { parsePetFocusQuery } from "@cjhyy/code-shell-pet/protocol";
-import { focusLine, focusShiftDay, type FocusRecordView } from "../../shared/focus-log.js";
-import type { FocusLog } from "../focus/focus-ipc.js";
+import {
+  focusLine,
+  focusShiftDay,
+  type FocusLogCall,
+  type FocusLogResult,
+  type FocusRecordView,
+} from "../../shared/focus-log.js";
 import { hostTimezoneOffsetMin } from "./pet-notice-policy.js";
 import { localIsoTime } from "./pet-notice-reply-interpreter.js";
 
@@ -27,9 +32,14 @@ export const MIMI_FOCUS_DAY_JSON_MAX = 36_000;
 const LIST_NOTE_MAX = 200;
 const SESSION_TITLE_MAX = 80;
 
+/** A read of the Focus log and nothing else: Mimi's Focus tool is given no way to write it. */
+export type FocusLogRead = <C extends Extract<FocusLogCall, { type: "read" }>>(
+  call: C,
+) => Promise<FocusLogResult<C>>;
+
 export interface MimiFocusReadsDeps {
-  /** The log on the Host's storage thread. */
-  log: FocusLog;
+  /** Reads of the log on the Host's storage thread. */
+  read: FocusLogRead;
   now?: () => number;
   timezoneOffsetMin?: (ms: number) => number;
 }
@@ -55,7 +65,7 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
   });
 
   async function list() {
-    const overview = await deps.log({ type: "read", query: { view: "overview" } });
+    const overview = await deps.read({ type: "read", query: { view: "overview" } });
     // The overview lists the open Focuses first, latest activity first.
     const open = overview.items.filter((item) => !item.closed);
     return {
@@ -89,7 +99,7 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
 
   async function get(item: string) {
     // Each day holds at least one record, so the newest 30 days hold the newest 30 records.
-    const view = await deps.log({
+    const view = await deps.read({
       type: "read",
       query: { view: "item", item, limit: MIMI_FOCUS_RECORDS_MAX },
     });
@@ -113,11 +123,11 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
   async function days(last: string, count: number) {
     const first = focusShiftDay(last, 1 - count);
     const [view, overview] = await Promise.all([
-      deps.log({
+      deps.read({
         type: "read",
         query: { view: "days", before: focusShiftDay(last, 1), limit: count },
       }),
-      deps.log({ type: "read", query: { view: "overview" } }),
+      deps.read({ type: "read", query: { view: "overview" } }),
     ]);
     const titles = new Map(overview.items.map((item) => [item.id, item.title] as const));
     let left = MIMI_FOCUS_DAY_RECORDS_MAX;
@@ -162,7 +172,7 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
   }
 
   async function week() {
-    const { report } = await deps.log({ type: "read", query: { view: "week" } });
+    const { report } = await deps.read({ type: "read", query: { view: "week" } });
     return {
       report: report
         ? {

@@ -7,7 +7,6 @@ import {
   PET_NOTIFICATION_SETTINGS_QUERY_ACTION,
   PET_TRIGGERS_QUERY_ACTION,
 } from "@cjhyy/code-shell-pet/protocol";
-import type { FocusLog } from "../focus/focus-ipc.js";
 import type { HostActionHandler } from "../host-action-dispatch.js";
 import type { PetHostActionExecutor } from "./pet-dispatch-service.js";
 import type { PetNoticeControls } from "./pet-notice-ipc.js";
@@ -17,7 +16,7 @@ import {
   type MimiNoticeChangesDeps,
   type MimiNoticeRuleControls,
 } from "./pet-mimi-notice-changes.js";
-import { createMimiFocusReads } from "./pet-mimi-focus-reads.js";
+import { createMimiFocusReads, type FocusLogRead } from "./pet-mimi-focus-reads.js";
 import { createMimiNoticeReads, type MimiNoticeReadsDeps } from "./pet-mimi-notice-reads.js";
 
 export { ownerTurnRefusal, type MimiNoticeRuleControls } from "./pet-mimi-notice-changes.js";
@@ -37,7 +36,7 @@ export interface MimiNoticeToolsDeps
   isMimiSession(sessionId: string): boolean;
   queryTasks(input: PetDelegatedTasksQuery): Promise<unknown>;
   /** The Focus log on the Host's storage thread, for the Focus tool's reads. */
-  focusLog: FocusLog;
+  focusRead: FocusLogRead;
   /**
    * The settings page's rule controls (`createPetNoticeControls`), late-bound:
    * main builds them after the dispatcher that runs these executors.
@@ -76,7 +75,7 @@ export function wireMimiNoticeTools(deps: MimiNoticeToolsDeps) {
   };
   const reads = createMimiNoticeReads({ ...deps, rules });
   const focus = createMimiFocusReads({
-    log: deps.focusLog,
+    read: deps.focusRead,
     now: deps.now,
     timezoneOffsetMin: deps.timezoneOffsetMin,
   });

@@ -15,6 +15,7 @@ import type { FocusLog } from "../focus/focus-ipc.js";
 import type { HostActionHandler } from "../host-action-dispatch.js";
 import {
   createMimiFocusReads,
+  type FocusLogRead,
   MIMI_FOCUS_DAY_JSON_MAX,
   MIMI_FOCUS_DAY_RECORDS_MAX,
   MIMI_FOCUS_LIST_MAX,
@@ -93,7 +94,11 @@ function fixture() {
       );
     }
   };
-  const reads = createMimiFocusReads({ log, now: () => NOW, timezoneOffsetMin: () => OFFSET });
+  const reads = createMimiFocusReads({
+    read: log,
+    now: () => NOW,
+    timezoneOffsetMin: () => OFFSET,
+  });
   const query = (args: Record<string, unknown>) =>
     reads.focusQuery(args) as Promise<Record<string, any>>;
   return { root, store, log, calls, create, records, query };
@@ -384,6 +389,15 @@ describe("Mimi's Focus reads", () => {
     });
   });
 
+  test("what it reads through takes reads only: Mimi's Focus tool has no way to write", () => {
+    const read: FocusLogRead = async () => ({}) as never;
+    // Never called: the type is what is checked, and a write does not pass it.
+    const write = () =>
+      // @ts-expect-error A write is not a read.
+      read({ type: "edit", edit: { op: "create", title: "不能新建" } });
+    expect(typeof write).toBe("function");
+  });
+
   test("an invalid query is refused before anything is read", async () => {
     const f = fixture();
     for (const args of [{ action: "list", limit: 99 }, { action: "day", days: 8 }, {}])
@@ -457,7 +471,7 @@ describe("Mimi's Focus reads through the notice tools' host gate", () => {
       isMimiSession: (id) => id === MIMI,
       ledger: {} as never,
       queryTasks: async () => ({ tasks: [] }),
-      focusLog: f.log,
+      focusRead: f.log,
       controls: () => undefined,
       settingsView: () => ({}) as never,
       channels: () => [],
