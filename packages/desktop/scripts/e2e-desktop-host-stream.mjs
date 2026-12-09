@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 import {
+  chooseViewOnlyIfPrompted,
   findCodeShellWindow,
   launchCodeShellElectron,
   makeIsolatedElectronHome,
@@ -21,6 +22,8 @@ const questionTurn = "codeshell restored question fixture";
 const questionLabel = "Keep the fixture running?";
 const textSession = "host-stream-session";
 const questionSession = "host-question-session";
+const manualSession = "host-manual-approval-session";
+const manualCommand = "touch host-manual-approval.txt";
 const expectedText = "The plain streaming smoke response completed.";
 let providerReached = false;
 let providerPhase = "text";
@@ -50,12 +53,18 @@ async function observe() {
   await win.waitForFunction(() => window.__agentProbe.states.at(-1) === "ready");
 }
 
-async function run(prompt, sessionId, cwd) {
+async function run(prompt, sessionId, cwd, options = {}) {
   await win.evaluate(
-    ({ prompt, sessionId, cwd }) => {
+    ({ prompt, sessionId, cwd, options }) => {
       // The UI can reload during a turn. Record only the response on this document.
       void window.codeshell
-        .run(prompt, { sessionId, cwd, model: "local-mock", clientMessageId: sessionId + "-input" })
+        .run(prompt, {
+          sessionId,
+          cwd,
+          model: "local-mock",
+          clientMessageId: sessionId + "-input",
+          ...options,
+        })
         .then(
           (result) => {
             window.__agentProbe.result = result;
@@ -65,7 +74,7 @@ async function run(prompt, sessionId, cwd) {
           },
         );
     },
-    { prompt, sessionId, cwd },
+    { prompt, sessionId, cwd, options },
   );
 }
 
@@ -90,6 +99,27 @@ try {
         providerReached = true;
         await releaseProvider.promise;
         return { afterChunk: (index) => (index === 0 ? releaseSuffix.promise : undefined) };
+      }
+      if (providerPhase === "manual-approval") {
+        if (
+          messages.some(
+            (message) => message.role === "tool" && message.tool_call_id === "fixture-manual",
+          )
+        )
+          return { scenario: "tool-call" };
+        const discovered = messages.find(
+          (message) =>
+            message.role === "tool" && message.tool_call_id === "fixture-manual-discover",
+        );
+        return {
+          scenario: "tool-call",
+          toolCall: discoveredFixtureCall(
+            body.tools?.map((tool) => tool.function.name) ?? [],
+            discovered,
+            { id: "fixture-manual", toolName: "Bash", args: { command: manualCommand } },
+            "fixture-manual-discover",
+          ),
+        };
       }
       if (
         messages.some(
@@ -380,6 +410,87 @@ try {
   );
   console.log(
     "PASS: workbench reload rejoins the journal tail and restores exactly one actionable worker question",
+  );
+
+  // A person approves a real worker request on the approvals page, as the user does.
+  providerPhase = "manual-approval";
+  await win.evaluate(() => {
+    delete window.__agentProbe.result;
+    delete window.__agentProbe.error;
+  });
+  await run("Run the manual approval fixture.", manualSession, cwd, { permissionMode: "default" });
+  let manualApproval;
+  await waitFor(async () => {
+    manualApproval = await win.evaluate(
+      async (id) =>
+        (await window.codeshell.getPendingApprovals()).find((row) => row.sessionId === id),
+      manualSession,
+    );
+    return manualApproval;
+  }, "The worker did not ask to run the manual approval fixture");
+  assert.equal(manualApproval.request.toolName, "Bash");
+  await chooseViewOnlyIfPrompted(win);
+  await win.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+  const palette = win.getByRole("dialog", { name: "命令面板", exact: true });
+  await palette.getByRole("combobox").fill("审批记录");
+  await palette.getByRole("option", { name: "审批记录", exact: true }).click();
+  await palette.waitFor({ state: "hidden" });
+  const approvalsPage = win.locator("[data-approvals-page]");
+  await approvalsPage.getByRole("heading", { name: "审批记录", level: 1, exact: true }).waitFor();
+  await approvalsPage
+    .getByRole("region", { name: /^待批准/ })
+    .getByRole("listitem")
+    .filter({ hasText: manualCommand })
+    .getByRole("button", { name: "仅本次批准", exact: true })
+    .click();
+  await waitFor(
+    () =>
+      win.evaluate(
+        async (id) =>
+          !(await window.codeshell.getPendingApprovals()).some((row) => row.sessionId === id),
+        manualSession,
+      ),
+    "The manually approved request remained pending",
+  );
+  await win.waitForFunction(
+    (id) =>
+      window.__agentProbe.events.some(
+        ({ env }) => env.sessionId === id && env.event.type === "turn_complete",
+      ),
+    manualSession,
+  );
+  // The turn's own response settles before the next phase watches for one.
+  await win.waitForFunction(() => window.__agentProbe.result || window.__agentProbe.error);
+  assert.equal(
+    await win.evaluate(() => window.__agentProbe.result?.sessionId),
+    manualSession,
+    "The approved turn completed",
+  );
+  const records = approvalsPage
+    .getByRole("region", { name: "历史", exact: true })
+    .locator("[data-approval-record]");
+  const manualRecord = records.filter({ hasText: manualCommand });
+  await manualRecord.waitFor();
+  const manualRow = await manualRecord.innerText();
+  for (const expected of ["已批准", "本机", "Bash"])
+    assert.ok(manualRow.includes(expected), `The manual record shows ${expected}: ${manualRow}`);
+  // The question earlier was answered positionally, without the window's manual
+  // marker, as automatic answers are: it is not in the log.
+  const logged = await win.evaluate(() => window.codeshell.approvalLog.list({ limit: 500 }));
+  assert.deepEqual(
+    logged.records.map((row) => [
+      row.result,
+      row.via.kind,
+      row.sessionId,
+      row.requestId,
+      row.toolName,
+    ]),
+    [["approved", "desktop", manualSession, manualApproval.requestId, "Bash"]],
+    "Only the decision a person made on the page is recorded",
+  );
+  assert.equal(await records.count(), 1);
+  console.log(
+    "PASS: a person's approval on the approvals page is recorded by the Host and shown; a positional answer is not",
   );
   providerPhase = "worker-crash";
   const broken = "host-worker-crash-in-flight";
