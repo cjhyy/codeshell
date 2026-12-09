@@ -110,7 +110,7 @@ describe("task inbox private IPC", () => {
     state.dispose();
   });
 
-  test("only the workbench's three Focus operations are left, and none needs the task inbox", async () => {
+  test("only the workbench's four Focus operations are left, and none needs the task inbox", async () => {
     let inbox = false;
     const state = setup(
       {
@@ -118,6 +118,7 @@ describe("task inbox private IPC", () => {
           read: async () => ({ items: [] }),
           edit: async () => ({ status: "saved" }),
           organize: async () => ({ state: "idle" }),
+          week: async () => ({ state: "idle" }),
         },
       },
       () => inbox,
@@ -127,6 +128,7 @@ describe("task inbox private IPC", () => {
     expect(await handle(state.event, focus("read", { view: "overview" }))).toEqual({ items: [] });
     expect(await handle(state.event, focus("edit", {}))).toEqual({ status: "saved" });
     expect(await handle(state.event, focus("organize", "status"))).toEqual({ state: "idle" });
+    expect(await handle(state.event, focus("week", "status"))).toEqual({ state: "idle" });
     // The old Focus page's operations are gone, with the inbox off and on.
     const old = ["view", "summary", "usage", "source", "sources", "items", "toString"];
     for (const operation of old)

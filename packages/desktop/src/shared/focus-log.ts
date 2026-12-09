@@ -116,7 +116,25 @@ export type FocusEvent =
     })
   | (FocusEventBase & { kind: "run" } & FocusRunBody)
   | (FocusEventBase & { kind: "edit"; edit: FocusEdit })
-  | (FocusEventBase & { kind: "week"; week: string; text: string; by: FocusChannel });
+  | (FocusEventBase & { kind: "week" } & FocusWeekBody);
+
+/** One week report as stored. Regenerating a week stores another; the newest wins. */
+export interface FocusWeekBody {
+  /** The Monday the local week starts on. */
+  week: string;
+  /** Markdown that code laid out from a checked answer. */
+  text: string;
+  by: FocusChannel;
+}
+
+export interface FocusWeekReport extends FocusWeekBody {
+  at: number;
+}
+
+/** The newest week report stored, whichever week it covers. */
+export interface FocusWeekView {
+  report?: FocusWeekReport;
+}
 
 /** A user change as the window sends it. Item changes carry the revision they saw. */
 export type FocusEditInput =
@@ -132,7 +150,8 @@ export type FocusEditInput =
 export type FocusViewQuery =
   | { view: "overview" }
   | { view: "item"; item: string | null; before?: string; limit?: number }
-  | { view: "days"; before?: string; limit?: number };
+  | { view: "days"; before?: string; limit?: number }
+  | { view: "week" };
 
 /** One organize run at a time across app instances: a short lease next to the log. */
 export interface FocusClaim {
@@ -145,7 +164,8 @@ export type FocusLogCall =
   | { type: "plan"; now: number; claim?: FocusClaim }
   | { type: "release"; owner: string }
   | { type: "edit"; edit: FocusEditInput }
-  | { type: "run"; run: FocusRunBody };
+  | { type: "run"; run: FocusRunBody }
+  | { type: "week"; week: FocusWeekBody };
 
 export interface FocusItemSummary extends FocusItem {
   /** Latest record time, or the item's own update time when it has no record. */
@@ -242,23 +262,33 @@ export type FocusLogResult<C extends FocusLogCall> = C extends { type: "plan" }
       ? FocusEditReply
       : C extends { type: "run" }
         ? FocusRunReply
-        : C extends { type: "read"; query: { view: "overview" } }
-          ? FocusOverview
-          : C extends { type: "read"; query: { view: "item" } }
-            ? FocusItemView
-            : C extends { type: "read"; query: { view: "days" } }
-              ? FocusDaysView
-              : C extends { type: "read" }
-                ? FocusOverview | FocusItemView | FocusDaysView
-                : never;
+        : C extends { type: "week" }
+          ? FocusWeekReply
+          : C extends { type: "read"; query: { view: "overview" } }
+            ? FocusOverview
+            : C extends { type: "read"; query: { view: "item" } }
+              ? FocusItemView
+              : C extends { type: "read"; query: { view: "days" } }
+                ? FocusDaysView
+                : C extends { type: "read"; query: { view: "week" } }
+                  ? FocusWeekView
+                  : C extends { type: "read" }
+                    ? FocusOverview | FocusItemView | FocusDaysView | FocusWeekView
+                    : never;
+export interface FocusWeekReply {
+  status: "saved";
+  report: FocusWeekReport;
+}
 export type FocusLogReply =
   | FocusPlan
   | { status: "released" }
   | FocusEditReply
   | FocusRunReply
+  | FocusWeekReply
   | FocusOverview
   | FocusItemView
-  | FocusDaysView;
+  | FocusDaysView
+  | FocusWeekView;
 
 /** One session's new activity on one local day, cut by code for the model. */
 export interface FocusSegment {
@@ -387,7 +417,7 @@ export type FocusOrganizeStatus =
 /** A window's Focus request on `taskInbox:intent`; it works with the task inbox off. */
 export interface FocusTaskInboxRequest {
   type: "focus";
-  operation: "read" | "edit" | "organize";
+  operation: "read" | "edit" | "organize" | "week";
   input?: unknown;
 }
 
@@ -410,6 +440,21 @@ export function focusDay(at: number): string {
   const date = new Date(at);
   const two = (value: number) => String(value).padStart(2, "0");
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+}
+
+/**
+ * The calendar day `days` after (or before) `day`. Counted on the calendar,
+ * not in hours, so a daylight-saving change in between moves nothing.
+ */
+export function focusShiftDay(day: string, days: number): string {
+  const [year = 1970, month = 1, date = 1] = day.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, date + days)).toISOString().slice(0, 10);
+}
+
+/** 0 for Sunday to 6 for Saturday: a calendar day's own weekday, wherever the clock is. */
+export function focusWeekday(day: string): number {
+  const [year = 1970, month = 1, date = 1] = day.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, date)).getUTCDay();
 }
 
 // eslint-disable-next-line no-control-regex
@@ -486,14 +531,19 @@ function title(value: unknown): string {
   return text;
 }
 
-function note(value: unknown): string {
-  if (typeof value !== "string") throw Error("Invalid Focus note");
+/** Text that keeps its line breaks: one kind of break, no other control characters. */
+function lines(value: unknown, max: number, name: string): string {
+  if (typeof value !== "string") throw Error(`Invalid ${name}`);
   const text = wellFormed(value)
     .replace(/\r\n?/gu, "\n")
     .replace(CONTROL_EXCEPT_NEWLINE, " ")
     .trim();
-  if (text.length > FOCUS_LIMITS.note) throw Error("Invalid Focus note");
+  if (text.length > max) throw Error(`Invalid ${name}`);
   return text;
+}
+
+function note(value: unknown): string {
+  return lines(value, FOCUS_LIMITS.note, "Focus note");
 }
 
 function revision(value: unknown): number {
@@ -643,6 +693,17 @@ export function focusRunBody(input: unknown): FocusRunBody {
   return run;
 }
 
+/** A week report to store: it starts on a Monday and says something. */
+export function focusWeekBody(input: unknown): FocusWeekBody {
+  const value = fields(input, "Focus week", ["week", "text", "by"]);
+  const week = day(value.week);
+  if (focusWeekday(week) !== 1) throw Error("Invalid Focus week");
+  const text = lines(value.text, FOCUS_LIMITS.week, "Focus week");
+  if (!text) throw Error("Invalid Focus week");
+  if (value.by !== "external" && value.by !== "api") throw Error("Invalid Focus week");
+  return { week, text, by: value.by };
+}
+
 function pageLimit(value: unknown): number | undefined {
   if (value === undefined) return undefined;
   if (!Number.isSafeInteger(value) || (value as number) < 1 || (value as number) > 90)
@@ -675,6 +736,10 @@ export function focusViewQuery(input: unknown): FocusViewQuery {
       ...(limit !== undefined ? { limit } : {}),
     };
   }
+  if (view === "week") {
+    fields(input, "Focus view", ["view"]);
+    return { view };
+  }
   throw Error("Invalid Focus view");
 }
 
@@ -704,6 +769,10 @@ export function focusLogCall(input: unknown): FocusLogCall {
   if (type === "run") {
     const value = fields(input, "Focus call", ["type", "run"]);
     return { type, run: focusRunBody(value.run) };
+  }
+  if (type === "week") {
+    const value = fields(input, "Focus call", ["type", "week"]);
+    return { type, week: focusWeekBody(value.week) };
   }
   throw Error("Invalid Focus call");
 }

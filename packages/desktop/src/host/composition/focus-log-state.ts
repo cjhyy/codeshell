@@ -19,6 +19,7 @@ import {
   type FocusRecord,
   type FocusRecordView,
   type FocusRunBody,
+  type FocusWeekView,
 } from "../../shared/focus-log.js";
 
 /** Everything the log says, replayed in order. Only the storage thread holds one. */
@@ -400,6 +401,19 @@ export function focusDaysView(
     }),
     more: shown.more,
   };
+}
+
+/** The week report generated last, whichever week it covers; a copy. */
+export function focusWeekView(state: FocusState): FocusWeekView {
+  let newest: [string, { text: string; at: number; by: "external" | "api" }] | undefined;
+  for (const entry of state.weeks)
+    if (
+      !newest ||
+      entry[1].at > newest[1].at ||
+      (entry[1].at === newest[1].at && entry[0] > newest[0])
+    )
+      newest = entry;
+  return newest ? { report: { week: newest[0], ...newest[1] } } : {};
 }
 
 /** Cut to at most `max` UTF-16 units without leaving half a character; line breaks stay. */

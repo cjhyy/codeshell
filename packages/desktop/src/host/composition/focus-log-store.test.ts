@@ -22,6 +22,8 @@ import type {
   FocusOverview,
   FocusPlan,
   FocusRunBody,
+  FocusWeekReply,
+  FocusWeekView,
 } from "../../shared/focus-log.js";
 import { FOCUS_LIMITS, focusLine } from "../../shared/focus-log.js";
 import { FocusLogStore } from "./focus-log-store.js";
@@ -882,4 +884,36 @@ test("a dropped record does not come back from a batch read before the drop", ()
   expect(store.run({ type: "run", run: runBody(null) }, permit())).toMatchObject({ records: 0 });
   const days = open().run({ type: "read", query: { view: "days" } }, permit()) as FocusDaysView;
   expect(days.days).toEqual([]);
+});
+
+test("each week report is its own line; the view shows the one written last, of any week", () => {
+  const { open, file } = fixture();
+  const store = open();
+  const week = (monday: string, text: string, by: "external" | "api" = "external") =>
+    store.run({ type: "week", week: { week: monday, text, by } }, permit()) as FocusWeekReply;
+  const newest = (from = store) =>
+    (from.run({ type: "read", query: { view: "week" } }, permit()) as FocusWeekView).report;
+  expect(newest()).toBeUndefined();
+  const saved = week("2026-11-30", "上周的周报", "api");
+  expect(saved).toMatchObject({
+    status: "saved",
+    report: { week: "2026-11-30", text: "上周的周报", by: "api" },
+  });
+  expect(newest()).toEqual(saved.report);
+  week("2026-12-07", "本周第一版");
+  week("2026-12-07", "本周第二版");
+  expect(newest()).toMatchObject({ week: "2026-12-07", text: "本周第二版" });
+  // Last week written again: the report generated last is the one shown.
+  week("2026-11-30", "上周重写");
+  expect(newest()).toMatchObject({ week: "2026-11-30", text: "上周重写" });
+  // Another process replays the same; nothing was rewritten.
+  expect(newest(open())).toMatchObject({ week: "2026-11-30", text: "上周重写" });
+  const kinds = readFileSync(file, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line).kind);
+  expect(kinds).toEqual(["week", "week", "week", "week"]);
+  // A week that does not start on a Monday is refused before anything is written.
+  expect(() => week("2026-12-08", "周二开始的")).toThrow("Invalid Focus week");
+  expect(readFileSync(file, "utf8").trim().split("\n")).toHaveLength(4);
 });
