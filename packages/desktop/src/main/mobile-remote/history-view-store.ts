@@ -24,6 +24,12 @@ import {
   projectHistoryView,
   UnsupportedHistoryView,
 } from "./history-view-projection.js";
+import {
+  historyPageStart,
+  listJsonBytes,
+  rekeyHistoryDetails,
+  sameHistorySnapshot,
+} from "./history-view-reuse.js";
 
 const MiB = 1024 * 1024;
 const PAGE_BYTES = MiB - 4096;
@@ -40,6 +46,9 @@ export interface HistoryViewAccess {
   snapshot(): MobileOutputSnapshot | Promise<MobileOutputSnapshot>;
 }
 type HistoryViewSource = Omit<HistoryViewAccess, "assertCurrent">;
+/** A verified projection without its per-viewer id, cursor key or detail refs. */
+type BuiltView = Omit<View, "id" | "key">;
+const BUILT_VIEWS = 4;
 interface View extends ReturnType<typeof projectHistoryView> {
   id: string;
   key: Buffer;
@@ -102,6 +111,9 @@ export class MobileHistoryViewStore {
   private readonly views = new Map<object, View>();
   private bytes = 0;
   private building = false;
+  /** Last projection per Session, reused while its frozen snapshot is unchanged. */
+  private readonly built = new Map<string, BuiltView>();
+  private builtBytes = 0;
 
   revoke(binding: object): void {
     const view = this.views.get(binding);
@@ -109,6 +121,55 @@ export class MobileHistoryViewStore {
     this.bytes -= view.bytes;
     view.key.fill(0);
     this.views.delete(binding);
+  }
+  /** A confirmed checkpoint or rewrite retires the reusable projection too. */
+  forgetSession(sessionId: string): void {
+    for (const [key, built] of this.built) if (built.sessionId === sessionId) this.forget(key);
+  }
+  private forget(key: string): void {
+    const built = this.built.get(key);
+    if (!built) return;
+    this.builtBytes -= built.bytes;
+    this.built.delete(key);
+  }
+  private remember(view: View): void {
+    const { id: _id, key: _key, ...built } = view;
+    const key = JSON.stringify([view.root, view.sessionId]);
+    this.forget(key);
+    if (built.bytes > CACHE_BYTES) return;
+    while (this.built.size >= BUILT_VIEWS || this.builtBytes + built.bytes > CACHE_BYTES)
+      this.forget(this.built.keys().next().value!);
+    this.built.set(key, built);
+    this.builtBytes += built.bytes;
+  }
+  /**
+   * Reopening an unchanged Session skips the synchronous journal replay and
+   * projection. Only an identical frozen snapshot (epoch, sequence, output
+   * cursor, inputs, incarnation and journal pin) under the same owner fence
+   * qualifies; the caller still re-verifies the raw prefix before replying.
+   */
+  private async reuse(access: HistoryViewAccess): Promise<View | undefined> {
+    const key = JSON.stringify([access.root, access.sessionId]);
+    const built = this.built.get(key);
+    if (!built) return undefined;
+    if (built.fence !== access.fence) {
+      this.forget(key);
+      return undefined;
+    }
+    await access.assertCurrent();
+    const snapshot = await access.snapshot();
+    await access.assertCurrent();
+    if (this.built.get(key) !== built || !sameHistorySnapshot(snapshot, built.snapshot)) {
+      this.forget(key);
+      return undefined;
+    }
+    // Opaque detail references stay per view, so a retired view's refs never resolve.
+    return {
+      ...built,
+      ...rekeyHistoryDetails(built.items, built.details),
+      id: randomBytes(24).toString("base64url"),
+      key: randomBytes(32),
+    };
   }
   private keep(access: HistoryViewAccess, view: View) {
     this.revoke(access.binding);
@@ -183,8 +244,7 @@ export class MobileHistoryViewStore {
   private page(view: View, end: number): MobileHistoryView {
     if (!Number.isSafeInteger(end) || end < 0 || end > view.items.length)
       throw new Error("Invalid history page");
-    let start = Math.max(0, end - HISTORY_PAGE_ITEMS);
-    const result = (): MobileHistoryView => ({
+    const result = (start: number): MobileHistoryView => ({
       status: "ok",
       viewId: view.id,
       through: view.through,
@@ -199,12 +259,17 @@ export class MobileHistoryViewStore {
       end,
       ...(start ? { before: token(view, "before", start) } : {}),
     });
-    let page = result();
-    while (Buffer.byteLength(JSON.stringify(page)) > PAGE_BYTES && start < end) {
-      start++;
-      page = result();
-    }
-    if ((end > 0 && start === end) || Buffer.byteLength(JSON.stringify(page)) > PAGE_BYTES)
+    // Item bytes were measured once at projection; only the small envelope
+    // (whose start/before fields change) is serialized per candidate start.
+    const { start, bytes } = historyPageStart(
+      view.sizes,
+      end,
+      HISTORY_PAGE_ITEMS,
+      PAGE_BYTES,
+      (start) => Buffer.byteLength(JSON.stringify({ ...result(start), items: [] })),
+    );
+    const page = result(start);
+    if ((end > 0 && start === end) || bytes > PAGE_BYTES)
       throw new UnsupportedHistoryView("History metadata exceeds one page");
     if (end === view.items.length) {
       const tail = new Set(page.items.map((item) => item.id));
@@ -227,11 +292,16 @@ export class MobileHistoryViewStore {
     this.building = true;
     this.revoke(access.binding);
     try {
-      const view = await this.build(access);
+      const view = (await this.reuse(access)) ?? (await this.build(access));
       const page = this.page(view, view.items.length);
       await this.verify(access, view, false);
       this.keep(access, view);
+      this.remember(view);
       return page;
+    } catch (error) {
+      // Never offer a projection again once its source or snapshot failed verification.
+      this.forget(JSON.stringify([access.root, access.sessionId]));
+      throw error;
     } finally {
       this.building = false;
     }
@@ -293,6 +363,8 @@ export class MobileHistoryViewStore {
     const turns = new Map<string, string>();
     const groups = new Map<string, string>();
     let sourceBytes = 0;
+    // The reducer replaces changed items, so unchanged items keep their measured size.
+    const itemBytes = new WeakMap<object, number>();
     for (let pages = 0; ; pages++) {
       if (pages >= 2048) throw new UnsupportedHistoryView("History exceeds projection page budget");
       sourceBytes += Buffer.byteLength(JSON.stringify(page));
@@ -327,7 +399,9 @@ export class MobileHistoryViewStore {
       if (recovery.incomplete) throw new Error("History journal join incomplete");
       if (
         chat.items.length > 100_000 ||
-        Buffer.byteLength(JSON.stringify(chat)) > HISTORY_VIEW_BUDGET
+        Buffer.byteLength(JSON.stringify({ ...chat, items: [] })) +
+          listJsonBytes(chat.items, itemBytes) >
+          HISTORY_VIEW_BUDGET
       )
         throw new UnsupportedHistoryView("History exceeds projection memory budget");
       await access.assertCurrent();

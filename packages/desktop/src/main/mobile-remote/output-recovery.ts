@@ -164,6 +164,7 @@ export class MobileOutputRecovery {
 
   /** A confirmed checkpoint invalidates every old viewer proof for this Session. */
   revokeSession(sessionId: string): void {
+    this.historyViews.forgetSession(sessionId);
     for (const [viewerId, binding] of this.bindings)
       if (binding.sessionId === sessionId) this.revoke(viewerId);
   }

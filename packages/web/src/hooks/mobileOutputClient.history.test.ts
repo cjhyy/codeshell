@@ -227,6 +227,29 @@ test("unpaired view fails closed and expired detail requires explicit reload ins
   expect((await f.client.loadDetail("detail-2")).result).toHaveLength(1_100_000);
   expect(f.sent.some((event) => event.type === "chat.send")).toBe(false);
 });
+test("oversized history view replies still fail closed without re-serializing the whole reply", async () => {
+  for (const oversize of ["view", "envelope"] as const) {
+    const f = fixture();
+    f.transform((event) =>
+      event.type !== "session.historyView" || event.result.status !== "ok"
+        ? event
+        : oversize === "view"
+          ? {
+              ...event,
+              result: {
+                ...event.result,
+                items: event.result.items.map((item) =>
+                  item.kind === "assistant" ? { ...item, text: "汉".repeat(400_000) } : item,
+                ),
+              },
+            }
+          : ({ ...event, padding: "x".repeat(17 * 1024) } as MobileServerEvent),
+    );
+    f.client.begin("s");
+    await settle(() => f.failures() === 1);
+    expect(f.commits).toHaveLength(0);
+  }
+});
 test("new live output touching a deferred tool retires the old view before it can overwrite the card", async () => {
   const f = fixture();
   f.client.begin("s");
