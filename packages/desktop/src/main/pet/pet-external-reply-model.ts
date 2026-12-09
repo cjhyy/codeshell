@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
-import { NOTICE_REPLY_QUESTION_PREFIX } from "../../shared/hidden-questions.js";
+import {
+  NOTICE_REPLY_QUESTION_PREFIX,
+  type HiddenQuestionPrefix,
+} from "../../shared/hidden-questions.js";
 import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { ExternalReplyModel } from "./pet-notice-reply-models.js";
 
@@ -20,8 +23,8 @@ export interface ExternalReplyMessages {
 export interface ExternalReplyModelKind {
   preset: "pet-notice-reply" | "focus-organize";
   traceSource: string;
-  /** Hidden Session id prefix; a random UUID follows. */
-  sessionPrefix: string;
+  /** Hidden Session id prefix, one the start-up sweep knows; a random UUID follows. */
+  sessionPrefix: HiddenQuestionPrefix;
   /** What its errors say; defaults to the notice reply's. */
   messages?: ExternalReplyMessages;
   /** Remove what the stopped hidden Session left in CodeShell's own store. */

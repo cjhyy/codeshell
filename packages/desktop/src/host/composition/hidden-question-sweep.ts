@@ -2,14 +2,10 @@ import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 import { deleteSessionDir } from "@cjhyy/code-shell-server/storage";
-import { FOCUS_QUESTION_PREFIX } from "../../shared/focus-log.js";
-import { NOTICE_REPLY_QUESTION_PREFIX } from "../../shared/hidden-questions.js";
-
-/** Every kind of hidden question Session Mimi starts on an external runtime. */
-export const HIDDEN_QUESTION_PREFIXES: readonly string[] = [
-  FOCUS_QUESTION_PREFIX,
-  NOTICE_REPLY_QUESTION_PREFIX,
-];
+import {
+  HIDDEN_QUESTION_PREFIXES,
+  type HiddenQuestionPrefix,
+} from "../../shared/hidden-questions.js";
 
 /**
  * No hidden question runs this long, in this instance or another: an organize
@@ -18,7 +14,7 @@ export const HIDDEN_QUESTION_PREFIXES: readonly string[] = [
 export const LEFTOVER_QUESTION_AGE_MS = 15 * 60_000;
 
 /** One of the prefixes, then a random UUID. */
-function isQuestionSession(name: string, prefixes: readonly string[]): boolean {
+function isQuestionSession(name: string, prefixes: readonly HiddenQuestionPrefix[]): boolean {
   return prefixes.some(
     (prefix) => name.startsWith(prefix) && /^[a-f0-9-]{36}$/.test(name.slice(prefix.length)),
   );
@@ -34,7 +30,7 @@ function isQuestionSession(name: string, prefixes: readonly string[]): boolean {
 export async function removeLeftoverHiddenQuestions(
   root: string = sessionsRoot(),
   now: number = Date.now(),
-  prefixes: readonly string[] = HIDDEN_QUESTION_PREFIXES,
+  prefixes: readonly HiddenQuestionPrefix[] = HIDDEN_QUESTION_PREFIXES,
 ): Promise<string[]> {
   let names: string[];
   try {

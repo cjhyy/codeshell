@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createPetExternalReplyModel } from "./pet-external-reply-model.js";
+import { FOCUS_QUESTION_PREFIX } from "../../shared/focus-log.js";
 import type { DesktopExternalRuntimeTurnInput } from "../external-runtime-service.js";
 import type {
   ExternalRuntimeControl,
@@ -193,7 +194,7 @@ describe("a Focus organize question", () => {
   const kind = (order: string[], discard?: (id: string) => Promise<void>) => ({
     preset: "focus-organize" as const,
     traceSource: "focus-organize-external",
-    sessionPrefix: "pet-focus-",
+    sessionPrefix: FOCUS_QUESTION_PREFIX,
     discard:
       discard ??
       (async (id: string) => {
