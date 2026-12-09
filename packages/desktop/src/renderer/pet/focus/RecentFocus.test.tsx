@@ -144,6 +144,36 @@ describe("Focus in recent sessions", () => {
     }
   });
 
+  test("when Focus cannot be read a line says so, and retry brings the menus back", async () => {
+    const fake = setup();
+    const read = fake.read;
+    let fail = true;
+    fake.read = async (query) => {
+      if (fail && query.view === "overview") throw new Error("Focus log is busy");
+      return read(query);
+    };
+    const view = await kit.mountWithToasts(
+      <PetRecentSessions
+        items={work}
+        active
+        now={NOW}
+        onOpenItem={() => undefined}
+        onOpenExternal={() => undefined}
+      />,
+    );
+    try {
+      await view.waitForText("读不到 Focus，这里暂时不显示 Focus 操作");
+      expect(view.has("data-pet-recent-row", "codeshell:a")).toBe(true);
+      expect(view.has("data-pet-recent-focus-menu")).toBe(false);
+      fail = false;
+      await view.click("data-focus-reload", "recent");
+      await view.waitFor("the Focus menus", () => view.has("data-pet-recent-focus-menu"));
+      expect(view.text()).not.toContain("读不到 Focus");
+    } finally {
+      await view.unmount();
+    }
+  });
+
   test("a row's menu adds the session to a Focus; a left-out session shows it and can count again", async () => {
     const fake = setup();
     const view = await mount();

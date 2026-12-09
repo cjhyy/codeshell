@@ -14,6 +14,7 @@ import { FocusOlder, useFocusPages } from "./FocusOlder";
 import { FocusPicker } from "./FocusPicker";
 import { FocusRecordRow } from "./FocusRecordRow";
 import type { FocusOpenTarget } from "./focusSessions";
+import { FocusReadFailed } from "./FocusStatusLine";
 import { focusDayTitle } from "./focusText";
 import { useFocusView, type FocusData, type FocusEditOutcome } from "./useFocus";
 
@@ -48,7 +49,7 @@ export function FocusDetail({
 }) {
   const { t } = useT();
   const pages = useFocusPages();
-  const { view, error } = useFocusView({ view: "item", item, limit: pages.limit }, version);
+  const { view, error, retry } = useFocusView({ view: "item", item, limit: pages.limit }, version);
   const [panel, setPanel] = React.useState<"rename" | "more" | "merge" | "delete" | null>(null);
   const [title, setTitle] = React.useState<Draft>({ text: "", revision: 0 });
   /** Null: the stored note is shown. */
@@ -336,9 +337,11 @@ export function FocusDetail({
         </section>
       )}
       {error && (
-        <p role="alert" className="text-xs text-status-err">
-          {t("focus.detail.loadFailed", { error })}
-        </p>
+        <FocusReadFailed
+          text={t("focus.detail.loadFailed", { error })}
+          read="item"
+          onRetry={retry}
+        />
       )}
       {!view && !error && (
         <p role="status" className="text-xs text-muted-foreground">

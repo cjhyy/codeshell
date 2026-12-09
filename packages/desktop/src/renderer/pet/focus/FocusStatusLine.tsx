@@ -4,6 +4,42 @@ import { Button } from "@/components/ui/button";
 import { useT } from "../../i18n";
 import type { FocusStatusView } from "./focusText";
 
+/**
+ * A read that failed and its 重试. `read`: which read, so each view keeps its own button.
+ * `quiet`: a hint beside other work, not an error of the view itself.
+ */
+export function FocusReadFailed({
+  text,
+  read,
+  quiet,
+  onRetry,
+}: {
+  text: string;
+  read: "overview" | "item" | "days" | "recent";
+  quiet?: boolean;
+  onRetry: () => void;
+}) {
+  const { t } = useT();
+  return (
+    <p
+      role={quiet ? "status" : "alert"}
+      className={`flex flex-wrap items-center gap-1.5 text-xs ${quiet ? "text-muted-foreground" : "text-status-err"}`}
+    >
+      {text}
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        data-focus-reload={read}
+        className="h-6 px-2 text-xs"
+        onClick={onRetry}
+      >
+        {t("focus.load.retry")}
+      </Button>
+    </p>
+  );
+}
+
 /** The line under a Focus header: the current or last run, and its one action. */
 export function FocusStatusLine({
   view,

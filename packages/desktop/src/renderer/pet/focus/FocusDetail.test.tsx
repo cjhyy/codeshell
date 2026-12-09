@@ -406,6 +406,32 @@ describe("FocusDetail", () => {
     }
   });
 
+  test("records that could not be read are read again on retry", async () => {
+    const { fake, state } = setup();
+    state.items.set(RELEASE, {
+      item: null,
+      days: [{ day: "2026-12-08", records: [record("claude:a", RELEASE, "审批记录排查")] }],
+      more: false,
+    });
+    const read = fake.read;
+    let fail = true;
+    fake.read = async (query) => {
+      if (fail && query.view === "item") throw new Error("Focus log is busy");
+      return read(query);
+    };
+    const view = await open(RELEASE);
+    try {
+      await view.waitFor("the retry", () => view.has("data-focus-reload", "item"));
+      fail = false;
+      await view.click("data-focus-reload", "item");
+      await view.waitForText("审批记录排查");
+      expect(view.has("data-focus-reload")).toBe(false);
+      expect(fake.reads.filter((query) => query.view === "item")).toHaveLength(2);
+    } finally {
+      await view.unmount();
+    }
+  });
+
   test("a Focus merged or deleted elsewhere goes back to the list", async () => {
     const { fake, state } = setup();
     const view = await open(RELEASE);

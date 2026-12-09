@@ -173,8 +173,8 @@ export function useFocus(active: boolean): FocusData {
 type FocusPageQuery = Exclude<FocusViewQuery, { view: "overview" }>;
 
 /**
- * One Focus or the day reports, read when the query changes and again each
- * time `version` moves. The last page stays shown while the next one loads.
+ * One Focus or the day reports, read when the query changes, again each time
+ * `version` moves, and on `retry`. The last page stays shown while the next one loads.
  */
 export function useFocusView<Q extends FocusPageQuery>(query: Q, version: number) {
   const key = JSON.stringify(query);
@@ -182,6 +182,8 @@ export function useFocusView<Q extends FocusPageQuery>(query: Q, version: number
     view: FocusLogResult<{ type: "read"; query: Q }> | null;
     error: string | null;
   }>({ view: null, error: null });
+  /** Moved by `retry`: the same query is read again. */
+  const [attempt, setAttempt] = React.useState(0);
   const sequence = React.useRef(0);
   React.useEffect(() => {
     const api = focusApi();
@@ -199,6 +201,7 @@ export function useFocusView<Q extends FocusPageQuery>(query: Q, version: number
     return () => {
       sequence.current += 1;
     };
-  }, [key, version]);
-  return state;
+  }, [key, version, attempt]);
+  const retry = React.useCallback(() => setAttempt((value) => value + 1), []);
+  return { ...state, retry };
 }

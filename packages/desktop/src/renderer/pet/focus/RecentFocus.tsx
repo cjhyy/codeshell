@@ -5,7 +5,7 @@ import { useT } from "../../i18n";
 import { useToast } from "../../ui/ToastProvider";
 import { FOCUS_SESSION, focusDay, type FocusItemSummary } from "../../../shared/focus-log";
 import { FocusPicker } from "./FocusPicker";
-import { FocusStatusLine } from "./FocusStatusLine";
+import { FocusReadFailed, FocusStatusLine } from "./FocusStatusLine";
 import { focusStatusView } from "./focusText";
 import { useFocusView, type FocusData } from "./useFocus";
 
@@ -50,6 +50,16 @@ export function RecentFocusResult({
   const latest = view?.days[0];
   const today = latest?.day === focusDay(now) ? latest.text : undefined;
   const filed = focus.organize?.state === "idle" && focus.organize.last?.status === "done";
+  // Without the overview every row's Focus menu is gone: say why, and offer to read again.
+  if (focus.error && !focus.overview)
+    return (
+      <FocusReadFailed
+        text={t("focus.recent.loadFailed")}
+        read="recent"
+        quiet
+        onRetry={focus.reload}
+      />
+    );
   if (!status && !today) return null;
   return (
     <section

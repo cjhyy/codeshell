@@ -6,7 +6,7 @@ import type { PetWorkItem } from "../petWorkMap";
 import { FocusDays } from "./FocusDays";
 import { FocusDetail } from "./FocusDetail";
 import { FocusList } from "./FocusList";
-import { FocusStatusLine } from "./FocusStatusLine";
+import { FocusReadFailed, FocusStatusLine } from "./FocusStatusLine";
 import { focusSessionStates, type FocusOpenTarget } from "./focusSessions";
 import { focusStatusView, focusTime } from "./focusText";
 import { useFocus } from "./useFocus";
@@ -109,22 +109,11 @@ export function FocusPane({
         ) : (
           <>
             {focus.error && (
-              <p
-                role="alert"
-                className="flex flex-wrap items-center gap-1.5 text-xs text-status-err"
-              >
-                {t("focus.load.failed", { error: focus.error })}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  data-focus-reload="true"
-                  className="h-6 px-2 text-xs"
-                  onClick={focus.reload}
-                >
-                  {t("focus.load.retry")}
-                </Button>
-              </p>
+              <FocusReadFailed
+                text={t("focus.load.failed", { error: focus.error })}
+                read="overview"
+                onRetry={focus.reload}
+              />
             )}
             {focus.overview && mode === "days" ? (
               <FocusDays

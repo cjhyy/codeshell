@@ -9,6 +9,7 @@ import type { PetWorkState } from "../petWorkMap";
 import { FocusOlder, useFocusPages } from "./FocusOlder";
 import { FocusRecordRow } from "./FocusRecordRow";
 import type { FocusOpenTarget } from "./focusSessions";
+import { FocusReadFailed } from "./FocusStatusLine";
 import { focusDayGroups, focusDayMarkdown, focusDayTitle } from "./focusText";
 import { useFocusView, type FocusData } from "./useFocus";
 
@@ -34,7 +35,7 @@ export function FocusDays({
   const { t } = useT();
   const toast = useToast();
   const pages = useFocusPages();
-  const { view, error } = useFocusView({ view: "days", limit: pages.limit }, version);
+  const { view, error, retry } = useFocusView({ view: "days", limit: pages.limit }, version);
   const titles = React.useMemo(
     () => new Map(overview.items.map((item) => [item.id, item.title])),
     [overview.items],
@@ -43,9 +44,7 @@ export function FocusDays({
   return (
     <div data-focus-days="true" className="space-y-3">
       {error && (
-        <p role="alert" className="text-xs text-status-err">
-          {t("focus.days.loadFailed", { error })}
-        </p>
+        <FocusReadFailed text={t("focus.days.loadFailed", { error })} read="days" onRetry={retry} />
       )}
       {!view && !error && (
         <p role="status" className="text-xs text-muted-foreground">

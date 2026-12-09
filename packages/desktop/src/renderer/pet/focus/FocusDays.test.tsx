@@ -181,7 +181,7 @@ describe("FocusDays", () => {
     }
   });
 
-  test("an empty report says how to get one; a failed read says why; edits re-read; older days load", async () => {
+  test("an empty report says how to get one; edits re-read; a failed read retries; older days load", async () => {
     let answer: () => Promise<FocusDaysView> = async () => ({ days: [], more: false });
     const fake = setup(() => answer());
     const view = await openDays();
@@ -197,8 +197,9 @@ describe("FocusDays", () => {
       await view.waitForText("读不到日报：Focus log is unreadable");
 
       answer = async () => ({ ...REPORT, more: true });
-      await fake.changed();
+      await view.click("data-focus-reload", "days");
       await view.waitForText("主要在收尾 0.12 发版");
+      expect(view.has("data-focus-reload")).toBe(false);
       await view.click("data-focus-older");
       expect(fake.reads.flatMap((query) => (query.view === "days" ? [query.limit] : []))).toEqual([
         14, 14, 14, 28,

@@ -126,6 +126,7 @@ export const focus = {
         ignoredBadge: "不计入",
         unignore: "恢复计入",
         unignored: "已恢复计入，下次整理会读这个会话",
+        loadFailed: "读不到 Focus，这里暂时不显示 Focus 操作",
       },
       day: { today: "今天", yesterday: "昨天", title: "{date} {weekday}" },
       weekday: {
@@ -269,6 +270,7 @@ export const focus = {
         ignoredBadge: "Left out",
         unignore: "Count in again",
         unignored: "Counted in again; the next run reads this session",
+        loadFailed: "Focus could not be read, so Focus actions are hidden here for now",
       },
       day: { today: "Today", yesterday: "Yesterday", title: "{weekday} {date}" },
       weekday: {
