@@ -18,7 +18,7 @@
  * recent live turn extends to the turn end so the user watches progress.
  */
 
-import { browserActivitySummary, isBrowserActivityTool } from "@cjhyy/code-shell-web";
+import { isBrowserActivityTool } from "@cjhyy/code-shell-web";
 import type { Message, ThinkingMessage, ToolMessage } from "../types";
 import type { AgentGroup } from "./agentGroup";
 import { describeActivity } from "../topbar/liveActivity";
@@ -54,7 +54,9 @@ export interface ToolGroup {
   id: string;
   /** Inner items, in original order. Always starts and ends with a tool. */
   items: ToolGroupItem[];
-  browser?: { summary?: string };
+  /** Browser activity row. The model's following reply renders as its own
+   *  message, so the row never copies a sentence out of it. */
+  browser?: true;
 }
 
 /**
@@ -422,7 +424,7 @@ function foldAdjacentTools(messages: Message[]): Array<Message | ToolGroup> {
     return trailing;
   };
 
-  const flushRun = (next?: Message): void => {
+  const flushRun = (): void => {
     if (buf.length === 0) return;
     const trailing = dropTrailingTransparent();
     const firstTool = buf[0] as ToolMessage;
@@ -432,11 +434,7 @@ function foldAdjacentTools(messages: Message[]): Array<Message | ToolGroup> {
         kind: "tool_group",
         id: `group-${firstTool.id}`,
         items: buf,
-        ...(browser && {
-          browser: {
-            summary: next?.kind === "assistant" ? browserActivitySummary(next.text) : undefined,
-          },
-        }),
+        ...(browser && { browser: true as const }),
       });
     } else {
       // Single tool (with possibly some transparent items wedged in)
@@ -466,7 +464,7 @@ function foldAdjacentTools(messages: Message[]): Array<Message | ToolGroup> {
       buf.push(m);
       continue;
     }
-    flushRun(m);
+    flushRun();
     out.push(m);
   }
   flushRun();

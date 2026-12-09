@@ -226,9 +226,9 @@ test("browser activity preserves its first key and takes only the following mode
   expect(projected[0]).toMatchObject({
     kind: "browser-activity",
     id: active.id,
-    summary: "Checked the page.",
     items: [{ id: "one" }, { id: "two" }],
   });
+  expect(JSON.stringify(projected[0])).not.toContain("Checked the page");
   expect(projected[1].kind).toBe("answer");
   const separated = projectProcessActivity([browser("one"), tool("middle"), browser("two")]);
   expect(separated.map((item) => item.kind)).toEqual([

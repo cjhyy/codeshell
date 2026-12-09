@@ -58,12 +58,18 @@ function ToolGroupCardImpl({ group, turnEpoch, defaultOpen = false, ...attachmen
       sessionId ? window.codeshell.browserActivity(sessionId, ids) : Promise.resolve(null),
     [sessionId],
   );
-  const finishedIds = group.browser
-    ? group.items.flatMap((item) =>
-        item.kind === "tool" && item.status !== "running" ? [item.id] : [],
-      )
-    : [];
+  // A handoff row already names its page, and the page it hands over is
+  // typically a sign-in or verification form: never request that activity's
+  // Host preview, so no form pixels reach the chat, including for old records.
+  const handoff = group.browser !== undefined && group.items.some(isHandoffItem);
+  const finishedIds =
+    group.browser && !handoff
+      ? group.items.flatMap((item) =>
+          item.kind === "tool" && item.status !== "running" ? [item.id] : [],
+        )
+      : [];
   const page = useBrowserActivityPage(sessionId ?? "", finishedIds, loadPage, element);
+  const pageLabel = page ? page.title || browserPageHost(page.url) : "";
   return (
     <div
       ref={setElement}
@@ -86,36 +92,27 @@ function ToolGroupCardImpl({ group, turnEpoch, defaultOpen = false, ...attachmen
         {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">
           {label}
-        </span>
-      </Button>
-      {group.browser?.summary && (
-        <p className="mx-2 mb-1 text-xs text-foreground">{group.browser.summary}</p>
-      )}
-      {page && (
-        <div className="mx-2 mb-2 grid gap-1">
-          <span className="truncate text-xs" title={page.url}>
-            {page.title || page.url}
-          </span>
-          {page.title && (
-            <span className="truncate text-xs text-muted-foreground" title={page.url}>
-              {page.url}
+          {pageLabel && (
+            <span data-browser-activity-page="" className="font-normal" title={page?.url}>
+              {" · " + pageLabel}
             </span>
           )}
-          {page.thumbnail && (
-            <img
-              alt={t("chat.browserActivity.title")}
-              className="max-w-[152px] rounded border border-border"
-              src={"data:image/jpeg;base64," + page.thumbnail}
-            />
-          )}
-        </div>
-      )}
+        </span>
+      </Button>
       <div
         data-tool-group-content=""
         id={detailsId}
         hidden={!expanded && !group.browser}
         className={expanded || group.browser ? "flex min-w-0 flex-col gap-0.5 px-1 pb-1" : "hidden"}
       >
+        {expanded && page?.thumbnail && (
+          <img
+            data-browser-activity-thumbnail=""
+            alt={t("chat.browserActivity.title")}
+            className="mx-1 mb-1 max-w-[152px] rounded border border-border"
+            src={"data:image/jpeg;base64," + page.thumbnail}
+          />
+        )}
         {(expanded || group.browser) &&
           group.items.map((it) => {
             if (it.kind === "tool") {
@@ -133,3 +130,22 @@ function ToolGroupCardImpl({ group, turnEpoch, defaultOpen = false, ...attachmen
 }
 
 export const ToolGroupCard = memo(ToolGroupCardImpl);
+
+function isHandoffItem(item: ToolGroup["items"][number]): boolean {
+  if (item.kind !== "tool") return false;
+  if (item.result?.startsWith("Browser handoff: ")) return true;
+  if (item.argsLive?.action === "request_takeover") return true;
+  try {
+    return (JSON.parse(item.args) as { action?: unknown }).action === "request_takeover";
+  } catch {
+    return false;
+  }
+}
+
+function browserPageHost(url: string): string {
+  try {
+    return new URL(url).host || url;
+  } catch {
+    return url;
+  }
+}

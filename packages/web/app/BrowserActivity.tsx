@@ -26,12 +26,21 @@ export function BrowserActivity({
   const [open, setOpen] = React.useState(false);
   const body = React.useId();
   const [element, setElement] = React.useState<HTMLElement | null>(null);
+  // A handoff names its own page and usually hands over a sign-in or
+  // verification form: never request that activity's Host preview.
+  const handoff = group.items.some(
+    (item) =>
+      !!item.browserTakeover ||
+      item.result?.startsWith("Browser handoff: ") ||
+      item.args?.action === "request_takeover",
+  );
   const page = useBrowserActivityPage(
     detailScope,
-    group.items.filter((item) => item.done).map((item) => item.id),
+    handoff ? [] : group.items.filter((item) => item.done).map((item) => item.id),
     loadPage,
     element,
   );
+  const pageLabel = page ? page.title || pageHost(page.url) : "";
   return (
     <section
       ref={setElement}
@@ -46,15 +55,15 @@ export function BrowserActivity({
         onClick={() => setOpen((current) => !current)}
       >
         <span className="message-tool-name">浏览器活动</span>
+        {pageLabel && (
+          <span className="message-tool-summary" title={page?.url}>
+            {pageLabel}
+          </span>
+        )}
       </button>
-      {group.summary && <p className="message-tool-summary">{group.summary}</p>}
-      {page && (
+      {open && page?.thumbnail && (
         <div className="browser-activity-page">
-          <strong>{page.title || page.url}</strong>
-          {page.title && <span>{page.url}</span>}
-          {page.thumbnail && (
-            <img alt="浏览器页面缩略图" src={"data:image/jpeg;base64," + page.thumbnail} />
-          )}
+          <img alt="浏览器页面缩略图" src={"data:image/jpeg;base64," + page.thumbnail} />
         </div>
       )}
       <div id={body} className="message-tool-group-items">
@@ -75,4 +84,12 @@ export function BrowserActivity({
       </div>
     </section>
   );
+}
+
+function pageHost(url: string): string {
+  try {
+    return new URL(url).host || url;
+  } catch {
+    return url;
+  }
 }

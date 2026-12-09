@@ -1609,9 +1609,7 @@ export interface CodeshellApi
     sessionId: string,
     id: string,
     action: "status" | "open" | "return" | "cancel",
-  ): Promise<
-    (import("@cjhyy/code-shell-core").BrowserTakeoverReceipt & { preview?: string }) | null
-  >;
+  ): Promise<import("@cjhyy/code-shell-core").BrowserTakeoverReceipt | null>;
   getBuiltInBrowserRuntimeHandoff(sessionId: string): Promise<BrowserRuntimeHandoffStatus>;
   /** From a popout: ask the owner (main window) to remove an anchor by id. */
   sendBrowserAnchorRemove(anchorId: string): void;

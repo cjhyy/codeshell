@@ -1,5 +1,5 @@
 import type { ChatItem } from "../src/lib/streamReducer.js";
-import { browserActivitySummary, isBrowserActivityTool } from "../src/lib/browser-activity.js";
+import { isBrowserActivityTool } from "../src/lib/browser-activity.js";
 import { isInvisibleAssistant } from "./toolDisplayRecords.js";
 
 export type ProcessItem = Extract<ChatItem, { kind: "assistant" | "tool" }>;
@@ -25,7 +25,6 @@ export interface BrowserActivityGroup {
   kind: "browser-activity";
   id: string;
   items: Extract<ChatItem, { kind: "tool" }>[];
-  summary?: string;
 }
 
 export type ProcessActivityRow =
@@ -125,10 +124,11 @@ export function projectProcessActivity(
       browser.items.push(item);
       return;
     }
+    // The reply after an activity renders once as its own answer; the activity
+    // row does not copy its first sentence.
     if (browser && item.kind === "assistant" && item.agentId === browser.items[0].agentId) {
       if (isInvisibleAssistant(item)) return;
       if (!item.text && !item.done) return;
-      browser.summary = browserActivitySummary(item.text);
     }
     browser = undefined;
     const eligible =

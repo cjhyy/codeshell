@@ -872,16 +872,20 @@ describe("reconcileStreamItems", () => {
 });
 
 
-test("browser steps stay together under the first tool id and gain the model's first sentence", () => {
+test("browser steps stay together under the first tool id without copying the reply", () => {
   const open = tool("browser_navigate", 1, 2);
   const observe = tool("browser_observe", 3, 4, { mode: "snapshot" });
   const first = buildStreamItems([open])[0];
-  const group = buildStreamItems([open, observe, assistant("页面已找到。后续说明。")])[0];
+  const items = buildStreamItems([open, observe, assistant("页面已找到。后续说明。")]);
+  const group = items[0];
   expect(first.kind).toBe("tool_group");
   expect(group).toMatchObject({
     kind: "tool_group",
     id: first.id,
     items: [open, observe],
-    browser: { summary: "页面已找到。" },
+    browser: true,
   });
+  // The reply renders once as its own message; the activity row never repeats it.
+  expect(JSON.stringify(group)).not.toContain("页面已找到");
+  expect(items[1]).toMatchObject({ kind: "assistant", text: "页面已找到。后续说明。" });
 });
