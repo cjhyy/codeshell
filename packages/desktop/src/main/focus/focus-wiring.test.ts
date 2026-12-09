@@ -33,7 +33,9 @@ const segment: FocusSegment = {
 };
 
 /** Mimi on Claude Code: Focus asks through a hidden external question. */
-function setup(options: { runtime?: boolean; digests?: object } = {}) {
+function setup(
+  options: { runtime?: boolean; digests?: object; reportProjects?: () => Promise<void> } = {},
+) {
   const home = mkdtempSync(join(tmpdir(), "focus-wiring-"));
   const restore = setTestHome(home);
   cleanups.push(() => rmSync(home, { recursive: true, force: true }), restore);
@@ -89,6 +91,11 @@ function setup(options: { runtime?: boolean; digests?: object } = {}) {
     externalControl: () => (options.runtime === false ? null : (runtime as never)),
     windows: () => [window("closing"), window("closed", true), window("open")] as never,
     mimiSessionId: () => undefined,
+    reportProjects:
+      options.reportProjects ??
+      (async () => {
+        steps.push("projects");
+      }),
   });
   return { focus, steps, starts, sent };
 }
@@ -102,6 +109,7 @@ describe("Focus in Main's composition", () => {
     expect(f.starts[0]!.toolProfile).toMatchObject({ preset: "focus-organize" });
     expect(f.steps).toEqual([
       "log:plan",
+      "projects",
       "focus/digests:",
       `ensure:${id}`,
       `send:${id}:focus-organize-external`,
@@ -113,6 +121,16 @@ describe("Focus in Main's composition", () => {
     // Live windows only, and one that is closing does not keep the others from hearing it.
     expect(f.sent.length).toBeGreaterThan(0);
     expect(new Set(f.sent)).toEqual(new Set(["open:taskInbox:focusChanged"]));
+  });
+
+  test("an organize still reads its sessions when reporting the projects fails", async () => {
+    const f = setup({
+      reportProjects: async () => {
+        throw Error("projects unavailable");
+      },
+    });
+    expect(await f.focus.organizer.start("manual")).toMatchObject({ status: "done", records: 1 });
+    expect(f.steps).toContain("focus/digests:");
   });
 
   test("a failed question says it was Focus's", async () => {

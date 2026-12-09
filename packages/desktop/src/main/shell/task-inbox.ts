@@ -35,6 +35,7 @@ export function createDesktopTaskInbox({
   taskInboxDisposers,
   appRendererNavigation,
   mimiSessionId,
+  reportProjects,
 }: {
   desktopHost: Pick<
     ReturnType<typeof createDesktopHost>,
@@ -56,6 +57,8 @@ export function createDesktopTaskInbox({
   appRendererNavigation: Pick<AppRendererNavigation, "assertSender">;
   /** Mimi's own Session, once known: Focus charges its API-model calls there. */
   mimiSessionId(): string | undefined;
+  /** Reports the registered projects to the Host so its external-session readers can start. */
+  reportProjects(): Promise<void>;
 }) {
   const { listDiskSessions, automation: cron } = desktopHost;
   async function listAllDiskSessions(
@@ -181,6 +184,7 @@ export function createDesktopTaskInbox({
     externalControl: () => externalRuntime.control,
     windows: () => [...mainWindows],
     mimiSessionId,
+    reportProjects,
   });
   taskInboxDisposers.push(
     registerTaskInboxIpc(

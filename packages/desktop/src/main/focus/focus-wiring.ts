@@ -33,6 +33,8 @@ export function createDesktopFocus(deps: {
   windows(): BrowserWindow[];
   /** API-model calls are charged to Mimi's own Session once it is known. */
   mimiSessionId(): string | undefined;
+  /** Reports the registered projects to the Host's external-session readers, as Mimi does. */
+  reportProjects(): Promise<void>;
 }) {
   const cwd = resolveNoRepoCwd();
   const log: FocusLog = (call) => deps.callBusiness("focus/log", call) as never;
@@ -61,6 +63,11 @@ export function createDesktopFocus(deps: {
   const organizer = createFocusOrganizer({
     log,
     digests: async (request) => {
+      // The Host reads no Claude Code or Codex session until it knows the projects,
+      // and Mimi reports them late in its start: an organize right after launch would skip them.
+      await deps
+        .reportProjects()
+        .catch((error) => dlog("main", "focus.digests.projects_failed", { error: String(error) }));
       const digests = await deps.callBusiness("focus/digests", request);
       // Source names only: which could not be read, and which left its oldest sessions for later.
       for (const [source, state] of Object.entries(digests.sources)) {
