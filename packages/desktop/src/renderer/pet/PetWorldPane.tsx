@@ -297,6 +297,7 @@ export function PetWorldPane({
           onOpenItem={openItem}
           onOpenExternal={openExternal}
           onArchive={archive}
+          onShowFocus={() => setView("focus")}
         />
       )}
       {view === "focus" && (
