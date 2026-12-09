@@ -53,7 +53,7 @@ function storageOn(root: string, seen: unknown[][] = []) {
   });
 }
 function methods(storage: ReturnType<typeof storageOn>) {
-  return new Map(approvalLogWorkbench(storage));
+  return new Map(approvalLogWorkbench(storage, () => ({ permit: permit(), release() {} })));
 }
 
 describe("the approvals page's reads of the log", () => {
@@ -152,5 +152,130 @@ describe("the approvals page's reads of the log", () => {
       methods(storageOn(root, seen)).get("approvals/log")!.run(gone, {}),
     ).rejects.toThrow("revoked");
     expect(seen).toEqual([]);
+  });
+});
+
+function legacy(decision: "approve" | "deny", at: number) {
+  return {
+    decision,
+    at,
+    envelope: {
+      sessionId: "session-legacy",
+      requestId: `request-${at}`,
+      request: { toolName: "Bash", args: { command: `echo ${at}` } },
+    },
+  };
+}
+
+describe("bringing the window's former history into the log", () => {
+  test("imports through the storage thread under a commit reserved for the document", async () => {
+    const root = sessionsRoot();
+    const now = Date.now();
+    const seen: unknown[][] = [];
+    const leases: Array<{ permit: Int32Array; released: boolean }> = [];
+    const routes = new Map(
+      approvalLogWorkbench(storageOn(root, seen), (ctx, abort) => {
+        expect(typeof abort).toBe("function");
+        ctx.assertCurrent();
+        const lease = { permit: permit(), released: false };
+        leases.push(lease);
+        return {
+          permit: lease.permit,
+          release() {
+            lease.released = true;
+          },
+        };
+      }),
+    );
+    const entries = [legacy("approve", now - 2_000), legacy("deny", now - 1_000)];
+    const write = routes.get("approvals/importLegacy")!;
+    expect(await write.run(context(), { entries })).toEqual({
+      imported: 2,
+      duplicates: 0,
+      expired: 0,
+      invalid: 0,
+    });
+    expect(seen).toEqual([
+      ["approvalLog/importLegacy", { input: { entries }, permit: leases[0].permit }],
+    ]);
+    expect(leases.map((lease) => lease.released)).toEqual([true]);
+    // The storage thread took the document's one-shot permit inside its write.
+    expect(Atomics.load(leases[0].permit, 0)).toBe(1);
+    const page = (await routes.get("approvals/log")!.run(context(), {})) as {
+      records: Array<{ legacy?: true; result: string; via: unknown }>;
+    };
+    expect(page.records.map(({ legacy, result, via }) => ({ legacy, result, via }))).toEqual([
+      { legacy: true, result: "denied", via: { kind: "desktop" } },
+      { legacy: true, result: "approved", via: { kind: "desktop" } },
+    ]);
+    // Sending the same history again changes nothing.
+    expect(await write.run(context(), { entries })).toEqual({
+      imported: 0,
+      duplicates: 2,
+      expired: 0,
+      invalid: 0,
+    });
+  });
+
+  test("refuses an import the log's own import refuses, before reserving a commit", async () => {
+    const seen: unknown[][] = [];
+    let reserved = 0;
+    const write = new Map(
+      approvalLogWorkbench(storageOn(sessionsRoot(), seen), () => {
+        reserved++;
+        return { permit: permit(), release() {} };
+      }),
+    ).get("approvals/importLegacy")!;
+    for (const params of [
+      {},
+      { entries: "x" },
+      { entries: [], extra: 1 },
+      { entries: Array(1001).fill(1) },
+      null,
+      [],
+    ])
+      expect(() => write.run(context(), params as never)).toThrow(InvalidParams);
+    expect([reserved, seen]).toEqual([0, []]);
+  });
+
+  test("reports a failed import, releases its commit, and tells a changed document nothing", async () => {
+    let released = 0;
+    const reserve = () => ({
+      permit: permit(),
+      release() {
+        released++;
+      },
+    });
+    const failing = new Map(
+      approvalLogWorkbench(
+        Promise.resolve({
+          request: async () => {
+            throw new Error("The approval log is unreadable and was left unchanged");
+          },
+        }),
+        reserve,
+      ),
+    ).get("approvals/importLegacy")!;
+    const failure = await Promise.resolve(failing.run(context(), { entries: [] })).catch(
+      (error) => error,
+    );
+    expect(failure).toBeInstanceOf(WorkerCommandError);
+    expect(failure.message).toBe("The approval log is unreadable and was left unchanged");
+    const gone = context();
+    const stopped = new Map(
+      approvalLogWorkbench(
+        Promise.resolve({
+          request: async <T>() => {
+            gone.current = false;
+            return null as T | null;
+          },
+        }),
+        reserve,
+      ),
+    ).get("approvals/importLegacy")!;
+    const revoked = await Promise.resolve(stopped.run(gone, { entries: [] })).catch((e) => e);
+    expect(revoked).not.toBeInstanceOf(WorkerCommandError);
+    expect(revoked.message).toBe("revoked");
+    expect(released).toBe(2);
   });
 });

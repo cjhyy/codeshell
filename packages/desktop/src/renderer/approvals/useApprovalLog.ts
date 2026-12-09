@@ -19,6 +19,8 @@ export interface ApprovalLogFilters {
 }
 
 export interface ApprovalLogOptions {
+  /** Runs once before the first read of each mount: the window's one-time import. */
+  prepare?: () => Promise<unknown>;
   settleMs?: number;
 }
 
@@ -67,6 +69,8 @@ export function useApprovalLog(
   latest.current = state;
   // Each read takes a number; only the newest one's answer is applied.
   const generation = useRef(0);
+  const prepare = useRef(options.prepare);
+  const prepared = useRef<Promise<unknown> | undefined>(undefined);
   const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const settleMs = options.settleMs ?? SETTLE_MS;
 
@@ -84,27 +88,32 @@ export function useApprovalLog(
         setState((current) =>
           current.status === "failed" ? { ...current, status: "loading" } : current,
         );
-      void readPage(query).then(
-        (page) => {
-          if (ticket !== generation.current) return;
-          setState({
-            status: "ready",
-            records: page.records,
-            unreadable: page.unreadable,
-            next: page.next,
-            loadingMore: false,
-          });
-        },
-        (error: unknown) => {
-          if (ticket !== generation.current) return;
-          setState((current) => ({
-            ...current,
-            status: "failed",
-            loadingMore: false,
-            error: message(error),
-          }));
-        },
-      );
+      prepared.current ??= Promise.resolve()
+        .then(() => prepare.current?.())
+        .catch(() => undefined);
+      void prepared.current
+        .then(() => (ticket === generation.current ? readPage(query) : undefined))
+        .then(
+          (page) => {
+            if (!page || ticket !== generation.current) return;
+            setState({
+              status: "ready",
+              records: page.records,
+              unreadable: page.unreadable,
+              next: page.next,
+              loadingMore: false,
+            });
+          },
+          (error: unknown) => {
+            if (ticket !== generation.current) return;
+            setState((current) => ({
+              ...current,
+              status: "failed",
+              loadingMore: false,
+              error: message(error),
+            }));
+          },
+        );
     },
     [via, result],
   );

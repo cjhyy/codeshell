@@ -724,7 +724,7 @@ parent.on("message", ({ data, ports }) => {
         ...workbenchMemoryEdits(memory, reserveWorkbenchCommit),
         ...workbenchMemoryPromotion(business),
         ...workbenchCatalogEdits(storage, (options) => catalog.list(options), reserveWorkbenchCommit),
-        ...approvalLogWorkbench(storage),
+        ...approvalLogWorkbench(storage, reserveWorkbenchCommit),
         ...externalRuntimeWorkbench(
           (request, current) => {
             if (!worker) throw Error("External runtime admission unavailable");

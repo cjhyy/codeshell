@@ -160,6 +160,7 @@ async function render(
   onDecide: (...args: unknown[]) => void | Promise<void> = (...args) => {
     decisions.push(args);
   },
+  importLegacyHistory: () => Promise<unknown> = async () => {},
 ) {
   await act(async () => {
     root.render(
@@ -168,6 +169,7 @@ async function render(
         sessionIndices={indices}
         projects={[project]}
         onDecide={onDecide as never}
+        importLegacyHistory={importLegacyHistory}
       />,
     );
     await flushMicrotasks();
@@ -217,6 +219,28 @@ describe("ApprovalsView", () => {
     }
     expect(calls).toEqual([{ limit: 50 }]);
     expect(decisions).toEqual([]);
+  });
+
+  test("opening the page first brings the window's former history into the log, once", async () => {
+    const order: string[] = [];
+    const bridge = window.codeshell.approvalLog;
+    const list = bridge.list;
+    bridge.list = (query) => {
+      order.push("list");
+      return list(query);
+    };
+    let imports = 0;
+    const importLegacyHistory = async () => {
+      imports++;
+      order.push("import");
+      stored = [record("old", { legacy: true, result: "denied" })];
+    };
+    await render([], undefined, importLegacyHistory);
+    expect(order).toEqual(["import", "list"]);
+    expect(textOf(historyItems()[0])).toContain("旧记录");
+    await choose("筛选审批结果", "denied");
+    await render([], undefined, importLegacyHistory);
+    expect(imports).toBe(1);
   });
 
   test.each(["zh", "en"] as const)(

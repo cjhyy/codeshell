@@ -59,7 +59,7 @@ window.codeshell = {
     return { items: [{ kind: "user", text: "Historical transcript from original storage" }], loadedBytes: options.maxBytes, hasMore: options.maxBytes < 1048576 };
   },
   listRuns: async () => [run], getRun: async () => ({ ...run, checkpoints: [], artifacts: [], events: [] }),
-  approvalLog: { list: listApprovalLog },
+  approvalLog: { list: listApprovalLog, importLegacy: async () => ({ imported: 0, duplicates: 0, expired: 0, invalid: 0 }) },
   taskInbox: {
     focus: async () => ({ items: [{ id: "fixture-focus", title: "Fixture Focus item", taskKeys: [], checklist: [], revision: 1, updatedAt: 1800000000010 }] }),
     focusView: async (id, visible) => { window.fixture.calls.push(["focusView", id, visible]); },

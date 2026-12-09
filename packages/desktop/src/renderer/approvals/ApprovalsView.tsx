@@ -15,6 +15,7 @@ import { approvalLogMatches, approvalLogSession } from "./approvalLogView";
 import { approvalKey, approvalMatches } from "./approvalRecords";
 import type { ApproveChoice, ApprovePathScope } from "./approvalDecision";
 import { useApprovalLog } from "./useApprovalLog";
+import { importLegacyApprovalHistoryOnce } from "./legacyApprovalImport";
 import { useT } from "../i18n/I18nProvider";
 import { Button } from "@/components/ui/button";
 
@@ -30,13 +31,21 @@ interface Props {
     scope?: ApproveChoice,
     pathScope?: ApprovePathScope,
   ) => void | Promise<void>;
+  /** Runs before the page's first read; by default the window's one import of its former history. */
+  importLegacyHistory?: () => Promise<unknown>;
 }
 
 const PAGE_SIZE = 50;
 const SELECT =
   "h-9 max-w-full rounded-lg border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
-export function ApprovalsView({ queue, sessionIndices, projects, onDecide }: Props) {
+export function ApprovalsView({
+  queue,
+  sessionIndices,
+  projects,
+  onDecide,
+  importLegacyHistory = importLegacyApprovalHistoryOnce,
+}: Props) {
   const { t } = useT();
   const pendingHeadingId = useId();
   const historyHeadingId = useId();
@@ -45,10 +54,13 @@ export function ApprovalsView({ queue, sessionIndices, projects, onDecide }: Pro
   const [via, setVia] = useState<ApprovalLogVia["kind"] | "all">("all");
   const [result, setResult] = useState<ApprovalLogResult | "all">("all");
   const [pendingLimit, setPendingLimit] = useState(PAGE_SIZE);
-  const log = useApprovalLog({
-    ...(via !== "all" ? { via } : {}),
-    ...(result !== "all" ? { result } : {}),
-  });
+  const log = useApprovalLog(
+    {
+      ...(via !== "all" ? { via } : {}),
+      ...(result !== "all" ? { result } : {}),
+    },
+    { prepare: importLegacyHistory },
+  );
   const { settle } = log;
 
   // A request leaving the queue was decided somewhere: here, on a remote device or in IM.

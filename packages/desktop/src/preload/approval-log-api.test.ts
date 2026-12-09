@@ -69,3 +69,34 @@ test("there is no fallback: without the Host a read rejects as reconnecting", as
     code: DesktopHostErrors.reconnecting,
   });
 });
+
+test("the former history goes to the Host as one document-bound write, never replayed", async () => {
+  const host = client();
+  const port = await attach(host, ["approvals/importLegacy"]);
+  const api = createApprovalLogApi(host);
+  const entries = [{ decision: "approve", at: 1 }];
+  const imported = api.importLegacy(entries);
+  const request = await nextRequest(port);
+  expect([request.method, request.params]).toEqual(["approvals/importLegacy", { entries }]);
+  const result = { imported: 1, duplicates: 0, expired: 0, invalid: 0 };
+  port.postMessage({ jsonrpc: "2.0", id: request.id, result });
+  expect(await imported).toEqual(result);
+  const pending = api.importLegacy(entries);
+  await nextRequest(port);
+  host.disconnect("reconnecting");
+  await expect(pending).rejects.toThrow("Approval history import delivery is unknown");
+  await expect(api.importLegacy(entries)).rejects.toThrow(
+    "Approval history import was not sent: Host is unavailable.",
+  );
+});
+
+test("without a Host that offers the import, nothing is sent and the caller hears why", async () => {
+  const host = client();
+  await attach(host, []);
+  await expect(createApprovalLogApi(host).importLegacy([])).rejects.toMatchObject({
+    code: DesktopHostErrors.reconnecting,
+  });
+  await expect(createApprovalLogApi(undefined).importLegacy([])).rejects.toMatchObject({
+    code: DesktopHostErrors.reconnecting,
+  });
+});

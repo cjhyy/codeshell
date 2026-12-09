@@ -5,9 +5,12 @@ import {
   type MemoryOperations,
   type WorkbenchMemoryMethod,
 } from "./memory-contracts.js";
+import type { ApprovalLogEdits } from "./approval-log.js";
 
-export type WorkbenchEdits = WorkbenchRoomEdits & Pick<CatalogEdits, StoredCatalogEdit> &
-  Pick<MemoryOperations, WorkbenchMemoryMethod> & {
+export type WorkbenchEdits = WorkbenchRoomEdits &
+  Pick<CatalogEdits, StoredCatalogEdit> &
+  Pick<MemoryOperations, WorkbenchMemoryMethod> &
+  ApprovalLogEdits & {
     [K in "memory/previewProfilePromotion" | "memory/commitProfilePromotion"]: {
       input: MemoryOperations[K]["input"]["value"];
       result: MemoryOperations[K]["result"];
@@ -23,5 +26,6 @@ export function workbenchEditLabel(name: string): string | undefined {
     name === "memory/commitProfilePromotion"
   )
     return "Memory operation";
+  if (name === "approvals/importLegacy") return "Approval history import";
   return undefined;
 }

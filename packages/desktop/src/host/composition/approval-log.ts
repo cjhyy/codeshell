@@ -18,6 +18,7 @@ import {
   type ApprovalLogQuery,
   type ApprovalLogRecord,
   type ApprovalLogVia,
+  type LegacyApprovalImport,
   type LegacyApprovalImportResult,
 } from "../../shared/approval-log.js";
 import { claimBusinessCommit, type BusinessGrant, type BusinessMethods } from "./business-calls.js";
@@ -320,6 +321,18 @@ export function listApprovalLog(
   });
 }
 
+/** The one check of an import request: an object holding at most 1,000 raw entries. */
+export function legacyApprovalImport(input: unknown): LegacyApprovalImport {
+  if (
+    !isFields(input) ||
+    !onlyFields(input, new Set(["entries"])) ||
+    !Array.isArray(input.entries) ||
+    input.entries.length > MAX_IMPORT
+  )
+    throw Error("Invalid legacy approval import");
+  return { entries: input.entries };
+}
+
 /** One entry of the window's former localStorage history, or undefined. */
 function legacyRecord(value: unknown): ApprovalLogRecord | undefined {
   if (!isFields(value) || (value.decision !== "approve" && value.decision !== "deny")) return;
@@ -370,14 +383,7 @@ export function importLegacyApprovals(
   permit?: Int32Array,
   now = Date.now(),
 ): LegacyApprovalImportResult {
-  if (
-    !isFields(input) ||
-    !onlyFields(input, new Set(["entries"])) ||
-    !Array.isArray(input.entries) ||
-    input.entries.length > MAX_IMPORT
-  )
-    throw Error("Invalid legacy approval import");
-  const entries = input.entries;
+  const { entries } = legacyApprovalImport(input);
   const cutoff = now - APPROVAL_LOG_RETENTION_MS;
   return change(sessionsRoot, (rows) => {
     const known = new Set(rows.map(rowId));

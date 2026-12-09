@@ -137,6 +137,11 @@ export interface ApprovalLogReads {
   };
 }
 
+/** The window hands its former localStorage history to the log once, as a document-bound write. */
+export interface ApprovalLogEdits {
+  "approvals/importLegacy": { input: LegacyApprovalImport; result: LegacyApprovalImportResult };
+}
+
 export const APPROVAL_LOG_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 export const APPROVAL_LOG_MAX_RECORDS = 5_000;
 /** Longest accepted value per field, in UTF-16 code units. */

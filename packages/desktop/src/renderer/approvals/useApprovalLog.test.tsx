@@ -219,6 +219,36 @@ describe("reading the approval log", () => {
     expect(hook!.result.current.records.map((row) => row.id)).toEqual(phoneOnly);
   });
 
+  test("the window's one-time preparation finishes before the first read, and only once", async () => {
+    let prepared = 0;
+    let finish!: () => void;
+    const prepare = () => {
+      prepared++;
+      return new Promise<void>((resolve) => (finish = resolve));
+    };
+    await mount({}, { prepare });
+    expect(log.calls).toEqual([]);
+    await act(async () => finish());
+    await settle();
+    expect(log.calls).toEqual([{ limit: 50 }]);
+    await act(async () => hook!.result.current.refresh());
+    await settle();
+    expect([prepared, log.calls.length]).toEqual([1, 2]);
+  });
+
+  test("a preparation that fails does not keep the log from being read", async () => {
+    await mount(
+      {},
+      {
+        prepare: () => {
+          throw new Error("import failed");
+        },
+      },
+    );
+    expect(log.calls).toEqual([{ limit: 50 }]);
+    expect(hook!.result.current.status).toBe("ready");
+  });
+
   test("without the log bridge the page shows a read failure instead of throwing", async () => {
     Object.defineProperty(window, "codeshell", { configurable: true, value: {} });
     await mount();
