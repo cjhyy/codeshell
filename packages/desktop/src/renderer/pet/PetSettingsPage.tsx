@@ -95,6 +95,7 @@ export function PetSettingsPage({
           {section === "rules" && (
             <RulesSection
               onOpenNotifications={() => jumpTo("notifications")}
+              onOpenMemory={() => jumpTo("memory")}
               onOpenSession={onOpenSession}
             />
           )}

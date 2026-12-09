@@ -206,6 +206,7 @@ describe("Mimi settings › 规则与跟进", () => {
           api={api}
           confirm={options.confirm ?? (async () => true)}
           onOpenNotifications={() => navigations.push("notifications")}
+          onOpenMemory={() => navigations.push("memory")}
           onOpenSession={(id) => opened.push(id)}
         />,
       );
@@ -283,6 +284,20 @@ describe("Mimi settings › 规则与跟进", () => {
     expect(view.calls).toEqual([
       { ruleId: "system-focus-organize", expectedVersion: 2, action: "pause" },
     ]);
+  });
+
+  test("the daily Focus organize links to 记忆, where its time and model are set", async () => {
+    const view = await mount({ rules: [...SYSTEM, FOCUS] });
+    const [row] = find(view.container, "data-pet-rule", "system-focus-organize");
+    const [open] = find(row, "data-rule-open-memory");
+    expect(text(open)).toBe("改时间和模型");
+    expect(open.getAttribute("aria-label")).toBe("到“记忆”里改“每天整理 Focus”的时间和模型");
+    await click(open);
+    expect(view.navigations).toEqual(["memory"]);
+    // The group's own button still goes to 通知与主动; no other row links to 记忆.
+    await click(find(view.container, "data-pet-rules-open-notifications")[0]);
+    expect(view.navigations).toEqual(["memory", "notifications"]);
+    expect(find(view.container, "data-rule-open-memory")).toHaveLength(1);
   });
 
   test("lists are labelled and each action button names its rule", async () => {

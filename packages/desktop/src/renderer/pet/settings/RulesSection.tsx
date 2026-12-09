@@ -48,12 +48,15 @@ function RuleRow({
   pending,
   onAction,
   onOpenSession,
+  onOpenMemory,
 }: {
   rule: PetNoticeRuleSummary;
   proactive?: PetProactiveStatus;
   pending: boolean;
   onAction: (rule: PetNoticeRuleSummary, action: PetNoticeRuleAction) => void;
   onOpenSession?: (sessionId: string) => void;
+  /** Mimi settings › 记忆: the daily Focus organize's time and model are set there. */
+  onOpenMemory?: () => void;
 }) {
   const { t, lang } = useT();
   const title = ruleTitle(rule, t);
@@ -63,6 +66,8 @@ function RuleRow({
     rule.kind === "system-heartbeat"
       ? heartbeatUsage(proactive, t, "mimiSettings.rules.heartbeatUsage")
       : undefined;
+  // The group's own button goes to 通知与主动; this rule is set in 记忆.
+  const openMemory = rule.kind === "system-focus" ? onOpenMemory : undefined;
   return (
     <li
       data-pet-rule={rule.id}
@@ -125,8 +130,20 @@ function RuleRow({
           </p>
         )}
       </div>
-      {(rule.actions.length > 0 || (rule.sessionId && onOpenSession)) && (
+      {(rule.actions.length > 0 || (rule.sessionId && onOpenSession) || openMemory) && (
         <div className="flex flex-wrap items-center gap-2">
+          {openMemory && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-rule-open-memory
+              aria-label={t("mimiSettings.rules.action.openMemoryAria", { title })}
+              onClick={openMemory}
+            >
+              {t("mimiSettings.rules.action.openMemory")}
+            </Button>
+          )}
           {rule.sessionId && onOpenSession && (
             <Button
               type="button"
@@ -172,6 +189,7 @@ function RuleList({
   pendingId: string | null;
   onAction: (rule: PetNoticeRuleSummary, action: PetNoticeRuleAction) => void;
   onOpenSession?: (sessionId: string) => void;
+  onOpenMemory?: () => void;
 }) {
   return (
     <ul className="grid gap-2" aria-labelledby={labelledBy}>
@@ -183,6 +201,7 @@ function RuleList({
           pending={row.pendingId !== null}
           onAction={row.onAction}
           onOpenSession={row.onOpenSession}
+          onOpenMemory={row.onOpenMemory}
         />
       ))}
     </ul>
@@ -205,11 +224,14 @@ function GroupHeading({ id, children }: { id: string; children: ReactNode }) {
  */
 export function RulesSection({
   onOpenNotifications,
+  onOpenMemory,
   onOpenSession,
   api,
   confirm,
 }: {
   onOpenNotifications: () => void;
+  /** 记忆, where the daily Focus organize is set (its row links there). */
+  onOpenMemory?: () => void;
   /** Jump to a rule's Session (the same navigation the follow-up list uses). */
   onOpenSession?: (sessionId: string) => void;
   api?: RulesApi;
@@ -293,6 +315,7 @@ export function RulesSection({
     pendingId,
     onAction: (rule: PetNoticeRuleSummary, action: PetNoticeRuleAction) => void act(rule, action),
     onOpenSession,
+    onOpenMemory,
   };
 
   return (
