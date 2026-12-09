@@ -533,5 +533,22 @@ describe("system schedule rules", () => {
       expect(f.scheduler.list().map((job) => job.runAt)).toEqual([NIGHT + 4 * DAY]);
       f.coordinator.stop();
     });
+
+    test("missed past its catch-up window: said as an organize, not a reminder", async () => {
+      const f = setup({ fire: organized });
+      await f.store.setSystemSchedule("system-focus-organize", { when: nightly, state: "active" });
+      await f.coordinator.start();
+      clock = NIGHT + DAY - 30_000;
+      f.power.emit("resume");
+      await settled(f.coordinator);
+      expect(f.fired).toEqual([]);
+      expect(f.store.get("system-focus-organize")?.wake).toMatchObject({
+        occurrence: NIGHT + DAY,
+        status: "scheduled",
+        detail: "错过了一次（电脑睡眠或没在运行），之后按时整理。",
+        previous: { occurrence: NIGHT, status: "failed" },
+      });
+      f.coordinator.stop();
+    });
   });
 });

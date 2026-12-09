@@ -46,6 +46,8 @@ const JOB_NAME_MAX = 512;
 export const MISFIRE_GRACE_MS = 90_000;
 const MISSED_ONCE = "已错过约定时间或补发期限，未自动执行。请重新改期。";
 const MISSED_REPEAT = "错过了一次（电脑睡眠或未运行），未补发；之后按时提醒。";
+/** The daily Focus organize reminds no one: it organizes, next time at its time. */
+const MISSED_ORGANIZE = "错过了一次（电脑睡眠或没在运行），之后按时整理。";
 
 /** Mimi's own rules have no owner-written title; their jobs are named after what they do. */
 const SYSTEM_TITLES: Readonly<Record<string, string>> = {
@@ -309,10 +311,15 @@ export class PetRuleScheduler {
     const skipped = rule.when.missedPolicy === "skip" && now - due > MISFIRE_GRACE_MS;
     if (now > deadline || skipped) {
       const repeating = rule.when.cron !== undefined;
+      const missed = !repeating
+        ? MISSED_ONCE
+        : rule.then.mode === "organize"
+          ? MISSED_ORGANIZE
+          : MISSED_REPEAT;
       await this.deps.rules.settleOccurrence(
         id,
         occurrence,
-        { status: "failed", detail: repeating ? MISSED_REPEAT : MISSED_ONCE },
+        { status: "failed", detail: missed },
         // The latest occurrence still inside its own window gets the one catch-up.
         repeating && rule.when.missedPolicy === "fire-once"
           ? { nextAfter: now - (occurrenceDeadline(rule.when, occurrence) - occurrence) }
