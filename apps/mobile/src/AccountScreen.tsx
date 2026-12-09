@@ -1,4 +1,5 @@
-import { PhoneSettingsButton, usePhoneLanguage } from "./phone-language";
+import { usePhoneLanguage } from "./phone-language";
+import Feather from "@expo/vector-icons/Feather";
 import { EdgeBack } from "./EdgeBack";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -456,11 +457,6 @@ export function AccountScreen({
                 </Text>
               </Pressable>
             )}
-            {entry && !managing && (
-              <View style={{ alignSelf: "flex-end" }}>
-                <PhoneSettingsButton />
-              </View>
-            )}
             <Text
               accessibilityRole="header"
               style={{ color: colors.text, fontWeight: "700", fontSize: 28 }}
@@ -809,7 +805,13 @@ export function AccountScreen({
               </Pressable>
             )}
             {entry && onDemo && !managing && (
-              <Pressable accessibilityRole="button" onPress={onDemo} style={ui.ghostButton}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("demoStart")}
+                onPress={onDemo}
+                style={[ui.ghostButton, ui.row, { justifyContent: "center", gap: 6 }]}
+              >
+                <Feather name="play-circle" size={16} color={colors.muted} />
                 <Text style={ui.muted}>{t("demoStart")}</Text>
               </Pressable>
             )}

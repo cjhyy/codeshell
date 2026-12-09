@@ -1,4 +1,4 @@
-import { PhoneSettingsButton, usePhoneLanguage } from "./phone-language";
+import { usePhoneLanguage } from "./phone-language";
 import { EdgeBack } from "./EdgeBack";
 import Feather from "@expo/vector-icons/Feather";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
@@ -199,7 +199,6 @@ export function ConnectScreen({
           <Text accessibilityRole="header" style={styles.title}>
             {current ? t("changeHost") : t("myComputer")}
           </Text>
-          <PhoneSettingsButton />
           {onBack && (
             <Pressable
               accessibilityRole="button"

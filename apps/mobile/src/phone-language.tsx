@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 import Feather from "@expo/vector-icons/Feather";
-import { AppState, Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { AppState, Pressable, StyleSheet, Text, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { setRuntimeUILanguage, type UILanguage } from "@codeshell/web/lib/uiLanguage";
 import { phoneTranslate, type PhoneTranslate } from "./phone-messages";
@@ -129,58 +129,7 @@ export function PhoneLanguageSetting() {
   );
 }
 
-/** Connection and demo screens have no workbench settings tab. */
-export function PhoneSettingsButton() {
-  const { t } = usePhoneLanguage();
-  const [visible, setVisible] = useState(false);
-  return (
-    <>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t("phoneSettings")}
-        style={styles.icon}
-        onPress={() => setVisible(true)}
-      >
-        <Feather name="settings" size={19} color={colors.muted} />
-      </Pressable>
-      <Modal
-        visible={visible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setVisible(false)}
-      >
-        <View style={styles.backdrop}>
-          <View style={styles.sheet} accessibilityViewIsModal>
-            <View style={styles.row}>
-              <Text style={[ui.title, { flex: 1 }]}>{t("phoneSettings")}</Text>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("close")}
-                style={styles.icon}
-                onPress={() => setVisible(false)}
-              >
-                <Feather name="x" size={20} color={colors.text} />
-              </Pressable>
-            </View>
-            <PhoneLanguageSetting />
-          </View>
-        </View>
-      </Modal>
-    </>
-  );
-}
-
 const styles = StyleSheet.create({
   row: { ...ui.row, gap: 10, minHeight: 48, paddingHorizontal: 14 },
   option: { paddingLeft: 42, borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
-  icon: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
-  backdrop: { flex: 1, justifyContent: "center", padding: 24, backgroundColor: "#0008" },
-  sheet: {
-    alignSelf: "center",
-    width: "100%",
-    maxWidth: 420,
-    borderRadius: 16,
-    backgroundColor: colors.panel,
-    paddingVertical: 8,
-  },
 });
