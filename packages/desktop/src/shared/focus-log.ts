@@ -264,8 +264,11 @@ export type FocusOrganizeFailure =
   | "provider"
   | "storage";
 
+/** Segments the log could not store (a Host-side bug), left out so the rest moves on. Only when some were. */
+type FocusDropped = { dropped?: number };
+
 export type FocusOrganizeResult =
-  | {
+  | ({
       status: "done";
       at: number;
       trigger: FocusTrigger;
@@ -273,9 +276,9 @@ export type FocusOrganizeResult =
       records: number;
       newItems: number;
       left: number;
-    }
-  | { status: "empty"; at: number; trigger: FocusTrigger }
-  | {
+    } & FocusDropped)
+  | ({ status: "empty"; at: number; trigger: FocusTrigger } & FocusDropped)
+  | ({
       status: "failed";
       at: number;
       trigger: FocusTrigger;
@@ -284,7 +287,7 @@ export type FocusOrganizeResult =
       /** Records stored by batches that finished before the failure. */
       records: number;
       left: number;
-    };
+    } & FocusDropped);
 
 export type FocusOrganizeStatus =
   | { state: "idle"; last?: FocusOrganizeResult }

@@ -3,18 +3,21 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FocusLogStore } from "../../host/composition/focus-log-store.js";
-import type {
-  FocusDaysView,
-  FocusDigestRequest,
-  FocusLogCall,
-  FocusOverview,
-  FocusPlan,
-  FocusSegment,
+import {
+  FOCUS_LIMITS,
+  type FocusDaysView,
+  type FocusDigestRequest,
+  type FocusLogCall,
+  type FocusOverview,
+  type FocusPlan,
+  type FocusSegment,
 } from "../../shared/focus-log.js";
 import { createReplyModels, replyModelChannel } from "../pet/pet-notice-reply-models.js";
 import {
   createFocusOrganizer,
   cutBatches,
+  ORGANIZE_QUESTION_CHARS,
+  ORGANIZE_SEGMENT_CHARS,
   type FocusOrganizeDeps,
   type FocusOrganizeEvent,
 } from "./focus-organize.js";
@@ -85,6 +88,8 @@ function harness(
     gate?: Promise<void>;
     /** The storage call that fails. */
     failOn?: FocusLogCall["type"];
+    /** The storage call the store runs but whose reply never reaches Main. */
+    loseReply?: FocusLogCall["type"];
     patch?: Partial<FocusOrganizeDeps>;
     plan?: (plan: FocusPlan) => FocusPlan;
   } = {},
@@ -106,6 +111,8 @@ function harness(
       calls.push(call);
       if (call.type === options.failOn) throw new Error("Document write was revoked");
       const reply = store.run(call, permit());
+      if (call.type === options.loseReply)
+        throw new Error("Desktop Host request expired or document changed");
       return (
         call.type === "plan" && options.plan ? options.plan(reply as FocusPlan) : reply
       ) as never;
@@ -155,6 +162,18 @@ function harness(
     overview: () => read<FocusOverview>({ view: "overview" }),
     days: () => read<FocusDaysView>({ view: "days" }),
     plan: () => open().run({ type: "plan", now: T0 }, permit()) as FocusPlan,
+    /** Whether another app instance would find the lease taken. */
+    leased: () =>
+      (
+        open().run(
+          {
+            type: "plan",
+            now: T0,
+            claim: { owner: "ffffffff-0000-4000-8000-00000000000f", ttlMs: 1_000 },
+          },
+          permit(),
+        ) as FocusPlan
+      ).busy === true,
   };
 }
 
@@ -589,6 +608,168 @@ describe("runs that end before any session is read", () => {
       left: 3,
     });
     expect(f.kinds()).toEqual(["plan", "run", "release"]);
-    expect(f.plan().busy).toBeUndefined();
+    expect(f.leased()).toBe(false);
+  });
+
+  test("a claim whose reply was lost is still released, by the same owner", async () => {
+    // Main stopped waiting after the store had written the lease.
+    const f = harness({ segments: [segment("claude:s1")], loseReply: "plan" });
+    expect(await f.organizer.start("manual")).toMatchObject({
+      status: "failed",
+      code: "storage",
+      detail: "Desktop Host request expired or document changed",
+    });
+    expect(f.requests).toEqual([]);
+    const [plan, release] = f.calls;
+    expect(release).toEqual({
+      type: "release",
+      owner: (plan as Extract<FocusLogCall, { type: "plan" }>).claim!.owner,
+    });
+    expect(f.leased()).toBe(false);
+  });
+
+  test("another instance that took over between batches ends the run; stored batches stay", async () => {
+    let plans = 0;
+    const f = harness({
+      segments: spread(2, 20),
+      plan: (plan) => (++plans === 2 ? { ...plan, busy: true } : plan),
+    });
+    expect(await f.organizer.start("manual")).toMatchObject({
+      status: "failed",
+      code: "busy",
+      records: 20,
+      left: 20,
+    });
+    expect(f.asked).toHaveLength(1);
+    expect(f.kinds()).toEqual(["plan", "run", "plan", "release"]);
+  });
+});
+
+describe("what one batch can hold", () => {
+  const long = (length: number) => "字".repeat(length);
+  /** A segment at every excerpt limit. */
+  const full = (session: string, day = "2026-12-08") =>
+    segment(session, day, {
+      title: long(FOCUS_LIMITS.sessionTitle),
+      project: long(FOCUS_LIMITS.project),
+      prompts: [long(240), long(240), long(240), long(240)],
+      reply: long(600),
+    });
+
+  test("a segment the log would refuse, or one (session, day) twice, is left out and counted", async () => {
+    const f = harness({
+      segments: [
+        segment("claude:bad..ref"),
+        segment("claude:s1", "2026-12-08", { to: T0 + 1_000 }),
+        segment("claude:s1", "2026-12-08", { to: T0 + 2_000 }),
+        segment("claude:s2", "2026-12-08", { to: T0 + 0.5 }),
+        segment("claude:s3"),
+      ],
+    });
+    expect(await f.organizer.start("manual")).toEqual({
+      status: "done",
+      at: T0,
+      trigger: "manual",
+      sessions: 2,
+      records: 2,
+      newItems: 0,
+      left: 0,
+      dropped: 3,
+    });
+    // Only what the log can store reaches the model.
+    expect(f.asked[0]!.segments.map((row) => row.title)).toEqual([
+      "claude:s1 的标题",
+      "claude:s3 的标题",
+    ]);
+    expect(f.plan().seen).toEqual({ "claude:s1": T0 + 1_000, "claude:s3": T0 + 60_000 });
+  });
+
+  test("segments are cut by size too", () => {
+    const batches = cutBatches(Array.from({ length: 20 }, (_, n) => full(`claude:h${n}`)));
+    expect(batches.length).toBeGreaterThan(1);
+    expect(batches.flat()).toHaveLength(20);
+    for (const batch of batches)
+      expect(JSON.stringify(batch).length).toBeLessThanOrEqual(ORGANIZE_SEGMENT_CHARS);
+  });
+
+  test("one question stays bounded; every Focus is still listed", async () => {
+    const items = Array.from({ length: 40 }, (_, n) => ({
+      id: `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, "0")}`,
+      title: `${n} ${long(FOCUS_LIMITS.title - 3)}`,
+      note: long(200),
+      recent: [long(FOCUS_LIMITS.record), long(FOCUS_LIMITS.record), long(FOCUS_LIMITS.record)],
+    }));
+    const f = harness({
+      segments: Array.from({ length: 20 }, (_, n) => full(`claude:h${n}`)),
+      plan: (plan) => ({ ...plan, items }),
+    });
+    expect(await f.organizer.start("manual")).toMatchObject({ status: "done", records: 20 });
+    expect(f.asked.length).toBeGreaterThan(1);
+    for (const question of f.asked) {
+      expect(JSON.stringify(question).length).toBeLessThanOrEqual(ORGANIZE_QUESTION_CHARS);
+      expect(question.items).toHaveLength(40);
+    }
+  });
+
+  test("the second question may only make what is left of the three new Focuses", async () => {
+    const f = harness({
+      segments: [
+        segment("claude:a"),
+        segment("claude:b"),
+        segment("claude:c"),
+        segment("claude:d"),
+      ],
+      answers: [
+        (question) => ({
+          newItems: [
+            { key: "n1", title: "一" },
+            { key: "n2", title: "二" },
+          ],
+          records: [
+            { ref: question.segments[0]!.ref, item: "n1", text: "做了一" },
+            { ref: question.segments[1]!.ref, item: "n2", text: "做了二" },
+          ],
+        }),
+        (question) => ({
+          newItems: [
+            { key: "n1", title: "三" },
+            { key: "n2", title: "四" },
+          ],
+          records: [
+            { ref: question.segments[0]!.ref, item: "n1", text: "做了三" },
+            { ref: question.segments[1]!.ref, item: "n2", text: "做了四" },
+          ],
+        }),
+      ],
+    });
+    expect(await f.organizer.start("manual")).toMatchObject({
+      status: "done",
+      records: 4,
+      newItems: 3,
+    });
+    expect(
+      f
+        .overview()
+        .items.map((item) => item.title)
+        .sort(),
+    ).toEqual(["一", "三", "二"]);
+    expect(f.overview().other.sessions).toBe(1);
+  });
+
+  test("a second question that fails still stores the batch, with titles standing in", async () => {
+    const f = harness({
+      segments: [segment("claude:a"), segment("claude:b")],
+      answers: [
+        (question) => ({ records: [{ ref: question.segments[0]!.ref, item: null, text: "做了" }] }),
+        new Error("额度用完了"),
+      ],
+    });
+    expect(await f.organizer.start("manual")).toMatchObject({ status: "done", records: 2 });
+    expect(
+      f
+        .days()
+        .days[0]!.records.map((record) => record.text)
+        .sort(),
+    ).toEqual(["claude:b 的标题", "做了"]);
   });
 });

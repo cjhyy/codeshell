@@ -4,6 +4,7 @@ import {
   focusDay,
   focusLine,
   focusRecordKey,
+  focusRunBody,
   type FocusChannel,
   type FocusDigestRequest,
   type FocusDigests,
@@ -32,6 +33,10 @@ export const ORGANIZE_TIMEOUT_MS = 180_000;
 export const ORGANIZE_BATCHES_MAX = 3;
 /** Longer than the slowest batch: two questions, each to at most two models. */
 export const ORGANIZE_LEASE_MS = 15 * 60_000;
+/** Segments in one question by size as well: with the Focus list and the days, a question stays near 40k characters. */
+export const ORGANIZE_SEGMENT_CHARS = 24_000;
+/** Past this, a question lists the Focuses by title only. */
+export const ORGANIZE_QUESTION_CHARS = 40_000;
 
 export interface FocusOrganizeDeps {
   /** The log on the Host's storage thread. */
@@ -49,35 +54,81 @@ export interface FocusOrganizeDeps {
   timeoutMs?: number;
 }
 
+/** What one segment adds to a question, with room for its line already written and its Focus hints. */
+function segmentChars(segment: FocusSegment): number {
+  return JSON.stringify(segment).length + FOCUS_LIMITS.record + 100;
+}
+
 /**
- * At most 20 segments and 7 days in one question, oldest first. A day stays
- * in one batch when it fits one.
+ * At most 20 segments, 7 days and `maxChars` of segments in one question,
+ * oldest first. A day stays in one batch when it fits one.
  */
-export function cutBatches(segments: readonly FocusSegment[]): FocusSegment[][] {
+export function cutBatches(
+  segments: readonly FocusSegment[],
+  maxChars = ORGANIZE_SEGMENT_CHARS,
+): FocusSegment[][] {
   const batches: FocusSegment[][] = [];
   let batch: FocusSegment[] = [];
   let days = 0;
+  let chars = 0;
   const close = () => {
     if (batch.length) batches.push(batch);
     batch = [];
     days = 0;
+    chars = 0;
   };
   for (let start = 0; start < segments.length; ) {
     const day = segments[start]!.day;
     let end = start;
     while (end < segments.length && segments[end]!.day === day) end += 1;
-    const size = end - start;
-    const fits = batch.length + size <= FOCUS_LIMITS.recordsPerRun;
-    if (days >= FOCUS_LIMITS.daysPerRun || (!fits && size <= FOCUS_LIMITS.recordsPerRun)) close();
-    for (const segment of segments.slice(start, end)) {
-      if (batch.length >= FOCUS_LIMITS.recordsPerRun) close();
+    const group = segments.slice(start, end);
+    const size = group.reduce((sum, segment) => sum + segmentChars(segment), 0);
+    const alone = group.length <= FOCUS_LIMITS.recordsPerRun && size <= maxChars;
+    const fits =
+      batch.length + group.length <= FOCUS_LIMITS.recordsPerRun && chars + size <= maxChars;
+    if (days >= FOCUS_LIMITS.daysPerRun || (!fits && alone)) close();
+    for (const segment of group) {
+      const cost = segmentChars(segment);
+      if (batch.length >= FOCUS_LIMITS.recordsPerRun || (batch.length && chars + cost > maxChars))
+        close();
       if (batch.at(-1)?.day !== day) days += 1;
       batch.push(segment);
+      chars += cost;
     }
     start = end;
   }
   close();
   return batches;
+}
+
+/**
+ * The Host drops what the log would refuse; if a segment still got through,
+ * or one (session, day) came twice, its batch would fail on every run and
+ * nothing after it would be organized. Left out and counted instead.
+ */
+function storable(segments: readonly FocusSegment[]): { kept: FocusSegment[]; dropped: number } {
+  const keys = new Set<string>();
+  const kept = segments.filter((segment) => {
+    const key = focusRecordKey(segment.session, segment.day);
+    if (keys.has(key)) return false;
+    try {
+      // The log's own checks, on the record and mark this segment becomes.
+      focusRunBody({
+        trigger: "manual",
+        by: "api",
+        newItems: [],
+        records: [recordOf(segment, null, segment.session)],
+        days: [],
+        seen: [{ session: segment.session, at: segment.to }],
+        left: 0,
+      });
+    } catch {
+      return false;
+    }
+    keys.add(key);
+    return true;
+  });
+  return { kept, dropped: segments.length - kept.length };
 }
 
 /** What the log is told about a run: counts and how it ended, never a title or a session's text. */
@@ -146,7 +197,15 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
     if (channel === "none") return { code: "no-model" };
     tally.channel = channel;
     tally.questions += 1;
-    const batch = buildOrganizeBatch(plan, segments, focusDay(now()));
+    const today = focusDay(now());
+    let batch = buildOrganizeBatch(plan, segments, today);
+    // Many Focuses with notes and recent lines: every one stays listed, by title only.
+    if (batch.user.length > ORGANIZE_QUESTION_CHARS)
+      batch = buildOrganizeBatch(
+        { ...plan, items: plan.items.map((item) => ({ ...item, note: "", recent: [] })) },
+        segments,
+        today,
+      );
     let answers = 0;
     let failure: unknown;
     const answer = await askModels({
@@ -233,6 +292,7 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
     let records = 0;
     let newItems = 0;
     let left = 0;
+    let dropped = 0;
     const failed = ({ code, detail }: Failure): FocusOrganizeResult => ({
       status: "failed",
       at: now(),
@@ -241,9 +301,19 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
       ...(detail ? { detail } : {}),
       records,
       left,
+      ...(dropped ? { dropped } : {}),
     });
     try {
-      let plan = await deps.log({ type: "plan", now: startedAt, claim });
+      let plan: FocusPlan;
+      try {
+        plan = await deps.log({ type: "plan", now: startedAt, claim });
+      } catch (error) {
+        // The lease may be stored even though its reply was lost (Main stopped
+        // waiting after the store had committed): release it like any other.
+        // A release only removes this owner's lease, so an extra one is harmless.
+        claimed = true;
+        throw error;
+      }
       if (plan.busy) return failed({ code: "busy" });
       claimed = true;
       if (plan.full && trigger === "schedule") return failed({ code: "full" });
@@ -255,9 +325,12 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
         ignored: plan.ignored,
         limit: ORGANIZE_BATCHES_MAX * FOCUS_LIMITS.recordsPerRun,
       });
-      if (!digests.segments.length) return { status: "empty", at: now(), trigger };
-      const batches = cutBatches(digests.segments).slice(0, ORGANIZE_BATCHES_MAX);
-      left = digests.left + digests.segments.length;
+      const usable = storable(digests.segments);
+      dropped = usable.dropped;
+      if (!usable.kept.length)
+        return { status: "empty", at: now(), trigger, ...(dropped ? { dropped } : {}) };
+      const batches = cutBatches(usable.kept).slice(0, ORGANIZE_BATCHES_MAX);
+      left = digests.left + usable.kept.length;
       const sessions = new Set<string>();
       for (const [index, segments] of batches.entries()) {
         progress(trigger, startedAt, index + 1, batches.length);
@@ -306,6 +379,7 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
         records,
         newItems,
         left,
+        ...(dropped ? { dropped } : {}),
       };
     } catch (error) {
       return failed({ code: "storage", detail: reason(error) });
