@@ -8,6 +8,17 @@ export class ModelTimeoutError extends Error {
   }
 }
 
+/**
+ * The fallback model is the one just tried, so it was not asked again. This is not a
+ * failure of its own: a caller telling why a question failed keeps the earlier error.
+ */
+export class SameModelSkipped extends Error {
+  constructor() {
+    super("与辅助模型相同，无需重复询问。");
+    this.name = "SameModelSkipped";
+  }
+}
+
 /** Build a fresh, provider-pinned chain once per question, or use an explicit fixed chain. */
 export type ProactiveModelSource = readonly ReplyModel[] | (() => readonly ReplyModel[]);
 

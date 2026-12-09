@@ -21,7 +21,7 @@ import {
   type FocusUnread,
 } from "../../shared/focus-log.js";
 import type { ReplyModel } from "../pet/pet-notice-reply-interpreter.js";
-import { askModels, ModelTimeoutError } from "../pet/pet-proactive-models.js";
+import { askModels, ModelTimeoutError, SameModelSkipped } from "../pet/pet-proactive-models.js";
 import {
   buildOrganizeBatch,
   ORGANIZE_SYSTEM_PROMPT,
@@ -269,7 +269,8 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
       },
       timeoutMs: deps.timeoutMs ?? ORGANIZE_TIMEOUT_MS,
       onError: (error) => {
-        failure = error;
+        // A fallback skipped as the same model says nothing about why that model failed.
+        if (!(error instanceof SameModelSkipped)) failure = error;
       },
     });
     if (answer) return { channel, answer };

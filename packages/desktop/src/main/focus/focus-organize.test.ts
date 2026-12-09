@@ -870,6 +870,74 @@ describe("what changes while a run is going", () => {
   });
 });
 
+describe("API models that fail", () => {
+  // One API connection and no separate background model: the auxiliary question and
+  // the main one resolve to the same model, so the second is skipped.
+  const settings = {
+    credentials: [{ id: "fixture-key", catalogId: "openai", apiKey: "unused-fixture-key" }],
+    modelConnections: [
+      {
+        id: "main",
+        catalogId: "openai",
+        tag: "text",
+        model: "gpt-4o",
+        credentialId: "fixture-key",
+      },
+    ],
+    defaults: { text: "main" },
+  } as never;
+  const api = (callNative: (signal: AbortSignal) => Promise<string>) => {
+    const options = {
+      readSettings: () => settings,
+      callNative: (_config: unknown, request: { signal: AbortSignal }) =>
+        callNative(request.signal),
+    };
+    return () => ({
+      channel: replyModelChannel("/unused", options),
+      models: createReplyModels("/unused", options),
+    });
+  };
+
+  test("a model that never answers is a timeout, not the skipped fallback", async () => {
+    let asked = 0;
+    const f = harness({
+      segments: [segment("claude:s1")],
+      patch: {
+        timeoutMs: 20,
+        models: api((signal) => {
+          asked += 1;
+          return new Promise<string>((_, reject) =>
+            signal.addEventListener("abort", () => reject(new Error("aborted"))),
+          );
+        }),
+      },
+    });
+    expect(await f.organizer.start("manual")).toMatchObject({
+      status: "failed",
+      code: "timeout",
+      by: "api",
+    });
+    expect(asked).toBe(1);
+  });
+
+  test("a provider error is told in its own words", async () => {
+    const f = harness({
+      segments: [segment("claude:s1")],
+      patch: {
+        models: api(async () => {
+          throw new Error("401 invalid api key");
+        }),
+      },
+    });
+    expect(await f.organizer.start("manual")).toMatchObject({
+      status: "failed",
+      code: "provider",
+      by: "api",
+      detail: "401 invalid api key",
+    });
+  });
+});
+
 describe("what a run reports", () => {
   const read = (digests: Partial<FocusDigests>) => async (): Promise<FocusDigests> => ({
     segments: [],
