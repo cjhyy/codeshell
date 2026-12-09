@@ -6,7 +6,6 @@ import { Label } from "@/components/ui/label";
 import { SimpleSelect } from "@/components/ui/simple-select";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "../../i18n";
-import { onRemoteSettingsChange, writeSettings } from "../../settingsBus";
 import { useTargetedDebouncedSave } from "../../settings/useTargetedDebouncedSave";
 import type { ModelOption } from "../../chat/ModelPill";
 import { isExternalRuntimeModelKey } from "../../../shared/external-runtime-models";
@@ -17,38 +16,10 @@ import {
   type FocusOrganizeChange,
   type FocusOrganizeSettings,
 } from "../../../shared/focus-settings";
-
-/** Where the field reads and writes `pet.focus.organize` (injected in tests). */
-export interface FocusOrganizeSettingsApi {
-  /** The user settings layer. */
-  read(): Promise<unknown>;
-  /** A user-settings patch; main then re-syncs the daily rule. */
-  write(patch: Record<string, unknown>): Promise<void>;
-  /** The settings changed elsewhere (the rule list, another window): read again. */
-  onChanged?(listener: () => void): () => void;
-}
-
-function defaultApi(): FocusOrganizeSettingsApi | undefined {
-  try {
-    const codeshell = window.codeshell;
-    if (!codeshell?.getSettings) return undefined;
-    return {
-      read: () => codeshell.getSettings("user"),
-      write: (patch) => writeSettings("user", patch),
-      onChanged: (listener) => {
-        const offRemote = onRemoteSettingsChange(listener);
-        // A switch in the rule list (or on the phone) writes the same setting.
-        const offNotices = codeshell.pet?.onNoticesChanged?.(listener);
-        return () => {
-          offRemote();
-          offNotices?.();
-        };
-      },
-    };
-  } catch {
-    return undefined;
-  }
-}
+import {
+  focusOrganizeSettingsApi,
+  type FocusOrganizeSettingsApi,
+} from "./focusOrganizeSettingsApi";
 
 function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
@@ -65,7 +36,7 @@ let focusWrites: Promise<void> = Promise.resolve();
  */
 export function FocusOrganizeField({
   modelOptions = [],
-  api = defaultApi(),
+  api = focusOrganizeSettingsApi(),
 }: {
   /** The model picker's options (the same list as Mimi's own model). */
   modelOptions?: readonly ModelOption[];

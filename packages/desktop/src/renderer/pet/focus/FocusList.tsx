@@ -16,6 +16,7 @@ export function FocusList({
   now,
   onOpenItem,
   onCreate,
+  onSetUpAuto,
 }: {
   overview: FocusOverview;
   now: number;
@@ -23,6 +24,8 @@ export function FocusList({
   onOpenItem?: (item: string | null) => void;
   /** Resolves true once saved. */
   onCreate: (title: string) => Promise<boolean>;
+  /** Before the first organize: where organizing every day is switched on. */
+  onSetUpAuto?: () => void;
 }) {
   const { t } = useT();
   const [showClosed, setShowClosed] = React.useState(false);
@@ -60,9 +63,23 @@ export function FocusList({
   return (
     <div data-focus-list="true" className="space-y-3">
       {overview.items.length === 0 && overview.other.sessions === 0 && (
-        <p className="px-1 text-sm text-muted-foreground">
-          {t(overview.status.lastRunAt === undefined ? "focus.list.empty" : "focus.list.none")}
-        </p>
+        <div className="space-y-1.5">
+          <p className="px-1 text-sm text-muted-foreground">
+            {t(overview.status.lastRunAt === undefined ? "focus.list.empty" : "focus.list.none")}
+          </p>
+          {overview.status.lastRunAt === undefined && onSetUpAuto && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-focus-set-up-auto="true"
+              className="h-7 px-2 text-xs"
+              onClick={onSetUpAuto}
+            >
+              {t("focus.auto.setUp")}
+            </Button>
+          )}
+        </div>
       )}
       {(open.length > 0 || overview.other.sessions > 0) && (
         <ul className="divide-y divide-border/40">

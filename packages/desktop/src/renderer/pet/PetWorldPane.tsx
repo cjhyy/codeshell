@@ -10,6 +10,7 @@ import { isPetFollowUpStateId } from "../../shared/pet-work-item-id";
 import type { MimiRecentExternalSession } from "../../shared/mimi-recent-sessions";
 import { Button } from "@/components/ui/button";
 import { useT } from "../i18n";
+import type { ModelOption } from "../chat/ModelPill";
 import { useOptionalPetState } from "./PetStateProvider";
 import { isVisiblePetFollowUp } from "./PetFollowUpSection";
 import {
@@ -52,6 +53,8 @@ export function PetWorldPane({
   focusPending = false,
   selectedLongTaskId,
   excludedSessionIds,
+  modelOptions,
+  onOpenFocusSettings,
 }: {
   projection: PetProjectionSnapshot | null;
   status: PetProjectionStatus;
@@ -60,6 +63,10 @@ export function PetWorldPane({
   focusPending?: boolean;
   selectedLongTaskId?: string | null;
   excludedSessionIds?: ReadonlySet<string>;
+  /** Names the model the Focus tab's daily organize uses. */
+  modelOptions?: readonly ModelOption[];
+  /** Mimi settings › 记忆, where the daily Focus organize is set. */
+  onOpenFocusSettings?: () => void;
 }) {
   const { t } = useT();
   const { longTasks, longTaskError, delegationReceipts } = useOptionalPetState();
@@ -306,6 +313,8 @@ export function PetWorldPane({
           items={workMap.allItems ?? []}
           now={fixedNow}
           onOpen={openFocusSession}
+          modelOptions={modelOptions}
+          onOpenOrganizeSettings={onOpenFocusSettings}
         />
       )}
     </section>

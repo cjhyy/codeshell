@@ -7,7 +7,8 @@ import { useT } from "../../i18n";
 import type { ModelOption } from "../../chat/ModelPill";
 import type { PetApi } from "../../../preload/pet-api";
 import type { PetJournalEntry, PetMemoryEntry } from "../../../preload/types";
-import { FocusOrganizeField, type FocusOrganizeSettingsApi } from "./FocusOrganizeField";
+import { FocusOrganizeField } from "./FocusOrganizeField";
+import type { FocusOrganizeSettingsApi } from "./focusOrganizeSettingsApi";
 
 type MemoryApi = Pick<
   PetApi,

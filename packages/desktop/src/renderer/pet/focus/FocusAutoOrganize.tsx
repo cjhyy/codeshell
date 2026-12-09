@@ -1,0 +1,65 @@
+import { Button } from "@/components/ui/button";
+import { useT, type TFunction } from "../../i18n";
+import type { ModelOption } from "../../chat/ModelPill";
+import type { FocusOrganizeSettings } from "../../../shared/focus-settings";
+
+/** The model the line names: Mimi's, the chosen one by its label, or that the chosen one is gone. */
+function modelText(
+  t: TFunction,
+  modelKey: string | undefined,
+  options: readonly ModelOption[],
+): string {
+  if (modelKey === undefined) return t("focus.auto.mimiModel");
+  // The app marks a model key it cannot resolve with an empty provider.
+  const usable = options.filter((option) => option.provider !== "");
+  // No list yet: say a model was chosen, never that it is gone.
+  if (usable.length === 0) return t("focus.auto.chosenModel");
+  const chosen = usable.find((option) => option.key === modelKey);
+  return chosen ? t("focus.auto.model", { model: chosen.label }) : t("focus.auto.modelGone");
+}
+
+/**
+ * Under the Focus header: whether organizing also runs by itself, when and
+ * with which model, and the way to Mimi settings › 记忆 to change it.
+ */
+export function FocusAutoOrganize({
+  settings,
+  modelOptions = [],
+  onChange,
+}: {
+  /** Null while unread or unreadable: no line. */
+  settings: FocusOrganizeSettings | null;
+  modelOptions?: readonly ModelOption[];
+  onChange?: () => void;
+}) {
+  const { t } = useT();
+  if (!settings) return null;
+  return (
+    <div
+      data-focus-auto={settings.enabled ? "on" : "off"}
+      className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground"
+    >
+      <span className="min-w-0 break-words">
+        {settings.enabled
+          ? t("focus.auto.on", {
+              time: settings.time,
+              model: modelText(t, settings.modelKey, modelOptions),
+            })
+          : t("focus.auto.off")}
+      </span>
+      {onChange && (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          data-focus-auto-change="true"
+          aria-label={t("focus.auto.changeAria")}
+          className="h-6 px-1.5 text-[11px]"
+          onClick={onChange}
+        >
+          {t("focus.auto.change")}
+        </Button>
+      )}
+    </div>
+  );
+}

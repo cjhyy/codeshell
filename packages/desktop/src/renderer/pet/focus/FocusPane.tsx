@@ -2,7 +2,10 @@ import React from "react";
 import { Loader2, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useT } from "../../i18n";
+import type { ModelOption } from "../../chat/ModelPill";
 import type { PetWorkItem } from "../petWorkMap";
+import type { FocusOrganizeSettingsApi } from "../settings/focusOrganizeSettingsApi";
+import { FocusAutoOrganize } from "./FocusAutoOrganize";
 import { FocusDays } from "./FocusDays";
 import { FocusDetail } from "./FocusDetail";
 import { FocusList } from "./FocusList";
@@ -10,6 +13,7 @@ import { FocusReadFailed, FocusStatusLine } from "./FocusStatusLine";
 import { focusSessionStates, type FocusOpenTarget } from "./focusSessions";
 import { focusStatusView, focusTime } from "./focusText";
 import { useFocus } from "./useFocus";
+import { useFocusOrganizeSettings } from "./useFocusOrganizeSettings";
 
 const FOCUS_VIEWS = ["items", "days"] as const;
 
@@ -19,15 +23,25 @@ export function FocusPane({
   items,
   now: fixedNow,
   onOpen,
+  modelOptions,
+  onOpenOrganizeSettings,
+  organizeSettings,
 }: {
   active: boolean;
   /** The work map: the live state of each record's session. */
   items: readonly PetWorkItem[];
   now?: number;
   onOpen: (target: FocusOpenTarget) => void;
+  /** Names the chosen organize model (the list Mimi's own model is picked from). */
+  modelOptions?: readonly ModelOption[];
+  /** Mimi settings › 记忆, where organizing every day is set. */
+  onOpenOrganizeSettings?: () => void;
+  /** Where the organize settings are read (injected in tests). */
+  organizeSettings?: FocusOrganizeSettingsApi;
 }) {
   const { t } = useT();
   const focus = useFocus(active);
+  const auto = useFocusOrganizeSettings(active, organizeSettings);
   const now = fixedNow ?? Date.now();
   const running = focus.organize?.state === "running";
   const lastRunAt = focus.overview?.status.lastRunAt;
@@ -95,6 +109,13 @@ export function FocusPane({
             {t(running ? "focus.organize.running" : "focus.organize.button")}
           </Button>
         </div>
+        {focus.available && (
+          <FocusAutoOrganize
+            settings={auto}
+            modelOptions={modelOptions}
+            onChange={onOpenOrganizeSettings}
+          />
+        )}
         <FocusStatusLine
           view={focusStatusView(t, focus.organize, focus.overview)}
           onAction={() => void focus.organizeNow()}
@@ -147,6 +168,8 @@ export function FocusPane({
                 now={now}
                 onOpenItem={setSelected}
                 onCreate={create}
+                // Never organized and not set to run by itself: the other way to start.
+                onSetUpAuto={auto && !auto.enabled ? onOpenOrganizeSettings : undefined}
               />
             ) : (
               !focus.error && (
