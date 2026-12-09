@@ -343,7 +343,7 @@ export const focus = {
         markdownTitle: "Weekly report {from} – {to}",
         regenerate: "Write again",
         running: "Writing the weekly report for {range}…",
-        empty: "{range}: no records this week",
+        empty: "{range}: no records that week",
         retry: "Retry",
         startFailed: "Could not start the weekly report. Please try again",
         loadFailed: "Could not read the weekly report",

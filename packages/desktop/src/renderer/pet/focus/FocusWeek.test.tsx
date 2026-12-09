@@ -128,6 +128,8 @@ describe("Focus week report", () => {
       for (const tag of ["A", "IMG", "B", "STRONG", "SCRIPT"]) expect(used.has(tag)).toBe(false);
       expect(used.has("H4")).toBe(true);
       expect(used.has("UL")).toBe(true);
+      // A long path or URL wraps inside the card.
+      expect(kit.reactPropsOf(article).className).toContain("break-words");
       const text = kit.textOf(article);
       expect(text).toContain(
         "总述 [点我](https://evil.example) ![x](https://evil.example/a.png) <img src=x>",
@@ -145,7 +147,14 @@ describe("Focus week report", () => {
     try {
       await view.waitFor("the button", () => view.has("data-focus-week-generate"));
       expect(view.has("data-focus-week-choice")).toBe(false);
+      expect(view.props("data-focus-week-generate")["aria-controls"]).toBeUndefined();
       await view.click("data-focus-week-generate");
+      // The button names the choice it opened.
+      const generate = view.props("data-focus-week-generate");
+      expect(generate["aria-expanded"]).toBe(true);
+      const choices = kit.findByProp(view.container, "id", generate["aria-controls"]);
+      expect(kit.reactPropsOf(choices).role).toBe("group");
+      expect(kit.findAllByProp(choices, "data-focus-week-choice")).toHaveLength(2);
       expect(view.text()).toContain("本周（12-07 ~ 12-13）");
       expect(view.text()).toContain("上周（11-30 ~ 12-06）");
       await view.click("data-focus-week-choice", "last");

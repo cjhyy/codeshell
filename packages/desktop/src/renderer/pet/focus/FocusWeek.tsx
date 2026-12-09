@@ -111,8 +111,11 @@ export function FocusWeek({ version, now }: { version: number; now: number }) {
   const toast = useToast();
   const week = useFocusWeek(version);
   const [choosing, setChoosing] = React.useState(false);
+  const choicesId = React.useId();
   if (!week.available) return null;
   const running = week.status?.state === "running" ? week.status : undefined;
+  // A report running, from here or another window, closes the choice.
+  const open = choosing && !running;
   const last = week.status?.last;
   const report = week.view?.report;
   const start = (choice: FocusWeekChoice) => {
@@ -130,7 +133,8 @@ export function FocusWeek({ version, now }: { version: number; now: number }) {
           size="sm"
           variant="outline"
           data-focus-week-generate="true"
-          aria-expanded={choosing}
+          aria-expanded={open}
+          aria-controls={open ? choicesId : undefined}
           disabled={running !== undefined}
           title={t("focus.week.hint")}
           className="h-7 gap-1 px-2 text-xs"
@@ -140,8 +144,9 @@ export function FocusWeek({ version, now }: { version: number; now: number }) {
           {t("focus.week.generate")}
         </Button>
       </div>
-      {choosing && !running && (
+      {open && (
         <div
+          id={choicesId}
           role="group"
           aria-label={t("focus.week.choose")}
           className="flex flex-wrap justify-end gap-1"
@@ -248,7 +253,10 @@ export function FocusWeek({ version, now }: { version: number; now: number }) {
               </Button>
             )}
           </div>
-          <div data-focus-week-text="true" className="space-y-1.5">
+          <div
+            data-focus-week-text="true"
+            className="space-y-1.5 break-words [overflow-wrap:anywhere]"
+          >
             <ReactMarkdown
               allowedElements={WEEK_ELEMENTS}
               unwrapDisallowed

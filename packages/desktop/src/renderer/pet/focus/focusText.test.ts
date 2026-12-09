@@ -315,6 +315,15 @@ describe("focus texts", () => {
 });
 
 describe("week report text", () => {
+  test("a week without records is told the same way for this week and an earlier one", () => {
+    expect(zh("focus.week.empty", { range: "11-30 ~ 12-06" })).toBe(
+      "11-30 ~ 12-06：这一周没有记录",
+    );
+    expect(en("focus.week.empty", { range: "11-30 ~ 12-06" })).toBe(
+      "11-30 ~ 12-06: no records that week",
+    );
+  });
+
   test("a week's range is short within this year and whole when it reaches another", () => {
     expect(focusWeekRange("2026-12-07", NOW)).toBe("12-07 ~ 12-13");
     expect(focusWeekRange("2026-12-28", NOW)).toBe("2026-12-28 ~ 2027-01-03");
