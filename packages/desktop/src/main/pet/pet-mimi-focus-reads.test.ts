@@ -6,6 +6,7 @@ import { PET_FOCUS_QUERY_ACTION } from "@cjhyy/code-shell-pet/protocol";
 import { FocusLogStore } from "../../host/composition/focus-log-store.js";
 import {
   FOCUS_LIMITS,
+  focusShiftDay,
   type FocusEditReply,
   type FocusLogCall,
   type FocusRecord,
@@ -14,6 +15,7 @@ import type { FocusLog } from "../focus/focus-ipc.js";
 import type { HostActionHandler } from "../host-action-dispatch.js";
 import {
   createMimiFocusReads,
+  MIMI_FOCUS_DAY_JSON_MAX,
   MIMI_FOCUS_DAY_RECORDS_MAX,
   MIMI_FOCUS_LIST_MAX,
   MIMI_FOCUS_RECORDS_MAX,
@@ -295,6 +297,50 @@ describe("Mimi's Focus reads", () => {
     expect(capped.days[0].records).toHaveLength(30);
     expect(capped.days[1].records).toHaveLength(MIMI_FOCUS_DAY_RECORDS_MAX - 30);
     expect(capped.days[1].moreRecords).toBe(50 - MIMI_FOCUS_DAY_RECORDS_MAX);
+    expect(capped.more).toBe(true);
+  });
+
+  test("day: text JSON must escape still fits; the oldest records give way, and it says so", async () => {
+    const f = fixture();
+    // Each `\` and `"` is two characters in JSON.
+    const fill = (length: number) => '\\"'.repeat(length).slice(0, length);
+    const item = f.create(fill(FOCUS_LIMITS.title));
+    // Ten records a day from 12-08 back to 12-02; a higher n is older.
+    const day = (n: number) => focusShiftDay("2026-12-08", -Math.floor(n / 10));
+    f.records(
+      Array.from({ length: 70 }, (_, n) => ({
+        item,
+        day: day(n),
+        text: fill(FOCUS_LIMITS.record),
+        title: fill(FOCUS_LIMITS.sessionTitle),
+        project: fill(FOCUS_LIMITS.project),
+        session: `codeshell:${"s".repeat(124)}${String(n).padStart(4, "0")}`,
+        source: "codeshell",
+        at: NOW - n * 60_000,
+      })),
+      Array.from({ length: 7 }, (_, n) => ({ day: day(n * 10), text: fill(FOCUS_LIMITS.day) })),
+    );
+    const answer = await f.query({ action: "day", day: "2026-12-08", days: 7 });
+    expect(JSON.stringify(answer).length).toBeLessThanOrEqual(MIMI_FOCUS_DAY_JSON_MAX);
+    expect(answer.more).toBe(true);
+    // The newest records stay, in order, and every day keeps its summary.
+    const shown: string[] = answer.days.flatMap(
+      (entry: { records: Array<{ sessionId: string }> }) =>
+        entry.records.map((row) => row.sessionId.slice(-4)),
+    );
+    expect(shown.length).toBeGreaterThan(MIMI_FOCUS_DAY_RECORDS_MAX / 2);
+    expect(shown.length).toBeLessThan(MIMI_FOCUS_DAY_RECORDS_MAX);
+    expect(shown).toEqual(shown.map((_, n) => String(n).padStart(4, "0")));
+    expect(answer.days).toHaveLength(7);
+    for (const entry of answer.days) expect(entry.summary).toBe(fill(FOCUS_LIMITS.day));
+    // What was left out is counted on its own day.
+    expect(
+      answer.days.reduce(
+        (sum: number, entry: { records: unknown[]; moreRecords?: number }) =>
+          sum + entry.records.length + (entry.moreRecords ?? 0),
+        0,
+      ),
+    ).toBe(70);
   });
 
   test("day: today is the owner's date by the clock and offset given, whatever the process's zone", async () => {

@@ -16,11 +16,14 @@ import { localIsoTime } from "./pet-notice-reply-interpreter.js";
 export const MIMI_FOCUS_LIST_MAX = 30;
 /** Records in one `get`. */
 export const MIMI_FOCUS_RECORDS_MAX = 30;
-/**
- * Records in one `day`, over all its days, newest day first. With every field
- * at its limit a `day` answer stays well under what the tool accepts.
- */
+/** Records in one `day`, over all its days, newest day first. */
 export const MIMI_FOCUS_DAY_RECORDS_MAX = 40;
+/**
+ * A `day` answer's JSON, below the 40,000 characters the tool accepts. JSON
+ * doubles a `\` or `"`, so 40 records at their limits can pass that; the
+ * oldest records give way first.
+ */
+export const MIMI_FOCUS_DAY_JSON_MAX = 36_000;
 const LIST_NOTE_MAX = 200;
 const SESSION_TITLE_MAX = 80;
 
@@ -118,27 +121,44 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
     ]);
     const titles = new Map(overview.items.map((item) => [item.id, item.title] as const));
     let left = MIMI_FOCUS_DAY_RECORDS_MAX;
-    return {
-      from: first,
-      to: last,
-      days: view.days
-        .filter((day) => day.day >= first)
-        .map((day) => {
-          const shown = day.records.slice(0, left);
-          left -= shown.length;
-          return {
-            day: day.day,
-            ...(day.text ? { summary: day.text } : {}),
-            records: shown.map((row) => ({
-              focus: row.item === null ? null : (titles.get(row.item) ?? null),
-              ...record(row),
-            })),
-            ...(day.records.length > shown.length
-              ? { moreRecords: day.records.length - shown.length }
-              : {}),
-          };
-        }),
+    const kept = view.days
+      .filter((day) => day.day >= first)
+      .map((day) => {
+        const shown = day.records.slice(0, left);
+        left -= shown.length;
+        return { day, shown };
+      });
+    const answer = () => {
+      const listed = kept.map(({ day, shown }) => ({
+        day: day.day,
+        ...(day.text ? { summary: day.text } : {}),
+        records: shown.map((row) => ({
+          focus: row.item === null ? null : (titles.get(row.item) ?? null),
+          ...record(row),
+        })),
+        ...(day.records.length > shown.length
+          ? { moreRecords: day.records.length - shown.length }
+          : {}),
+      }));
+      return {
+        from: first,
+        to: last,
+        days: listed,
+        // Some records were left out: fewer days show more of each.
+        ...(listed.some((day) => day.moreRecords) ? { more: true } : {}),
+      };
     };
+    let result = answer();
+    // Measured as the tool sends it. The oldest record gives way first: the last day's last one.
+    let at = kept.length - 1;
+    while (JSON.stringify(result).length > MIMI_FOCUS_DAY_JSON_MAX && at >= 0) {
+      const day = kept[at]!;
+      if (day.shown.length) {
+        day.shown = day.shown.slice(0, -1);
+        result = answer();
+      } else at -= 1;
+    }
+    return result;
   }
 
   async function week() {
