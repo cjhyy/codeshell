@@ -19,8 +19,6 @@ import {
   Text,
   TextInput,
   View,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRemoteApp, type RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
@@ -49,6 +47,8 @@ import { SessionChatControls } from "./SessionChatControls";
 import { usePhoneLanguage } from "./phone-language";
 import { PhonePanelBrowser } from "./PhonePanelBrowser";
 import { PhoneConversation } from "./PhoneConversation";
+import { RecentTranscripts, transcriptPreview } from "./session-preview";
+import { useInvertedChatScroll } from "./inverted-chat-scroll";
 import { KeyboardAvoidingBox, useKeyboardVisible } from "./KeyboardAvoidingBox";
 import { colors, ui } from "./theme";
 
@@ -111,6 +111,7 @@ export function RemoteScreen({
   const keyboardVisible = useKeyboardVisible();
   const [selection, setSelection] = useState<{ id?: string; creationFailures: number }>();
   const chatList = useRef<FlatList<TranscriptRow>>(null);
+  const recentTranscripts = useRef(new RecentTranscripts<TranscriptRow>()).current;
   const drafts = useRef(new Map<string, MobileMessageDraft>());
   useEffect(() => {
     const attached = drafts.current;
@@ -603,6 +604,7 @@ export function RemoteScreen({
           ) : sessionId && sessionId === app.activeSessionId && draft ? (
             <ChatView
               list={chatList}
+              recent={recentTranscripts}
               key={sessionId}
               app={app}
               sessionId={sessionId}
@@ -1122,6 +1124,7 @@ function SessionList({
 
 function ChatView({
   list,
+  recent,
   app,
   sessionId,
   composer,
@@ -1138,10 +1141,20 @@ function ChatView({
   onNewNativeSession: (model?: PhoneModelChoice) => void;
   onSettings: () => void;
   list: React.RefObject<FlatList<TranscriptRow> | null>;
+  recent: RecentTranscripts<TranscriptRow>;
 }) {
   // Offset zero is the live tail, even before variable-height Markdown rows are measured.
-  const rows = useMemo(() => transcriptRows(app.chat.items).reverse(), [app.chat.items]);
-  const [showJump, setShowJump] = useState(false);
+  const fresh = useMemo(() => transcriptRows(app.chat.items).reverse(), [app.chat.items]);
+  const loadingHistory = app.loading.sessionHistory;
+  const settled = !loadingHistory && !app.outputHistoryFailed;
+  useEffect(() => {
+    if (settled && app.activeSessionId === sessionId) recent.remember(sessionId, fresh);
+  }, [recent, settled, app.activeSessionId, sessionId, fresh]);
+  // A reopened Session shows what it last showed (dimmed, without detail
+  // loading) instead of a blank list until its fresh, verified view arrives.
+  const preview = transcriptPreview(loadingHistory, fresh, recent.recall(sessionId));
+  const rows = preview.rows;
+  const scroll = useInvertedChatScroll();
   const { t } = usePhoneLanguage();
   const { sending } = composer;
   const online = app.status === "online" && !app.loading.sessionHistory && !app.outputHistoryFailed;
@@ -1154,14 +1167,11 @@ function ChatView({
     if (composer.reconcile(app, sessionId)) refreshDraft();
   }, [composer, app.chat, app.turnQueue, app.activeSessionId, sessionId, refreshDraft, sending]);
 
-  const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    setShowJump(e.nativeEvent.contentOffset.y > 80);
-  };
   const renderItem = useCallback(
     ({ item }: { item: TranscriptRow }) => (
-      <ChatItemView item={item} load={app.loadHistoryDetail} />
+      <ChatItemView item={item} load={preview.stale ? undefined : app.loadHistoryDetail} />
     ),
-    [app.loadHistoryDetail],
+    [app.loadHistoryDetail, preview.stale],
   );
 
   const send = () => {
@@ -1190,13 +1200,13 @@ function ChatView({
       <FlatList
         ref={list}
         inverted
-        maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 80 }}
-        style={{ flex: 1 }}
+        maintainVisibleContentPosition={scroll.maintainVisibleContentPosition}
+        style={[{ flex: 1 }, preview.stale && { opacity: 0.55 }]}
         data={rows}
         keyExtractor={(item) => item.id}
         renderItem={renderItem}
         contentContainerStyle={{ paddingTop: 8, paddingBottom: 12 }}
-        onScroll={onScroll}
+        onScroll={scroll.onScroll}
         scrollEventThrottle={64}
         ListFooterComponent={
           app.historyHasEarlier || app.historyEarlierError ? (
@@ -1225,7 +1235,7 @@ function ChatView({
         keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
       />
-      {showJump ? (
+      {scroll.scrolledUp ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="回到最新消息"
