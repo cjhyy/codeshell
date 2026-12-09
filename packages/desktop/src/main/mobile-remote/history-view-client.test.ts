@@ -302,6 +302,23 @@ test("an unpaired suffix preserves the last verified display and fails without a
   expect(text(f.commits[0].result.chat)).toBe("start");
 });
 
+test("persisted unpaired coverage commits a gap-marked view and keeps applying live output", async () => {
+  const f = fixture(5);
+  // The sticky on-disk flag an incomplete identity migration leaves behind.
+  new SessionOutputCoverageStore(() => f.root).record(f.id, { unpaired: true, inputIds: [] });
+  f.client.begin(f.id);
+  await until(() => f.commits.length === 1 || f.failures() > 0);
+  expect(f.failures()).toBe(0);
+  expect(f.commits[0].result.snapshot).toMatchObject({ unpaired: false, historicalGap: true });
+  expect(text(f.commits[0].result.chat)).toBe("start");
+  f.append([{ type: "text_delta", text: " and the final answer" }]);
+  await until(() => f.commits.at(-1)?.result.outputCursor === f.cursor() || f.failures() > 0);
+  expect(f.failures()).toBe(0);
+  expect(text(f.commits.at(-1)!.result.chat)).toBe("start and the final answer");
+  expect(f.commits.at(-1)!.result.snapshot).toMatchObject({ historicalGap: true });
+  expect(f.errors).toEqual([]);
+});
+
 test("a multi-page fragmented suffix joins its first actual snapshot while later output advances", async () => {
   const f = fixture(5);
   f.client.begin(f.id);

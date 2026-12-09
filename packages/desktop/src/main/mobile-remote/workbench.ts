@@ -5,7 +5,7 @@ import { listPlugins } from "../plugins-service.js";
 import type { ListSessions } from "../../shared/disk-session-query.js";
 import { readMobileRecentActivity } from "./recent-activity.js";
 import type { MimiRecentSessionsSnapshot } from "../../shared/mimi-recent-sessions.js";
-import { sendMobileMimiMessage, type MobileMimiChat } from "./mimi-entrance.js";
+import { MobileMimiReplies, sendMobileMimiMessage, type MobileMimiChat } from "./mimi-entrance.js";
 
 export function mobileWorkbench(options: {
   windows: Set<BrowserWindow>;
@@ -21,6 +21,7 @@ export function mobileWorkbench(options: {
   /** The desktop character (MimiAppearance id); the phone shows its avatar. */
   mimiAppearance?: () => string | undefined;
 }) {
+  const mimiReplies = new MobileMimiReplies();
   const mimiSessionId = async () => {
     try {
       const id = await options.mimiSessionId?.();
@@ -50,7 +51,10 @@ export function mobileWorkbench(options: {
           }),
         ),
       };
-    } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/recent-sessions") {
+    } else if (
+      req.method === "GET" &&
+      url.pathname === "/api/v1/mobile-workbench/recent-sessions"
+    ) {
       result = await readMobileRecentActivity(options.list, options.recentSessions);
     } else if (req.method === "GET" && url.pathname.endsWith("/activity")) {
       const live = new Map<string, string[]>();
@@ -106,6 +110,10 @@ export function mobileWorkbench(options: {
       } catch {}
       // Older phones ignore the extra field; older desktops omit it.
       result = { sessionId, ...(typeof appearance === "string" && appearance && { appearance }) };
+    } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/mimi/reply") {
+      // Fallback for a phone whose view of Mimi's Session failed: the final
+      // text of its own accepted message, once that turn has completed.
+      result = mimiReplies.lookup(url.searchParams.get("clientMessageId"));
     } else if (req.method === "POST" && url.pathname.endsWith("/mimi")) {
       let size = 0;
       const chunks: Buffer[] = [];
@@ -129,6 +137,7 @@ export function mobileWorkbench(options: {
             chat: options.chat,
             mimiSessionId,
             onLateFailure: (error) => console.warn("[mobile-workbench] Mimi turn failed", error),
+            replies: mimiReplies,
           },
         );
       } catch (error) {

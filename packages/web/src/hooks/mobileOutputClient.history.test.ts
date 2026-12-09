@@ -227,6 +227,59 @@ test("unpaired view fails closed and expired detail requires explicit reload ins
   expect((await f.client.loadDetail("detail-2")).result).toHaveLength(1_100_000);
   expect(f.sent.some((event) => event.type === "chat.send")).toBe(false);
 });
+test("oversized history view replies still fail closed without re-serializing the whole reply", async () => {
+  for (const oversize of ["view", "envelope"] as const) {
+    const f = fixture();
+    f.transform((event) =>
+      event.type !== "session.historyView" || event.result.status !== "ok"
+        ? event
+        : oversize === "view"
+          ? {
+              ...event,
+              result: {
+                ...event.result,
+                items: event.result.items.map((item) =>
+                  item.kind === "assistant" ? { ...item, text: "汉".repeat(400_000) } : item,
+                ),
+              },
+            }
+          : ({ ...event, padding: "x".repeat(17 * 1024) } as MobileServerEvent),
+    );
+    f.client.begin("s");
+    await settle(() => f.failures() === 1);
+    expect(f.commits).toHaveLength(0);
+  }
+});
+
+test("a gap-marked view commits as a read-only display instead of failing", async () => {
+  const f = fixture();
+  f.transform((event) =>
+    event.type === "session.historyView" && event.result.status === "ok"
+      ? {
+          ...event,
+          result: { ...event.result, snapshot: { ...event.result.snapshot, historicalGap: true } },
+        }
+      : event,
+  );
+  f.client.begin("s");
+  await settle(() => f.commits.length === 1 || f.failures() > 0);
+  expect(f.failures()).toBe(0);
+  expect(f.commits[0].snapshot).toMatchObject({ unpaired: false, historicalGap: true });
+  expect(f.commits[0].chat.items.map((item: any) => item.id)).toEqual(["answer", "tool"]);
+  // Live output is not withheld behind a failed selection: a covered event is
+  // applied and a newer one schedules the frozen suffix read.
+  expect(f.client.pending("s")).toBe(false);
+  expect(f.client.hold("s", { type: "text_delta", text: "live" })).toBe("covered");
+  expect(
+    f.client.hold("s", { type: "turn_complete", reason: "completed", outputCursor: cursor(31) }),
+  ).toBe("pending");
+  for (let i = 0; i < 100 && !f.sent.some((event) => event.type === "session.outputJournal"); i++)
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  expect(
+    f.sent.find((event) => event.type === "session.outputJournal") as { frozenSnapshot?: true },
+  ).toMatchObject({ frozenSnapshot: true });
+});
+
 test("new live output touching a deferred tool retires the old view before it can overwrite the card", async () => {
   const f = fixture();
   f.client.begin("s");

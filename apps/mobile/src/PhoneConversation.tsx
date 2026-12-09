@@ -1,14 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  FlatList,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-  type NativeSyntheticEvent,
-  type NativeScrollEvent,
-} from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import type { PhoneApp } from "./demo-app";
 import type { MobileMessageDraft } from "./message-draft";
 import { usePhoneLanguage } from "./phone-language";
@@ -18,6 +9,15 @@ import { SessionChatControls } from "./SessionChatControls";
 import { PhoneComposer } from "./PhoneComposer";
 import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
 import { colors, ui } from "./theme";
+import { newestFirst, transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
+
+type ConversationItem = PhoneApp["chat"]["items"][number];
+
+function itemKey(item: ConversationItem): string {
+  return item.kind === "tool" && (item.sourceRunId || item.agentId)
+    ? JSON.stringify([item.sourceRunId, item.agentId, item.id])
+    : item.id;
+}
 
 export function PhoneConversation({
   app,
@@ -37,8 +37,7 @@ export function PhoneConversation({
   rememberScope: boolean;
 }) {
   const { t } = usePhoneLanguage();
-  const list = useRef<FlatList>(null);
-  const atBottom = useRef(true);
+  const list = useRef<FlatList<ConversationItem>>(null);
   const { sending } = composer;
   const running = app.chat.run === "running" || app.chat.run === "waiting";
   const room = roomId && app.activeRoom?.id === roomId ? app.activeRoom : undefined;
@@ -70,14 +69,25 @@ export function PhoneConversation({
     sending,
   ]);
 
-  const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-    atBottom.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 80;
-  };
+  // Newest first: offset zero of the inverted list is the live tail, so the
+  // first rendered batch is the latest messages instead of the oldest ones.
+  const rows = useMemo(() => newestFirst(app.chat.items), [app.chat.items]);
+  const scroll = useInvertedChatScroll();
+  const observedQuestionHint = room?.observing
+    ? app.takeOverCcRoom
+      ? "terminalThenTakeOver"
+      : "terminal"
+    : undefined;
+  const renderItem = useCallback(
+    ({ item }: { item: ConversationItem }) => (
+      <ChatItemView item={item} observedQuestionHint={observedQuestionHint} />
+    ),
+    [observedQuestionHint],
+  );
 
   const send = () => {
     if (!canSend) return;
-    atBottom.current = true;
+    list.current?.scrollToOffset({ offset: 0, animated: false });
     return composer.send(
       app.sendChat,
       sessionId,
@@ -102,33 +112,18 @@ export function PhoneConversation({
         </View>
       ) : null}
       <FlatList
+        {...transcriptPaint(roomId ?? sessionId, loadingHistory)}
         ref={list}
+        inverted
+        maintainVisibleContentPosition={scroll.maintainVisibleContentPosition}
         style={{ flex: 1 }}
-        data={app.chat.items}
-        keyExtractor={(item) =>
-          item.kind === "tool" && (item.sourceRunId || item.agentId)
-            ? JSON.stringify([item.sourceRunId, item.agentId, item.id])
-            : item.id
-        }
-        renderItem={({ item }) => (
-          <ChatItemView
-            item={item}
-            observedQuestionHint={
-              room?.observing
-                ? app.takeOverCcRoom
-                  ? "terminalThenTakeOver"
-                  : "terminal"
-                : undefined
-            }
-          />
-        )}
+        data={rows}
+        keyExtractor={itemKey}
+        renderItem={renderItem}
         keyboardShouldPersistTaps="handled"
-        onScroll={onScroll}
+        onScroll={scroll.onScroll}
         scrollEventThrottle={64}
-        onContentSizeChange={() => {
-          if (atBottom.current) list.current?.scrollToEnd({ animated: false });
-        }}
-        ListHeaderComponent={
+        ListFooterComponent={
           app.historyHasEarlier ? (
             <Pressable
               style={[ui.ghostButton, { margin: 12 }]}
