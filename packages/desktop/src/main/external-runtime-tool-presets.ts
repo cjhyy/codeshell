@@ -128,6 +128,12 @@ export class ExternalRuntimeToolPresets {
       sessionKind: "pet",
       maxToolCalls: PET_BEHAVIOR_PROFILE.maxTurns ?? 6,
       finalReplyToolNames: [GATEWAY_REPLY_TOOL_NAME],
+      // Only an IM Gateway turn is granted the reply tool; every other source
+      // (desktop, the phone app, host wakes) answers in assistant text.
+      replyAsText: () => {
+        const hostActions = this.runs.get(sessionId)?.params.hostActions;
+        return !(Array.isArray(hostActions) && hostActions.includes("gatewayReply"));
+      },
     };
   }
 }
