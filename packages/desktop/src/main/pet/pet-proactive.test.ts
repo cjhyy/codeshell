@@ -106,6 +106,23 @@ function rule(f: Setup, id: SystemScheduleRuleId): SystemScheduleNoticeRule {
   return found as SystemScheduleNoticeRule;
 }
 
+/** The rule once Mimi herself has changed it to what `check` wants (never resolves otherwise). */
+function changed(
+  f: Setup,
+  id: SystemScheduleRuleId,
+  check: (rule: SystemScheduleNoticeRule) => boolean,
+): Promise<SystemScheduleNoticeRule> {
+  const rules = f.h.wiring.ruleStore;
+  return new Promise((resolve) => {
+    const off = rules.onChange(() => {
+      const found = rules.get(id) as SystemScheduleNoticeRule | undefined;
+      if (!found || !check(found)) return;
+      off();
+      resolve(found);
+    });
+  });
+}
+
 function due(f: Setup, id: SystemScheduleRuleId, occurrence: number): RuleScheduleDue {
   return {
     occurrence,
@@ -523,6 +540,29 @@ describe("the daily Focus organize", () => {
     f.proactive.dispose();
     expect((await fire()).status).toBe("failed");
     expect(focus.runs).toEqual(["schedule"]);
+  });
+
+  test("a time or switch changed after Mimi started moves the rule", async () => {
+    env.clock = NIGHT - 2 * HOUR;
+    organize = { enabled: true };
+    const f = await setup({}, undefined, () => "UTC", { organizeFocus: organizer().organizeFocus });
+    const first = rule(f, "system-focus-organize");
+    organize = { enabled: true, time: "21:00" };
+    // The settings change alone moves it: the test does not ask Mimi to sync.
+    const retimed = changed(f, "system-focus-organize", (row) => row.when.cron === "0 21 * * *");
+    f.h.wiring.settingsChanged();
+    const moved = await retimed;
+    expect(moved).toMatchObject({
+      state: "active",
+      when: { cron: "0 21 * * *" },
+      wake: { status: "scheduled", occurrence: Date.UTC(2023, 10, 15, 21, 0) },
+    });
+    expect(moved.version).toBeGreaterThan(first.version);
+    organize = { enabled: false, time: "21:00" };
+    const switchedOff = changed(f, "system-focus-organize", (row) => row.state === "paused");
+    f.h.wiring.settingsChanged();
+    await switchedOff;
+    expect(rule(f, "system-focus-organize").state).toBe("paused");
   });
 
   test("switched off before its occurrence, or Focus not composed: nothing runs", async () => {
