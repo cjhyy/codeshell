@@ -16,6 +16,7 @@ import { createReplyModels, replyModelChannel } from "../pet/pet-notice-reply-mo
 import {
   createFocusOrganizer,
   cutBatches,
+  ORGANIZE_LEASE_MS,
   ORGANIZE_QUESTION_CHARS,
   ORGANIZE_SEGMENT_CHARS,
   type FocusOrganizeDeps,
@@ -771,5 +772,79 @@ describe("what one batch can hold", () => {
         .days[0]!.records.map((record) => record.text)
         .sort(),
     ).toEqual(["claude:b 的标题", "做了"]);
+  });
+});
+
+describe("what changes while a run is going", () => {
+  test("a session ignored after the first batch is left out of the later questions", async () => {
+    let plans = 0;
+    const f = harness({
+      segments: spread(2, 20),
+      plan: (plan) => (++plans === 2 ? { ...plan, ignored: ["claude:d1n0"] } : plan),
+    });
+    expect(await f.organizer.start("manual")).toMatchObject({ status: "done" });
+    expect(f.asked).toHaveLength(2);
+    expect(JSON.stringify(f.asked[0])).toContain("claude:d0n0");
+    expect(JSON.stringify(f.asked[1])).not.toContain("claude:d1n0");
+    expect(f.asked[1]!.segments).toHaveLength(19);
+    const runs = f.calls.flatMap((call) => (call.type === "run" ? [call.run] : []));
+    expect(runs[1]!.seen.some((mark) => mark.session === "claude:d1n0")).toBe(false);
+  });
+
+  test("windows that throw when told cannot fail a run", async () => {
+    const f = harness({
+      segments: [segment("claude:s1")],
+      patch: {
+        changed: () => {
+          throw new Error("window destroyed");
+        },
+      },
+    });
+    expect(await f.organizer.start("manual")).toMatchObject({ status: "done", records: 1 });
+    expect(f.organizer.status().state).toBe("idle");
+  });
+
+  test("a batch that fails to be stored is still counted in the log", async () => {
+    const f = harness({ segments: [segment("claude:s1")], failOn: "run" });
+    expect(await f.organizer.start("manual")).toMatchObject({ status: "failed", code: "storage" });
+    expect(f.traces).toContainEqual(
+      expect.objectContaining({
+        event: "batch",
+        batch: 1,
+        batches: 1,
+        segments: 1,
+        records: 0,
+        failure: "storage",
+      }),
+    );
+  });
+
+  test("the claim lasts 15 minutes and the question is given the run's timeout", async () => {
+    expect(ORGANIZE_LEASE_MS).toBe(15 * 60_000);
+    let aborted = false;
+    const f = harness({
+      segments: [segment("claude:s1")],
+      patch: {
+        timeoutMs: 20,
+        models: () => ({
+          channel: "external",
+          models: [
+            ({ signal }) =>
+              new Promise<string>((_, reject) =>
+                signal.addEventListener("abort", () => {
+                  aborted = true;
+                  reject(new Error("timed out"));
+                }),
+              ),
+          ],
+        }),
+      },
+    });
+    const started = Date.now();
+    expect(await f.organizer.start("manual")).toMatchObject({ status: "failed", code: "provider" });
+    expect(aborted).toBe(true);
+    expect(Date.now() - started).toBeLessThan(900);
+    const claim = f.calls.find((call) => call.type === "plan");
+    expect(claim).toMatchObject({ claim: { ttlMs: ORGANIZE_LEASE_MS } });
   });
 });

@@ -31,7 +31,12 @@ import {
 /** Starting an external runtime and waiting for its answer takes far longer than a notice reply. */
 export const ORGANIZE_TIMEOUT_MS = 180_000;
 export const ORGANIZE_BATCHES_MAX = 3;
-/** Longer than the slowest batch: two questions, each to at most two models. */
+/**
+ * Longer than the slowest run: reading the excerpts takes up to 120 s before
+ * the first batch, then a batch is two questions of 180 s, each to at most two
+ * models, and the claim is renewed before every batch. The worst case, about
+ * 855 s, stays under these 900 s.
+ */
 export const ORGANIZE_LEASE_MS = 15 * 60_000;
 /** Segments in one question by size as well: with the Focus list and the days, a question stays near 40k characters. */
 export const ORGANIZE_SEGMENT_CHARS = 24_000;
@@ -187,6 +192,14 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
     }
   };
 
+  const changed = () => {
+    try {
+      deps.changed();
+    } catch {
+      // A window that cannot be told does not stop the run.
+    }
+  };
+
   async function ask(
     plan: FocusPlan,
     segments: readonly FocusSegment[],
@@ -283,7 +296,7 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
       batches,
       ...(status.last ? { last: status.last } : {}),
     };
-    deps.changed();
+    changed();
   }
 
   async function run(trigger: FocusTrigger, startedAt: number): Promise<FocusOrganizeResult> {
@@ -332,12 +345,19 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
       const batches = cutBatches(usable.kept).slice(0, ORGANIZE_BATCHES_MAX);
       left = digests.left + usable.kept.length;
       const sessions = new Set<string>();
-      for (const [index, segments] of batches.entries()) {
+      for (const [index, all] of batches.entries()) {
         progress(trigger, startedAt, index + 1, batches.length);
         if (index > 0) {
           // Renew the claim and see what the last batch, and the owner, changed meanwhile.
           plan = await deps.log({ type: "plan", now: now(), claim });
           if (plan.busy) return failed({ code: "busy" });
+        }
+        // A session ignored since the excerpts were read is not told to a model.
+        const ignored = new Set(plan.ignored);
+        const segments = all.filter((segment) => !ignored.has(segment.session));
+        if (!segments.length) {
+          left -= all.length;
+          continue;
         }
         const tally: Tally = { questions: 0, answers: 0, rejected: [], missing: 0 };
         const batch = await organizeBatch(plan, segments, tally);
@@ -356,17 +376,23 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
         const seen = new Map<string, number>();
         for (const segment of segments)
           seen.set(segment.session, Math.max(seen.get(segment.session) ?? 0, segment.to));
-        const saved = await deps.log({
-          type: "run",
-          run: {
-            trigger,
-            ...batch,
-            seen: [...seen].map(([session, at]) => ({ session, at })),
-            left: left - segments.length,
-          },
-        });
+        let saved: { records: number; newItems: number };
+        try {
+          saved = await deps.log({
+            type: "run",
+            run: {
+              trigger,
+              ...batch,
+              seen: [...seen].map(([session, at]) => ({ session, at })),
+              left: left - all.length,
+            },
+          });
+        } catch (error) {
+          trace({ ...counted, records: 0, newItems: 0, failure: "storage" });
+          throw error;
+        }
         trace({ ...counted, records: saved.records, newItems: saved.newItems });
-        left -= segments.length;
+        left -= all.length;
         records += saved.records;
         newItems += saved.newItems;
         for (const segment of segments) sessions.add(segment.session);
@@ -402,7 +428,7 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
         })
         .finally(() => {
           running = undefined;
-          deps.changed();
+          changed();
         });
       return running;
     },
