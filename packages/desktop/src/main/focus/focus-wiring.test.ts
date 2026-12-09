@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -228,6 +228,13 @@ describe("Focus in Main's composition", () => {
 });
 
 describe("the model an organize asks", () => {
+  // Resolving a model also reads the user's model catalog under HOME: never the real one.
+  beforeEach(() => {
+    const home = mkdtempSync(join(tmpdir(), "focus-models-"));
+    const restore = setTestHome(home);
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }), restore);
+  });
+
   /** Mimi on Claude Code; two API connections. */
   function settings(organize?: Record<string, unknown>, pet: Record<string, unknown> = {}) {
     return {
