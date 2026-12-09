@@ -754,6 +754,9 @@ jobs:
       - name: Focus session links, usage, and visibility
         timeout-minutes: 4
         run: xvfb-run -a node scripts/run-isolated-node-smoke.mjs --private-keyring packages/desktop/scripts/e2e-focus-items.mjs
+      - name: Focus organize through Main, Host and an API model
+        timeout-minutes: 4
+        run: xvfb-run -a node scripts/run-isolated-node-smoke.mjs --private-keyring packages/desktop/scripts/e2e-focus-organize.mjs
       - name: Scheduled Host Engine streams while Main is busy
         timeout-minutes: 4
         run: xvfb-run -a node scripts/run-isolated-node-smoke.mjs --private-keyring packages/desktop/scripts/e2e-hosted-automation.mjs
