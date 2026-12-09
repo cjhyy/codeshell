@@ -34,6 +34,7 @@ import type { McpBridgeHandle } from "../shared/mcp-bridge.js";
 import type { ExternalHostMcpServer } from "../shared/host-mcp-servers.js";
 import type { ExternalRuntimeTurnInput } from "../turn-input.js";
 import { buildClaudeUserMessage } from "./user-message.js";
+import { withoutInheritedClaudeEnv } from "./child-env.js";
 
 export interface ClaudeRuntimeOptions {
   cwd: string;
@@ -286,12 +287,12 @@ export class ClaudeCodeRuntime {
       child = spawn(this.options.command ?? "claude", args, {
         cwd: this.options.cwd,
         env: buildRuntimeSpawnEnv({
-          base: {
+          base: withoutInheritedClaudeEnv({
             ...process.env,
             ...(this.options.searchPath ? { PATH: this.options.searchPath } : {}),
             // Ask the CLI for its own turn-over signal (see `onLine`'s idle).
             [CLAUDE_SESSION_STATE_ENV]: "1",
-          },
+          }),
           bridgeToken: {
             name: this.options.bridge.tokenEnvVar,
             value: this.options.bridge.token,
