@@ -42,6 +42,15 @@ function text(node: any): string {
   return children.length > 0 ? children.map(text).join("") : (node.textContent ?? "");
 }
 
+/** The texts a control's `aria-describedby` names, in order. */
+function descriptions(container: any, control: any): string[] {
+  const ids = String(control.getAttribute("aria-describedby") ?? "").split(" ");
+  return ids.filter(Boolean).map((id) => {
+    const [described] = find(container, "id", id);
+    return described ? text(described) : `<no #${id}>`;
+  });
+}
+
 const MODELS: ModelOption[] = [
   { key: "main", label: "GPT-4o", provider: "OpenAI" },
   { key: "claude-code/sonnet", label: "Claude Code · Sonnet", provider: "Claude Code" },
@@ -118,14 +127,14 @@ describe("Mimi settings › 记忆 › Focus 与日报", () => {
     });
   }
 
-  test("off by default at 22:30, following Mimi; the time waits for the switch", async () => {
+  test("off by default at 22:30, following Mimi; the time can be set before switching on", async () => {
     const fake = settingsFake();
     const { container, parts } = await mount(fake);
     expect(text(container)).toContain("Focus 与日报");
     expect(text(container)).toContain("每天自动整理");
     expect(parts().toggle.getAttribute("aria-checked")).toBe("false");
     expect(reactPropsOf(parts().time).value).toBe("22:30");
-    expect(reactPropsOf(parts().time).disabled).toBe(true);
+    expect(reactPropsOf(parts().time).disabled).toBeFalsy();
     expect(parts().model.value).toBe("");
     expect(parts().model.options).toEqual([
       { value: "", label: "跟随 Mimi" },
@@ -143,7 +152,6 @@ describe("Mimi settings › 记忆 › Focus 与日报", () => {
     );
     expect(fake.writes).toEqual([{ enabled: true }]);
     expect(parts().toggle.getAttribute("aria-checked")).toBe("true");
-    expect(reactPropsOf(parts().time).disabled).toBe(false);
 
     await settle(() => reactPropsOf(parts().time).onChange({ target: { value: "07:1" } }));
     expect(parts().time.getAttribute("aria-invalid")).toBe("true");
@@ -247,6 +255,31 @@ describe("Mimi settings › 记忆 › Focus 与日报", () => {
     await fake.changeElsewhere({ enabled: false, time: "06:00" });
     expect(parts().toggle.getAttribute("aria-checked")).toBe("false");
     expect(reactPropsOf(parts().time).value).toBe("05:4");
+    // Switched off meanwhile, the half-typed time can still be finished: never stuck.
+    expect(reactPropsOf(parts().time).disabled).toBeFalsy();
+    await settle(() => reactPropsOf(parts().time).onChange({ target: { value: "05:45" } }));
+    await settle(() => reactPropsOf(parts().time).onBlur());
+    expect(fake.writes).toEqual([{ time: "05:45" }]);
+    expect(fake.stored()).toEqual({ enabled: false, time: "05:45" });
+  });
+
+  test("each control names the text that explains it, the time's error included", async () => {
+    const fake = settingsFake({ modelKey: "removed" });
+    const { container, parts } = await mount(fake);
+    const daily =
+      "每天这个时间整理一次，会调用下面的模型。电脑睡着或没开错过了，下次打开时补一次。默认关闭。";
+    expect(descriptions(container, parts().toggle)).toEqual([daily]);
+    expect(descriptions(container, parts().time)).toEqual([daily]);
+    await settle(() => reactPropsOf(parts().time).onChange({ target: { value: "07:1" } }));
+    expect(descriptions(container, parts().time)).toEqual([
+      daily,
+      "时间没填完整，改好之前不会保存。",
+    ]);
+    const model = find(container, "data-focus-organize-model")[0];
+    expect(descriptions(container, model)).toEqual([
+      "手动整理和每天自动整理都用它。选的模型用不了时整理会直接失败，不会换用其他模型。",
+      "这个模型现在用不了，整理会失败。请换一个，或改回跟随 Mimi。",
+    ]);
   });
 
   test("unreadable settings say so and can be read again", async () => {

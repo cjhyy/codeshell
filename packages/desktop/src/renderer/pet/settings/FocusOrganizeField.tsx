@@ -210,6 +210,9 @@ export function FocusOrganizeField({
   const missing = chosen !== undefined && !models.some((option) => option.key === chosen);
   const dailyLabel = t("mimiSettings.focus.dailyLabel");
   const modelLabel = t("mimiSettings.focus.modelLabel");
+  const timeValid = isFocusOrganizeTime(time);
+  const described = (...parts: Array<string | false>) =>
+    parts.filter((part): part is string => part !== false).join(" ");
   return (
     <Card className="rounded-2xl" data-pet-setting="focus-organize">
       <CardHeader className="space-y-1.5">
@@ -221,29 +224,34 @@ export function FocusOrganizeField({
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0 space-y-0.5">
               <Label htmlFor={`${ids}-daily`}>{dailyLabel}</Label>
-              <p className="text-xs text-muted-foreground">{t("mimiSettings.focus.dailyHint")}</p>
+              <p id={`${ids}-daily-hint`} className="text-xs text-muted-foreground">
+                {t("mimiSettings.focus.dailyHint")}
+              </p>
             </div>
             <Switch
               id={`${ids}-daily`}
               checked={stored.enabled}
               aria-label={dailyLabel}
+              aria-describedby={`${ids}-daily-hint`}
               data-focus-organize-switch
               onCheckedChange={(enabled) => change({ enabled }, { enabled })}
             />
           </div>
+          {/* Editable while off too: the time is its own setting, and a time
+              half-typed when the switch goes off elsewhere can still be finished. */}
           <Input
             type="time"
             className="w-32"
             aria-label={t("mimiSettings.focus.timeAria")}
-            aria-invalid={!isFocusOrganizeTime(time) || undefined}
+            aria-invalid={!timeValid || undefined}
+            aria-describedby={described(`${ids}-daily-hint`, !timeValid && `${ids}-time-error`)}
             data-focus-organize-time
             value={time}
-            disabled={!stored.enabled}
             onChange={(event) => editTime(event.target.value)}
             onBlur={flush}
           />
-          {!isFocusOrganizeTime(time) && (
-            <p role="alert" className="text-xs text-status-err">
+          {!timeValid && (
+            <p id={`${ids}-time-error`} role="alert" className="text-xs text-status-err">
               {t("mimiSettings.focus.invalidTime")}
             </p>
           )}
@@ -251,13 +259,18 @@ export function FocusOrganizeField({
         <div className="grid gap-2" data-focus-organize-field="model">
           <div className="min-w-0 space-y-0.5">
             <div className="text-sm font-medium">{modelLabel}</div>
-            <p className="text-xs text-muted-foreground">{t("mimiSettings.focus.modelHint")}</p>
+            <p id={`${ids}-model-hint`} className="text-xs text-muted-foreground">
+              {t("mimiSettings.focus.modelHint")}
+            </p>
           </div>
           <SimpleSelect
             ariaLabel={modelLabel}
             className="w-full max-w-sm"
             value={chosen ?? ""}
-            triggerProps={{ "data-focus-organize-model": true }}
+            triggerProps={{
+              "data-focus-organize-model": true,
+              "aria-describedby": described(`${ids}-model-hint`, missing && `${ids}-model-missing`),
+            }}
             onChange={(key) =>
               change({ modelKey: key || undefined }, { modelKey: key ? key : null })
             }
@@ -275,7 +288,12 @@ export function FocusOrganizeField({
             ]}
           />
           {missing && (
-            <p role="status" className="text-xs text-status-warn" data-focus-organize-missing>
+            <p
+              id={`${ids}-model-missing`}
+              role="status"
+              className="text-xs text-status-warn"
+              data-focus-organize-missing
+            >
               {t("mimiSettings.focus.unavailableHint")}
             </p>
           )}
