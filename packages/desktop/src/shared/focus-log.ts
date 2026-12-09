@@ -266,6 +266,8 @@ export interface FocusSegment {
   day: string;
   title: string;
   project?: string;
+  /** A Claude Code or Codex session's folder: it goes into the record, never into a question. */
+  cwd?: string;
   /** The owner's own words, oldest first. */
   prompts: string[];
   /** The last assistant reply of that day. */
@@ -293,14 +295,29 @@ export type FocusOrganizeFailure =
   | "full"
   /** Mimi uses an API model and none is configured. */
   | "no-model"
+  /** The sessions could not be read; `detail` is what the reader reported. */
+  | "read"
   /** No model gave an answer in the required shape. */
   | "invalid-answer"
+  /** No model answered in time. */
+  | "timeout"
   /** The model or external runtime failed; `detail` is what it reported. */
   | "provider"
   | "storage";
 
 /** Segments the log could not store (a Host-side bug), left out so the rest moves on. Only when some were. */
 type FocusDropped = { dropped?: number };
+
+/**
+ * What this run did not read, so the owner knows; the next run reads it
+ * again. `failed`: a source could not be read at all; `truncated`: more
+ * sessions changed than one read takes and the oldest wait. Only when any.
+ */
+export interface FocusUnread {
+  failed?: Array<"claude" | "codex">;
+  truncated?: FocusSource[];
+}
+type FocusRunNotes = FocusDropped & { unread?: FocusUnread };
 
 export type FocusOrganizeResult =
   | ({
@@ -310,19 +327,23 @@ export type FocusOrganizeResult =
       sessions: number;
       records: number;
       newItems: number;
+      /** Focuses this run's records went to. */
+      items: number;
       left: number;
-    } & FocusDropped)
-  | ({ status: "empty"; at: number; trigger: FocusTrigger } & FocusDropped)
+    } & FocusRunNotes)
+  | ({ status: "empty"; at: number; trigger: FocusTrigger } & FocusRunNotes)
   | ({
       status: "failed";
       at: number;
       trigger: FocusTrigger;
       code: FocusOrganizeFailure;
       detail?: string;
+      /** Which kind of model failed: for `invalid-answer`, `timeout` and `provider`. */
+      by?: FocusChannel;
       /** Records stored by batches that finished before the failure. */
       records: number;
       left: number;
-    } & FocusDropped);
+    } & FocusRunNotes);
 
 export type FocusOrganizeStatus =
   | { state: "idle"; last?: FocusOrganizeResult }

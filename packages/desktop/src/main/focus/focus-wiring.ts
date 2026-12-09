@@ -22,6 +22,15 @@ import { createFocusOrganizer } from "./focus-organize.js";
  */
 const ORGANIZE_MAX_TOKENS = 16_000;
 
+/** Shown after 「整理失败：」, each a whole phrase; never the notice reply's words. */
+const FOCUS_QUESTION_MESSAGES = {
+  invalidModel: "Mimi 的外部模型设置无效",
+  notReady: "外部模型还没准备好",
+  changed: "外部模型的运行环境变了，请重试",
+  cancelled: "整理已取消",
+  failed: "外部模型没有给出回答",
+};
+
 /**
  * Main's composition of Focus: the log and session reads live in the Host,
  * the model question is asked from here (starting an external runtime is
@@ -35,6 +44,8 @@ export function createDesktopFocus(deps: {
   mimiSessionId(): string | undefined;
   /** Reports the registered projects to the Host's external-session readers, as Mimi does. */
   reportProjects(): Promise<void>;
+  /** The organize lease's owner, the same for this app's data folder across restarts. */
+  leaseOwner?: string;
 }) {
   const cwd = resolveNoRepoCwd();
   const log: FocusLog = (call) => deps.callBusiness("focus/log", call) as never;
@@ -55,7 +66,7 @@ export function createDesktopFocus(deps: {
       preset: "focus-organize",
       traceSource: "focus-organize-external",
       sessionPrefix: FOCUS_QUESTION_PREFIX,
-      label: "Focus 整理",
+      messages: FOCUS_QUESTION_MESSAGES,
       // Each question leaves a hidden Session behind; the CLI's own record is not ours to remove.
       discard: (sessionId) => deps.callBusiness("sessions/deleteFiles", { sessionId }),
     },
@@ -95,6 +106,7 @@ export function createDesktopFocus(deps: {
       return { channel: replyModelChannel(cwd, options), models: createReplyModels(cwd, options) };
     },
     changed,
+    owner: deps.leaseOwner,
     // Counts only (focus-organize.ts): which batch, how many questions and answers, how it ended.
     trace: ({ event, ...counts }) => dlog("main", `focus.organize.${event}`, counts),
   });

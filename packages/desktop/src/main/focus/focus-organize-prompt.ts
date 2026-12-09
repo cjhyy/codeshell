@@ -1,5 +1,6 @@
 import {
   FOCUS_LIMITS,
+  focusCwd,
   focusLine,
   focusRecordKey,
   type FocusPlan,
@@ -121,6 +122,8 @@ function row(value: unknown): Record<string, unknown> | undefined {
 }
 
 export function recordOf(segment: FocusSegment, item: string | null, text: string): FocusRecord {
+  // Only a CLI session needs its folder to open again; the log refuses one on a CodeShell record.
+  const cwd = segment.source === "codeshell" ? undefined : focusCwd(segment.cwd);
   return {
     session: segment.session,
     day: segment.day,
@@ -128,6 +131,7 @@ export function recordOf(segment: FocusSegment, item: string | null, text: strin
     text,
     title: segment.title,
     ...(segment.project ? { project: segment.project } : {}),
+    ...(cwd ? { cwd } : {}),
     source: segment.source,
     at: segment.to,
   };

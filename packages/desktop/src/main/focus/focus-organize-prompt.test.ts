@@ -5,6 +5,7 @@ import {
   ORGANIZE_ITEMS_MAX,
   ORGANIZE_SYSTEM_PROMPT,
   parseOrganizeAnswer,
+  recordOf,
 } from "./focus-organize-prompt.js";
 
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -411,5 +412,21 @@ describe("the answer, one case per rule", () => {
     expect(JSON.parse(batch.user).segments[0].prompts).toEqual(hostile.prompts);
     // An answer that obeyed it has no usable record and is rejected.
     expect(parseOrganizeAnswer('{"records":[]}', batch, { newId: ids() })).toBeUndefined();
+  });
+});
+
+describe("a session's folder", () => {
+  test("goes into a Claude Code or Codex record and never into a question", () => {
+    const withFolder = segment("codex:s2", "2026-12-08", { cwd: "/work/phone" });
+    const batch = buildOrganizeBatch(plan(), [withFolder], "2026-12-08");
+    expect(batch.user).not.toContain("/work/phone");
+    expect(recordOf(withFolder, B, "做了事").cwd).toBe("/work/phone");
+    // A CodeShell session opens by its id; a folder the log would refuse is left out.
+    expect(
+      recordOf(segment("codeshell:s3", "2026-12-08", { cwd: "/work/app" }), null, "做了事"),
+    ).not.toHaveProperty("cwd");
+    expect(
+      recordOf(segment("claude:s1", "2026-12-08", { cwd: "work/app" }), null, "做了事"),
+    ).not.toHaveProperty("cwd");
   });
 });

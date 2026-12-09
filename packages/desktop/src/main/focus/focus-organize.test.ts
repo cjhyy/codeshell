@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FocusLogStore } from "../../host/composition/focus-log-store.js";
 import {
+  FOCUS_ID,
   FOCUS_LIMITS,
   type FocusDaysView,
   type FocusDigestRequest,
+  type FocusDigests,
   type FocusLogCall,
   type FocusOverview,
   type FocusPlan,
@@ -16,6 +18,7 @@ import { createReplyModels, replyModelChannel } from "../pet/pet-notice-reply-mo
 import {
   createFocusOrganizer,
   cutBatches,
+  focusLeaseOwner,
   ORGANIZE_LEASE_MS,
   ORGANIZE_QUESTION_CHARS,
   ORGANIZE_SEGMENT_CHARS,
@@ -198,7 +201,7 @@ describe("cutting batches", () => {
 });
 
 describe("one organize run", () => {
-  test("no new activity asks no model and stores nothing", async () => {
+  test("no new activity asks no model; the run is still stored", async () => {
     const f = harness();
     expect(await f.organizer.start("manual")).toEqual({
       status: "empty",
@@ -206,11 +209,12 @@ describe("one organize run", () => {
       trigger: "manual",
     });
     expect(f.asked).toEqual([]);
-    expect(f.kinds()).toEqual(["plan", "release"]);
+    expect(f.kinds()).toEqual(["plan", "run", "release"]);
     expect(f.requests).toEqual([
       { now: T0, since: T0 - 7 * 24 * 60 * 60_000, seen: {}, ignored: [], limit: 60 },
     ]);
-    expect(f.overview().status.lastRunAt).toBeUndefined();
+    // "Last organized" and what is left move on even when nothing was new.
+    expect(f.overview().status).toMatchObject({ lastRunAt: T0, by: "external", left: 0 });
     expect(f.traces).toEqual([{ event: "finished", status: "empty", at: T0, trigger: "manual" }]);
   });
 
@@ -229,6 +233,7 @@ describe("one organize run", () => {
       sessions: 2,
       records: 3,
       newItems: 0,
+      items: 0,
       left: 0,
     });
     expect(f.kinds()).toEqual(["plan", "run", "release"]);
@@ -279,6 +284,7 @@ describe("one organize run", () => {
       at: T0,
       trigger: "manual",
       code: "provider",
+      by: "external",
       detail: "额度用完了 请稍后再试",
       records: 20,
       left: 44,
@@ -323,6 +329,7 @@ describe("one organize run", () => {
         at: T0,
         trigger: "manual",
         code: "invalid-answer",
+        by: "external",
         records: 0,
         left: 1,
       },
@@ -684,6 +691,7 @@ describe("what one batch can hold", () => {
       sessions: 2,
       records: 2,
       newItems: 0,
+      items: 0,
       left: 0,
       dropped: 3,
     });
@@ -851,9 +859,135 @@ describe("what changes while a run is going", () => {
       },
     });
     // Only the run's timeout aborts this model; without it the run would never end.
-    expect(await f.organizer.start("manual")).toMatchObject({ status: "failed", code: "provider" });
+    expect(await f.organizer.start("manual")).toMatchObject({
+      status: "failed",
+      code: "timeout",
+      by: "external",
+    });
     expect(aborted).toBe(true);
     const claim = f.calls.find((call) => call.type === "plan");
     expect(claim).toMatchObject({ claim: { ttlMs: ORGANIZE_LEASE_MS } });
+  });
+});
+
+describe("what a run reports", () => {
+  const read = (digests: Partial<FocusDigests>) => async (): Promise<FocusDigests> => ({
+    segments: [],
+    left: 0,
+    sources: { claude: { enabled: true }, codex: { enabled: true } },
+    ...digests,
+  });
+
+  test("sessions that cannot be read are a read failure, and the claim is released", async () => {
+    const f = harness({
+      patch: {
+        digests: async () => {
+          throw new Error("history reader stopped");
+        },
+      },
+    });
+    expect(await f.organizer.start("manual")).toEqual({
+      status: "failed",
+      at: T0,
+      trigger: "manual",
+      code: "read",
+      detail: "history reader stopped",
+      records: 0,
+      left: 0,
+    });
+    expect(f.kinds()).toEqual(["plan", "release"]);
+  });
+
+  test("sources this run could not read, or read only in part, come with the result", async () => {
+    const partly = harness({
+      patch: {
+        digests: read({
+          segments: [segment("claude:s1")],
+          sources: {
+            claude: { enabled: true, truncated: true },
+            codex: { enabled: true, error: "EACCES" },
+          },
+          native: { truncated: true },
+        }),
+      },
+    });
+    expect(await partly.organizer.start("manual")).toMatchObject({
+      status: "done",
+      unread: { failed: ["codex"], truncated: ["codeshell", "claude"] },
+    });
+    // Before the projects are known the Host reads no CLI session; the owner hears of it.
+    const early = harness({
+      patch: {
+        digests: read({
+          sources: {
+            claude: { enabled: true, error: "project list not loaded" },
+            codex: { enabled: false },
+          },
+        }),
+      },
+    });
+    expect(await early.organizer.start("manual")).toEqual({
+      status: "empty",
+      at: T0,
+      trigger: "manual",
+      unread: { failed: ["claude"] },
+    });
+    // A source that is off was not left unread; a clean read reports nothing.
+    const clean = harness({ segments: [segment("claude:s1")] });
+    expect(await clean.organizer.start("manual")).not.toHaveProperty("unread");
+  });
+
+  test("a done run says how many Focuses its records went to", async () => {
+    const f = harness({
+      segments: [segment("claude:a"), segment("claude:b"), segment("claude:c")],
+      answers: [
+        (question) => ({
+          newItems: [
+            { key: "n1", title: "一" },
+            { key: "n2", title: "二" },
+          ],
+          records: [
+            { ref: question.segments[0]!.ref, item: "n1", text: "做了一" },
+            { ref: question.segments[1]!.ref, item: "n1", text: "又做了一" },
+            { ref: question.segments[2]!.ref, item: "n2", text: "做了二" },
+          ],
+        }),
+      ],
+    });
+    expect(await f.organizer.start("manual")).toMatchObject({
+      status: "done",
+      records: 3,
+      newItems: 2,
+      items: 2,
+    });
+  });
+
+  test("a lease owner kept across restarts renews the lease a stopped run left behind", async () => {
+    const owner = focusLeaseOwner("/fixture/user-data");
+    expect(owner).toMatch(FOCUS_ID);
+    expect(focusLeaseOwner("/fixture/user-data")).toBe(owner);
+    expect(focusLeaseOwner("/fixture/other")).not.toBe(owner);
+    // The app quit while releasing: its lease is still in place.
+    const before = harness({
+      segments: [segment("claude:s1")],
+      failOn: "release",
+      patch: { owner },
+    });
+    expect(await before.organizer.start("manual")).toMatchObject({ status: "done" });
+    expect(before.leased()).toBe(true);
+    const restart = (patch: Partial<FocusOrganizeDeps>) =>
+      createFocusOrganizer({
+        log: async (call) => before.open().run(call, permit()) as never,
+        digests: read({}),
+        models: () => ({ channel: "api", models: [] }),
+        changed: () => undefined,
+        now: () => T0,
+        ...patch,
+      });
+    // Another app data folder waits it out ...
+    expect(await restart({}).start("manual")).toMatchObject({ status: "failed", code: "busy" });
+    // ... the same one takes it over at once.
+    expect(await restart({ owner }).start("manual")).toMatchObject({ status: "empty" });
+    expect(before.leased()).toBe(false);
   });
 });

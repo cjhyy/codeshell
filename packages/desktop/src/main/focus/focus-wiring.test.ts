@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { setTestHome } from "../../../../../tests/helpers/test-home.js";
 import { FocusLogStore } from "../../host/composition/focus-log-store.js";
 import type { FocusSegment } from "../../shared/focus-log.js";
+import { focusLeaseOwner } from "./focus-organize.js";
 import { createDesktopFocus } from "./focus-wiring.js";
 
 const DAY = "2026-12-08";
@@ -49,7 +50,12 @@ async function logged(match: string, count: number) {
 
 /** Mimi on Claude Code: Focus asks through a hidden external question. */
 function setup(
-  options: { runtime?: boolean; digests?: object; reportProjects?: () => Promise<void> } = {},
+  options: {
+    runtime?: boolean;
+    digests?: object;
+    reportProjects?: () => Promise<void>;
+    leaseOwner?: string;
+  } = {},
 ) {
   const home = mkdtempSync(join(tmpdir(), "focus-wiring-"));
   const restore = setTestHome(home);
@@ -62,8 +68,13 @@ function setup(
   const store = new FocusLogStore(join(home, "sessions"));
   const steps: string[] = [];
   const starts: Array<{ sessionId: string; toolProfile?: unknown }> = [];
-  const callBusiness = (async (method: string, input: { type?: string; sessionId?: string }) => {
+  const claims: string[] = [];
+  const callBusiness = (async (
+    method: string,
+    input: { type?: string; sessionId?: string; claim?: { owner: string } },
+  ) => {
     steps.push(method === "focus/log" ? `log:${input.type}` : `${method}:${input.sessionId ?? ""}`);
+    if (input.claim) claims.push(input.claim.owner);
     if (method === "focus/log") return store.run(input, new Int32Array(new SharedArrayBuffer(4)));
     if (method === "focus/digests")
       return {
@@ -111,8 +122,9 @@ function setup(
       (async () => {
         steps.push("projects");
       }),
+    leaseOwner: options.leaseOwner,
   });
-  return { focus, steps, starts, sent };
+  return { focus, steps, starts, sent, claims };
 }
 
 describe("Focus in Main's composition", () => {
@@ -170,13 +182,18 @@ describe("Focus in Main's composition", () => {
     ]);
   });
 
-  test("a failed question says it was Focus's", async () => {
+  test("a failed question says what went wrong in Focus's own words", async () => {
     const f = setup({ runtime: false });
     const result = await f.focus.organizer.start("manual");
-    expect(result).toMatchObject({ status: "failed", code: "provider" });
-    const detail = result.status === "failed" ? (result.detail ?? "") : "";
-    expect(detail).toContain("Focus 整理");
-    expect(detail).not.toContain("通知回复");
+    expect(result).toMatchObject({ status: "failed", code: "provider", by: "external" });
+    expect(result.status === "failed" ? result.detail : undefined).toBe("外部模型还没准备好");
+  });
+
+  test("the organize lease is held under the owner it is given", async () => {
+    const owner = focusLeaseOwner("/fixture/user-data");
+    const f = setup({ leaseOwner: owner });
+    expect(await f.focus.organizer.start("manual")).toMatchObject({ status: "done" });
+    expect(f.claims).toEqual([owner]);
   });
 
   test("a source that failed or left its oldest sessions unread is logged by name only", async () => {

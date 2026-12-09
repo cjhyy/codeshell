@@ -269,7 +269,16 @@ async function apiModel() {
     const first = await organize(win);
     assert.deepEqual(
       { ...first, at: 0 },
-      { status: "done", at: 0, trigger: "manual", sessions: 3, records: 3, newItems: 1, left: 0 },
+      {
+        status: "done",
+        at: 0,
+        trigger: "manual",
+        sessions: 3,
+        records: 3,
+        newItems: 1,
+        items: 1,
+        left: 0,
+      },
     );
     assert.equal(questions.length, 1);
     assert.deepEqual(
@@ -375,7 +384,8 @@ async function apiModel() {
       .split("\n");
     assert.deepEqual(
       log.map((line) => JSON.parse(line).kind),
-      ["run", "edit", "edit", "run"],
+      // The third organize found nothing new and is stored all the same.
+      ["run", "edit", "edit", "run", "run"],
     );
     assert(!(await readdir(sessionsDir)).includes(".focus-organize-lease.json"));
     console.log(
@@ -426,7 +436,16 @@ async function externalModel() {
     }
     assert.deepEqual(
       { ...result, at: 0 },
-      { status: "done", at: 0, trigger: "manual", sessions: 1, records: 1, newItems: 1, left: 0 },
+      {
+        status: "done",
+        at: 0,
+        trigger: "manual",
+        sessions: 1,
+        records: 1,
+        newItems: 1,
+        items: 1,
+        left: 0,
+      },
     );
     const overview = await read(win, { view: "overview" });
     assert.deepEqual(

@@ -1,5 +1,13 @@
 import type { ReplyModel } from "./pet-notice-reply-interpreter.js";
 
+/** A model that did not answer in time; `onError` gets this, whatever the model rejected with. */
+export class ModelTimeoutError extends Error {
+  constructor() {
+    super("model timed out");
+    this.name = "ModelTimeoutError";
+  }
+}
+
 /** Build a fresh, provider-pinned chain once per question, or use an explicit fixed chain. */
 export type ProactiveModelSource = readonly ReplyModel[] | (() => readonly ReplyModel[]);
 
@@ -32,8 +40,9 @@ export async function askModels<T>(input: {
         model({ systemPrompt: input.systemPrompt, user: input.user, signal: controller.signal }),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
-            controller.abort();
-            reject(new Error("model timed out"));
+            const timeout = new ModelTimeoutError();
+            controller.abort(timeout);
+            reject(timeout);
           }, input.timeoutMs ?? 30_000);
           (timer as { unref?: () => void }).unref?.();
         }),
@@ -42,7 +51,9 @@ export async function askModels<T>(input: {
       if (parsed !== undefined) return parsed;
       input.onError?.(new Error("model gave an invalid answer"), index);
     } catch (error) {
-      input.onError?.(error, index);
+      // A model stopped by the timeout may reject first, with its own abort error.
+      const reason: unknown = controller.signal.reason;
+      input.onError?.(reason instanceof ModelTimeoutError ? reason : error, index);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }

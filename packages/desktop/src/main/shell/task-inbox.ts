@@ -22,6 +22,7 @@ import { createTaskInboxService } from "../task-inbox/task-inbox-service.js";
 import { createTaskInboxBackgroundHost } from "../task-inbox/task-inbox-background-host.js";
 import { registerTaskInboxIpc } from "../task-inbox/task-inbox-ipc.js";
 import { createDesktopFocus } from "../focus/focus-wiring.js";
+import { focusLeaseOwner } from "../focus/focus-organize.js";
 
 /** Connect live native executors and the document-scoped UI to the durable Host projection. */
 export function createDesktopTaskInbox({
@@ -185,6 +186,7 @@ export function createDesktopTaskInbox({
     windows: () => [...mainWindows],
     mimiSessionId,
     reportProjects,
+    leaseOwner: focusLeaseOwner(app.getPath("userData")),
   });
   taskInboxDisposers.push(
     registerTaskInboxIpc(

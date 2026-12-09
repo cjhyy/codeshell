@@ -441,6 +441,7 @@ describe("readFocusDigests", () => {
       digests.segments.map((segment) => ({
         session: segment.session,
         project: segment.project,
+        cwd: segment.cwd,
         prompts: segment.prompts,
         reply: segment.reply,
         state: segment.state,
@@ -449,6 +450,7 @@ describe("readFocusDigests", () => {
       {
         session: "claude:11111111-1111-4111-8111-111111111111",
         project: "app",
+        cwd: "/work/app",
         prompts: ["修登录问题"],
         reply: "已修好，token=[REDACTED]",
         state: "done",
@@ -456,6 +458,7 @@ describe("readFocusDigests", () => {
       {
         session: "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         project: "phone",
+        cwd: "/work/phone",
         prompts: ["附件上传失败后重试"],
         reply: "加了重试。",
         state: "unknown",
