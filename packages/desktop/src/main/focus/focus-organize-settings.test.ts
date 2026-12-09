@@ -52,10 +52,10 @@ describe("main's reads of the Focus organize settings", () => {
     expect(f.reads).toHaveLength(2);
   });
 
-  test("a failed read stands in the defaults, is logged, and is never kept", () => {
+  test("a failed read stands in the defaults, flagged, is logged, and is never kept", () => {
     const f = source({ enabled: true, time: "21:00" });
     f.fail(new Error("EACCES"));
-    expect(f.settings.read()).toEqual({ enabled: false, time: "22:30" });
+    expect(f.settings.read()).toEqual({ enabled: false, time: "22:30", unreadable: true });
     expect(f.logs).toEqual(["pet.focus.settings_read_failed"]);
     f.fail(undefined);
     expect(f.settings.read()).toEqual({ enabled: true, time: "21:00" });

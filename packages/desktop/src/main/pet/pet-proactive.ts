@@ -1,5 +1,5 @@
 import type { FocusOrganizeResult } from "../../shared/focus-log.js";
-import type { FocusOrganizeSettings } from "../../shared/focus-settings.js";
+import type { FocusOrganizeRead } from "../../shared/focus-settings.js";
 import type { MimiProactiveAccess } from "../../shared/mimi-proactive-state.js";
 import type { PetRuleAccess } from "../../shared/mimi-rules.js";
 import type { PetLongTask } from "@cjhyy/code-shell-pet";
@@ -65,7 +65,7 @@ export interface PetProactiveDeps {
   wasSessionViewedSince(sessionId: string, ms: number): boolean;
   settings(): PetNotificationSettings;
   /** `pet.focus.organize` with defaults; read on every sync, like `settings`. */
-  focusOrganize(): FocusOrganizeSettings;
+  focusOrganize(): FocusOrganizeRead;
   /**
    * Focus's organize: the same run as the 「整理」 button, which joins one
    * already in flight. Absent while Focus is not composed; an occurrence
@@ -346,8 +346,9 @@ export function createPetProactive(deps: PetProactiveDeps): PetProactive {
   async function organize(): Promise<RuleWakeOutcome> {
     // Focus reads the projects Mimi reports while she starts.
     if (!started) return outcome("Mimi 没有在运行，这次没有整理。", "failed");
-    if (!deps.focusOrganize().enabled)
-      return outcome("每天整理 Focus 已关闭，这次没有整理。", "failed");
+    const settings = deps.focusOrganize();
+    if (settings.unreadable) return outcome("设置读不出来，这次没有整理。", "failed");
+    if (!settings.enabled) return outcome("每天整理 Focus 已关闭，这次没有整理。", "failed");
     if (!deps.organizeFocus) return outcome("Focus 还没准备好，这次没有整理。", "failed");
     const result = await deps.organizeFocus("schedule");
     deps.log("pet.proactive.focus_organized", {

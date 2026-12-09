@@ -1,6 +1,6 @@
 import type { PetLongTask } from "@cjhyy/code-shell-pet";
 import type { FocusOrganizeResult } from "../../shared/focus-log.js";
-import type { FocusOrganizeSettings } from "../../shared/focus-settings.js";
+import type { FocusOrganizeRead } from "../../shared/focus-settings.js";
 import {
   createReplyModels,
   type ExternalReplyModel,
@@ -32,7 +32,7 @@ export function wirePetProactive(input: {
   >;
   state: MimiProactiveAccess;
   /** `pet.focus.organize` with defaults. */
-  focusOrganize(): FocusOrganizeSettings;
+  focusOrganize(): FocusOrganizeRead;
   /** Focus's organizer: the same run as the 「整理」 button. */
   organizeFocus?(trigger: "schedule"): Promise<FocusOrganizeResult>;
   /** Settings cwd for the models. */

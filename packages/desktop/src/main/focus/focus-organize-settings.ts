@@ -1,5 +1,6 @@
 import {
   focusOrganizeFromSettings,
+  type FocusOrganizeRead,
   type FocusOrganizeSettings,
 } from "../../shared/focus-settings.js";
 
@@ -7,8 +8,8 @@ import {
 const FOCUS_SETTINGS_TTL_MS = 5_000;
 
 export interface FocusOrganizeSettingsSource {
-  /** `pet.focus.organize`; the defaults when the settings cannot be read. */
-  read(): FocusOrganizeSettings;
+  /** `pet.focus.organize`; the defaults, flagged, when the settings cannot be read. */
+  read(): FocusOrganizeRead;
   /** The settings changed or were just written: the next read goes to them. */
   changed(): void;
 }
@@ -36,7 +37,7 @@ export function createFocusOrganizeSettings(options: {
         } catch (error) {
           cached = undefined;
           options.log("pet.focus.settings_read_failed", { error: String(error) });
-          return focusOrganizeFromSettings(undefined);
+          return { ...focusOrganizeFromSettings(undefined), unreadable: true };
         }
       }
       return { ...cached.value };

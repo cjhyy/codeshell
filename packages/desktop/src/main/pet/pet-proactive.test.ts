@@ -34,11 +34,14 @@ let h: Harness | undefined;
 let notifications: Record<string, unknown> = {};
 /** `pet.focus.organize` as the settings hold it. */
 let organize: Record<string, unknown> = {};
+/** The settings cannot be read (main then stands in the defaults, flagged). */
+let organizeUnreadable = false;
 
 beforeEach(async () => {
   await resetNoticeEnv();
   notifications = {};
   organize = {};
+  organizeUnreadable = false;
 });
 afterEach(async () => {
   await cleanupNoticeEnv(h);
@@ -93,7 +96,10 @@ async function setup(
     timezoneOffsetMin: () => 0,
     timezone: zone,
     log: (event) => logs.push(event),
-    focusOrganize: () => focusOrganizeFromSettings({ pet: { focus: { organize } } }),
+    focusOrganize: () =>
+      organizeUnreadable
+        ? { ...focusOrganizeFromSettings(undefined), unreadable: true }
+        : focusOrganizeFromSettings({ pet: { focus: { organize } } }),
     ...(focus.organizeFocus ? { organizeFocus: focus.organizeFocus } : {}),
   });
   if (focus.started !== false) await proactive.start();
@@ -589,6 +595,25 @@ describe("the daily Focus organize", () => {
       ),
     ).toEqual({ status: "failed", detail: "Focus 还没准备好，这次没有整理。" });
     bare.proactive.dispose();
+  });
+
+  test("settings that cannot be read: not organized, said so, and the rule left as it was", async () => {
+    env.clock = NIGHT - HOUR;
+    organize = { enabled: true };
+    const focus = organizer();
+    const f = await setup({}, undefined, () => "UTC", { organizeFocus: focus.organizeFocus });
+    const before = rule(f, "system-focus-organize");
+    organizeUnreadable = true;
+    // Unreadable is not "off": a sync meanwhile does not pause the rule.
+    f.h.wiring.settingsChanged();
+    await f.proactive.sync();
+    expect(rule(f, "system-focus-organize")).toEqual(before);
+    env.clock = NIGHT;
+    expect(await f.proactive.fire(before, due(f, "system-focus-organize", NIGHT))).toEqual({
+      status: "failed",
+      detail: "设置读不出来，这次没有整理。",
+    });
+    expect(focus.runs).toEqual([]);
   });
 
   test("the rule records why a run stored nothing, never sending the owner a message", () => {

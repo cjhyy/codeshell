@@ -1,4 +1,4 @@
-import type { FocusOrganizeSettings } from "../../shared/focus-settings.js";
+import type { FocusOrganizeRead } from "../../shared/focus-settings.js";
 import type { PetRuleAccess } from "../../shared/mimi-rules.js";
 import { localMinuteOfDay } from "./pet-notice-policy.js";
 import type { PetNotificationSettings } from "./pet-notice-settings.js";
@@ -84,7 +84,7 @@ export function heartbeatCron(window: ClockWindow): string {
 
 /** The settings the system schedule rules follow: `pet.notifications` and `pet.focus.organize`. */
 export type SystemScheduleSettings = Pick<PetNotificationSettings, "briefs" | "heartbeat"> & {
-  focusOrganize: FocusOrganizeSettings;
+  focusOrganize: FocusOrganizeRead;
 };
 
 /** What the settings ask of each system schedule rule (the recheck is armed by the heartbeat). */
@@ -117,7 +117,7 @@ export function systemScheduleInputs(
     missedPolicy: "skip",
   };
   const { focusOrganize } = settings;
-  return [
+  const inputs: Array<[SystemScheduleRuleId, SystemScheduleInput]> = [
     [
       "system-brief-morning",
       daily(settings.briefs.morning.time, settings.briefs.morning.enabled, "早报"),
@@ -130,8 +130,14 @@ export function systemScheduleInputs(
       "system-heartbeat",
       { when: heartbeat, state: settings.heartbeat.enabled ? "active" : "paused" },
     ],
-    ["system-focus-organize", daily(focusOrganize.time, focusOrganize.enabled, "整理 Focus")],
   ];
+  // Settings that cannot be read are not the owner switching it off: leave the rule as it is.
+  if (!focusOrganize.unreadable)
+    inputs.push([
+      "system-focus-organize",
+      daily(focusOrganize.time, focusOrganize.enabled, "整理 Focus"),
+    ]);
+  return inputs;
 }
 
 /**

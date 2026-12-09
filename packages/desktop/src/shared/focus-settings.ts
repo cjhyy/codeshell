@@ -15,6 +15,12 @@ export interface FocusOrganizeSettings {
   modelKey?: string;
 }
 
+/**
+ * Main's read of those settings. When they cannot be read the defaults stand
+ * in, flagged `unreadable`: that is not the owner switching it off.
+ */
+export type FocusOrganizeRead = FocusOrganizeSettings & { unreadable?: true };
+
 export const DEFAULT_FOCUS_ORGANIZE_TIME = "22:30";
 
 /** 24-hour local clock time, "00:00" to "23:59". */
