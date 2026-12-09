@@ -8,6 +8,32 @@ breaking.
 
 ## [Unreleased]
 
+## [0.12.0-rc.8] - 2026-12-09
+
+### Added
+
+- The iPhone app can start a Claude Code or Codex session hosted on the computer.
+- The Mimi tab on the iPhone opens Mimi's own session read-only, with its history and live output, and shows Mimi's avatar.
+- Desktop Account settings list trusted phones and can revoke one phone or all of them.
+- The codeshell.site homepage shows the public security filing next to the ICP filing.
+
+### Changed
+
+- New computer passcodes need at least 10 characters.
+- Account relay continuity and the computer passcode are kept, encrypted, across Desktop restarts and registered again after a reconnect.
+- Model questions are drawn from their recorded calls, so a question card stays in place after the session is rebuilt or the window reloads.
+- When a launcher sets `CODE_SHELL_HOME`, user settings, hooks, onboarding and browser policy resolve from that home.
+- The synced-preferences panel was removed from Settings.
+
+### Fixed
+
+- After a Desktop restart, phones that enter the restored computer passcode can connect again. Before, every such connection failed with "这台电脑的授权已失效".
+- On the iPhone, the composer stays above the keyboard. Photos are re-encoded before sending, and image attachments are no longer sent empty. Relay renewal no longer briefly shows the computer as offline. When renewal expires, the app first tries to reconnect with the remembered passcode.
+- Mimi no longer reports a false "处理失败" after a successful reply, and accepts image-only WeChat messages from external runtimes.
+- A session runs only one live turn at a time across the worker and external runtimes. Mimi tasks left running after a runtime switch are repaired at startup.
+- Quitting Desktop during an account credential refresh no longer signs the account out on the next launch.
+- At launch, the saved account shows as restoring instead of signed out.
+
 ## [0.12.0-rc.7] - 2026-12-07
 
 ### Added
