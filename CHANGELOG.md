@@ -18,6 +18,10 @@ breaking.
 - The old Focus page in Activity, its usage per Focus and its summary. The summary's cache and usage receipts are deleted at startup, so they no longer mark usage totals as incomplete.
 - The old summary section in Recent sessions.
 
+### Fixed
+
+- The hidden sessions that Mimi's notice replies, importance checks, briefs and heartbeats leave in CodeShell when it runs on Claude Code or Codex are deleted at the next start, once 15 minutes old, like leftover Focus questions.
+
 ## [0.12.0-rc.8] - 2026-12-09
 
 ### Added
