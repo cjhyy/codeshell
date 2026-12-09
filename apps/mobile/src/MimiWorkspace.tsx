@@ -37,6 +37,7 @@ import { mimiTurnStarts, readMimiAppearance } from "./mimi-avatar";
 import { colors, ui } from "./theme";
 import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
 import { WorkbenchCapabilityMissing, type WorkbenchApi } from "./workbench-api";
+import { transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
 
 type WorkspaceProps = {
   api: WorkbenchApi;
@@ -355,6 +356,7 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
   const [appearance, setAppearance] = useState<string>();
   const sending = useRef(false);
   const list = useRef<FlatList<TranscriptRow>>(null);
+  const scroll = useInvertedChatScroll();
   const legacyScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const canSend = online && !busy && !!draft.trim();
 
@@ -559,9 +561,12 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
           </Text>
         )}
         <FlatList
+          {...transcriptPaint(mimiSession ?? "", loading)}
           ref={list}
           inverted
-          maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 80 }}
+          maintainVisibleContentPosition={scroll.maintainVisibleContentPosition}
+          onScroll={scroll.onScroll}
+          scrollEventThrottle={64}
           style={{ flex: 1 }}
           data={rows}
           keyExtractor={(item) => item.id}

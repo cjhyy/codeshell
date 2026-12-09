@@ -9,7 +9,7 @@ import { SessionChatControls } from "./SessionChatControls";
 import { PhoneComposer } from "./PhoneComposer";
 import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
 import { colors, ui } from "./theme";
-import { newestFirst, useInvertedChatScroll } from "./inverted-chat-scroll";
+import { newestFirst, transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
 
 type ConversationItem = PhoneApp["chat"]["items"][number];
 
@@ -112,6 +112,7 @@ export function PhoneConversation({
         </View>
       ) : null}
       <FlatList
+        {...transcriptPaint(roomId ?? sessionId, loadingHistory)}
         ref={list}
         inverted
         maintainVisibleContentPosition={scroll.maintainVisibleContentPosition}

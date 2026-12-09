@@ -30,6 +30,26 @@ export function visibleContentPosition(
   return scrolledUp ? { minIndexForVisible: 0 } : undefined;
 }
 
+/**
+ * Rows drawn in the first pass. FlatList's default (10, then batches every
+ * 50ms) leaves short tool rows filling part of the screen, then the rest pops
+ * in; this covers a full phone screen in one pass.
+ */
+export const FIRST_PAINT_ROWS = 40;
+
+/**
+ * Props that make a loaded transcript appear in one piece: the list remounts
+ * when loading finishes, so its first render already holds the loaded rows and
+ * draws a full screen of them, instead of growing from an empty mount.
+ */
+export function transcriptPaint(owner: string, loading: boolean) {
+  return {
+    key: `${owner}:${loading ? "loading" : "ready"}`,
+    initialNumToRender: FIRST_PAINT_ROWS,
+    maxToRenderPerBatch: FIRST_PAINT_ROWS,
+  } as const;
+}
+
 /** Scroll state for an inverted transcript (index 0 = newest, offset 0 = live tail). */
 export function useInvertedChatScroll() {
   const [scrolledUp, setScrolledUp] = useState(false);

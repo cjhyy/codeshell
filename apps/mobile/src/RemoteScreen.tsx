@@ -48,7 +48,7 @@ import { usePhoneLanguage } from "./phone-language";
 import { PhonePanelBrowser } from "./PhonePanelBrowser";
 import { PhoneConversation } from "./PhoneConversation";
 import { RecentTranscripts, transcriptPreview } from "./session-preview";
-import { useInvertedChatScroll } from "./inverted-chat-scroll";
+import { transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
 import { KeyboardAvoidingBox, useKeyboardVisible } from "./KeyboardAvoidingBox";
 import { colors, ui } from "./theme";
 
@@ -1150,8 +1150,8 @@ function ChatView({
   useEffect(() => {
     if (settled && app.activeSessionId === sessionId) recent.remember(sessionId, fresh);
   }, [recent, settled, app.activeSessionId, sessionId, fresh]);
-  // A reopened Session shows what it last showed (dimmed, without detail
-  // loading) instead of a blank list until its fresh, verified view arrives.
+  // A reopened Session shows what it last showed (without detail loading)
+  // instead of a blank list until its fresh, verified view arrives.
   const preview = transcriptPreview(loadingHistory, fresh, recent.recall(sessionId));
   const rows = preview.rows;
   const scroll = useInvertedChatScroll();
@@ -1198,10 +1198,11 @@ function ChatView({
         </Text>
       )}
       <FlatList
+        {...transcriptPaint(sessionId, loadingHistory && !preview.stale)}
         ref={list}
         inverted
         maintainVisibleContentPosition={scroll.maintainVisibleContentPosition}
-        style={[{ flex: 1 }, preview.stale && { opacity: 0.55 }]}
+        style={{ flex: 1 }}
         data={rows}
         keyExtractor={(item) => item.id}
         renderItem={renderItem}

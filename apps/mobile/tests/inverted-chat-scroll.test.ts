@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import {
+  FIRST_PAINT_ROWS,
   isScrolledUp,
   newestFirst,
   SCROLLED_UP_OFFSET,
+  transcriptPaint,
   visibleContentPosition,
 } from "../src/inverted-chat-scroll";
 
@@ -28,4 +30,15 @@ test("the visible position is only held while the reader has scrolled up", () =>
   // At the newest end new rows at index 0 must not anchor the view to old rows.
   expect(visibleContentPosition(false)).toBeUndefined();
   expect(visibleContentPosition(true)).toEqual({ minIndexForVisible: 0 });
+});
+
+test("a loaded transcript remounts once and paints a full screen in its first pass", () => {
+  const loading = transcriptPaint("s1", true);
+  const ready = transcriptPaint("s1", false);
+  expect(loading.key).not.toBe(ready.key);
+  expect(transcriptPaint("s1", false).key).toBe(ready.key);
+  expect(transcriptPaint("s2", false).key).not.toBe(ready.key);
+  expect(ready.initialNumToRender).toBe(FIRST_PAINT_ROWS);
+  expect(ready.maxToRenderPerBatch).toBe(FIRST_PAINT_ROWS);
+  expect(FIRST_PAINT_ROWS).toBeGreaterThan(10);
 });
