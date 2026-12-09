@@ -712,6 +712,62 @@ describe("RemoteHostManager", () => {
     await host.stop();
   });
 
+  test("only human approvals reach paired sockets and push notifications", async () => {
+    dir = mkdtempSync(join(tmpdir(), "remote-human-approvals-"));
+    const devices = new TrustedDeviceStore(join(dir, "devices.json"));
+    const device = devices.addDevice({ name: "Phone", secretHash: "secret" });
+    const notices: string[] = [];
+    const host = new RemoteHostManager({
+      devices,
+      onClientEvent() {},
+      pushGateway: {
+        notify: async (_kind: string, id: string) => {
+          notices.push(id);
+        },
+      } as unknown as import("./push-gateway.js").MobilePushGateway,
+    });
+    const { url } = await host.start({ host: "127.0.0.1", port: 0 });
+    const { WebSocket } = await import("ws");
+    const ws = new WebSocket(url.replace(/^http/, "ws") + "/ws");
+    const approvals: string[] = [];
+    try {
+      await new Promise<void>((resolve, reject) => {
+        ws.on("error", reject);
+        ws.on("open", () =>
+          ws.send(
+            JSON.stringify({ type: "auth.device", deviceId: device.id, secretHash: "secret" }),
+          ),
+        );
+        ws.on("message", (raw) => {
+          const message = JSON.parse(String(raw));
+          if (message.type === "auth.ok") {
+            for (const toolName of [
+              "__workspace_action__",
+              "__browser_action__",
+              "__panel_action__",
+              "__ask_user__",
+              "Edit",
+            ])
+              host.broadcastRaw(
+                JSON.stringify({
+                  method: "agent/approvalRequest",
+                  params: { sessionId: "s", requestId: toolName, request: { toolName } },
+                }),
+              );
+          } else if (message.method === "agent/approvalRequest") {
+            approvals.push(message.params.requestId);
+            if (message.params.requestId === "Edit") resolve();
+          }
+        });
+      });
+      expect(approvals).toEqual(["__ask_user__", "Edit"]);
+      expect(notices.map((id) => JSON.parse(id)[1])).toEqual(approvals);
+    } finally {
+      ws.terminate();
+      await host.stop();
+    }
+  });
+
   test("same-device sockets get distinct viewer identities and close independently", async () => {
     dir = mkdtempSync(join(tmpdir(), "remote-host-"));
     const store = new TrustedDeviceStore(join(dir, "devices.json"));

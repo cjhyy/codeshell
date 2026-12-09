@@ -1,3 +1,4 @@
+import { classifyHostRequest } from "@cjhyy/code-shell-host";
 import { MobilePushGateway } from "./push-gateway.js";
 import { stampApprovalClock } from "./approval-clock.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -1027,10 +1028,12 @@ export class RemoteHostManager extends EventEmitter {
    *  every authenticated mobile socket. Unauthenticated sockets are skipped so
    *  a half-paired client never sees session output. */
   broadcastRaw(payload: string): void {
-    if (this.push && payload.includes('"agent/approvalRequest"')) {
+    if (payload.includes('"agent/approvalRequest"')) {
       try {
         const request = JSON.parse(payload);
+        if (classifyHostRequest(request, payload)?.kind === "loopback") return;
         if (
+          this.push &&
           request?.method === "agent/approvalRequest" &&
           typeof request.params?.sessionId === "string" &&
           typeof request.params.requestId === "string" &&
