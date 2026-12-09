@@ -287,7 +287,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
           if (attempt < MAX_TRANSIENT_RECOVERIES) {
             log("account.recover_result", { ...result, attempt });
             // Not an ended authorization: the connect loop retries with backoff.
-            throw new Error("电脑暂时无法连接，正在恢复连接。");
+            throw new Error("电脑暂时无法连接，正在恢复连接。", { cause: error });
           }
           result = { outcome: "rejected", reason: `transient_exhausted:${result.reason}` };
         }
