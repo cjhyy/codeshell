@@ -95,16 +95,17 @@ export function useFocus(active: boolean): FocusData {
     if (!api) return;
     try {
       const status = await api.focusOrganize("start");
-      // A read that started before the run would show it idle.
-      sequence.current += 1;
       setOrganize(status);
+      // A read that started before the run would show it idle; reading again
+      // replaces that read without losing the Focuses it was bringing.
+      void load();
     } catch (cause) {
       toast({
         message: t("focus.organize.startFailed", { error: focusErrorText(cause) }),
         variant: "error",
       });
     }
-  }, [t, toast]);
+  }, [load, t, toast]);
 
   const edit = React.useCallback(
     async (input: FocusEditInput): Promise<{ item?: FocusItem } | null> => {

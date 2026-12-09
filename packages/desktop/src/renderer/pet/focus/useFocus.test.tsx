@@ -166,18 +166,48 @@ describe("useFocus", () => {
 
   test("organizing starts or joins a run; a failure to start is said in words", async () => {
     const fake = install();
-    fake.organize = async (action) => (action === "start" ? RUNNING : IDLE);
+    let started = false;
+    fake.organize = async (action) => {
+      if (action === "start") started = true;
+      return started ? RUNNING : IDLE;
+    };
     const view = await mount(true);
     try {
       await waitForRender("the overview", () => view.state.current.overview !== null);
       await act(async () => view.state.current.organizeNow());
-      expect(fake.organizes).toEqual(["status", "start"]);
+      expect(fake.organizes).toEqual(["status", "start", "status"]);
       expect(view.state.current.organize).toEqual(RUNNING);
       fake.organize = async () => {
         throw new Error(`${IPC}Focus operation is unavailable`);
       };
       await act(async () => view.state.current.organizeNow());
       expect(textOf(view.container)).toContain("没能开始整理：Focus operation is unavailable");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("starting a run while the first read is out still brings the Focuses", async () => {
+    const fake = install();
+    let resolveFirst: (value: FocusOverview) => void = () => undefined;
+    fake.read = () => new Promise<FocusOverview>((resolve) => (resolveFirst = resolve));
+    let started = false;
+    fake.organize = async (action) => {
+      if (action === "start") started = true;
+      return started ? RUNNING : IDLE;
+    };
+    const view = await mount(true);
+    try {
+      fake.read = async () => overview("B");
+      await act(async () => view.state.current.organizeNow());
+      await act(async () => {
+        resolveFirst(overview("A"));
+        await flushMicrotasks();
+      });
+      await waitForRender("the overview", () => view.state.current.overview !== null);
+      expect(view.state.current.overview?.items[0]?.title).toBe("B");
+      // The first read's idle status does not hide the run.
+      expect(view.state.current.organize).toEqual(RUNNING);
     } finally {
       await view.unmount();
     }

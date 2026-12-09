@@ -101,7 +101,7 @@ describe("Focus in recent sessions", () => {
         batches: 2,
       });
       await view.click("data-pet-recent-organize");
-      expect(fake.organizes).toEqual(["status", "start"]);
+      expect(fake.organizes).toEqual(["status", "start", "status"]);
       await fake.changed();
       await view.waitForText("整理中…（第 1 / 2 批）");
       expect(view.props("data-pet-recent-organize").disabled).toBe(true);

@@ -39,9 +39,10 @@ describe("FocusPane", () => {
       expect(fake.reads).toEqual([{ view: "overview" }]);
       expect(view.text()).not.toContain("上次整理");
 
-      fake.organize = async (action) => (action === "start" ? running(0, 0) : { state: "idle" });
+      // Once started, Main reports the run to every status read too.
+      fake.organize = async () => running(0, 0);
       await view.click("data-focus-organize");
-      expect(fake.organizes).toEqual(["status", "start"]);
+      expect(fake.organizes).toEqual(["status", "start", "status"]);
       expect(view.text()).toContain("整理中…正在读会话");
       expect(view.props("data-focus-organize").disabled).toBe(true);
 
@@ -114,7 +115,7 @@ describe("FocusPane", () => {
       await view.waitForText("整理失败：Codex 没有登录（没有改用 API 模型）");
       expect(view.text()).toContain("这次没读到 Claude Code 的会话");
       await view.click("data-focus-status-action", "retry");
-      expect(fake.organizes).toEqual(["status", "start"]);
+      expect(fake.organizes).toEqual(["status", "start", "status"]);
 
       fake.read = async () => kit.focusOverview({ status: { lastRunAt: AT, left: 23 } });
       fake.organize = async () => ({ state: "idle" });
