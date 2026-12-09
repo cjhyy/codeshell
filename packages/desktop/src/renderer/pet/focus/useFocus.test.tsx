@@ -1,0 +1,246 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import type {
+  FocusEditReply,
+  FocusItem,
+  FocusOrganizeStatus,
+  FocusOverview,
+} from "../../../shared/focus-log";
+import { ensureMiniDom, flushMicrotasks, waitForRender } from "../../test-utils/renderHook";
+ensureMiniDom();
+const { ToastProvider } = await import("../../ui/ToastProvider");
+const { useFocus } = await import("./useFocus");
+type FocusData = ReturnType<typeof useFocus>;
+
+const ITEM: FocusItem = {
+  id: "11111111-1111-4111-8111-111111111111",
+  title: "手机 App",
+  note: "",
+  closed: false,
+  revision: 2,
+  createdAt: 1,
+  updatedAt: 1,
+};
+const IDLE: FocusOrganizeStatus = { state: "idle" };
+const RUNNING: FocusOrganizeStatus = {
+  state: "running",
+  trigger: "manual",
+  startedAt: 5,
+  batch: 0,
+  batches: 0,
+};
+const IPC = "Error invoking remote method 'taskInbox:intent': Error: ";
+
+function overview(title: string): FocusOverview {
+  return {
+    items: [{ ...ITEM, title, lastAt: 1, sessions: 0 }],
+    other: { lastAt: 0, sessions: 0 },
+    ignored: [],
+    status: { left: 0, skipped: 0, bytes: 0, full: false },
+  };
+}
+
+function textOf(node: unknown): string {
+  const current = node as { data?: string; textContent?: string; childNodes?: unknown[] };
+  if (current.data !== undefined) return current.data;
+  const children = (current.childNodes ?? []).map(textOf).join("");
+  return children || current.textContent || "";
+}
+
+const testWindow = window as unknown as Record<string, any>;
+const original = testWindow.codeshell;
+afterEach(() => {
+  if (original === undefined) delete testWindow.codeshell;
+  else testWindow.codeshell = original;
+});
+
+function install() {
+  const fake = {
+    reads: [] as unknown[],
+    organizes: [] as string[],
+    edits: [] as unknown[],
+    listeners: new Set<() => void>(),
+    read: async (_query: unknown): Promise<unknown> => overview("A"),
+    organize: async (_action: string): Promise<FocusOrganizeStatus> => IDLE,
+    edit: async (_input: unknown): Promise<FocusEditReply> => ({ status: "saved" }),
+  };
+  testWindow.codeshell = {
+    taskInbox: {
+      focusRead: (query: unknown) => {
+        fake.reads.push(query);
+        return fake.read(query);
+      },
+      focusOrganize: (action: string) => {
+        fake.organizes.push(action);
+        return fake.organize(action);
+      },
+      focusEdit: (input: unknown) => {
+        fake.edits.push(input);
+        return fake.edit(input);
+      },
+      onFocusChanged: (listener: () => void) => {
+        fake.listeners.add(listener);
+        return () => fake.listeners.delete(listener);
+      },
+    },
+  };
+  return fake;
+}
+
+async function mount(active: boolean) {
+  const container = document.createElement("div");
+  const root = createRoot(container as unknown as HTMLElement);
+  const state = { current: undefined as unknown as FocusData };
+  function Probe({ visible }: { visible: boolean }) {
+    state.current = useFocus(visible);
+    return null;
+  }
+  const render = (visible: boolean) =>
+    act(async () => {
+      root.render(
+        <ToastProvider>
+          <Probe visible={visible} />
+        </ToastProvider>,
+      );
+      await flushMicrotasks();
+    });
+  await render(active);
+  return { container, state, render, unmount: () => act(async () => root.unmount()) };
+}
+
+describe("useFocus", () => {
+  test("reads when shown, again on each change notice, and never while hidden", async () => {
+    const fake = install();
+    const view = await mount(false);
+    try {
+      expect(fake.reads).toEqual([]);
+      expect(fake.listeners.size).toBe(0);
+      await view.render(true);
+      await waitForRender("the overview", () => view.state.current.overview !== null);
+      expect(fake.reads).toEqual([{ view: "overview" }]);
+      expect(fake.organizes).toEqual(["status"]);
+      expect(view.state.current.version).toBe(0);
+      fake.read = async () => overview("B");
+      await act(async () => {
+        for (const listener of fake.listeners) listener();
+        await flushMicrotasks();
+      });
+      await waitForRender(
+        "the second read",
+        () => view.state.current.overview?.items[0]?.title === "B",
+      );
+      expect(view.state.current.version).toBe(1);
+      await view.render(false);
+      expect(fake.listeners.size).toBe(0);
+      expect(fake.reads).toHaveLength(2);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a slow read cannot replace a newer one", async () => {
+    const fake = install();
+    let resolveFirst: (value: FocusOverview) => void = () => undefined;
+    fake.read = () => new Promise<FocusOverview>((resolve) => (resolveFirst = resolve));
+    const view = await mount(true);
+    try {
+      fake.read = async () => overview("B");
+      await act(async () => {
+        for (const listener of fake.listeners) listener();
+        await flushMicrotasks();
+      });
+      await waitForRender(
+        "the newer read",
+        () => view.state.current.overview?.items[0]?.title === "B",
+      );
+      await act(async () => {
+        resolveFirst(overview("A"));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(view.state.current.overview?.items[0]?.title).toBe("B");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("organizing starts or joins a run; a failure to start is said in words", async () => {
+    const fake = install();
+    fake.organize = async (action) => (action === "start" ? RUNNING : IDLE);
+    const view = await mount(true);
+    try {
+      await waitForRender("the overview", () => view.state.current.overview !== null);
+      await act(async () => view.state.current.organizeNow());
+      expect(fake.organizes).toEqual(["status", "start"]);
+      expect(view.state.current.organize).toEqual(RUNNING);
+      fake.organize = async () => {
+        throw new Error(`${IPC}Focus operation is unavailable`);
+      };
+      await act(async () => view.state.current.organizeNow());
+      expect(textOf(view.container)).toContain("没能开始整理：Focus operation is unavailable");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("an edit returns what was saved; a newer version, a refusal or a failure is told", async () => {
+    const fake = install();
+    const view = await mount(true);
+    try {
+      await waitForRender("the overview", () => view.state.current.overview !== null);
+      fake.edit = async () => ({ status: "saved", item: ITEM });
+      let result: unknown;
+      await act(async () => {
+        result = await view.state.current.edit({ op: "create", title: "手机 App" });
+      });
+      expect(result).toEqual({ item: ITEM });
+      expect(fake.edits).toEqual([{ op: "create", title: "手机 App" }]);
+
+      fake.edit = async () => ({ status: "stale", item: ITEM });
+      await act(async () => {
+        result = await view.state.current.edit({
+          op: "rename",
+          item: ITEM.id,
+          expectedRevision: 1,
+          title: "新名字",
+        });
+      });
+      expect(result).toBeNull();
+      expect(view.state.current.version).toBe(1);
+      await waitForRender("the reread", () => fake.reads.length === 2);
+      expect(textOf(view.container)).toContain("这个 Focus 刚被改过，已显示最新内容，请再试一次");
+
+      fake.edit = async () => ({ status: "refused", reason: "full" });
+      await act(async () => {
+        result = await view.state.current.edit({ op: "create", title: "又一个" });
+      });
+      expect(result).toBeNull();
+      expect(textOf(view.container)).toContain("进行中的 Focus 已有 100 个，请先结束或合并一些");
+
+      fake.edit = async () => {
+        throw new Error(`${IPC}Invalid Focus edit`);
+      };
+      await act(async () => {
+        result = await view.state.current.edit({ op: "create", title: "x" });
+      });
+      expect(result).toBeNull();
+      expect(textOf(view.container)).toContain("保存失败：Invalid Focus edit");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a window without the Focus calls reads nothing and saves nothing", async () => {
+    testWindow.codeshell = { taskInbox: { list: async () => ({ items: [] }) } };
+    const view = await mount(true);
+    try {
+      expect(view.state.current.available).toBe(false);
+      expect(view.state.current.overview).toBeNull();
+      expect(await view.state.current.edit({ op: "create", title: "x" })).toBeNull();
+      await view.state.current.organizeNow();
+      expect(view.state.current.organize).toBeNull();
+    } finally {
+      await view.unmount();
+    }
+  });
+});
