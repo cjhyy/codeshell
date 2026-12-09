@@ -205,7 +205,6 @@ export function SettingsPanel({
         api={api}
         deviceName={deviceName}
         online={online}
-        relay={relay}
         onBack={() => onSection(null)}
       />
     );
