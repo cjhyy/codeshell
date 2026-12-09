@@ -13,6 +13,8 @@ export class ExternalRuntimeProfileControl {
   private calls = 0;
   private limitReached = false;
   private refusedAfterBudget = 0;
+  /** Ended by this control for calling past the budget, not by the model. */
+  private stoppedForLimit = false;
   private finalReplyUsed = false;
   private interruptRequested = false;
   readonly runYield: NonNullable<ToolContext["runYield"]> = {
@@ -23,17 +25,36 @@ export class ExternalRuntimeProfileControl {
     consume: (reason) => this.reasons.delete(reason),
   };
 
+  /**
+   * Over-budget calls refused before the turn is ended. A provider sends
+   * several calls in one response and every one of them is refused before
+   * the model reads the first refusal, so a single batch must not end it.
+   */
+  static readonly REFUSALS_BEFORE_STOP = 8;
+
   private readonly maxToolCalls: number;
   /** May run once after the budget is spent; empty keeps the hard stop. */
   private readonly finalReplyToolNames: readonly string[];
+  /** This turn's answer is ordinary assistant text, not a reply tool call. */
+  private readonly replyAsText: boolean;
 
   constructor(
-    budget: { maxToolCalls?: number; finalReplyToolNames?: readonly string[] },
+    budget: {
+      maxToolCalls?: number;
+      finalReplyToolNames?: readonly string[];
+      replyAsText?: () => boolean;
+    },
     private readonly isCurrent: () => boolean,
     private readonly interrupt: () => Promise<void>,
   ) {
     this.maxToolCalls = budget.maxToolCalls ?? 6;
     this.finalReplyToolNames = budget.finalReplyToolNames ?? [];
+    this.replyAsText = budget.replyAsText?.() ?? false;
+  }
+
+  /** The budget leaves the turn open for an answer instead of stopping it. */
+  private get answersAfterBudget(): boolean {
+    return this.replyAsText || this.finalReplyToolNames.length > 0;
   }
 
   get replyCommitted(): boolean {
@@ -67,16 +88,16 @@ export class ExternalRuntimeProfileControl {
       if (this.replyCommitted) this.requestInterrupt();
       else if (this.calls >= this.maxToolCalls) {
         this.limitReached = true;
-        // With a reply tool reserved, leave the turn open for that final reply.
-        if (this.finalReplyToolNames.length === 0) this.requestInterrupt();
+        // With a reply still to give, leave the turn open for it.
+        if (!this.answersAfterBudget) this.requestInterrupt();
       }
     }
   }
 
   /**
    * The budget is spent. A reserved reply tool runs once so the owner gets an
-   * answer from what was already found; one other call is refused with that
-   * instruction, and anything after it ends the turn as before.
+   * answer from what was already found; other calls are refused with that
+   * instruction, and a manager that keeps calling anyway is stopped.
    */
   private async runAfterBudget<T>(operation: () => Promise<T>, toolName?: string): Promise<T> {
     this.limitReached = true;
@@ -90,17 +111,20 @@ export class ExternalRuntimeProfileControl {
       }
     }
     if (
-      this.finalReplyToolNames.length > 0 &&
+      this.answersAfterBudget &&
       !this.finalReplyUsed &&
-      this.refusedAfterBudget === 0
+      this.refusedAfterBudget < ExternalRuntimeProfileControl.REFUSALS_BEFORE_STOP
     ) {
       this.refusedAfterBudget++;
       throw new ExternalToolRefusal(
         `The tool-call budget for this turn is used up, so this call did not run. ` +
-          `Call ${this.finalReplyToolNames[0]} now: answer with what you already found ` +
-          `and say plainly what you could not check.`,
+          (this.replyAsText
+            ? `Do not call any more tools. Answer now in normal assistant text `
+            : `Call ${this.finalReplyToolNames[0]} now: answer `) +
+          `with what you already found and say plainly what you could not check.`,
       );
     }
+    this.stoppedForLimit = true;
     this.requestInterrupt();
     throw new ExternalToolRefusal("The manager tool-call limit was reached.");
   }
@@ -109,6 +133,8 @@ export class ExternalRuntimeProfileControl {
     if (!this.isCurrent()) return reason;
     if (this.replyCommitted && (reason === "aborted_tools" || reason === "aborted_streaming"))
       return "completed";
+    // A text-reply turn that ended on its own wrote its answer after the budget.
+    if (this.replyAsText && !this.stoppedForLimit && reason === "completed") return reason;
     if (
       this.limitReached &&
       (reason === "completed" || reason === "aborted_tools" || reason === "aborted_streaming")

@@ -118,6 +118,23 @@ describe("Core transcript browser replay", () => {
     expect(JSON.stringify(replay.items)).not.toContain("eA==");
   });
 
+  test("marks path-only attached images as images so they can be previewed", () => {
+    // External runtimes persist only the paths; the image bytes went to the CLI.
+    const display = transcriptUserDisplay(
+      {
+        content:
+          "看图\n\n<attached-image-paths>\n/w/.code-shell/attachments/s1/0123456789abcdef-IMG_1.jpg\n/w/.code-shell/attachments/s1/0123456789abcdef-shot.PNG\n/w/.code-shell/attachments/s1/0123456789abcdef-unknown.bin\n</attached-image-paths>",
+        displayText: "看图",
+      },
+      { includeAbsolutePaths: true },
+    );
+    expect(display.attachments.map((item) => [item.name, item.mime])).toEqual([
+      ["IMG_1.jpg", "image/jpeg"],
+      ["shot.PNG", "image/png"],
+      ["unknown.bin", undefined],
+    ]);
+  });
+
   test("restores files and human displayText while preserving ordinary user-written XML", () => {
     const transcript = Transcript.inMemory("web-file-fixture");
     transcript.appendMessage(
