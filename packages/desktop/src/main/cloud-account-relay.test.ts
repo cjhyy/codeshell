@@ -777,6 +777,8 @@ test.each(["lost", "kept", "refused"] as const)(
       const enabled = relayState !== "refused";
       expect(controller.relayStatus().computerPasscodeEnabled).toBe(enabled);
       expect(provider.acceptsComputerPasscode(verifier.version)).toBe(enabled);
+      // The Desktop's native gateway learns the restored version from this.
+      expect(controller.computerPasscodeVersion()).toBe(enabled ? verifier.version : undefined);
     } finally {
       await controller.dispose();
     }
