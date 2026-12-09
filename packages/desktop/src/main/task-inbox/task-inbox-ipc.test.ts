@@ -214,7 +214,7 @@ test("the first screen returns each group's background head, counts and projects
   const head = await list(state.event, { groupHead: 2 });
   expect(head.version).toBe(4);
   expect(head.nextCursor).toBeUndefined();
-  expect(head.groupCounts).toEqual({ waiting: 0, running: 7, failed: 4, done: 0 });
+  expect(head.groupCounts).toEqual({ waiting: 0, running: 7, failed: 4, interrupted: 0, done: 0 });
   expect(head.records.map((r: { sourceId: string }) => r.sourceId)).toEqual([
     "j6",
     "j5",
@@ -232,6 +232,7 @@ test("the first screen returns each group's background head, counts and projects
     waiting: 0,
     running: 0,
     failed: 0,
+    interrupted: 0,
     done: 1,
   });
   // A restored Host database can reuse the version number for other rows.
@@ -240,6 +241,7 @@ test("the first screen returns each group's background head, counts and projects
     waiting: 1,
     running: 0,
     failed: 0,
+    interrupted: 0,
     done: 0,
   });
   expect(() => parseTaskInboxListQuery({ groupHead: 2, cursor: "page:x:1" })).toThrow();

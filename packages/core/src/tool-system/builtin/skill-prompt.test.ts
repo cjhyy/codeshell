@@ -37,12 +37,13 @@ describe("bounded skill discovery", () => {
     }
   });
 
-  test("priority is explicit, project, profile, recent, task, then defaults", () => {
+  test("priority is explicit, project, profile or Panel App, recent, task, then defaults", () => {
     const skills = [
       skill("default"),
       skill("query", "处理文档"),
       skill("recent"),
       skill("profile"),
+      skill("studio:export", "", "panel-app"),
       skill("project", "", "project"),
       skill("explicit"),
     ];
@@ -56,6 +57,7 @@ describe("bounded skill discovery", () => {
       "explicit",
       "project",
       "profile",
+      "studio:export",
       "recent",
       "query",
       "default",
@@ -66,6 +68,66 @@ describe("bounded skill discovery", () => {
     );
     expect(listing).toContain("explicit");
     expect(listing).toContain("omitted");
+  });
+
+  test("shares descriptions across large and small catalogs before expanding any skill", () => {
+    const detail = " Keep the original file and report the saved artifact.".repeat(8);
+    const skills = [
+      ...Array.from({ length: 17 }, (_, i) =>
+        skill(`documents:format-${i}`, "Format a file." + detail),
+      ),
+      skill("video:download", "Download a video from its URL." + detail),
+      skill("video:setup", "Configure the download directory." + detail),
+    ];
+    for (const maxTokens of [400, 750]) {
+      const options = { task: "帮我下载这个视频", maxTokens };
+      const parts = buildSkillListingParts(skills, options)!;
+      const rows = parts.items.filter((item) => !item.structural);
+      expect(rows.map((row) => row.id)).toEqual(skills.map((s) => s.name).sort());
+      expect(rows.find((row) => row.id === "video:download")!.text).toContain("Download a video");
+      for (const row of rows) {
+        const prefix = `- ${row.id}: `;
+        expect(row.text.startsWith(prefix), row.id).toBe(true);
+        const preview = row.text.slice(prefix.length);
+        expect(preview.length).toBeGreaterThan(0);
+        expect(skills.find((s) => s.name === row.id)!.description.startsWith(preview)).toBe(true);
+      }
+      expect(estimateStringTokens(joinContextListParts(parts))).toBeLessThanOrEqual(maxTokens);
+      expect(buildSkillListingParts([...skills].reverse(), options)).toEqual(parts);
+      if (maxTokens === 750) {
+        const firstPreview = rows[0]!.text.slice(`- ${rows[0]!.id}: `.length);
+        expect(firstPreview.length).toBeGreaterThan(80);
+      }
+    }
+  });
+
+  test("interleaves namespaces only among equally ranked skills", () => {
+    const skills = [
+      skill("alpha:three"),
+      skill("alpha:one"),
+      skill("alpha:two", "matching term"),
+      skill("zeta:two"),
+      skill("zeta:one"),
+    ];
+    const names = rankSkillsForDiscovery(skills, { task: "matching" }).map((s) => s.name);
+    expect(names).toEqual(["alpha:two", "alpha:one", "zeta:one", "alpha:three", "zeta:two"]);
+  });
+
+  test("returns null when the footer fits but no skill name does", () => {
+    expect(buildSkillListingParts([skill("x".repeat(200))], { maxTokens: 55 })).toBeNull();
+  });
+
+  test("when only a few previews fit, their namespaces still take turns", () => {
+    const skills = ["alpha:one", "alpha:two", "zeta:one"].map((name) =>
+      skill(name, "x".repeat(500)),
+    );
+    const namesOnly = buildSkillListingParts(skills.map((s) => ({ ...s, description: "" })))!;
+    const maxTokens = estimateStringTokens(joinContextListParts(namesOnly) + "x".repeat(42));
+    const listing = listingText(skills, { maxTokens });
+    expect(listing).toContain(`- alpha:one: ${"x".repeat(20)}\n`);
+    expect(listing).toContain("- alpha:two:\n");
+    expect(listing).toContain(`- zeta:one: ${"x".repeat(20)}\n`);
+    expect(estimateStringTokens(listing)).toBeLessThanOrEqual(maxTokens);
   });
 
   test("names remain discoverable when descriptions must degrade", () => {

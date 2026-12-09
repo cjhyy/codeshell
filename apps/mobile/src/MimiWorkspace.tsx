@@ -1,7 +1,8 @@
+import { historyPaging } from "./HistoryPaging";
 import { RoomApprovalInbox } from "./RoomApprovalInbox";
 import Feather from "@expo/vector-icons/Feather";
 import { randomUUID } from "expo-crypto";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
@@ -31,9 +32,13 @@ import {
   type MimiPendingInput,
 } from "./mimi-activity";
 import { MarkdownBody } from "./MarkdownBody";
+import { MimiByline } from "./MimiAvatar";
+import { mimiReplyTargets, pollMimiReplies } from "./mimi-reply-fallback";
+import { mimiTurnStarts, readMimiAppearance } from "./mimi-avatar";
 import { colors, ui } from "./theme";
 import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
 import { WorkbenchCapabilityMissing, type WorkbenchApi } from "./workbench-api";
+import { transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
 
 type WorkspaceProps = {
   api: WorkbenchApi;
@@ -348,33 +353,41 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
   const [pending, setPending] = useState<MimiPendingInput[]>([]);
   const [lines, setLines] = useState<LocalLine[]>([]);
   const [busy, setBusy] = useState(false);
+  // The desktop's selected character; unknown until read (default avatar).
+  const [appearance, setAppearance] = useState<string>();
   const sending = useRef(false);
   const list = useRef<FlatList<TranscriptRow>>(null);
+  const scroll = useInvertedChatScroll();
   const legacyScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const canSend = online && !busy && !!draft.trim();
 
+  const legacyDesktop = mimiSession === null;
   useEffect(() => {
     if (!online) {
       setMimiSession((known) => (known === null ? undefined : known));
       return;
     }
-    if (!visible || mimiSession !== undefined) return;
+    // Each visit re-reads, so the avatar follows a character changed on the desktop.
+    if (!visible || legacyDesktop) return;
     let active = true;
-    api.read<{ sessionId?: unknown }>("/api/v1/mobile-workbench/mimi").then(
+    api.read<{ sessionId?: unknown; appearance?: unknown }>("/api/v1/mobile-workbench/mimi").then(
       (value) => {
-        if (active && typeof value?.sessionId === "string" && value.sessionId)
-          setMimiSession(value.sessionId);
+        if (!active) return;
+        setAppearance(readMimiAppearance(value));
+        if (typeof value?.sessionId === "string" && value.sessionId)
+          setMimiSession((known) => known ?? (value.sessionId as string));
       },
       (error) => {
         // A transient failure retries on the next visit; only an older desktop
         // falls back to the original exchange.
-        if (active && error instanceof WorkbenchCapabilityMissing) setMimiSession(null);
+        if (active && error instanceof WorkbenchCapabilityMissing)
+          setMimiSession((known) => (known === undefined ? null : known));
       },
     );
     return () => {
       active = false;
     };
-  }, [api, online, visible, mimiSession]);
+  }, [api, online, visible, legacyDesktop]);
 
   const viewing = typeof mimiSession === "string" ? mimiSession : undefined;
   const { selectSession, activeSessionId, activeRoomId, reloadHistory } = app;
@@ -386,9 +399,44 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
 
   const showing = !!viewing && activeSessionId === viewing;
   const items = showing ? app.chat.items : [];
-  const rows = useMemo(() => transcriptRows(items).reverse(), [items]);
+  const chronological = useMemo(() => transcriptRows(items), [items]);
+  const rows = useMemo(() => [...chronological].reverse(), [chronological]);
+  const turnStarts = useMemo(() => mimiTurnStarts(chronological), [chronological]);
   const unsettled = useMemo(() => unsettledMimiInputs(pending, items), [pending, items]);
   const running = showing && (app.chat.run === "running" || app.chat.run === "waiting");
+  // Safety net: while this phone's view of her Session has failed, the answer
+  // to each delivered message is read from the desktop once its turn ends.
+  // The Session stays the display; a fallback answer is shown only until the
+  // Session shows that message, so a recovered view never duplicates it.
+  const historyFailed = showing && !!app.outputHistoryFailed;
+  const [fallback, setFallback] = useState<Record<string, string | null>>({});
+  const fallbackUnsupported = useRef(false);
+  const fallbackKey = historyFailed ? mimiReplyTargets(unsettled, fallback).join("\n") : "";
+  useEffect(() => {
+    if (!visible || !online || !fallbackKey || fallbackUnsupported.current) return;
+    const ids = fallbackKey.split("\n");
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const round = () =>
+      void pollMimiReplies(ids, (path) => api.read(path)).then(
+        (settled) => {
+          if (!active) return;
+          if (Object.keys(settled).length) setFallback((known) => ({ ...known, ...settled }));
+          else timer = setTimeout(round, 3000);
+        },
+        (error) => {
+          if (!active) return;
+          // An older desktop has no lookup; anything else retries.
+          if (error instanceof WorkbenchCapabilityMissing) fallbackUnsupported.current = true;
+          else timer = setTimeout(round, 3000);
+        },
+      );
+    round();
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [api, visible, online, fallbackKey]);
   // Her turns do not stream the owner's input or host receipts; re-read the
   // Session once a turn ends while this phone still shows its own echo.
   const wasRunning = useRef(false);
@@ -482,7 +530,7 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
   );
   const lineView = (line: LocalLine, index: number) => (
     <View key={"line-" + index} style={styles.reply}>
-      {line.role === "mimi" && <Text style={ui.muted}>Mimi</Text>}
+      {line.role === "mimi" && <MimiByline appearance={appearance} />}
       {line.role === "mimi" ? (
         <MarkdownBody text={line.text} done />
       ) : (
@@ -508,20 +556,52 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
             未能同步 Mimi 的最新消息，稍后会重试。
           </Text>
         )}
+        {showing && app.outputHistoricalGap && !app.outputHistoryFailed && (
+          <Text style={[ui.muted, { fontSize: 12, paddingHorizontal: 16, paddingTop: 4 }]}>
+            较早的部分输出可能不完整。
+          </Text>
+        )}
         <FlatList
+          {...transcriptPaint(mimiSession ?? "", loading)}
           ref={list}
           inverted
-          maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 80 }}
+          maintainVisibleContentPosition={scroll.maintainVisibleContentPosition}
+          onScroll={scroll.onScroll}
+          scrollEventThrottle={64}
           style={{ flex: 1 }}
           data={rows}
           keyExtractor={(item) => item.id}
-          renderItem={({ item }) => <ChatItemView item={item} load={app.loadHistoryDetail} />}
+          renderItem={({ item }) =>
+            turnStarts.has(item.id) ? (
+              <View>
+                <View style={styles.turnByline}>
+                  <MimiByline appearance={appearance} />
+                </View>
+                <ChatItemView item={item} load={app.loadHistoryDetail} />
+              </View>
+            ) : (
+              <ChatItemView item={item} load={app.loadHistoryDetail} />
+            )
+          }
           contentContainerStyle={{ paddingTop: 8, paddingBottom: 12 }}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="interactive"
           ListHeaderComponent={
             <View style={{ paddingHorizontal: 16, gap: 12 }}>
-              {unsettled.map(pendingBubble)}
+              {unsettled.map((input) => {
+                const answer = historyFailed ? fallback[input.clientMessageId] : null;
+                return (
+                  <Fragment key={input.clientMessageId}>
+                    {pendingBubble(input)}
+                    {answer ? (
+                      <View style={styles.reply}>
+                        <MimiByline appearance={appearance} />
+                        <MarkdownBody text={answer} done />
+                      </View>
+                    ) : null}
+                  </Fragment>
+                );
+              })}
               {lines.map(lineView)}
               {running && (
                 <Text accessibilityLiveRegion="polite" style={ui.muted}>
@@ -530,23 +610,7 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
               )}
             </View>
           }
-          ListFooterComponent={
-            showing && (app.historyHasEarlier || app.historyEarlierError) ? (
-              <Pressable
-                style={[ui.ghostButton, { margin: 12 }]}
-                onPress={() => void app.loadEarlierHistory?.().catch(() => {})}
-                disabled={app.historyLoadingEarlier || app.loading.sessionHistory || !online}
-              >
-                <Text style={ui.ghostText}>
-                  {app.historyLoadingEarlier
-                    ? "载入中…"
-                    : app.historyEarlierError
-                      ? "载入失败，重试更早的消息"
-                      : "载入更早的消息"}
-                </Text>
-              </Pressable>
-            ) : undefined
-          }
+          {...historyPaging(app, loading)}
           ListEmptyComponent={
             loading || unsettled.length > 0 ? undefined : (
               <Text style={[ui.muted, { textAlign: "center", padding: 24 }]}>
@@ -739,6 +803,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
   },
   reply: { alignSelf: "flex-start", maxWidth: "94%", gap: 4 },
+  turnByline: { paddingHorizontal: 16, paddingTop: 8 },
   composer: {
     flexDirection: "row",
     alignItems: "flex-end",

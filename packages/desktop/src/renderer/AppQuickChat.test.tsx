@@ -2557,10 +2557,14 @@ describe("App quick-chat integration", () => {
       });
     }
 
-    expect(approveCalls.map((args) => args.slice(0, 3))).toEqual([
-      ["engine-a", "approval-normal", "approve"],
-      [quickOne.sessionId, "approval-one", "approve"],
-      [quickTwo.sessionId, "approval-two", "approve"],
+    // A click is a person's decision, so it goes out in the marked object form.
+    const clicked = (sessionId: string, requestId: string) => [
+      { sessionId, requestId, decision: "approve", manual: true },
+    ];
+    expect(approveCalls).toEqual([
+      clicked("engine-a", "approval-normal"),
+      clicked(quickOne.sessionId, "approval-one"),
+      clicked(quickTwo.sessionId, "approval-two"),
     ]);
   });
 
@@ -2629,10 +2633,14 @@ describe("App quick-chat integration", () => {
         answer: "Read only",
       },
     ]);
-    expect(approveCalls).toEqual([
-      ["engine-a", "ask-async", "approve", undefined, "Read only"],
-      ["engine-a", "ask-async", "approve", undefined, "Read only"],
-    ]);
+    const typed = {
+      sessionId: "engine-a",
+      requestId: "ask-async",
+      decision: "approve",
+      answer: "Read only",
+      manual: true,
+    };
+    expect(approveCalls).toEqual([[typed], [typed]]);
   });
 
   for (const reason of ["Approval expired", "Approval already resolved on another device"]) {
@@ -2735,10 +2743,13 @@ describe("App quick-chat integration", () => {
       });
     }
 
-    expect(approveCalls.map((args) => args.slice(0, 5))).toEqual([
-      ["engine-a", "ask-normal", "approve", undefined, "answer-normal"],
-      [quickOne.sessionId, "ask-one", "approve", undefined, "answer-one"],
-      [quickTwo.sessionId, "ask-two", "approve", undefined, "answer-two"],
+    const typed = (sessionId: string, requestId: string, answer: string) => [
+      { sessionId, requestId, decision: "approve", answer, manual: true },
+    ];
+    expect(approveCalls).toEqual([
+      typed("engine-a", "ask-normal", "answer-normal"),
+      typed(quickOne.sessionId, "ask-one", "answer-one"),
+      typed(quickTwo.sessionId, "ask-two", "answer-two"),
     ]);
 
     const answers = (messages: Message[] | undefined) =>

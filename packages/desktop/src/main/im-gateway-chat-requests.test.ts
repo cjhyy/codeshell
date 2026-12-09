@@ -18,6 +18,29 @@ const request: PetChatControlRequest = {
 const result = { text: "最新结论", petSessionId: "mimi" };
 
 describe("gateway chat request ownership", () => {
+  test("review: a stable image retry with a different filename rejoins its ticket", async () => {
+    let runs = 0;
+    const cache = new GatewayChatRequests(async () => {
+      runs++;
+      return result;
+    });
+    const image = {
+      id: "first",
+      kind: "image" as const,
+      name: "before.png",
+      mimeType: "image/png",
+      size: 3,
+      dataBase64: "YWJj",
+    };
+    const first = cache.start({ ...request, attachments: [image] });
+    const retry = { ...image, name: "after.png", id: "restaged" };
+    expect(cache.start({ ...request, attachments: [retry] })).toEqual(first);
+    expect(() =>
+      cache.start({ ...request, attachments: [{ ...retry, dataBase64: "YWJk" }] }),
+    ).toThrow("内容发生变化");
+    expect(await cache.poll(first.requestId, 100)).toEqual(result);
+    expect(runs).toBe(1);
+  });
   test("a disconnected poll and retry retain one pending run and its terminal result", async () => {
     let finish!: (value: typeof result) => void;
     let runs = 0;
@@ -43,12 +66,21 @@ describe("gateway chat request ownership", () => {
   test("rejects changed content for one identity but isolates different senders", () => {
     const cache = new GatewayChatRequests(() => new Promise(() => {}));
     const original = cache.start(request);
-    const scoped = (accountId: string, threadId: string) => cache.start({
-      ...request, origin: { ...request.origin!, accountId, threadId },
-    }).requestId;
+    const scoped = (accountId: string, threadId: string) =>
+      cache.start({
+        ...request,
+        origin: { ...request.origin!, accountId, threadId },
+      }).requestId;
     const accountA = scoped("account-a", "thread-one");
     expect(scoped("account-a", "thread-one")).toBe(accountA);
-    expect(new Set([original.requestId, accountA, scoped("account-b", "thread-one"), scoped("account-a", "thread-two")]).size).toBe(4);
+    expect(
+      new Set([
+        original.requestId,
+        accountA,
+        scoped("account-b", "thread-one"),
+        scoped("account-a", "thread-two"),
+      ]).size,
+    ).toBe(4);
     expect(() => cache.start({ ...request, message: "different" })).toThrow("内容发生变化");
     expect(
       cache.start({ ...request, origin: { ...request.origin!, senderId: "someone-else" } })

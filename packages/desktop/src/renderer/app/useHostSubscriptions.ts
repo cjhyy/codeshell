@@ -696,8 +696,9 @@ export function useHostSubscriptions({
         bucket,
         partition: browserPartitionForBucket(bucket),
       });
+      // Both announcements follow Host acceptance on a different channel from
+      // the mirrored output, so a fast run can complete before either arrives.
       const alreadyFinished =
-        source === "mobile" &&
         meta.clientMessageId &&
         Object.values(transcriptsRef.current[bucket]?.streamRuns ?? {}).some(
           (run) => run.clientMessageId === meta.clientMessageId && (run.completed || run.stopped),

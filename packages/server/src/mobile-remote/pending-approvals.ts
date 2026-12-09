@@ -83,8 +83,10 @@ export class PendingMobileApprovals {
     }
   }
 
-  pendingSessions(ids: string[]): string[] {
+  /** The given sessions that still wait for a person; without ids, every such session. */
+  pendingSessions(ids?: string[]): string[] {
     this.pruneExpired();
+    if (!ids) return [...this.bySession.keys()];
     return ids.filter((id) => this.bySession.has(id));
   }
 

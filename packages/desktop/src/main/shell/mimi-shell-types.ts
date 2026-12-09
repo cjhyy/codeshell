@@ -29,7 +29,11 @@ export interface MimiShellOptions
     Pick<MobileControls, "startMobileRemote" | "stopMobileRemote" | "getMobileRemoteGatewayStatus">,
     Pick<
       TaskInbox,
-      "listAllDiskSessions" | "archiveDiskSession" | "taskInboxService" | "markSessionTaskDirty"
+      | "listAllDiskSessions"
+      | "archiveDiskSession"
+      | "onSessionArchived"
+      | "taskInboxService"
+      | "markSessionTaskDirty"
     > {
   appearance(): string;
   externalRuntime: ReturnType<typeof createExternalRuntimeModule>;

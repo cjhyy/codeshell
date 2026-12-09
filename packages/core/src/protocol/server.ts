@@ -32,6 +32,7 @@ import {
   runOptions,
 } from "./server-run-controls.js";
 import { deliverAsyncUserAnswer } from "./async-user-answer.js";
+import { approvalNotPending, approvalRouteMismatch } from "./approval-replies.js";
 import { queueGoalResumeTurn as queueGoalResume } from "./goal-resume-turn.js";
 import { goalExtendOutcome, goalGetPayload } from "./goal-rpc.js";
 import {
@@ -2276,17 +2277,10 @@ export class AgentServer {
   private async handleApprove(req: RpcRequest): Promise<void> {
     const params = (req.params ?? {}) as unknown as ApproveParams & Partial<ApprovalRouteTarget>;
 
-    if (this.strictApprovalRouting) {
-      if (!this.matchesPendingRoute(params)) {
-        this.transport.send(
-          createErrorResponse(
-            req.id,
-            ErrorCodes.InvalidParams,
-            "Approval response does not match connectionId, sessionId, generation, and requestId",
-          ),
-        );
-        return;
-      }
+    if (this.strictApprovalRouting && !this.matchesPendingRoute(params)) {
+      const stillPending = this.pendingApprovalTargets.has(params.requestId);
+      this.transport.send(approvalRouteMismatch(req.id, stillPending));
+      return;
     }
 
     // ChatSessionManager path: approvals are scoped by (sessionId, requestId).
@@ -2296,24 +2290,14 @@ export class AgentServer {
     if (this.chatManager && typeof params.sessionId === "string") {
       const s = this.chatManager.get(params.sessionId);
       if (!s) {
-        this.transport.send(
-          createErrorResponse(
-            req.id,
-            ErrorCodes.SessionClosed,
-            `No such session: ${params.sessionId}`,
-          ),
-        );
+        const message = `No such session: ${params.sessionId}`;
+        this.transport.send(approvalNotPending(req.id, message, ErrorCodes.SessionClosed));
         return;
       }
       const entry = s.pendingApprovals.get(params.requestId);
       if (!entry) {
-        this.transport.send(
-          createErrorResponse(
-            req.id,
-            ErrorCodes.InvalidParams,
-            `No pending approval for session ${params.sessionId}: ${params.requestId}`,
-          ),
-        );
+        const message = `No pending approval for session ${params.sessionId}: ${params.requestId}`;
+        this.transport.send(approvalNotPending(req.id, message));
         return;
       }
       if (entry.metadata.expiresAt !== undefined && Date.now() >= entry.metadata.expiresAt) {
@@ -2333,9 +2317,7 @@ export class AgentServer {
             "expired",
           );
         }
-        this.transport.send(
-          createErrorResponse(req.id, ErrorCodes.InvalidParams, "This confirmation has expired"),
-        );
+        this.transport.send(approvalNotPending(req.id, "This confirmation has expired"));
         return;
       }
       if (entry.metadata.asynchronous) {
@@ -2412,13 +2394,7 @@ export class AgentServer {
     // Legacy path
     const resolve = this.pendingApprovals.get(params.requestId);
     if (!resolve) {
-      this.transport.send(
-        createErrorResponse(
-          req.id,
-          ErrorCodes.InvalidParams,
-          `No pending approval: ${params.requestId}`,
-        ),
-      );
+      this.transport.send(approvalNotPending(req.id, `No pending approval: ${params.requestId}`));
       return;
     }
 
@@ -2428,9 +2404,7 @@ export class AgentServer {
       this.pendingApprovalTargets.delete(params.requestId);
       this.clearApprovalTimer(params.requestId);
       resolve({ approved: false, failure: "timed_out", reason: "approval timed out" });
-      this.transport.send(
-        createErrorResponse(req.id, ErrorCodes.InvalidParams, "This confirmation has expired"),
-      );
+      this.transport.send(approvalNotPending(req.id, "This confirmation has expired"));
       return;
     }
 

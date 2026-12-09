@@ -118,9 +118,10 @@ test("room.create echoes its requestId on room.opened and on a refusal", async (
     type: "room.opened",
     roomId: created!.id,
     status: "running",
+    permissionMode: created!.permissionMode,
     requestId: "create-1",
   });
-  // An older phone sends no requestId and gets the original reply shape.
+  // A legacy request without a correlation id still gets an uncorrelated reply.
   await handleRoomEvent(ctx, { ...base, type: "room.create" });
   expect(broadcast.at(-1)).not.toHaveProperty("requestId");
   // Without the Host mode authority a bypass create is refused on the same id.

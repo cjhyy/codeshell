@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Linking, Modal, Platform, View } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ActivityIndicator, Modal, Pressable, Text, View } from "react-native";
 import { PhoneLanguageProvider, usePhoneLanguage } from "./src/phone-language";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { DemoScreen } from "./src/DemoScreen";
-import { ConnectScreen } from "./src/ConnectScreen";
+import { ConnectScreen, DirectComputers } from "./src/ConnectScreen";
 import { AccountScreen } from "./src/AccountScreen";
 import { RemoteScreen } from "./src/RemoteScreen";
 import { forgetLastHost, installHostPlatform, loadLastHost } from "./src/platform";
@@ -15,7 +15,7 @@ import { updateRecentComputer } from "./src/recent-computers";
 import { colors, ui } from "./src/theme";
 
 type Phase =
-  | { kind: "booting" | "cloud" | "demo" }
+  | { kind: "booting" | "cloud" }
   | { kind: "account"; autoReconnect?: boolean }
   | { kind: "connect"; error?: string }
   | { kind: "remote"; target: HostTarget };
@@ -31,11 +31,16 @@ export default function App() {
 function AppContent() {
   const { t } = usePhoneLanguage();
   const [phase, setPhase] = useState<Phase>({ kind: "booting" });
+  const [demo, setDemo] = useState(false);
+  const [guest, setGuest] = useState(true);
+  const onAccountChange = useCallback((authenticated: boolean) => setGuest(!authenticated), []);
   const [lastOrigin, setLastOrigin] = useState<string>();
+  const [forgottenCurrent, setForgottenCurrent] = useState<string>();
   const [currentComputer, setCurrentComputer] = useState<CurrentComputer>();
   const [picker, setPicker] = useState<{
     release: () => Promise<boolean>;
-    account?: boolean;
+    addComputer?: boolean;
+    showPlace?: (place: "computer" | "cloud") => void;
     released?: boolean;
   }>();
   const releasing = useRef(false);
@@ -68,6 +73,7 @@ function AppContent() {
     setPhase({ kind: "booting" });
     try {
       await installHostPlatform(target);
+      setForgottenCurrent(undefined);
       await AsyncStorage.setItem(
         "app.lastConnection",
         target.accountRelay
@@ -100,18 +106,47 @@ function AppContent() {
     void Promise.all([loadLastHost(), AsyncStorage.getItem("app.lastConnection")])
       .then(([target, mode]) => {
         setLastOrigin(target && !target.accountRelay ? target.origin : undefined);
-        if ((mode === "account" || mode === "remembered-account") && Platform.OS !== "web")
-          setPhase({ kind: "account", autoReconnect: mode === "remembered-account" });
-        else if (target) void connect(target);
-        else setPhase({ kind: "connect" });
+        setPhase({ kind: "account", autoReconnect: mode === "remembered-account" });
       })
-      .catch(() => setPhase({ kind: "connect" }));
+      .catch(() => setPhase({ kind: "account" }));
   }, []);
   const chooseAccount = () => {
-    if (Platform.OS === "web") void Linking.openURL("https://codeshell.site/app?target=choose");
-    else if (picker) setPicker({ ...picker, account: true });
-    else setPhase({ kind: "account" });
+    setPicker(undefined);
+    setPhase({ kind: "account" });
   };
+  const forgetAddress = async (origin: string) => {
+    await updateRecentComputer(origin);
+    if (phase.kind === "remote" && phase.target.origin === origin) setForgottenCurrent(origin);
+    if (origin === lastOrigin) {
+      const last = await loadLastHost();
+      if (last?.origin === origin && !last.accountRelay) await forgetLastHost();
+      setLastOrigin(undefined);
+    }
+  };
+  const returnToComputer = () => {
+    picker?.showPlace?.("computer");
+    closePicker();
+  };
+  const openCloud = () => {
+    if (picker?.showPlace) picker.showPlace("cloud");
+    else setPhase({ kind: "cloud" });
+    closePicker();
+  };
+  const selectDirect = async (target: HostTarget) => {
+    if (
+      phase.kind === "remote" &&
+      !picker?.released &&
+      !target.pairingToken &&
+      !(phase.target.relay || phase.target.accountRelay) &&
+      target.origin === phase.target.origin
+    ) {
+      returnToComputer();
+    } else if (await releaseCurrent()) await connect(target);
+  };
+  const current =
+    phase.kind === "remote" && !picker?.released && currentComputer?.origin === phase.target.origin
+      ? currentComputer
+      : undefined;
   return (
     <SafeAreaProvider>
       <StatusBar style="light" />
@@ -119,6 +154,8 @@ function AppContent() {
         <RemoteScreen
           key={phase.target.origin}
           target={phase.target}
+          rememberAddress={forgottenCurrent !== phase.target.origin}
+          onAccountChange={onAccountChange}
           onConnectionChange={setCurrentComputer}
           onSwitchHost={(current) => {
             if (!current) {
@@ -142,25 +179,48 @@ function AppContent() {
             );
           }}
         />
-      ) : phase.kind === "demo" ? (
-        <DemoScreen onExit={() => setPhase({ kind: "connect" })} />
       ) : phase.kind === "cloud" ? (
         <SafeAreaView style={ui.screen}>
-          <AccountScreen cloud onBack={() => setPhase({ kind: "connect" })} />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="切换工作区"
+            style={[ui.ghostButton, { alignSelf: "flex-end" }]}
+            onPress={() => setPicker({ release: async () => true })}
+          >
+            <Text style={ui.ghostText}>切换工作区</Text>
+          </Pressable>
+          <AccountScreen
+            cloud
+            onAccountChange={onAccountChange}
+            onBack={() => setPhase({ kind: "connect" })}
+          />
         </SafeAreaView>
       ) : phase.kind === "account" ? (
         <AccountScreen
+          entry
+          onDemo={() => setDemo(true)}
+          onAccountChange={onAccountChange}
+          onGuest={() => {
+            setGuest(true);
+            setPhase({ kind: "connect" });
+          }}
+          onAddDirect={() => {
+            setGuest(false);
+            setPhase({ kind: "connect" });
+          }}
+          onCloud={openCloud}
           autoReconnect={phase.autoReconnect}
           onBack={() => setPhase({ kind: "connect" })}
           onConnect={connect}
         />
       ) : phase.kind === "connect" ? (
         <ConnectScreen
+          guest={guest}
+          onForget={forgetAddress}
           onConnect={connect}
           onAccount={chooseAccount}
           lastOrigin={lastOrigin}
-          onDemo={() => setPhase({ kind: "demo" })}
-          onCloud={() => setPhase({ kind: "cloud" })}
+          onDemo={guest ? undefined : () => setDemo(true)}
           initialError={phase.error}
         />
       ) : (
@@ -168,43 +228,57 @@ function AppContent() {
           <ActivityIndicator color={colors.muted} />
         </View>
       )}
-      {phase.kind === "remote" && picker && (
+      {demo && (
+        <Modal visible onRequestClose={() => setDemo(false)}>
+          <SafeAreaProvider>
+            <DemoScreen onExit={() => setDemo(false)} />
+          </SafeAreaProvider>
+        </Modal>
+      )}
+      {picker && (
         <Modal visible animationType="slide" onRequestClose={closePicker}>
           <SafeAreaProvider>
-            {picker.account ? (
-              <AccountScreen
-                onBack={() => setPicker({ ...picker, account: false })}
-                currentOrigin={
-                  (phase.target.relay || phase.target.accountRelay) && !picker.released
-                    ? phase.target.origin
+            {picker.addComputer || guest ? (
+              <ConnectScreen
+                guest={guest}
+                current={current}
+                onForget={forgetAddress}
+                lastOrigin={lastOrigin}
+                onAdd={
+                  guest && !picker.addComputer
+                    ? () => setPicker({ ...picker, addComputer: true })
                     : undefined
                 }
-                onCurrent={closePicker}
-                beforeClaim={releaseCurrent}
-                onConnect={connect}
+                onBack={
+                  picker.addComputer
+                    ? () => setPicker({ ...picker, addComputer: false })
+                    : closePicker
+                }
+                onAccount={
+                  guest ? chooseAccount : () => setPicker({ ...picker, addComputer: false })
+                }
+                onConnect={selectDirect}
               />
             ) : (
-              <ConnectScreen
-                lastOrigin={lastOrigin}
-                current={
-                  !picker.released && currentComputer?.origin === phase.target.origin
-                    ? currentComputer
-                    : undefined
+              <AccountScreen
+                onAccountChange={onAccountChange}
+                onAddDirect={() => setPicker({ ...picker, addComputer: true })}
+                directory={
+                  <DirectComputers
+                    compact
+                    onForget={forgetAddress}
+                    current={current}
+                    onCurrent={returnToComputer}
+                    lastOrigin={lastOrigin}
+                    onConnect={selectDirect}
+                  />
                 }
                 onBack={closePicker}
-                onAccount={chooseAccount}
-                onConnect={async (target) => {
-                  if (
-                    !picker.released &&
-                    !target.pairingToken &&
-                    !(phase.target.relay || phase.target.accountRelay) &&
-                    target.origin === phase.target.origin
-                  ) {
-                    closePicker();
-                    return;
-                  }
-                  if (await releaseCurrent()) await connect(target);
-                }}
+                currentOrigin={current?.relay ? current.origin : undefined}
+                onCurrent={returnToComputer}
+                beforeClaim={releaseCurrent}
+                onConnect={connect}
+                onCloud={openCloud}
               />
             )}
           </SafeAreaProvider>

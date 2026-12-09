@@ -29,6 +29,21 @@ export interface DiskSessionMeta {
   archivedAt?: number;
   /** Workspace profile/digital human bound to this Session. */
   workspaceProfile?: string;
+  /** Sub-agents only: the short description the parent wrote when dispatching the work. */
+  subagentDescription?: string;
+}
+
+const SUBAGENT_DESCRIPTION_LIMIT = 200;
+
+/** Whole code points only, so a cut never leaves half of a surrogate pair. */
+function subagentDescription(state: Record<string, unknown>): string | undefined {
+  const continuation = state.subAgentContinuation;
+  if (!continuation || typeof continuation !== "object") return undefined;
+  const description = (continuation as Record<string, unknown>).description;
+  if (typeof description !== "string") return undefined;
+  const trimmed = description.trim();
+  if (!trimmed) return undefined;
+  return Array.from(trimmed).slice(0, SUBAGENT_DESCRIPTION_LIMIT).join("");
 }
 
 export interface ListDiskSessionsResult {
@@ -118,6 +133,7 @@ export function projectDiskSessionState(
   const timestamp = (value: unknown) =>
     typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
   const createdAt = timestamp(state.startedAt);
+  const description = origin === "subagent" ? subagentDescription(state) : undefined;
   return {
     id,
     ...(typeof state.runId === "string" && state.runId.length > 0 && state.runId.length <= 256
@@ -171,6 +187,7 @@ export function projectDiskSessionState(
     ...(typeof state.workspaceProfile === "string" && state.workspaceProfile
       ? { workspaceProfile: state.workspaceProfile }
       : {}),
+    ...(description ? { subagentDescription: description } : {}),
   };
 }
 

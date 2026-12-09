@@ -457,6 +457,7 @@ const mobileShell = createMobileGatewayShell({
   // The paired phone app is its own Mimi entrance, not an IM route.
   mimiChat: (message, mobileApp) => mobileMimiChat({ message }, mobileApp ?? {}),
   mimiSessionId: async () => mimiRuntime.dispatcher?.getSessionId(),
+  mimiAppearance: () => mimiShell.appearance(),
   displayWindows: () => [
     ...mimiShell.windows(),
     ...BrowserWindow.getAllWindows().filter(
@@ -579,6 +580,7 @@ async function createWindow(): Promise<BrowserWindow> {
     bridge.mobileOutput.setViewers(mobileRemote.onlineViewerIds());
     observeWorkerTasks(bridge);
     const externalBridge = bridge;
+    externalBridge.externalRunActive = (id) => externalRuntime.mirror.isRunActive(id);
     desktopModules.start();
 
     externalBridge.setExternalGoalRpcHandler(
@@ -649,6 +651,7 @@ async function createWindow(): Promise<BrowserWindow> {
       getMobileRemoteGatewayStatus,
       listAllDiskSessions,
       archiveDiskSession,
+      onSessionArchived,
       inspectKnownReplyAttachments,
       knownReplyAttachmentCwds,
       publishGatewayControlEvent,
@@ -1194,6 +1197,7 @@ const {
   taskInboxService,
   listAllDiskSessions,
   archiveDiskSession,
+  onSessionArchived,
   markSessionTaskDirty,
   userContinuedTask,
   observeWorkerTasks,

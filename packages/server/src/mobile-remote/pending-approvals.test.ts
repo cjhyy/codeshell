@@ -224,4 +224,40 @@ describe("PendingMobileApprovals", () => {
 
     expect(pending.replayLines("s2")).toEqual([]);
   });
+
+  test("a sub-agent's one-way browser notices never leave its parent waiting", () => {
+    // The kernel sends these without a route or deadline and never resolves them.
+    const pending = new PendingMobileApprovals();
+    for (const action of ["activate", "release"])
+      pending.observeOutboundLine(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "agent/approvalRequest",
+          params: {
+            sessionId: "parent",
+            requestId: `child-${action}`,
+            childHost: { sourceSessionId: "child", bindingId: "binding", [action]: true },
+            request: { toolName: "__browser_action__", args: { action }, riskLevel: "low" },
+          },
+        }),
+      );
+
+    expect(pending.pendingSessions(["parent"])).toEqual([]);
+    expect(pending.replayAllLines()).toEqual([]);
+  });
+
+  test("without ids it lists every session still waiting for a person", () => {
+    let now = 1_000;
+    const pending = new PendingMobileApprovals(() => now);
+    pending.observeOutboundLine(approvalRequestLine("waiting", "ask-1"));
+    const dated = JSON.parse(approvalRequestLine("dated", "ask-2"));
+    dated.params.expiresAt = 2_000;
+    pending.observeOutboundLine(JSON.stringify(dated));
+    pending.observeOutboundLine(approvalRequestLine("answered", "ask-3"));
+    pending.resolve("ask-3", { sessionId: "answered" });
+
+    expect(pending.pendingSessions().sort()).toEqual(["dated", "waiting"]);
+    now = 2_000;
+    expect(pending.pendingSessions()).toEqual(["waiting"]);
+  });
 });

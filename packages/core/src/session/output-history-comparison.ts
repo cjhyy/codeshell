@@ -42,6 +42,8 @@ const observational = new Set([
   "background_agent_completed",
   "turn_diff",
   "session_title",
+  // Execution status only; the canonical tool_result is compared separately.
+  "tool_execution_settled",
 ]);
 
 /** Narrow, fail-closed proof for the external recorder's canonical transcript format. */
@@ -111,6 +113,12 @@ export function compareOutputHistory(
         case "turn_boundary":
           recorded.push(native);
           native = empty();
+          break;
+        // Delegated-job file provenance: never model context, and its display
+        // card (background_agent_completed) is observational in the journal.
+        case "external_file_changes":
+          if (typeof data.jobId !== "string" || !Array.isArray(data.changedFiles))
+            return unsupported();
           break;
         default:
           return unsupported();

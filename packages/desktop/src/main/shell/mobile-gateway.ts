@@ -39,6 +39,7 @@ import { startMobileExternalRuntime } from "../mobile-remote/start-external-runt
 import { NativeRemoteTerminals } from "../mobile-remote/native-terminals.js";
 import { bindMobileKeepAwake } from "../mobile-remote/keep-awake.js";
 import { RemoteTerminalPolicy } from "../mobile-remote/remote-terminal-policy.js";
+import { phoneApprovalLog } from "../mobile-remote/approval-log-phone.js";
 import { registerRoomsIpc } from "../rooms-ipc.js";
 import { registerMobileRemoteIpc } from "../mobile-remote-ipc.js";
 import { dlog } from "../desktop-logger.js";
@@ -74,6 +75,8 @@ type MobileShellOptions = Required<
   ) => Promise<{ text: string; suppressReply?: boolean }>;
   /** Mimi's own Session, which the phone opens read-only. */
   mimiSessionId?: () => Promise<string | undefined>;
+  /** The selected desktop character, shown as Mimi's avatar on the phone. */
+  mimiAppearance?: () => string | undefined;
   mainDirectory: string;
   mainWindows: Set<BrowserWindow>;
   displayWindows: () => BrowserWindow[];
@@ -140,9 +143,11 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       workbench: mobileWorkbench({
         windows: mainWindows,
         list: options.listDiskSessions ?? listDiskSessions,
+        externalSessions: (input) => desktopHost.callBusiness("mobile/externalSessionPage", input),
         recentSessions: () => desktopHost.callBusiness("mimi/recentSessions", { sinceDays: 1 }),
         chat: options.mimiChat,
         ...(options.mimiSessionId && { mimiSessionId: options.mimiSessionId }),
+        ...(options.mimiAppearance && { mimiAppearance: options.mimiAppearance }),
       }),
       devices: mobileDevices,
       automations: options.automations,
@@ -284,6 +289,11 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     terminals: remoteTerminals,
     uploads: mobileUploads,
     pendingApprovals: pendingMobileApprovals,
+    approvalLog: phoneApprovalLog({
+      callBusiness: desktopHost.callBusiness,
+      devices: mobileDevices,
+      failed: (error) => dlog("main", "mobile.approval_log_failed", { error: String(error) }),
+    }),
     hostedRooms,
     getBridge,
     getExternalRuntimeControl: options.getExternalRuntimeControl,

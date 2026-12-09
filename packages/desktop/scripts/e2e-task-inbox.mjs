@@ -88,6 +88,7 @@ try {
           capabilities: ["cancel"],
         }),
         make("failure", "failed", { error: "来源错误示例", stale: true, capabilities: ["pause"] }),
+        make("interrupted", "interrupted", { capabilities: ["open"] }),
         make("history", "done", {
           source: "legacy-run",
           sourceId: "run-fixture",
@@ -114,20 +115,22 @@ try {
         // Same contract as Main's pages (src/shared/task-inbox-groups.ts):
         // each group's head plus background-work counts and projects.
         const group = (status) =>
-          ["waiting", "paused", "interrupted"].includes(status)
+          ["waiting", "paused"].includes(status)
             ? "waiting"
             : ["queued", "running"].includes(status)
               ? "running"
               : status === "failed"
                 ? "failed"
-                : "done";
+                : status === "interrupted"
+                  ? "interrupted"
+                  : "done";
         const background = (row) =>
           ["mimi-delegation", "subagent", "background-shell", "background-job"].includes(
             row.source,
           ) ||
           row.capabilities.includes("verify") ||
           (row.source === "session" && !!(row.automationId || row.parentSessionId));
-        const groupCounts = { waiting: 0, running: 0, failed: 0, done: 0 };
+        const groupCounts = { waiting: 0, running: 0, failed: 0, interrupted: 0, done: 0 };
         const projects = new Set();
         const records = [];
         for (const row of matches) {
@@ -227,10 +230,10 @@ try {
   const initialCalls = await app.evaluate(() => globalThis.__taskInboxFixture.listCalls);
   await navigateSettingsMenu(win, "后台工作", { activity: true });
   await win.getByRole("heading", { name: "后台工作", level: 1 }).waitFor();
-  await win.getByText("2049 项", { exact: true }).waitFor();
+  await win.getByText("2050 项", { exact: true }).waitFor();
   assert(
-    (await win.locator("article[data-task-key]").count()) === 53,
-    "Rendering is bounded per group at 2049 background records",
+    (await win.locator("article[data-task-key]").count()) === 54,
+    "Rendering is bounded per group at 2050 background records",
   );
   const transfer = await app.evaluate(() => {
     const store = globalThis.__taskInboxFixture;
@@ -239,18 +242,19 @@ try {
   assert(
     transfer.calls - initialCalls === 1 &&
       transfer.head?.requested === 50 &&
-      transfer.head.rows === 53,
-    `First screen should transfer 53 records in one request; observed ${JSON.stringify(transfer)}`,
+      transfer.head.rows === 54,
+    `First screen should transfer 54 records in one request; observed ${JSON.stringify(transfer)}`,
   );
   console.log(
-    "Task inbox first screen: 53 records in one response, 2049 background records in the fixture",
+    "Task inbox first screen: 54 records in one response, 2050 background records in the fixture",
   );
   const headings = await win.locator("main h2").allTextContents();
   assert(
     headings[0].includes("等待处理") &&
       headings[1].includes("运行中") &&
       headings[2].includes("失败") &&
-      headings[3].includes("已完成"),
+      headings[3].includes("已中断") &&
+      headings[4].includes("已完成"),
     "Attention-first groups",
   );
   assert(
@@ -305,7 +309,7 @@ try {
     "Legacy foreground runs stay in history rather than background work",
   );
   await win.getByLabel("搜索任务标题", { exact: true }).fill("");
-  await win.getByText("2049 项", { exact: true }).waitFor();
+  await win.getByText("2050 项", { exact: true }).waitFor();
   await app.evaluate(({ BrowserWindow }) => {
     const fixture = globalThis.__taskInboxFixture;
     fixture.version += 1;
@@ -402,7 +406,7 @@ try {
     .getByRole("dialog")
     .getByRole("button", { name: "Permanently delete", exact: true })
     .click();
-  await win.waitForFunction(() => document.querySelectorAll("article[data-task-key]").length === 1);
+  await win.waitForFunction(() => document.querySelectorAll("article[data-task-key]").length === 2);
   await running.waitFor();
   assert(
     JSON.stringify(await app.evaluate(() => globalThis.__taskInboxFixture.intents.at(-1))) ===
@@ -411,7 +415,7 @@ try {
   );
   assert(errors.length === 0, `No renderer errors: ${errors.join("; ")}`);
   console.log(
-    "PASS: task inbox 2049-background-record projection, four groups, source/search, stale/partial errors, keyboard confirmation, hide/unhide, protected rows, bulk cutoff and all-finished cleanup, live refresh and settings activity navigation in Chinese/English at 1280, 820 and 390px",
+    "PASS: task inbox 2050-background-record projection, five groups, source/search, stale/partial errors, keyboard confirmation, hide/unhide, protected rows, bulk cutoff and all-finished cleanup, live refresh and settings activity navigation in Chinese/English at 1280, 820 and 390px",
   );
 } catch (error) {
   if (win)

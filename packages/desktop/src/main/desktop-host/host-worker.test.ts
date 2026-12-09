@@ -1,0 +1,214 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
+import { kernelDecisionLog } from "../../host/composition/approval-log.js";
+import { HostApprovalState } from "./approval-state.js";
+import { bindHostWorker } from "./host-worker.js";
+import type { WorkbenchRequest } from "./ingress-wire.js";
+import type { WorkerPort } from "./worker-wire.js";
+
+// A stand-in Core: accepts every decision except a stale one, dies on "crash",
+// and writes any frame a request asks it to emit before answering.
+const FIXTURE = `
+import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id === undefined) return;
+  if (message.params?.requestId === "crash") process.exit(3);
+  if (message.params?.emit) process.stdout.write(JSON.stringify(message.params.emit) + "\\n");
+  const reply =
+    message.params?.requestId === "stale"
+      ? { error: { code: -32602, message: "No pending approval" } }
+      : { result: { ok: true, received: message.params } };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...reply }) + "\\n");
+});
+`;
+
+const cleanup: (() => unknown)[] = [];
+afterEach(async () => {
+  for (const step of cleanup.splice(0).reverse()) await step();
+});
+
+async function startWorker(observers: Parameters<typeof bindHostWorker>[2]) {
+  const directory = mkdtempSync(join(tmpdir(), "host-worker-"));
+  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+  const entryPath = join(directory, "core.mjs");
+  writeFileSync(entryPath, FIXTURE);
+  const listeners: ((event: { data: unknown; ports: [] }) => void)[] = [];
+  const posted: { type?: string }[] = [];
+  const port = {
+    postMessage: (message: unknown) => posted.push(message as { type?: string }),
+    on: (event: string, listener: never) => {
+      if (event === "message") listeners.push(listener);
+    },
+    start() {},
+    close() {},
+  } as unknown as WorkerPort;
+  const worker = bindHostWorker(port, { execPath: process.execPath, entryPath }, observers);
+  cleanup.push(() => worker.close());
+  for (const listener of listeners)
+    listener({
+      data: { type: "start", generation: 1, cwd: directory, env: { PATH: process.env.PATH } },
+      ports: [],
+    });
+  for (let i = 0; i < 200 && !posted.some((message) => message.type === "started"); i++)
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  return worker;
+}
+
+const identity = { webContentsId: 7 } as unknown as DesktopHostIdentity;
+function approve(params: Record<string, unknown>): WorkbenchRequest {
+  return { identity, id: "workbench:test", method: "agent/approve", params };
+}
+const decision = { approved: true, always: true, scope: "session" };
+
+describe("a window's approval through the Host", () => {
+  test("a person's decision is reported once Core accepts it, and its marker never reaches Core", async () => {
+    const accepted: unknown[] = [];
+    const worker = await startWorker({ approvalAccepted: (params) => accepted.push(params) });
+    const params = { sessionId: "s1", requestId: "r1", decision };
+    expect(await worker.rendererCommand(approve({ ...params, manual: true }), () => {})).toEqual({
+      ok: true,
+      received: params,
+    });
+    expect(accepted).toEqual([params]);
+  });
+
+  test("an answer nobody marked as a person's is not reported", async () => {
+    const accepted: unknown[] = [];
+    const worker = await startWorker({ approvalAccepted: (params) => accepted.push(params) });
+    // Full access approving, a closed Quick Chat's late request being denied, and
+    // anything but an explicit true.
+    for (const params of [
+      { sessionId: "s1", requestId: "r2", decision: { approved: true } },
+      {
+        sessionId: "qchat-closed",
+        requestId: "r3",
+        decision: { approved: false, reason: "quick chat is no longer active" },
+      },
+      { sessionId: "s1", requestId: "r4", decision, manual: false },
+      { sessionId: "s1", requestId: "r5", decision, manual: "true" },
+    ]) {
+      const { manual: _manual, ...forCore } = params as Record<string, unknown>;
+      expect(await worker.rendererCommand(approve(params), () => {})).toEqual({
+        ok: true,
+        received: forCore,
+      });
+    }
+    expect(accepted).toEqual([]);
+  });
+
+  test("is not reported when Core refuses it or the worker ends first", async () => {
+    const accepted: unknown[] = [];
+    const worker = await startWorker({ approvalAccepted: (params) => accepted.push(params) });
+    await expect(
+      worker.rendererCommand(
+        approve({ sessionId: "s1", requestId: "stale", decision, manual: true }),
+        () => {},
+      ),
+    ).rejects.toThrow("No pending approval");
+    await expect(
+      worker.rendererCommand(
+        approve({ sessionId: "s1", requestId: "crash", decision, manual: true }),
+        () => {},
+      ),
+    ).rejects.toThrow();
+    expect(accepted).toEqual([]);
+  });
+
+  test("a log that throws cannot fail an accepted approval", async () => {
+    const worker = await startWorker({
+      approvalAccepted: () => {
+        throw new Error("log unavailable");
+      },
+    });
+    expect(
+      await worker.rendererCommand(
+        approve({ sessionId: "s1", requestId: "r3", decision, manual: true }),
+        () => {},
+      ),
+    ).toMatchObject({ ok: true });
+  });
+
+  test("other commands are neither reported nor stripped", async () => {
+    const accepted: unknown[] = [];
+    const worker = await startWorker({ approvalAccepted: (params) => accepted.push(params) });
+    const params = { sessionId: "s1", requestId: "r4", manual: true };
+    expect(
+      await worker.rendererCommand(
+        { identity, id: "workbench:keep", method: "agent/approvalKeepWaiting", params },
+        () => {},
+      ),
+    ).toEqual({ ok: true, received: params });
+    expect(accepted).toEqual([]);
+  });
+
+  test("the Host's wiring writes one record for a person's accepted decision, with what Core asked", async () => {
+    const writes: unknown[] = [];
+    const failures: unknown[] = [];
+    const approvals = new HostApprovalState(() => true);
+    const storage = Promise.resolve({
+      request: async <T>(command: string, payload?: unknown) => {
+        writes.push([command, payload]);
+        return { ids: ["id-1"] } as T;
+      },
+    });
+    const log = kernelDecisionLog(storage, (accepted) => approvals.logEntry(accepted));
+    const worker = await startWorker(
+      approvals.workerObservers(log, (error) => failures.push(error)),
+    );
+    const asked = {
+      sessionId: "s1",
+      requestId: "r1",
+      request: { toolName: "Bash", args: { command: "npm publish" } },
+    };
+    // Core asks; the Host sees the request on its way to the window.
+    await worker.rendererCommand(
+      {
+        identity,
+        id: "workbench:emit",
+        method: "agent/query",
+        params: { emit: { jsonrpc: "2.0", method: "agent/approvalRequest", params: asked } },
+      },
+      () => {},
+    );
+    const before = Date.now();
+    await worker.rendererCommand(
+      approve({ sessionId: "s1", requestId: "r1", decision: { approved: true }, manual: true }),
+      () => {},
+    );
+    // Full access answering the same kind of request writes nothing.
+    await worker.rendererCommand(
+      approve({ sessionId: "s1", requestId: "r9", decision: { approved: true } }),
+      () => {},
+    );
+    for (let i = 0; i < 50 && writes.length === 0; i++)
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(writes).toEqual([
+      [
+        "approvalLog/append",
+        {
+          input: {
+            records: [
+              {
+                at: expect.any(Number),
+                via: { kind: "desktop" },
+                sessionId: "s1",
+                requestId: "r1",
+                toolName: "Bash",
+                summary: "npm publish",
+                result: "approved",
+              },
+            ],
+          },
+        },
+      ],
+    ]);
+    const [[, written]] = writes as [[string, { input: { records: [{ at: number }] } }]];
+    expect(written.input.records[0].at).toBeGreaterThanOrEqual(before);
+    expect(failures).toEqual([]);
+  });
+});

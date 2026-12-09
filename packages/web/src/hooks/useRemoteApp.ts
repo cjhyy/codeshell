@@ -85,6 +85,7 @@ import {
   maxRoomSeq,
   alignSessionEpoch,
   pruneUnreadSessions,
+  mergeSessionListPage,
   rawApprovalResolvedRoute,
   approvalMatchesRoute,
   approvalRouteKey,
@@ -215,7 +216,11 @@ export interface RemoteApp {
   }) => Promise<boolean>;
   stopRun: () => void;
   selectSession: (id: string) => boolean;
-  newSession: (target?: MobileSessionCreateTarget, name?: string) => boolean;
+  newSession: (
+    target?: MobileSessionCreateTarget,
+    name?: string,
+    defaultMode?: PermissionMode | "desktop",
+  ) => boolean;
   /** Omit roots to refresh the current scope; [] selects all projects. */
   refreshSessions: (cwds?: string[]) => void;
   respondApproval: (
@@ -250,7 +255,7 @@ export interface RemoteApp {
   setCcCliKind: (kind: CcCliKind) => void;
   openCcSession: (sessionId: string, cwd: string, mode: PermissionMode, kind?: CcCliKind) => void;
   /** Start a new Host-hosted CLI conversation (roomCreate capability), then view it. */
-  createCcRoom?: (cwd: string, kind: CcCliKind, mode: PermissionMode) => void;
+  createCcRoom?: (cwd: string, kind: CcCliKind, mode?: PermissionMode) => void;
   ccRoomCreateSupported?: boolean;
   /** This tab's room.create, until the Host answers. */
   ccRoomCreating?: CcRoomCreateRequest;
@@ -1466,26 +1471,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           sessionListRequestRef.current = undefined;
           sessionListCursorRef.current = event.nextCursor ?? null;
           setSessionsHasMore(Boolean(event.nextCursor));
-          const refreshedIds = new Set(event.sessions.map((session) => session.id));
-          const retainLoadedSessions =
-            optionsRef.current.sessionCatalog === "all" && Boolean(event.nextCursor);
-          setSessions((previous) =>
-            pending?.append
-              ? [
-                  ...new Map(
-                    [...previous, ...event.sessions].map((session) => [session.id, session]),
-                  ).values(),
-                ]
-              : retainLoadedSessions
-                ? [
-                    ...event.sessions,
-                    // A refreshed first page cannot prove that older loaded
-                    // rows disappeared: new activity may have moved them into
-                    // later pages. Keep them until a complete catalog arrives.
-                    ...previous.filter((session) => !refreshedIds.has(session.id)),
-                  ]
-                : event.sessions,
-          );
+          const merge = {
+            append: Boolean(pending?.append),
+            // A refreshed first page cannot prove that older loaded rows
+            // disappeared: new activity may have moved them into later pages.
+            // Keep them until a complete catalog arrives.
+            retain: optionsRef.current.sessionCatalog === "all" && Boolean(event.nextCursor),
+          };
+          setSessions((previous) => mergeSessionListPage(previous, event, merge));
           // A page/project is only part of the catalog, so its missing ids do
           // not prove that another conversation or its unread marker was deleted.
           setUnreadSessionIds((prev) =>
@@ -1523,7 +1516,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             if (active) setActiveSessionCwd(active.cwd || null);
             // A retained older row keeps its confirmed root (including null).
             // Its absence from a refreshed first page cannot retire that target.
-            else if (!pending?.append && !sessionListScopeRef.current && !retainLoadedSessions)
+            else if (!merge.append && !sessionListScopeRef.current && !merge.retain)
               setActiveSessionCwd(undefined);
           }
           break;
@@ -3043,7 +3036,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   );
 
   const newSession = useCallback(
-    (target?: MobileSessionCreateTarget, name?: string) => {
+    (
+      target?: MobileSessionCreateTarget,
+      name?: string,
+      defaultMode?: PermissionMode | "desktop",
+    ) => {
       const clientRequestId =
         globalThis.crypto?.randomUUID?.() ??
         `mobile-create-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -3055,21 +3052,26 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       // view: offline, a dropped frame used to leave the view on the new target
       // while a later first send fell back to the previous (possibly another
       // project's) session.
-      const permissionMode = permissionModeRef.current;
+      const permissionMode =
+        defaultMode === "desktop" ? "default" : (defaultMode ?? permissionModeRef.current);
+      const modeFields =
+        defaultMode === "desktop"
+          ? { permissionMode, inheritDesktopPermission: true as const }
+          : { permissionMode };
       const created = socket.send(
         stableTarget && typeof stableTarget === "object"
           ? {
               type: "session.create",
               clientRequestId,
-              permissionMode,
+              ...modeFields,
               ...stableTarget,
               ...(name ? { name } : {}),
             }
           : stableTarget === undefined
-            ? { type: "session.create", clientRequestId, permissionMode, ...(name ? { name } : {}) }
+            ? { type: "session.create", clientRequestId, ...modeFields, ...(name ? { name } : {}) }
             : {
                 type: "session.create",
-                permissionMode,
+                ...modeFields,
                 clientRequestId,
                 cwd: stableTarget,
                 ...(name ? { name } : {}),
@@ -3080,6 +3082,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         setNotice(t("mobile.notice.createOffline"));
         return false;
       }
+      permissionModeRef.current = permissionMode;
+      setPermissionModeState(permissionMode);
       // session.create already retires the Host read. A later cancel can revoke
       // the command grant for the newly created chat.
       outputClient.cancel(false);

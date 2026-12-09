@@ -296,7 +296,7 @@ export function discoverRecentCodexSessions(
       continue;
     }
     const originator = meta.originator;
-    if (opts.include && !opts.include({ sessionId: meta.id, cwd: meta.cwd, originator })) continue;
+    if (opts.include && !opts.include({ sessionId: meta.id, cwd: meta.cwd, originator }, s.mtimeMs)) continue;
     out.set(meta.id, {
       sessionId: meta.id,
       cwd: meta.cwd,

@@ -20,8 +20,10 @@ const MAX_IMAGES = 8;
 const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 
 function handoffError(reason: string): Error {
-  return new Error(`Mimi image handoff failed: ${reason}`);
+  return new PetImageHandoffError(`Mimi image handoff failed: ${reason}`);
 }
+
+class PetImageHandoffError extends Error {}
 
 async function sourceLocation(cwd: string, sessionId: string, absPath: string) {
   // The Host chooses cwd and staging records canonical paths below it. Resolve
@@ -43,8 +45,20 @@ async function sourceLocation(cwd: string, sessionId: string, absPath: string) {
   return info;
 }
 
-async function readSelectedImage(
-  source: PetDelegationAttachmentInput,
+export async function readPetStagedImage(
+  source: Pick<PetDelegationAttachmentInput, "cwd" | "sessionId">,
+  attachment: InputAttachmentMeta,
+): Promise<Buffer> {
+  try {
+    return await readVerifiedImage(source, attachment);
+  } catch (error) {
+    if (error instanceof PetImageHandoffError) throw error;
+    throw new Error("无法读取本轮图片，请重新选择图片后发送。", { cause: error });
+  }
+}
+
+async function readVerifiedImage(
+  source: Pick<PetDelegationAttachmentInput, "cwd" | "sessionId">,
   attachment: InputAttachmentMeta,
 ): Promise<Buffer> {
   if (
@@ -128,7 +142,7 @@ export async function preparePetDelegationAttachments(input: {
     totalBytes += attachment.size;
     if (!Number.isSafeInteger(totalBytes) || totalBytes > MAX_TOTAL_BYTES)
       throw handoffError("selected images exceed the transfer size limit");
-    verified.push({ original: attachment, bytes: await readSelectedImage(source, attachment) });
+    verified.push({ original: attachment, bytes: await readPetStagedImage(source, attachment) });
   }
   const attachments: InputAttachmentMeta[] = [];
   const targetCwd = verified.length > 0 ? await realpath(input.cwd) : input.cwd;
@@ -143,10 +157,7 @@ export async function preparePetDelegationAttachments(input: {
     });
     // Staging may reuse an existing file with this hash prefix. Verify the
     // actual target bytes before launching instead of trusting its filename.
-    await readSelectedImage(
-      { cwd: targetCwd, sessionId: input.sessionId, attachments: [] },
-      staged,
-    );
+    await readPetStagedImage({ cwd: targetCwd, sessionId: input.sessionId }, staged);
     attachments.push(staged);
   }
   if (attachments.length === 0) return { task: input.task, attachments };

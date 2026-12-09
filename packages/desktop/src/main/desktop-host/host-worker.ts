@@ -19,6 +19,20 @@ import { WorkerBridgeCore } from "@cjhyy/code-shell-server/worker";
 import { parseWorkerLine, type ParsedWorkerLine } from "../worker-line.js";
 import type { WorkerCommand, WorkerNotice, WorkerPort } from "./worker-wire.js";
 
+/** A person's own decision is marked `manual` by the window; the marker stops at the Host. */
+function withoutManualMarker(request: WorkbenchRequest) {
+  const params: unknown = request.params;
+  if (
+    request.method !== "agent/approve" ||
+    !params ||
+    typeof params !== "object" ||
+    !("manual" in params)
+  )
+    return { request, manual: false };
+  const { manual, ...rest } = params as Record<string, unknown>;
+  return { request: { ...request, params: rest }, manual: manual === true };
+}
+
 /** One stdio executor lives and dies with this particular utility generation. */
 export function bindHostWorker(
   port: WorkerPort,
@@ -31,11 +45,13 @@ export function bindHostWorker(
     runOperations?: HostRunOperations;
     observeWorkerLine?(line: ParsedWorkerLine): void;
     workerExited?(generation: number): void;
+    /** Core accepted a decision a person made in the window (marked `manual`). */
+    approvalAccepted(params: Record<string, unknown>): void;
     petProjection?: {
       observe(line: ParsedWorkerLine): boolean;
       workerState(generation: number, state: "active" | "disconnected" | "reclaimed"): void;
     };
-  } = {},
+  },
 ) {
   let active = true;
   let generation = 0;
@@ -293,6 +309,7 @@ export function bindHostWorker(
           | {
               sessionId?: string;
               task?: string;
+              displayText?: string;
               clientMessageId?: string;
               attachments?: InputAttachmentMeta[];
             }
@@ -310,7 +327,8 @@ export function bindHostWorker(
           const release = observers.observeMobileRun(frame.id, sessionId, {
             type: "session_user_message",
             sessionId,
-            text: params.task,
+            // A Mimi delegation's task begins with a model-only brief.
+            text: typeof params.displayText === "string" ? params.displayText : params.task,
             clientMessageId: params.clientMessageId,
             attachments: params.attachments?.map((attachment) => ({
               name: attachment.originalName ?? basename(attachment.path),
@@ -369,10 +387,11 @@ export function bindHostWorker(
       return admission.result;
     },
     async rendererCommand(
-      request: WorkbenchRequest,
+      input: WorkbenchRequest,
       current: () => void,
       beforeDispatch = current,
     ): Promise<unknown> {
+      const { request, manual } = withoutManualMarker(input);
       await hostRuntimePath.ready;
       beforeDispatch();
       if (!active || admissions.size >= 128) throw new Error("Agent admission is unavailable");
@@ -432,6 +451,13 @@ export function bindHostWorker(
         ...(error ? { error } : { result: outcome.status === "result" ? outcome.result : null }),
       };
       if (!local) post({ type: "renderer-settled", line: JSON.stringify(response) });
+      // Only a person's marked decision is logged; anything automatic names nobody.
+      if (!error && request.method === "agent/approve" && manual)
+        try {
+          observers.approvalAccepted(request.params);
+        } catch {
+          // The approval log is a side record; an accepted decision stays accepted.
+        }
       current();
       if (error)
         throw new WorkerCommandError({

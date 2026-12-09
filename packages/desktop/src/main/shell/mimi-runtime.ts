@@ -66,6 +66,7 @@ import { dlog } from "../desktop-logger.js";
 import { readSettings } from "../settings-service.js";
 import { getTrustCachedSync } from "../trust-store.js";
 import { runPetAutoArchive } from "./mimi-archive.js";
+import { closePetTasksForArchivedSession } from "../pet/pet-session-archive.js";
 /** Native window, IM and worker adapters share one process-wide Mimi lifecycle. */
 export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
   let petStateAggregator: typeof desktopHost.mimiProjection | null = null;
@@ -319,6 +320,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       aggregator,
       longTaskCoordinator,
       currentSession,
+      callBusiness: desktopHost.callBusiness,
     });
     // One interpretation of each Session event, handed to the long task and
     // the notice rules (see createSessionOutcomeTap). Which of them reports a
@@ -468,6 +470,16 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       lifecycle.signal.throwIfAborted();
       await longTaskCoordinator.start();
       lifecycle.signal.throwIfAborted();
+      // An archived Session leaves nothing for Mimi to take up.
+      subscriptions.push(
+        options.onSessionArchived((sessionId) => {
+          void closePetTasksForArchivedSession(longTaskCoordinator, sessionId, (taskId, error) =>
+            dlog("main", "pet.longTask.archiveClose.failed", { taskId, error: String(error) }),
+          ).catch((error) =>
+            dlog("main", "pet.longTask.archiveClose.failed", { sessionId, error: String(error) }),
+          );
+        }),
+      );
       await notices.attention.start();
       // Auto-archive completed work sessions idle for 7+ days, then force a full
       // catalog rebuild. Rationale for the full pass: archiveDiskSession touches

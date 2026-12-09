@@ -255,13 +255,11 @@ export function HostUsage({
   api,
   deviceName,
   online,
-  relay,
   onBack,
 }: {
   api: WorkbenchApi;
   deviceName: string;
   online: boolean;
-  relay: boolean;
   onBack: () => void;
 }) {
   return (
@@ -281,14 +279,10 @@ export function HostUsage({
         </Text>
         <Text style={ui.muted}>{deviceName}</Text>
       </View>
-      {online && !relay ? (
+      {online ? (
         <UsageContent api={api} />
       ) : (
-        <Text style={[ui.muted, { marginHorizontal: 16 }]}>
-          {relay
-            ? "请使用电脑上的局域网配对入口连接后查看本机用量。"
-            : "连接电脑后即可查看本机用量。"}
-        </Text>
+        <Text style={[ui.muted, { marginHorizontal: 16 }]}>连接电脑后即可查看本机用量。</Text>
       )}
     </View>
   );

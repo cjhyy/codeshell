@@ -2,6 +2,26 @@ import type { UILanguage } from "@codeshell/web/lib/uiLanguage";
 import { formatRemaining } from "@codeshell/web/approvalDeadline";
 
 const messages = {
+  skipLogin: ["跳过登录，扫码直连", "Skip sign-in and pair by QR code"],
+  loginHeading: ["账号登录", "Sign in to CodeShell"],
+  addDirect: ["扫码或添加直连电脑", "Scan or add a direct connection"],
+  signInAccount: ["登录账号", "Sign in"],
+  importPairingImage: ["导入二维码图片", "Import QR code image"],
+  pairingPhoto: ["从相册选取", "Choose from photos"],
+  pairingFile: ["从文件选取", "Choose an image file"],
+  readingPairing: ["正在读取二维码…", "Reading QR code…"],
+  directQrRequired: [
+    "请扫描电脑上用于直连的配对二维码。",
+    "Scan the direct pairing QR code on your computer.",
+  ],
+  noPairingCode: [
+    "图片中没有可用的电脑配对二维码。",
+    "No compatible pairing QR code was found in this image.",
+  ],
+  unreadableQr: [
+    "无法读取二维码，请选取清晰的原图或使用相机扫码。",
+    "Choose a clearer image or scan the code with your camera.",
+  ],
   phoneSettings: ["手机设置", "Phone settings"],
   desktopConnections: ["桌面模型连接", "Desktop model connections"],
   addAttachment: ["添加附件", "Add attachment"],
@@ -42,6 +62,7 @@ const messages = {
   ],
   retry: ["重试", "Try again"],
   language: ["界面语言", "App language"],
+  followDesktop: ["跟随桌面端", "Use desktop default"],
   followSystem: ["跟随系统", "Follow system"],
   forgetFailed: [
     "暂时无法清除上次连接，可以重新选择电脑。",
@@ -52,8 +73,8 @@ const messages = {
     "Use a desktop pairing link or an app connection link from your account. Public addresses require HTTPS.",
   ],
   noCamera: [
-    "没有相机权限，可以改为粘贴配对链接。",
-    "Camera permission is off. You can paste the pairing link instead.",
+    "未开启相机权限，可点图片图标导入配对码。",
+    "Camera permission is off. Tap the image icon to import a pairing code.",
   ],
   helpFailed: [
     "使用说明暂时无法打开，请访问 codeshell.site/help/mobile/。",
@@ -71,8 +92,8 @@ const messages = {
     "Connect both devices to the same Wi-Fi. Open Mobile Remote on the desktop, select Local Network, and generate a pairing code.",
   ],
   cameraUnavailable: [
-    "相机暂时不可用，可以粘贴配对链接。",
-    "The camera is unavailable. You can paste the pairing link instead.",
+    "相机暂时不可用，可点图片图标导入配对码。",
+    "The camera is unavailable. Tap the image icon to import a pairing code.",
   ],
   scan: ["扫码配对", "Scan to pair"],
   demoHint: [
@@ -244,6 +265,9 @@ const messages = {
   runtimeUnavailable: ["电脑上的运行时暂不可用。", "The runtime on the computer is unavailable."],
   noProjectHistory: ["该项目暂无历史会话。", "This project has no session history."],
   allSessions: ["查看全部会话", "View all sessions"],
+  newProviderSession: ["新建 {name} 会话", "New {name} session"],
+  newBuiltInChat: ["新建内置会话", "New built-in chat"],
+  newTerminalChat: ["新建终端会话", "New terminal chat"],
   newCliSession: ["新建", "New"],
   newCliSessionTitle: ["新建电脑上的会话", "New session on the computer"],
   createCliSession: ["在电脑上启动", "Start on computer"],
@@ -322,6 +346,7 @@ const messages = {
   sessionsAfterConnect: ["连接后显示电脑上的会话", "Connect to see sessions from your computer."],
   loadingSession: ["正在载入会话…", "Loading session…"],
   loading: ["载入中…", "Loading…"],
+  retryEarlier: ["载入失败，重试更早的消息", "Couldn’t load earlier messages. Retry"],
   loadEarlier: ["载入更早的消息", "Load earlier messages"],
   startWithMessage: ["发一条消息开始", "Send a message to get started."],
   draftToRetry: ["待重发的草稿", "Draft to retry"],
