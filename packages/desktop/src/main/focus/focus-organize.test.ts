@@ -236,7 +236,7 @@ describe("one organize run", () => {
       items: 0,
       left: 0,
     });
-    expect(f.kinds()).toEqual(["plan", "run", "release"]);
+    expect(f.kinds()).toEqual(["plan", "plan", "run", "release"]);
     expect(f.asked).toHaveLength(1);
     expect(f.plan().seen).toEqual({ "claude:s1": T0 + 9_000, "codex:s2": T0 + 3_000 });
     expect(f.days().days.map((day) => [day.day, day.text, day.records.length])).toEqual([
@@ -254,8 +254,8 @@ describe("one organize run", () => {
       records: 60,
       left: 10,
     });
-    // The claim is renewed, and the plan read again, before every later batch.
-    expect(f.kinds()).toEqual(["plan", "run", "plan", "run", "plan", "run", "release"]);
+    // The claim is renewed, and the plan read again, before every batch: the first one too.
+    expect(f.kinds()).toEqual(["plan", "plan", "run", "plan", "run", "plan", "run", "release"]);
     expect(f.asked.map((question) => question.segments.length)).toEqual([20, 20, 20]);
     const runs = f.calls.flatMap((call) => (call.type === "run" ? [call.run] : []));
     expect(runs.map((run) => [run.trigger, run.records.length, run.left])).toEqual([
@@ -291,7 +291,7 @@ describe("one organize run", () => {
     });
     // The third batch is never asked: its sessions could otherwise pass the failed one.
     expect(f.asked).toHaveLength(2);
-    expect(f.kinds()).toEqual(["plan", "run", "plan", "release"]);
+    expect(f.kinds()).toEqual(["plan", "plan", "run", "plan", "release"]);
     expect(Object.keys(f.plan().seen)).toHaveLength(20);
     expect(f.overview().status.left).toBe(44);
   });
@@ -304,7 +304,7 @@ describe("one organize run", () => {
       records: 0,
       left: 1,
     });
-    expect(f.kinds()).toEqual(["plan", "release"]);
+    expect(f.kinds()).toEqual(["plan", "plan", "release"]);
     expect(f.plan().seen).toEqual({});
     expect(f.traces).toEqual([
       {
@@ -615,7 +615,7 @@ describe("runs that end before any session is read", () => {
       records: 0,
       left: 3,
     });
-    expect(f.kinds()).toEqual(["plan", "run", "release"]);
+    expect(f.kinds()).toEqual(["plan", "plan", "run", "release"]);
     expect(f.leased()).toBe(false);
   });
 
@@ -650,7 +650,7 @@ describe("runs that end before any session is read", () => {
     let plans = 0;
     const f = harness({
       segments: spread(2, 20),
-      plan: (plan) => (++plans === 2 ? { ...plan, busy: true } : plan),
+      plan: (plan) => (++plans === 3 ? { ...plan, busy: true } : plan),
     });
     expect(await f.organizer.start("manual")).toMatchObject({
       status: "failed",
@@ -659,7 +659,7 @@ describe("runs that end before any session is read", () => {
       left: 20,
     });
     expect(f.asked).toHaveLength(1);
-    expect(f.kinds()).toEqual(["plan", "run", "plan", "release"]);
+    expect(f.kinds()).toEqual(["plan", "plan", "run", "plan", "release"]);
   });
 });
 
@@ -794,11 +794,61 @@ describe("what one batch can hold", () => {
 });
 
 describe("what changes while a run is going", () => {
+  test("a line the owner drops while the sessions are read is not handed back", async () => {
+    let drop = () => {};
+    const f = harness({
+      // The model does what the prompt asks: it writes `already` and the new activity together.
+      answers: [
+        (question) => ({
+          records: question.segments.map((row) => ({
+            ref: row.ref,
+            item: null,
+            text: [row.already, "接着做完了"].filter(Boolean).join("；"),
+          })),
+        }),
+      ],
+      patch: {
+        digests: async () => {
+          // The run has read its plan; the owner drops the line now, and the session goes on.
+          drop();
+          return {
+            segments: [segment("claude:s1")],
+            left: 0,
+            sources: { claude: { enabled: true }, codex: { enabled: true } },
+          };
+        },
+      },
+    });
+    const earlier = {
+      session: "claude:s1",
+      day: "2026-12-08",
+      item: null,
+      text: "主人删掉的那句",
+      title: "claude:s1 的标题",
+      source: "claude" as const,
+      at: T0 - 60_000,
+    };
+    const run = { trigger: "manual" as const, by: "external" as const, newItems: [] };
+    f.store.run(
+      { type: "run", run: { ...run, records: [earlier], days: [], seen: [], left: 0 } },
+      permit(),
+    );
+    drop = () => {
+      const edit = { op: "drop" as const, session: "claude:s1", day: "2026-12-08" };
+      expect(f.store.run({ type: "edit", edit }, permit())).toEqual({ status: "saved" });
+    };
+    expect(await f.organizer.start("manual")).toMatchObject({ status: "done", records: 1 });
+    expect(f.asked[0]!.segments[0]!.already).toBeUndefined();
+    expect(f.days().days.flatMap((day) => day.records.map((row) => row.text))).toEqual([
+      "接着做完了",
+    ]);
+  });
+
   test("a session ignored after the first batch is left out of the later questions", async () => {
     let plans = 0;
     const f = harness({
       segments: spread(2, 20),
-      plan: (plan) => (++plans === 2 ? { ...plan, ignored: ["claude:d1n0"] } : plan),
+      plan: (plan) => (++plans === 3 ? { ...plan, ignored: ["claude:d1n0"] } : plan),
     });
     expect(await f.organizer.start("manual")).toMatchObject({ status: "done" });
     expect(f.asked).toHaveLength(2);

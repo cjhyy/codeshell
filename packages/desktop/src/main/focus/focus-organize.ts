@@ -419,11 +419,10 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
       const reached = new Set<string>();
       for (const [index, all] of batches.entries()) {
         progress(trigger, startedAt, index + 1, batches.length);
-        if (index > 0) {
-          // Renew the claim and see what the last batch, and the owner, changed meanwhile.
-          plan = await deps.log({ type: "plan", now: now(), claim });
-          if (plan.busy) return failed({ code: "busy" });
-        }
+        // Renew the claim and see what the owner, and the last batch, changed since the plan
+        // was read: a line the owner dropped meanwhile must not reach the model as `already`.
+        plan = await deps.log({ type: "plan", now: now(), claim });
+        if (plan.busy) return failed({ code: "busy" });
         // A session ignored since the excerpts were read is not told to a model.
         const ignored = new Set(plan.ignored);
         const segments = all.filter((segment) => !ignored.has(segment.session));

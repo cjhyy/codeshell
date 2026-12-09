@@ -138,6 +138,8 @@ describe("Focus in Main's composition", () => {
       "log:plan",
       "projects",
       "focus/digests:",
+      // What the owner changed while the sessions were read is what the question is built from.
+      "log:plan",
       `ensure:${id}`,
       `send:${id}:focus-organize-external`,
       `stop:${id}`,
@@ -193,7 +195,8 @@ describe("Focus in Main's composition", () => {
     const owner = focusLeaseOwner("/fixture/user-data");
     const f = setup({ leaseOwner: owner });
     expect(await f.focus.organizer.start("manual")).toMatchObject({ status: "done" });
-    expect(f.claims).toEqual([owner]);
+    // Taken at the start, renewed before the batch.
+    expect(f.claims).toEqual([owner, owner]);
   });
 
   test("a source that failed or left its oldest sessions unread is logged by name only", async () => {
