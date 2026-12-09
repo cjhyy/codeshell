@@ -22,10 +22,19 @@ import { PetProgressOverview } from "./PetProgressOverview";
 import { buildPetProgress } from "./petProgress";
 import { PetProgressCountsContext, countProgressRows } from "./petProgressCounts";
 import { PetRecentSessions } from "./PetRecentSessions";
+import { FocusPane } from "./focus/FocusPane";
 import { buildPetWorkMap, type PetWorkItem } from "./petWorkMap";
 import { selectPetOverview } from "./petSelectors";
 import type { PetProjectionStatus } from "./petStateReducer";
 import { useFollowUps } from "./useFollowUps";
+
+/** The workbench's tabs and their labels. */
+const RAIL_VIEWS = {
+  progress: "pet.progress.title",
+  recent: "pet.recent.title",
+  focus: "focus.tab",
+} as const;
+type RailView = keyof typeof RAIL_VIEWS;
 
 export function selectVisibleFollowUps(
   rows: readonly PetSessionSummaryRow[],
@@ -53,7 +62,7 @@ export function PetWorldPane({
 }) {
   const { t } = useT();
   const { longTasks, longTaskError, delegationReceipts } = useOptionalPetState();
-  const [view, setView] = React.useState<"progress" | "recent">("progress");
+  const [view, setView] = React.useState<RailView>("progress");
   const selected = selectPetOverview(projection, status, fixedNow);
   const [dismissedIds, setDismissedIds] = React.useState<Set<string>>(() => new Set());
   const dismissedIdsRef = React.useRef(dismissedIds);
@@ -211,7 +220,7 @@ export function PetWorldPane({
         aria-label={t("pet.overview.regionLabel")}
         className="flex shrink-0 gap-1 border-b border-border/50 p-2"
       >
-        {(["progress", "recent"] as const).map((mode) => (
+        {(Object.keys(RAIL_VIEWS) as RailView[]).map((mode) => (
           <Button
             key={mode}
             type="button"
@@ -221,7 +230,7 @@ export function PetWorldPane({
             data-pet-rail-view={mode}
             onClick={() => setView(mode)}
           >
-            {t(mode === "progress" ? "pet.progress.title" : "pet.recent.title")}
+            {t(RAIL_VIEWS[mode])}
           </Button>
         ))}
       </div>
@@ -281,6 +290,7 @@ export function PetWorldPane({
           onArchive={archive}
         />
       )}
+      {view === "focus" && <FocusPane active={view === "focus"} now={fixedNow} />}
     </section>
   );
 }

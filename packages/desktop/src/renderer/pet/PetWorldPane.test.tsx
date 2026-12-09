@@ -3,7 +3,8 @@ import type { PetProjectionSnapshot, PetWorkInboxSnapshot } from "../../preload/
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
+import { installFocusFake } from "../test-utils/focusFake";
+import { ensureMiniDom, flushMicrotasks, waitForRender } from "../test-utils/renderHook";
 import { DialogProvider } from "../ui/DialogProvider";
 import type { PetLongTask } from "../../preload/types";
 import { INERT_PET_CONTEXT, PetStateContext } from "./PetStateProvider";
@@ -620,5 +621,38 @@ describe("PetWorldPane", () => {
     await act(async () => root.unmount());
     if (originalCodeshell === undefined) delete testWindow.codeshell;
     else testWindow.codeshell = originalCodeshell;
+  });
+
+  test("the Focus tab reads nothing until it is chosen", async () => {
+    const { fake, restore } = installFocusFake({
+      pet: {
+        getDismissedWorkItemIds: async () => ({ revision: 1, dismissedIds: [] }),
+        updateDismissedWorkItemIds: async () => ({ revision: 1, dismissedIds: [] }),
+        onDismissedWorkItemIdsChanged: () => () => undefined,
+      },
+    });
+    const container = document.createElement("div") as unknown as HTMLElement;
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <DialogProvider>
+            <PetWorldPane projection={reclaimed} status="ready" now={2_000} />
+          </DialogProvider>,
+        );
+        await flushMicrotasks();
+      });
+      expect(textOf(findElementByProp(container, "data-pet-rail-view", "focus"))).toBe("Focus");
+      expect(fake.reads).toEqual([]);
+      await act(async () => {
+        reactPropsOf(findElementByProp(container, "data-pet-rail-view", "focus")).onClick();
+        await flushMicrotasks();
+      });
+      await waitForRender("the Focus tab", () => textOf(container).includes("还没有整理过"));
+      expect(fake.reads).toEqual([{ view: "overview" }]);
+    } finally {
+      await act(async () => root.unmount());
+      restore();
+    }
   });
 });

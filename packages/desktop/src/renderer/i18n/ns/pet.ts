@@ -708,7 +708,7 @@ export const pet = {
         activitySubtitle: "Choose a category to review or act on work",
         allActivity: "All activity",
         emptyFilter: "No items in this category",
-        focusMode: "Focus on chat",
+        focusMode: "Chat only",
         showActivity: "Show work activity",
         regionLabel: "Mimi workspace page",
         close: "Close Mimi overview",
