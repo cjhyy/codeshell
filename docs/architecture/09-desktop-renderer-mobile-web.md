@@ -216,7 +216,7 @@
 | `approvals/approvalDecision.ts`                   | 108   | `approveOptionsFor`、`decisionFromChoice`，路径可收窄工具集合（镜像 core）。                                                                  |
 | `approvals/approvalRecords.ts`                    | 32    | `approvalKey(env)`（requestId 可能跨 worker 复用，键含 sessionId）。                                                                          |
 | `approvals/ApprovalsView.tsx`                     | 347   | 活动页"审批"：所有会话待决 + 历史，可直接决策（与聊天卡共享提交 Promise）。                                                                   |
-| `approvals/useApprovalHistory.ts`、`RiskPill.tsx` | 54/44 | 审批历史（localStorage，`APPROVAL_HISTORY_LIMIT`）、风险标签。                                                                                |
+| `approvals/useApprovalLog.ts`、`ApprovalLogRow.tsx`、`approvalLogView.ts`、`legacyApprovalImport.ts`、`RiskPill.tsx` | 198/278/112/63/44 | 审批记录：读 Host 的审批日志（`window.codeshell.approvalLog.list`，每页 50 条，来源和结果筛选在 Host 端做；日志只记人手做的决定）；每行的展示和会话对应；遗留的 localStorage 审批历史在第一次打开审批页时导入一次（`approvalLog.importLegacy`），Host 写入成功后删键；风险标签。 |
 
 ### 2.6 右侧 Dock / 面板（`panels/`）
 
@@ -370,7 +370,7 @@ React tree state (App.tsx)
 localStorage 键（renderer 侧，节选）：`codeshell.view`、`codeshell.uiLanguage`、`codeshell.sessionIndex.<seg>` /
 `codeshell.transcript.<seg>.<sid>`（**遗留**，启动时迁移进 main 后删除）、`codeshell.repos`（遗留项目，只读一次）、
 `codeshell.activeRepoId`、各 override map（`loadOverrideMap(namespace)`）、面板状态（`loadPanelState(bucket)`）、
-`cs:perf`、审批历史、toast 历史、主题/音效偏好、宠物回执。
+`cs:perf`、toast 历史、主题/音效偏好、宠物回执；`codeshell.approvalHistory.v1`（**遗留**审批历史，第一次打开审批页时导入 Host 的审批日志后删除）。
 
 ### 3.2 Bucket 模型（全 renderer 的主键）
 
@@ -464,7 +464,7 @@ localStorage 键（renderer 侧，节选）：`codeshell.view`、`codeshell.uiLa
 | 位置                                | 内容                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `App.tsx:190-206`                   | `useThemeAudio`、`useToast`、`useOptionalConfirm`、`useT`、`usePetSprite`、`useOptionalPetState`。                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `:208-238`                          | 核心 state：`transcripts` reducer、`approval`/`approvalQueue`、`approvalHistory`、`busyKeys`、`compactingBuckets`、`queuedInputs`、`relayingBuckets`、`unreadBuckets`、`projects`（`useTrackedProjects`）、`activeProjectId`、`view`（`loadView`）。                                                                                                                                                                                                                                                                  |
+| `:208-238`                          | 核心 state：`transcripts` reducer、`approval`/`approvalQueue`、`busyKeys`、`compactingBuckets`、`queuedInputs`、`relayingBuckets`、`unreadBuckets`、`projects`（`useTrackedProjects`）、`activeProjectId`、`view`（`loadView`）。                                                                                                                                                                                                                                                                  |
 | `:310 useSessionIndices`            | 会话索引。`:328 ensureActiveSession(projectId)` 无活动会话时 `createSession`。                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `:336-404`                          | 派生：`activeBucket = bucketKey(activeProjectId, activeSessionId)`、`permissionMode/activeModelKey/goalEnabled` = override ?? default、`busy`、`compacting`。                                                                                                                                                                                                                                                                                                                                                         |
 | `:339-341`                          | `useProjectRuntimeSelection` + `useCloudProjectRuntime`：选中云绑定时整个聊天面换成 `CloudProjectWorkspace`。                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -752,12 +752,13 @@ App: visibleApproval = approvalForBucket(activeBucket) (useRunController.ts:1220
   → onDecide(decision, reason, scope, pathScope)
   → decideEnvelope(env, …) (useRunController.ts:1129)
        approvalSubmissionsRef 以 approvalKey(env)+signature 共享提交（聊天卡与 ApprovalsView 不会重复提交）
-       window.codeshell.approve(sessionId, requestId, decision, reason, undefined, scope, pathScope)
+       window.codeshell.approve({ sessionId, requestId, decision, reason, scope, pathScope, manual: true })
        response.error → throw（卡片恢复按钮可重试）
-       成功 → setApprovalQueue(-env) ; setApprovalHistory(+entry) ; mobileRemote.notifyApprovalResolved(best-effort)
+       成功 → setApprovalQueue(-env) ; mobileRemote.notifyApprovalResolved(best-effort，仅外部运行时)
+       Host 把带 manual 的决定记进审批日志（自动放行和位置参数形式的回答不记）
   另：onApprovalResolved (useHostSubscriptions.ts:966) → 其他端（手机/其它窗口）已决 → 从队列移除
       App.tsx:1829 setBadgeCount(approvalQueue.length)
-      ApprovalsView（viewMode "approvals"）列出全部会话待决 + useApprovalHistory
+      ApprovalsView（viewMode "approvals"）列出全部会话待决 + useApprovalLog（读 Host 审批日志）
 ```
 
 ### 4.7 Panel App（iframe/webview）宿主
