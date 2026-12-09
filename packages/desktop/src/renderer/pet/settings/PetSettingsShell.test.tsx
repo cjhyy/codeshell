@@ -59,6 +59,17 @@ const noticesState: PetNoticesState = {
       actions: ["pause"],
       updatedAt: 1,
     },
+    {
+      id: "system-focus-organize",
+      version: 1,
+      kind: "system-focus",
+      state: "paused",
+      source: "system",
+      dailyAt: "22:30",
+      target: { kind: "focus" },
+      actions: ["resume"],
+      updatedAt: 1,
+    },
   ],
 };
 
@@ -177,7 +188,7 @@ describe("PetSettingsShell", () => {
     expect(press(items[0], "a")).toBe(false);
   });
 
-  test("通知与主动 jumps to 消息连接 and 规则与跟进 jumps to 通知与主动", async () => {
+  test("通知与主动 jumps to 消息连接; 规则与跟进 to 通知与主动, and its Focus row to 记忆", async () => {
     const calls: string[] = [];
     const mountPage = async (section: MimiSettingsSection) => {
       await act(async () => root?.unmount());
@@ -212,6 +223,8 @@ describe("PetSettingsShell", () => {
     expect(textOf(rule)).toContain("不在电脑前时，任何会话完成、卡住");
     const [open] = find(container, "data-pet-rules-open-notifications");
     act(() => reactPropsOf(open).onClick());
-    expect(calls).toEqual(["connections", "notifications"]);
+    const [focus] = find(container, "data-rule-open-memory");
+    act(() => reactPropsOf(focus).onClick());
+    expect(calls).toEqual(["connections", "notifications", "memory"]);
   });
 });

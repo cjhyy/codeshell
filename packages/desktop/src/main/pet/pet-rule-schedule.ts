@@ -39,25 +39,29 @@ const PREFIX = `${NAMESPACE}rule:`;
 /** Keys an unreleased pre-review build of this scheduler used; retired like the old store's. */
 const PRE_REVIEW_PREFIX = "mimi-rule:";
 const KEY_PATTERN =
-  /^mimi-follow-up:rule:(rule-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|system-(?:brief-morning|brief-evening|heartbeat|heartbeat-recheck)):(\d+):(\d+)$/u;
+  /^mimi-follow-up:rule:(rule-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|system-(?:brief-morning|brief-evening|heartbeat|heartbeat-recheck|focus-organize)):(\d+):(\d+)$/u;
 const JOB_PROMPT = "Mimi scheduled rule";
 const JOB_NAME_MAX = 512;
 /** The core scheduler's misfire grace: later than this, a `skip` occurrence is missed. */
 export const MISFIRE_GRACE_MS = 90_000;
 const MISSED_ONCE = "已错过约定时间或补发期限，未自动执行。请重新改期。";
 const MISSED_REPEAT = "错过了一次（电脑睡眠或未运行），未补发；之后按时提醒。";
+/** The daily Focus organize reminds no one: it organizes, next time at its time. */
+const MISSED_ORGANIZE = "错过了一次（电脑睡眠或没在运行），之后按时整理。";
 
 /** Mimi's own rules have no owner-written title; their jobs are named after what they do. */
 const SYSTEM_TITLES: Readonly<Record<string, string>> = {
   "compose:morning": "Mimi 早报",
   "compose:evening": "Mimi 收工小结",
   "judge:heartbeat": "Mimi 心跳",
+  organize: "Mimi 整理 Focus",
 };
 
 /** The core job's name for a rule's occurrence. */
 export function scheduleRuleTitle(rule: Pick<ScheduleNoticeRule, "then">): string {
   const then = rule.then;
   if ("title" in then) return then.title.slice(0, JOB_NAME_MAX);
+  if (then.mode === "organize") return SYSTEM_TITLES.organize!;
   return SYSTEM_TITLES[`${then.mode}:${then.mode === "compose" ? then.brief : then.kind}`]!;
 }
 
@@ -307,10 +311,15 @@ export class PetRuleScheduler {
     const skipped = rule.when.missedPolicy === "skip" && now - due > MISFIRE_GRACE_MS;
     if (now > deadline || skipped) {
       const repeating = rule.when.cron !== undefined;
+      const missed = !repeating
+        ? MISSED_ONCE
+        : rule.then.mode === "organize"
+          ? MISSED_ORGANIZE
+          : MISSED_REPEAT;
       await this.deps.rules.settleOccurrence(
         id,
         occurrence,
-        { status: "failed", detail: repeating ? MISSED_REPEAT : MISSED_ONCE },
+        { status: "failed", detail: missed },
         // The latest occurrence still inside its own window gets the one catch-up.
         repeating && rule.when.missedPolicy === "fire-once"
           ? { nextAfter: now - (occurrenceDeadline(rule.when, occurrence) - occurrence) }

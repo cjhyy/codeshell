@@ -1,3 +1,5 @@
+import type { FocusOrganizeResult } from "../../shared/focus-log.js";
+import type { FocusOrganizeRead } from "../../shared/focus-settings.js";
 import type { MimiProactiveAccess } from "../../shared/mimi-proactive-state.js";
 import type { PetRuleAccess } from "../../shared/mimi-rules.js";
 import type { PetLongTask } from "@cjhyy/code-shell-pet";
@@ -34,10 +36,11 @@ import { dueAt, type RuleWakeOutcome } from "./pet-schedule-rule.js";
 import type { DesktopPendingDecision, DesktopPetSession } from "./pet-state-aggregator.js";
 
 /**
- * Mimi's proactive rules at work (design §10): the brief and heartbeat
- * occurrences the rule scheduler hands over, and keeping the system rules in
- * line with the settings. Every message goes through the notice router
- * (quiet hours, caps, digest, channel, pending queue), addressed to the owner.
+ * Mimi's proactive rules at work (design §10): the brief, heartbeat and
+ * daily Focus organize occurrences the rule scheduler hands over, and keeping
+ * the system rules in line with the settings. Every message goes through the
+ * notice router (quiet hours, caps, digest, channel, pending queue),
+ * addressed to the owner; the Focus organize sends none, it writes the log.
  */
 
 const MINUTE = 60_000;
@@ -61,6 +64,14 @@ export interface PetProactiveDeps {
   pending(): readonly DesktopPendingDecision[];
   wasSessionViewedSince(sessionId: string, ms: number): boolean;
   settings(): PetNotificationSettings;
+  /** `pet.focus.organize` with defaults; read on every sync, like `settings`. */
+  focusOrganize(): FocusOrganizeRead;
+  /**
+   * Focus's organize: the same run as the 「整理」 button, which joins one
+   * already in flight. Absent while Focus is not composed; an occurrence
+   * then records that nothing ran.
+   */
+  organizeFocus?(trigger: "schedule"): Promise<FocusOrganizeResult>;
   onSettingsChange(listener: () => void): () => void;
   /** The notice router (`PetNoticeWiring.submitNotice`). */
   submit(notice: NoticeSubmission): Promise<RouteDecision>;
@@ -87,12 +98,48 @@ function outcome(detail: string, status: RuleWakeOutcome["status"] = "notified")
   return { status, detail };
 }
 
+/** Why a scheduled organize stored nothing (the rule's record; the Focus tab says it to the owner). */
+const ORGANIZE_FAILURES: Readonly<
+  Record<Extract<FocusOrganizeResult, { status: "failed" }>["code"], string>
+> = {
+  busy: "另一个窗口正在整理，这次没有重复整理",
+  full: "记录文件已经很大，定时整理已暂停；手动整理不受影响",
+  "no-model": "没有可用的模型（Mimi 用 API 模型时要先选后台任务模型）",
+  "model-unavailable": "设置里选的整理模型已不可用，没有换用其他模型",
+  read: "读不到会话",
+  "invalid-answer": "模型的回答格式不对",
+  timeout: "模型没有按时回答",
+  provider: "模型调用出错",
+  storage: "保存记录出错",
+};
+
+/** One scheduled organize as the rule's occurrence outcome. */
+export function organizeOutcome(result: FocusOrganizeResult): RuleWakeOutcome {
+  if (result.status === "empty") return outcome("没有新内容，未调用模型。");
+  if (result.status === "done")
+    return outcome(
+      `已整理 ${result.sessions} 个会话，记下 ${result.records} 条记录` +
+        (result.left > 0 ? `，还有 ${result.left} 段待整理。` : "。"),
+    );
+  const detail = result.detail?.trim();
+  return outcome(
+    `整理失败：${ORGANIZE_FAILURES[result.code]}` +
+      (detail ? `（${detail}）` : "") +
+      (result.by === "external" ? "，没有改用 API 模型" : "") +
+      "。" +
+      (result.records > 0 ? `前面的批次已保存 ${result.records} 条记录。` : ""),
+    "failed",
+  );
+}
+
 export function createPetProactive(deps: PetProactiveDeps): PetProactive {
   const now = deps.now ?? Date.now;
   const offset = deps.timezoneOffsetMin ?? hostTimezoneOffsetMin;
   const timezone = deps.timezone ?? hostTimezone;
   let unsubscribe: (() => void) | undefined;
   let syncing: Promise<void> = Promise.resolve();
+  /** Set by Mimi's start: nothing here runs on behalf of a Mimi that has not started. */
+  let started = false;
   const onError = (event: string) => (error: unknown) =>
     deps.log(event, { error: error instanceof Error ? error.message : String(error) });
 
@@ -290,12 +337,38 @@ export function createPetProactive(deps: PetProactiveDeps): PetProactive {
     return outcome("暂不打扰。");
   }
 
+  /**
+   * The daily Focus organize: the run the 「整理」 button starts (joined if
+   * one is in flight). Unlike a brief it has no "same day" limit: a run
+   * caught up the next morning still reads what came in, and its records go
+   * by the day each session was active.
+   */
+  async function organize(): Promise<RuleWakeOutcome> {
+    // Focus reads the projects Mimi reports while she starts.
+    if (!started) return outcome("Mimi 没有在运行，这次没有整理。", "failed");
+    const settings = deps.focusOrganize();
+    if (settings.unreadable) return outcome("设置读不出来，这次没有整理。", "failed");
+    if (!settings.enabled) return outcome("每天整理 Focus 已关闭，这次没有整理。", "failed");
+    if (!deps.organizeFocus) return outcome("Focus 还没准备好，这次没有整理。", "failed");
+    const result = await deps.organizeFocus("schedule");
+    deps.log("pet.proactive.focus_organized", {
+      status: result.status,
+      ...(result.status === "failed" ? { code: result.code } : {}),
+    });
+    return organizeOutcome(result);
+  }
+
   const sync = (): Promise<void> => {
     const run = syncing
       .catch(() => undefined)
       .then(async () => {
         await deps.rules.load();
-        await syncSystemSchedules(deps.rules, deps.settings(), timezone(), deps.log);
+        await syncSystemSchedules(
+          deps.rules,
+          { ...deps.settings(), focusOrganize: deps.focusOrganize() },
+          timezone(),
+          deps.log,
+        );
       });
     syncing = run.catch(onError("pet.proactive.sync_failed"));
     return run;
@@ -313,11 +386,13 @@ export function createPetProactive(deps: PetProactiveDeps): PetProactive {
     async fire(rule, due) {
       // The host's timezone moved (travel, a settings change): retime the rules.
       if (rule.when.timezone !== timezone()) void sync().catch(() => undefined);
+      if (rule.then.mode === "organize") return organize();
       return rule.then.mode === "compose" ? brief(rule.then.brief, rule, due) : oneBeat(rule, due);
     },
     sync,
     async start() {
       if (unsubscribe) return;
+      started = true;
       unsubscribe = deps.onSettingsChange(() => {
         void sync().catch(() => undefined);
       });
@@ -345,6 +420,7 @@ export function createPetProactive(deps: PetProactiveDeps): PetProactive {
       };
     },
     dispose() {
+      started = false;
       unsubscribe?.();
       unsubscribe = undefined;
     },

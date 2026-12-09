@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import React, { act } from "react";
 import type { FocusItem, FocusOrganizeStatus } from "../../../shared/focus-log";
+import type { ModelOption } from "../../chat/ModelPill";
 import { ensureMiniDom, flushMicrotasks } from "../../test-utils/renderHook";
 ensureMiniDom();
 const kit = await import("../../test-utils/focusFake");
@@ -199,6 +200,159 @@ describe("FocusPane", () => {
       await view.click("data-focus-reload");
       await view.waitForText("还没有整理过");
       expect(view.text()).not.toContain("读不到 Focus");
+    } finally {
+      await view.unmount();
+    }
+  });
+});
+
+/** `pet.focus.organize` as the user settings hold it, and the notice that it changed. */
+/** Mimi's own model choice (`pet.chatModelKey`) and the default session model. */
+interface MimiModels {
+  chatModelKey?: string;
+  sessionModel?: string;
+}
+
+function organizeSettings(initial: Record<string, unknown> = {}, models: MimiModels = {}) {
+  let organize = initial;
+  let mimi = models;
+  let failure: Error | undefined;
+  let listener: (() => void) | undefined;
+  return {
+    api: {
+      read: async () => {
+        if (failure) throw failure;
+        return {
+          pet: {
+            focus: { organize: { ...organize } },
+            ...(mimi.chatModelKey ? { chatModelKey: mimi.chatModelKey } : {}),
+          },
+          ...(mimi.sessionModel ? { sessionDefaults: { model: mimi.sessionModel } } : {}),
+        };
+      },
+      write: async () => undefined,
+      onChanged: (next: () => void) => {
+        listener = next;
+        return () => {
+          listener = undefined;
+        };
+      },
+    },
+    /** Changed elsewhere: Mimi settings, the rule list, the phone. */
+    change: (next: Record<string, unknown>, error?: Error) =>
+      act(async () => {
+        organize = next;
+        failure = error;
+        listener?.();
+        await flushMicrotasks();
+      }),
+    /** Mimi's model changed (her picker, the default session model). */
+    changeMimi: (next: MimiModels) =>
+      act(async () => {
+        mimi = next;
+        listener?.();
+        await flushMicrotasks();
+      }),
+  };
+}
+
+const MODELS: ModelOption[] = [
+  { key: "main", label: "GPT-4o", provider: "OpenAI" },
+  { key: "claude-code/sonnet", label: "Claude Code · Sonnet", provider: "Claude Code" },
+  { key: "codex", label: "Codex", provider: "Codex" },
+  // How the app lists a key it cannot resolve.
+  { key: "gone", label: "gone（当前不可用）", provider: "" },
+];
+
+describe("FocusPane › organizing every day", () => {
+  function autoPane(settings: ReturnType<typeof organizeSettings>, opened: string[]) {
+    return (
+      <FocusPane
+        active
+        items={[]}
+        now={NOW}
+        onOpen={() => undefined}
+        modelOptions={MODELS}
+        organizeSettings={settings.api}
+        onOpenOrganizeSettings={() => opened.push("memory")}
+      />
+    );
+  }
+
+  test("the header says when and with which model; 改 opens 记忆; changes elsewhere show", async () => {
+    setup();
+    const settings = organizeSettings({ enabled: true });
+    const opened: string[] = [];
+    const view = await kit.mountWithToasts(autoPane(settings, opened));
+    try {
+      await view.waitForText("自动整理：每天 22:30 · 用 Mimi 的模型");
+      expect(view.props("data-focus-auto-change")["aria-label"]).toBe(
+        "到 Mimi 设置 › 记忆 里改自动整理",
+      );
+      await view.click("data-focus-auto-change");
+      expect(opened).toEqual(["memory"]);
+
+      await settings.change({ enabled: true, time: "07:30", modelKey: "claude-code/sonnet" });
+      await view.waitForText("自动整理：每天 07:30 · 用 Claude Code · Sonnet");
+      await settings.change({ enabled: true, time: "07:30", modelKey: "removed" });
+      await view.waitForText("自动整理：每天 07:30 · 选定的模型用不了");
+      await settings.change({ enabled: false, time: "07:30" });
+      await view.waitForText("自动整理：关");
+      // Unreadable settings say nothing rather than something untrue.
+      await settings.change({ enabled: true }, new Error("settings.json is not valid JSON"));
+      await view.waitFor("the line to go", () => !view.has("data-focus-auto"));
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("following Mimi names the model she uses, as her own picker lists it", async () => {
+    setup();
+    const settings = organizeSettings({ enabled: true }, { chatModelKey: "codex" });
+    const view = await kit.mountWithToasts(autoPane(settings, []));
+    const unnamed = () =>
+      view.text().includes("自动整理：每天 22:30 · 用 Mimi 的模型") &&
+      !view.text().includes("用 Mimi 的模型（");
+    try {
+      await view.waitForText("自动整理：每天 22:30 · 用 Mimi 的模型（Codex）");
+      // Without a choice of her own, Mimi uses the default session model.
+      await settings.changeMimi({ sessionModel: "main" });
+      await view.waitForText("自动整理：每天 22:30 · 用 Mimi 的模型（GPT-4o）");
+      await settings.changeMimi({ chatModelKey: "claude-code/sonnet", sessionModel: "main" });
+      await view.waitForText("自动整理：每天 22:30 · 用 Mimi 的模型（Claude Code · Sonnet）");
+      // Not in her list, listed as unavailable, or no model at all: no name.
+      await settings.changeMimi({ chatModelKey: "removed" });
+      await view.waitFor("no name for a model not listed", unnamed);
+      await settings.changeMimi({ chatModelKey: "gone" });
+      await view.waitFor("no name for an unavailable model", unnamed);
+      await settings.changeMimi({});
+      await view.waitFor("no name without a model", unnamed);
+      // A model chosen for Focus is named on its own, without Mimi's.
+      await settings.changeMimi({ chatModelKey: "codex" });
+      await view.waitForText("用 Mimi 的模型（Codex）");
+      await settings.change({ enabled: true, modelKey: "main" });
+      await view.waitForText("自动整理：每天 22:30 · 用 GPT-4o");
+      expect(view.text()).not.toContain("Mimi 的模型");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("never organized and not set to run by itself: the empty list offers it", async () => {
+    setup();
+    const settings = organizeSettings();
+    const opened: string[] = [];
+    const view = await kit.mountWithToasts(autoPane(settings, opened));
+    try {
+      await view.waitForText("还没有整理过");
+      await view.waitFor("the set-up button", () => view.has("data-focus-set-up-auto"));
+      expect(view.text()).toContain("每天自动整理…");
+      await view.click("data-focus-set-up-auto");
+      expect(opened).toEqual(["memory"]);
+      // Switched on (here, from the rule list): the header says so, the offer goes.
+      await settings.change({ enabled: true });
+      await view.waitForText("自动整理：每天 22:30 · 用 Mimi 的模型");
+      expect(view.has("data-focus-set-up-auto")).toBe(false);
     } finally {
       await view.unmount();
     }

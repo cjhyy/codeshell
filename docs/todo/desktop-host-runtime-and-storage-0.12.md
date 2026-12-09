@@ -194,7 +194,7 @@ SQLite 使用 WAL。交互读与维护写使用独立线程和连接。写事务
 
 **归属与对账。** Host 在当前授权范围内，按数据根、`namespace` 和 `requestId` 识别一条用量回执。复用现有账本，为它增加按事项批量查询的本地索引。用各次执行自己的 `runId` 和已知的子执行关系找到回执。父会话、子会话和委派记录都指向同一次消耗时计一次。一个会话做多件事时，能确认归属的运行分别计入对应事项，其余列“共享或未归属”。切换归组只改关联。以同一授权范围和时间段核对，各事项执行用量、共享或未归属用量、Focus 分析用量三项相加等于账本的已知总量。[现有会话、子会话与运行筛选](../../packages/core/src/cost-ledger/store.ts#L473)
 
-**Focus 自己也记账。** 给授权范围内的 Focus 分析建立独立的记账身份和 `focus_summary` 用途。一次刷新对应一个批次，归组和摘要涉及多个事项时整批只计一次。每次实际发出的模型请求都关联该批次，重试单列。离开时取消后保留已返回的用量，已发送但未收到用量的请求标“用量未知”。缓存命中可直接显示“本次新增 0 次请求”。[当前用途定义](../../packages/core/src/cost-ledger/types.ts#L3) · [账本对中断与未发送请求的处理](../../packages/core/src/cost-ledger/store.ts#L305)
+**Focus 自己也记账。**（已取消，2026-12-09：Focus 改成 Mimi 工作台里的标签，不再按事项统计用量，`focus_summary` 用途已删除，旧收据在启动时清掉。见[第 9 章 3.14](../architecture/09-desktop-renderer-mobile-web.md#314-petmimi)。以下是原文。）给授权范围内的 Focus 分析建立独立的记账身份和 `focus_summary` 用途。一次刷新对应一个批次，归组和摘要涉及多个事项时整批只计一次。每次实际发出的模型请求都关联该批次，重试单列。离开时取消后保留已返回的用量，已发送但未收到用量的请求标“用量未知”。缓存命中可直接显示“本次新增 0 次请求”。[当前用途定义](../../packages/core/src/cost-ledger/types.ts#L3) · [账本对中断与未发送请求的处理](../../packages/core/src/cost-ledger/store.ts#L305)
 
 **数字的覆盖范围。** 外部 CLI 有时只给整轮合计，一轮可能包含多个模型调用，详情按 CLI 轮次展示。缺价格时显示“费用未知”，有价格时按记录时的价格快照显示预估金额。存在旧会话缺账、流中断缺用量时，同时显示已知小计和覆盖缺口。耗时可从有起止时间的运行显示经过时间，多个会话并行时，事项历时取首次开始到最近结束的时间跨度，仍在执行的事项截至当前。[外部 CLI 整轮回执](../../packages/desktop/src/main/external-runtime-usage.ts#L5) · [费用估算](../../packages/core/src/cost-ledger/pricing.ts#L6) · [旧会话覆盖检查](../../packages/desktop/src/main/usage-history-service.ts#L21)
 

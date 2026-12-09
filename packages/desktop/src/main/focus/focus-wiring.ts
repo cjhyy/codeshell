@@ -1,6 +1,7 @@
 import { SettingsManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import type { BrowserWindow } from "electron";
 import { FOCUS_QUESTION_PREFIX } from "../../shared/focus-log.js";
+import { focusOrganizeFromSettings } from "../../shared/focus-settings.js";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
 import { resolveNoRepoCwd } from "../no-repo-cwd.js";
 import { dlog } from "../desktop-logger.js";
@@ -93,11 +94,9 @@ export function createDesktopFocus(deps: {
         dlog("main", "focus.digests.source_truncated", { source: "codeshell" });
       return digests;
     },
-    models: () => {
-      // One settings snapshot, so the channel reported is the chain that is asked.
-      let settings: ReturnType<SettingsManager["get"]> | undefined;
-      const options: ReplyModelOptions = {
-        readSettings: () => (settings ??= new SettingsManager(cwd, "full").get()),
+    models: () =>
+      focusModels(cwd, {
+        readSettings: () => new SettingsManager(cwd, "full").get(),
         maxTokens: ORGANIZE_MAX_TOKENS,
         external,
         accounting: {
@@ -105,13 +104,52 @@ export function createDesktopFocus(deps: {
           sessionId: deps.mimiSessionId,
           purpose: "aux_summary",
         },
-      };
-      return { channel: replyModelChannel(cwd, options), models: createReplyModels(cwd, options) };
-    },
+      }),
     changed,
     owner: deps.leaseOwner,
     // Counts only (focus-organize.ts): which batch, how many questions and answers, how it ended.
     trace: ({ event, ...counts }) => dlog("main", `focus.organize.${event}`, counts),
   });
   return { organizer, actions: createFocusActions({ log, organizer, changed }) };
+}
+
+/**
+ * The models one organize question asks, from one settings snapshot so the
+ * channel reported is the chain that is asked. The model chosen for Focus
+ * (`pet.focus.organize.modelKey`) is asked alone; without one, Mimi's.
+ * A chosen model that no longer resolves is "unavailable": nothing else is
+ * asked in its place, and an external one that fails is never followed by
+ * an API model.
+ */
+export function focusModels(
+  cwd: string,
+  options: Omit<ReplyModelOptions, "modelKey" | "readSettings"> & {
+    readSettings: NonNullable<ReplyModelOptions["readSettings"]>;
+  },
+) {
+  // One read for the whole organize, a failed one included: retried, a read
+  // that then succeeded would follow Mimi's model in place of the chosen one.
+  const snapshot = ((): { settings: ReturnType<SettingsManager["get"]> } | { error: unknown } => {
+    try {
+      return { settings: options.readSettings() };
+    } catch (error) {
+      return { error };
+    }
+  })();
+  const readSettings = () => {
+    if ("error" in snapshot) throw snapshot.error;
+    return snapshot.settings;
+  };
+  let modelKey: string | undefined;
+  try {
+    modelKey = focusOrganizeFromSettings(readSettings()).modelKey;
+  } catch {
+    // Unreadable settings: the chain below reports no model, as it would for Mimi's.
+  }
+  const chain: ReplyModelOptions = { ...options, readSettings, ...(modelKey ? { modelKey } : {}) };
+  const channel = replyModelChannel(cwd, chain);
+  return {
+    channel: channel === "none" && modelKey ? ("unavailable" as const) : channel,
+    models: createReplyModels(cwd, chain),
+  };
 }

@@ -2519,6 +2519,8 @@ function App() {
                     selectedLongTaskId={petInitialTaskId}
                     excludedSessionIds={archivedPetSessionIds}
                     onNavigate={(request) => void handleOpenPetTarget(request)}
+                    modelOptions={petModelOptions}
+                    onOpenFocusSettings={() => openMimiSettings({ section: "memory" })}
                   />
                   <PetChatHost
                     defaultProjectPath={activeProject?.path ?? null}

@@ -219,5 +219,7 @@ export function createDesktopTaskInbox({
     markSessionTaskDirty,
     userContinuedTask,
     observeWorkerTasks,
+    // Mimi's daily organize runs this same organizer (a run in flight is joined).
+    focusOrganizer: focus.organizer,
   };
 }

@@ -37,12 +37,20 @@ describe("Mimi settings › 记忆", () => {
     root = null;
   });
 
-  async function mount(api: Record<string, unknown>, opens: string[]) {
+  async function mount(
+    api: Record<string, unknown>,
+    opens: string[],
+    focus: Partial<React.ComponentProps<typeof MemorySection>> = {},
+  ) {
     const container = document.createElement("div");
     root = createRoot(container);
     await act(async () => {
       root!.render(
-        <MemorySection api={api as never} onOpenMemoryCenter={() => opens.push("center")} />,
+        <MemorySection
+          api={api as never}
+          onOpenMemoryCenter={() => opens.push("center")}
+          {...focus}
+        />,
       );
       for (let index = 0; index < 4; index += 1) await flushMicrotasks();
     });
@@ -101,5 +109,29 @@ describe("Mimi settings › 记忆", () => {
     expect(writes).toEqual([false]);
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(textOf(container)).toContain("开关没有保存：settings locked");
+  });
+
+  test("Focus 与日报 sits with the memory settings and offers the app's models", async () => {
+    const container = await mount(
+      {
+        listMemories: async () => [],
+        listJournal: async () => [],
+        getMemoryAutoExtract: async () => true,
+        setMemoryAutoExtract: async (value: boolean) => value,
+      },
+      [],
+      {
+        modelOptions: [{ key: "main", label: "GPT-4o", provider: "OpenAI" }],
+        focusApi: {
+          read: async () => ({ pet: { focus: { organize: { enabled: true, time: "21:00" } } } }),
+          write: async () => undefined,
+        },
+      },
+    );
+    const [card] = find(container, "data-pet-setting", "focus-organize");
+    expect(textOf(card)).toContain("Focus 与日报");
+    expect(find(card, "role", "switch")[0].getAttribute("aria-checked")).toBe("true");
+    expect(reactPropsOf(find(card, "data-focus-organize-time")[0]).value).toBe("21:00");
+    expect(textOf(card)).toContain("跟随 Mimi");
   });
 });

@@ -44,7 +44,12 @@ export function wireMimiNoticeTools(deps: MimiNoticeToolsDeps) {
     const controls = deps.controls();
     return controls
       ? {
-          rules: async () => (await controls.getState()).rules ?? [],
+          // The daily Focus organize tells no one, so it is not a trigger these
+          // tools list or change; the owner switches it in the settings.
+          rules: async () =>
+            ((await controls.getState()).rules ?? []).filter(
+              (rule) => rule.kind !== "system-focus",
+            ),
           updateRule: (request) => controls.updateRule(request),
         }
       : undefined;
