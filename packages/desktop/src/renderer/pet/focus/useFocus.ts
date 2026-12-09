@@ -39,7 +39,10 @@ export interface FocusData {
   available: boolean;
   overview: FocusOverview | null;
   organize: FocusOrganizeStatus | null;
-  /** Why the last read failed; the next good read clears it. */
+  /**
+   * Why the last read failed, in the call's own words, for debugging; a view
+   * says it in its own language. The next good read clears it.
+   */
   error: string | null;
   /**
    * Counts Main's change notices (and stale edits). Views that read more than
@@ -119,11 +122,9 @@ export function useFocus(active: boolean): FocusData {
       // A read that started before the run would show it idle; reading again
       // replaces that read without losing the Focuses it was bringing.
       void load();
-    } catch (cause) {
-      toast({
-        message: t("focus.organize.startFailed", { error: focusErrorText(cause) }),
-        variant: "error",
-      });
+    } catch {
+      // What the call threw is the Host's own English: the window says it in its language.
+      toast({ message: t("focus.organize.startFailed"), variant: "error" });
     }
   }, [load, t, toast]);
 
@@ -147,11 +148,8 @@ export function useFocus(active: boolean): FocusData {
           return { status: "stale" };
         }
         toast({ message: focusRefusalText(t, reply.reason), variant: "error" });
-      } catch (cause) {
-        toast({
-          message: t("focus.edit.failed", { error: focusErrorText(cause) }),
-          variant: "error",
-        });
+      } catch {
+        toast({ message: t("focus.edit.failed"), variant: "error" });
       }
       return { status: "failed" };
     },
@@ -180,6 +178,7 @@ export function useFocusView<Q extends FocusPageQuery>(query: Q, version: number
   const key = JSON.stringify(query);
   const [state, setState] = React.useState<{
     view: FocusLogResult<{ type: "read"; query: Q }> | null;
+    /** As FocusData's: the call's own words, never shown. */
     error: string | null;
   }>({ view: null, error: null });
   /** Moved by `retry`: the same query is read again. */

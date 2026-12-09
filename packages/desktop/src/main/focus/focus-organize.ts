@@ -8,6 +8,7 @@ import {
   type FocusChannel,
   type FocusDigestRequest,
   type FocusDigests,
+  type FocusExternalFailure,
   type FocusLogCall,
   type FocusLogResult,
   type FocusOrganizeFailure,
@@ -20,6 +21,7 @@ import {
   type FocusTrigger,
   type FocusUnread,
 } from "../../shared/focus-log.js";
+import { ExternalReplyError } from "../pet/pet-external-reply-model.js";
 import type { ReplyModel } from "../pet/pet-notice-reply-interpreter.js";
 import { askModels, ModelTimeoutError, SameModelSkipped } from "../pet/pet-proactive-models.js";
 import {
@@ -193,8 +195,13 @@ interface Tally {
   missing: number;
 }
 
-/** `by`: which kind of model failed, when one was asked. */
-type Failure = { code: FocusOrganizeFailure; detail?: string; by?: FocusChannel };
+/** `by`: which kind of model failed, when one was asked; `external`: its question's own reason. */
+type Failure = {
+  code: FocusOrganizeFailure;
+  detail?: string;
+  by?: FocusChannel;
+  external?: FocusExternalFailure;
+};
 type Answered = { channel: FocusChannel; answer: OrganizeAnswer };
 type Stored = Pick<FocusRunBody, "by" | "newItems" | "records" | "days">;
 
@@ -278,7 +285,15 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
     if (answers) return { code: "invalid-answer", by: channel };
     // A timeout is told by the error askModels reports, never by its text.
     if (failure instanceof ModelTimeoutError) return { code: "timeout", by: channel };
-    return { code: "provider", by: channel, detail: reason(failure) };
+    // An external question's own reason, so a window can say it in its language; never read from its words.
+    const external: FocusExternalFailure | undefined =
+      failure instanceof ExternalReplyError ? failure.code : undefined;
+    return {
+      code: "provider",
+      by: channel,
+      detail: reason(failure),
+      ...(external ? { external } : {}),
+    };
   }
 
   async function organizeBatch(
@@ -345,13 +360,14 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
     let left = 0;
     let dropped = 0;
     let unread: FocusUnread | undefined;
-    const failed = ({ code, detail, by }: Failure): FocusOrganizeResult => ({
+    const failed = ({ code, detail, by, external }: Failure): FocusOrganizeResult => ({
       status: "failed",
       at: now(),
       trigger,
       code,
       ...(detail ? { detail } : {}),
       ...(by ? { by } : {}),
+      ...(external ? { external } : {}),
       records,
       left,
       ...(dropped ? { dropped } : {}),

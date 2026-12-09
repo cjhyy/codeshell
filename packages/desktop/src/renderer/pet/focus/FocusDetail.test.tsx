@@ -499,6 +499,8 @@ describe("FocusDetail", () => {
     const view = await open(RELEASE);
     try {
       await view.waitFor("the retry", () => view.has("data-focus-reload", "item"));
+      expect(view.text()).toContain("读不到记录");
+      expect(view.text()).not.toContain("Focus log is busy");
       fail = false;
       await view.click("data-focus-reload", "item");
       await view.waitForText("审批记录排查");

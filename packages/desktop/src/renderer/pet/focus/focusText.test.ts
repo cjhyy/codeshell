@@ -82,8 +82,9 @@ describe("focus texts", () => {
   test("each failure reads as one sentence; an external model's says no API model stood in", () => {
     expect(focusFailureText(zh, failed({ code: "busy" }))).toBe("另一个窗口正在整理");
     expect(focusFailureText(zh, failed({ code: "no-model" }))).toBe("请先在设置里选择后台任务模型");
+    // What the reader, a provider or the store reported stays in the log, never in the window.
     expect(focusFailureText(zh, failed({ code: "read", detail: "project list not loaded" }))).toBe(
-      "整理失败：读不到会话（project list not loaded）",
+      "整理失败：读不到会话",
     );
     expect(focusFailureText(zh, failed({ code: "invalid-answer", by: "external" }))).toBe(
       "整理失败：模型的回答格式不对",
@@ -95,13 +96,38 @@ describe("focus texts", () => {
       "整理失败：模型没有按时回答",
     );
     expect(
-      focusFailureText(zh, failed({ code: "provider", by: "external", detail: "Codex 没有登录" })),
-    ).toBe("整理失败：Codex 没有登录（没有改用 API 模型）");
-    expect(focusFailureText(zh, failed({ code: "provider", by: "api" }))).toBe(
-      "整理失败：模型调用出错",
-    );
+      focusFailureText(zh, failed({ code: "provider", by: "api", detail: "401 invalid api key" })),
+    ).toBe("整理失败：模型调用出错");
     expect(focusFailureText(zh, failed({ code: "storage", detail: "disk full" }))).toBe(
-      "整理失败：保存记录出错（disk full）",
+      "整理失败：保存记录出错",
+    );
+    // An external question's own reasons, each in the window's language.
+    const external = (extra: Partial<FocusFailedRun>) =>
+      failed({ code: "provider", by: "external", ...extra });
+    expect(
+      focusFailureText(
+        zh,
+        external({ external: "not-ready", detail: "the external runtime is not ready" }),
+      ),
+    ).toBe("整理失败：外部模型还没准备好（没有改用 API 模型）");
+    expect(focusFailureText(zh, external({ external: "invalid-model" }))).toBe(
+      "整理失败：Mimi 的外部模型设置无效（没有改用 API 模型）",
+    );
+    expect(focusFailureText(zh, external({ external: "changed" }))).toBe(
+      "整理失败：外部模型的运行环境变了，请重试（没有改用 API 模型）",
+    );
+    expect(focusFailureText(zh, external({ external: "no-answer" }))).toBe(
+      "整理失败：外部模型没有给出回答（没有改用 API 模型）",
+    );
+    expect(focusFailureText(en, external({ external: "not-ready" }))).toBe(
+      "Organizing failed: the external model is not ready yet (no API model was used instead)",
+    );
+    // Only the runtime's own words are shown as they are.
+    expect(focusFailureText(zh, external({ external: "reported", detail: "Codex 没有登录" }))).toBe(
+      "整理失败：Codex 没有登录（没有改用 API 模型）",
+    );
+    expect(focusFailureText(zh, external({ detail: "spawn codex ENOENT" }))).toBe(
+      "整理失败：模型调用出错（没有改用 API 模型）",
     );
     expect(focusFailureText(en, failed({ code: "timeout", by: "external" }))).toBe(
       "Organizing failed: the model did not answer in time (no API model was used instead)",

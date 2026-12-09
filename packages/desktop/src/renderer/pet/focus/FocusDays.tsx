@@ -43,9 +43,7 @@ export function FocusDays({
 
   return (
     <div data-focus-days="true" className="space-y-3">
-      {error && (
-        <FocusReadFailed text={t("focus.days.loadFailed", { error })} read="days" onRetry={retry} />
-      )}
+      {error && <FocusReadFailed text={t("focus.days.loadFailed")} read="days" onRetry={retry} />}
       {!view && !error && (
         <p role="status" className="text-xs text-muted-foreground">
           {t("focus.load.loading")}

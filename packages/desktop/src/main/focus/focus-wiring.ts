@@ -22,13 +22,16 @@ import { createFocusOrganizer } from "./focus-organize.js";
  */
 const ORGANIZE_MAX_TOKENS = 16_000;
 
-/** Shown after 「整理失败：」, each a whole phrase; never the notice reply's words. */
+/**
+ * For the log only, never the notice reply's words: a window tells each failure
+ * by its reason (`FocusExternalFailure`), in its own language.
+ */
 const FOCUS_QUESTION_MESSAGES = {
-  invalidModel: "Mimi 的外部模型设置无效",
-  notReady: "外部模型还没准备好",
-  changed: "外部模型的运行环境变了，请重试",
-  cancelled: "整理已取消",
-  failed: "外部模型没有给出回答",
+  invalidModel: "Mimi's external model setting is not valid",
+  notReady: "the external runtime is not ready",
+  changed: "the external runtime changed while the question was out",
+  cancelled: "the organize question was cancelled",
+  failed: "the external runtime ended the turn without an answer",
 };
 
 /**

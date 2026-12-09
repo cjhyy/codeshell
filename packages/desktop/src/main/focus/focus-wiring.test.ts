@@ -184,11 +184,19 @@ describe("Focus in Main's composition", () => {
     ]);
   });
 
-  test("a failed question says what went wrong in Focus's own words", async () => {
+  test("a failed question is told by its reason, for the window to say in its own language", async () => {
     const f = setup({ runtime: false });
     const result = await f.focus.organizer.start("manual");
-    expect(result).toMatchObject({ status: "failed", code: "provider", by: "external" });
-    expect(result.status === "failed" ? result.detail : undefined).toBe("外部模型还没准备好");
+    expect(result).toMatchObject({
+      status: "failed",
+      code: "provider",
+      by: "external",
+      external: "not-ready",
+    });
+    // The log keeps Focus's own line, never the notice reply's.
+    expect(result.status === "failed" ? result.detail : undefined).toBe(
+      "the external runtime is not ready",
+    );
   });
 
   test("the organize lease is held under the owner it is given", async () => {

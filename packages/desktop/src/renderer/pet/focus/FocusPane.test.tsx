@@ -104,6 +104,7 @@ describe("FocusPane", () => {
         trigger: "manual",
         code: "provider",
         by: "external",
+        external: "reported",
         detail: "Codex 没有登录",
         records: 0,
         left: 0,
@@ -184,14 +185,16 @@ describe("FocusPane", () => {
     }
   });
 
-  test("a failed read is shown with a retry", async () => {
+  test("a failed read is shown in the window's language, with a retry", async () => {
     const fake = setup();
     fake.read = async () => {
       throw new Error(`${IPC}Focus log is busy`);
     };
     const view = await kit.mountWithToasts(pane());
     try {
-      await view.waitForText("读不到 Focus：Focus log is busy");
+      await view.waitFor("the retry", () => view.has("data-focus-reload", "overview"));
+      expect(view.text()).toContain("读不到 Focus");
+      expect(view.text()).not.toContain("Focus log is busy");
       fake.read = async () => kit.focusOverview();
       await view.click("data-focus-reload");
       await view.waitForText("还没有整理过");

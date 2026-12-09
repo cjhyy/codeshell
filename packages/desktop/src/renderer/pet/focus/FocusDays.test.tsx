@@ -194,7 +194,9 @@ describe("FocusDays", () => {
         );
       };
       await fake.changed();
-      await view.waitForText("读不到日报：Focus log is unreadable");
+      await view.waitFor("the retry", () => view.has("data-focus-reload", "days"));
+      expect(view.text()).toContain("读不到日报");
+      expect(view.text()).not.toContain("Focus log is unreadable");
 
       answer = async () => ({ ...REPORT, more: true });
       await view.click("data-focus-reload", "days");

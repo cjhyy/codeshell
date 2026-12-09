@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createPetExternalReplyModel } from "./pet-external-reply-model.js";
+import { createPetExternalReplyModel, ExternalReplyError } from "./pet-external-reply-model.js";
 import { FOCUS_QUESTION_PREFIX } from "../../shared/focus-log.js";
 import type { DesktopExternalRuntimeTurnInput } from "../external-runtime-service.js";
 import type {
@@ -65,6 +65,27 @@ function harness(
     kind: options.kind,
   });
   return { model, starts, sends, stops, pending, started: started.promise, sent: sent.promise };
+}
+
+/**
+ * A signal that aborts without a reason, as a caller's own cancel can. It keeps its
+ * own listeners: a renderer suite in the same process replaces the global Event.
+ */
+class BareSignal {
+  aborted = false;
+  reason = undefined;
+  private readonly listeners = new Set<() => void>();
+  throwIfAborted() {}
+  addEventListener(_type: string, listener: () => void) {
+    this.listeners.add(listener);
+  }
+  removeEventListener(_type: string, listener: () => void) {
+    this.listeners.delete(listener);
+  }
+  abort() {
+    this.aborted = true;
+    for (const listener of [...this.listeners]) listener();
+  }
 }
 
 const REQUEST = {
@@ -355,6 +376,86 @@ describe("a Focus organize question", () => {
     );
   });
 
+  test("each failure carries its reason; only the runtime's own words are marked as its own", async () => {
+    const own = {
+      ...kind([]),
+      messages: {
+        invalidModel: "设置无效",
+        notReady: "没准备好",
+        changed: "环境变了",
+        cancelled: "取消了",
+        failed: "没有回答",
+      },
+    };
+    const signal = () => new AbortController().signal;
+    const why = (run: Promise<unknown>) =>
+      run.then(
+        () => "answered",
+        (error: unknown) =>
+          error instanceof ExternalReplyError
+            ? `${error.code}: ${error.message}`
+            : `other: ${(error as Error).message}`,
+      );
+    const bad = harness({ kind: own });
+    expect(await why(bad.model("codex/", { ...REQUEST, signal: signal() }))).toBe(
+      "invalid-model: 设置无效",
+    );
+    const missing = createPetExternalReplyModel({ service: () => null, cwd: "/unused", kind: own });
+    expect(await why(missing("codex/gpt-6.1-sol", { ...REQUEST, signal: signal() }))).toBe(
+      "not-ready: 没准备好",
+    );
+    let epoch = 1;
+    const moving = createPetExternalReplyModel({
+      service: () =>
+        ({
+          epoch,
+          ensure: async () => {
+            epoch = 2;
+            return {};
+          },
+          send: async () => ({ ok: true, reason: "completed", text: "{}" }),
+          stop: async () => undefined,
+        }) as never,
+      cwd: "/unused",
+      kind: own,
+    });
+    expect(await why(moving("codex/gpt-6.1-sol", { ...REQUEST, signal: signal() }))).toBe(
+      "changed: 环境变了",
+    );
+    const bare = new BareSignal();
+    const never = createPetExternalReplyModel({
+      service: () =>
+        ({
+          epoch: 1,
+          ensure: async () => ({}),
+          send: () => {
+            queueMicrotask(() => bare.abort());
+            return new Promise(() => {});
+          },
+          stop: async () => undefined,
+        }) as never,
+      cwd: "/unused",
+      kind: own,
+    });
+    expect(
+      await why(never("codex/gpt-6.1-sol", { ...REQUEST, signal: bare as unknown as AbortSignal })),
+    ).toBe("cancelled: 取消了");
+    const ended = async (text: string) => {
+      const f = harness({ kind: own });
+      const result = f.model("codex/gpt-6.1-sol", { ...REQUEST, signal: signal() });
+      await f.sent;
+      f.pending.get(f.sends[0]!.sessionId)!.resolve({ ok: false, reason: "model_error", text });
+      return why(result);
+    };
+    expect(await ended("")).toBe("no-answer: 没有回答");
+    expect(await ended("Codex 未登录")).toBe("reported: Codex 未登录");
+    // A runtime that could not start or take the question has no reason of the question's own.
+    const broken = harness({ kind: own, ensureFailure: "spawn codex ENOENT" });
+    expect(await why(broken.model("codex/gpt-6.1-sol", { ...REQUEST, signal: signal() }))).toBe(
+      "other: spawn codex ENOENT",
+    );
+  });
+
   test("a question that never reached the runtime leaves nothing to remove", async () => {
     const order: string[] = [];
     const f = harness({ kind: kind(order) });
@@ -383,17 +484,6 @@ describe("what a notice reply says when it fails", () => {
       (error: Error) => error.message,
     );
   const signal = () => new AbortController().signal;
-
-  /** A signal that aborts without a reason, as a caller's own cancel can. */
-  class BareSignal extends EventTarget {
-    aborted = false;
-    reason = undefined;
-    throwIfAborted() {}
-    abort() {
-      this.aborted = true;
-      this.dispatchEvent(new Event("abort"));
-    }
-  }
 
   test("each failure says its whole sentence", async () => {
     const ready = createPetExternalReplyModel({ service: () => service(), cwd: "/unused" });

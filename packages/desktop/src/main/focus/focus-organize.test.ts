@@ -14,6 +14,7 @@ import {
   type FocusPlan,
   type FocusSegment,
 } from "../../shared/focus-log.js";
+import { ExternalReplyError } from "../pet/pet-external-reply-model.js";
 import { createReplyModels, replyModelChannel } from "../pet/pet-notice-reply-models.js";
 import {
   createFocusOrganizer,
@@ -554,6 +555,24 @@ describe("one organize run", () => {
     });
     expect(native).toBe(0);
     expect(f.plan().seen).toEqual({});
+  });
+
+  test("an external question's own reason comes with its failure, for the window to say", async () => {
+    const run = (error: Error) =>
+      harness({ segments: [segment("claude:s1")], answers: [error] }).organizer.start("manual");
+    expect(
+      await run(new ExternalReplyError("not-ready", "the external runtime is not ready")),
+    ).toMatchObject({ status: "failed", code: "provider", by: "external", external: "not-ready" });
+    expect(await run(new ExternalReplyError("reported", "Codex 未登录"))).toMatchObject({
+      code: "provider",
+      by: "external",
+      external: "reported",
+      detail: "Codex 未登录",
+    });
+    // Any other error has no reason a window could name; what it said stays for the log.
+    const other = await run(new Error("spawn codex ENOENT"));
+    expect(other).toMatchObject({ code: "provider", detail: "spawn codex ENOENT" });
+    expect(other).not.toHaveProperty("external");
   });
 });
 

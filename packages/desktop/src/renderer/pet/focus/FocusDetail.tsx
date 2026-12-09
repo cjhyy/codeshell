@@ -348,13 +348,7 @@ export function FocusDetail({
           )}
         </section>
       )}
-      {error && (
-        <FocusReadFailed
-          text={t("focus.detail.loadFailed", { error })}
-          read="item"
-          onRetry={retry}
-        />
-      )}
+      {error && <FocusReadFailed text={t("focus.detail.loadFailed")} read="item" onRetry={retry} />}
       {!view && !error && (
         <p role="status" className="text-xs text-muted-foreground">
           {t("focus.load.loading")}

@@ -3,6 +3,7 @@ import {
   FOCUS_LIMITS,
   focusDay,
   type FocusEditRefusal,
+  type FocusExternalFailure,
   type FocusOrganizeResult,
   type FocusOrganizeStatus,
   type FocusOverview,
@@ -64,9 +65,28 @@ export function focusTime(t: TFunction, at: number, now: number): string {
 
 export type FocusFailedRun = Extract<FocusOrganizeResult, { status: "failed" }>;
 
-/** What a failed run tells the owner. An external model's failure says no API model stood in. */
-export function focusFailureText(t: TFunction, failed: FocusFailedRun): string {
+const EXTERNAL_FAILURES = {
+  "invalid-model": "focus.failure.external.invalidModel",
+  "not-ready": "focus.failure.external.notReady",
+  changed: "focus.failure.external.changed",
+  cancelled: "focus.failure.external.cancelled",
+  "no-answer": "focus.failure.external.noAnswer",
+} as const satisfies Record<Exclude<FocusExternalFailure, "reported">, TranslationKey>;
+
+/** A model that failed: its known reason, an external runtime's own words, or the plain sentence. */
+function providerText(t: TFunction, failed: FocusFailedRun): string {
   const detail = failed.detail?.trim();
+  if (failed.by !== "external" || !failed.external) return t("focus.failure.provider");
+  if (failed.external !== "reported") return t(EXTERNAL_FAILURES[failed.external]);
+  return detail ? t("focus.failure.providerDetail", { detail }) : t("focus.failure.provider");
+}
+
+/**
+ * What a failed run tells the owner, in the window's language: only an external
+ * runtime's own words are shown as they are. An external model's failure says no
+ * API model stood in.
+ */
+export function focusFailureText(t: TFunction, failed: FocusFailedRun): string {
   const noFallback = failed.by === "external" ? t("focus.failure.noFallback") : "";
   switch (failed.code) {
     case "busy":
@@ -76,18 +96,15 @@ export function focusFailureText(t: TFunction, failed: FocusFailedRun): string {
     case "no-model":
       return t("focus.failure.noModel");
     case "read":
-      return detail ? t("focus.failure.readDetail", { detail }) : t("focus.failure.read");
+      return t("focus.failure.read");
     case "invalid-answer":
       return t("focus.failure.invalidAnswer");
     case "timeout":
       return t("focus.failure.timeout") + noFallback;
     case "provider":
-      return (
-        (detail ? t("focus.failure.providerDetail", { detail }) : t("focus.failure.provider")) +
-        noFallback
-      );
+      return providerText(t, failed) + noFallback;
     case "storage":
-      return detail ? t("focus.failure.storageDetail", { detail }) : t("focus.failure.storage");
+      return t("focus.failure.storage");
   }
 }
 

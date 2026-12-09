@@ -110,7 +110,7 @@ export function FocusPane({
           <>
             {focus.error && (
               <FocusReadFailed
-                text={t("focus.load.failed", { error: focus.error })}
+                text={t("focus.load.failed")}
                 read="overview"
                 onRetry={focus.reload}
               />

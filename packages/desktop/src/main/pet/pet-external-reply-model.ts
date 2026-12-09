@@ -7,6 +7,29 @@ import {
 import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { ExternalReplyModel } from "./pet-notice-reply-models.js";
 
+/**
+ * Why a hidden question got no answer. `reported`: the runtime ended the turn
+ * and said why, and the error's message is its own words; every other reason
+ * is CodeShell's, and its message is the kind's own sentence.
+ */
+export type ExternalReplyFailure =
+  | "invalid-model"
+  | "not-ready"
+  | "changed"
+  | "cancelled"
+  | "no-answer"
+  | "reported";
+
+/** A hidden question's own failure, told by its reason so a caller never reads its words. */
+export class ExternalReplyError extends Error {
+  readonly code: ExternalReplyFailure;
+  constructor(code: ExternalReplyFailure, message: string) {
+    super(message);
+    this.name = "ExternalReplyError";
+    this.code = code;
+  }
+}
+
 /** What a hidden question's errors say, each a whole sentence of its own. */
 export interface ExternalReplyMessages {
   invalidModel: string;
@@ -56,13 +79,14 @@ export function createPetExternalReplyModel(deps: {
   return async (modelKey, { systemPrompt, user, signal }) => {
     signal.throwIfAborted();
     const parsed = parseExternalRuntimeModelKey(modelKey);
-    if (!parsed?.model) throw new Error(messages.invalidModel);
+    if (!parsed?.model) throw new ExternalReplyError("invalid-model", messages.invalidModel);
     const service = deps.service();
-    if (!service) throw new Error(messages.notReady);
+    if (!service) throw new ExternalReplyError("not-ready", messages.notReady);
     const sessionId = `${kind.sessionPrefix}${randomUUID()}`;
     const assertCurrent = () => {
       signal.throwIfAborted();
-      if (deps.service()?.epoch !== service.epoch) throw new Error(messages.changed);
+      if (deps.service()?.epoch !== service.epoch)
+        throw new ExternalReplyError("changed", messages.changed);
     };
     let stopping: Promise<void> | undefined;
     const stop = () => (stopping ??= service.stop(sessionId));
@@ -72,7 +96,7 @@ export function createPetExternalReplyModel(deps: {
     });
     void aborted.catch(() => undefined);
     const onAbort = () => {
-      rejectAbort(signal.reason ?? new Error(messages.cancelled));
+      rejectAbort(signal.reason ?? new ExternalReplyError("cancelled", messages.cancelled));
       void stop().catch(() => undefined);
     };
     signal.addEventListener("abort", onAbort, { once: true });
@@ -102,7 +126,10 @@ export function createPetExternalReplyModel(deps: {
         aborted,
       ]);
       assertCurrent();
-      if (!outcome.ok) throw new Error(outcome.text || messages.failed);
+      if (!outcome.ok)
+        throw outcome.text
+          ? new ExternalReplyError("reported", outcome.text)
+          : new ExternalReplyError("no-answer", messages.failed);
       return outcome.text ?? "";
     } finally {
       signal.removeEventListener("abort", onAbort);

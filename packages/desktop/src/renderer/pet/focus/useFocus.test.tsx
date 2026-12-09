@@ -164,7 +164,7 @@ describe("useFocus", () => {
     }
   });
 
-  test("organizing starts or joins a run; a failure to start is said in words", async () => {
+  test("organizing starts or joins a run; a failure to start is said in the window's language", async () => {
     const fake = install();
     let started = false;
     fake.organize = async (action) => {
@@ -181,7 +181,8 @@ describe("useFocus", () => {
         throw new Error(`${IPC}Focus operation is unavailable`);
       };
       await act(async () => view.state.current.organizeNow());
-      expect(textOf(view.container)).toContain("没能开始整理：Focus operation is unavailable");
+      expect(textOf(view.container)).toContain("没能开始整理，请再试一次");
+      expect(textOf(view.container)).not.toContain("Focus operation is unavailable");
     } finally {
       await view.unmount();
     }
@@ -254,7 +255,8 @@ describe("useFocus", () => {
         result = await view.state.current.edit({ op: "create", title: "x" });
       });
       expect(result).toEqual({ status: "failed" });
-      expect(textOf(view.container)).toContain("保存失败：Invalid Focus edit");
+      expect(textOf(view.container)).toContain("没能保存，请再试一次");
+      expect(textOf(view.container)).not.toContain("Invalid Focus edit");
     } finally {
       await view.unmount();
     }

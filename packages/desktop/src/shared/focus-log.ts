@@ -305,6 +305,18 @@ export type FocusOrganizeFailure =
   | "provider"
   | "storage";
 
+/**
+ * Why an external model's question got no answer, when CodeShell knows it.
+ * `reported`: the runtime ended the turn and said why; its own words are `detail`.
+ */
+export type FocusExternalFailure =
+  | "invalid-model"
+  | "not-ready"
+  | "changed"
+  | "cancelled"
+  | "no-answer"
+  | "reported";
+
 /** Segments the log could not store (a Host-side bug), left out so the rest moves on. Only when some were. */
 type FocusDropped = { dropped?: number };
 
@@ -337,9 +349,16 @@ export type FocusOrganizeResult =
       at: number;
       trigger: FocusTrigger;
       code: FocusOrganizeFailure;
+      /**
+       * What the failing part reported, for the log. A window shows it only as an
+       * external runtime's own words (`external: "reported"`); everything else it
+       * says in its own language, by `code` and `external`.
+       */
       detail?: string;
       /** Which kind of model failed: for `invalid-answer`, `timeout` and `provider`. */
       by?: FocusChannel;
+      /** For `provider` by an external model: its question's own reason, when it has one. */
+      external?: FocusExternalFailure;
       /** Records stored by batches that finished before the failure. */
       records: number;
       left: number;
