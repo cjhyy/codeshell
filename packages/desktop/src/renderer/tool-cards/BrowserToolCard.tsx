@@ -12,10 +12,20 @@ interface Props {
   selected?: boolean;
   sessionId?: string | null;
   turnEpoch?: number;
+  /** A step inside a browser activity card. The card owns the handoff's
+   *  actions and status, so the step renders as an ordinary detail row. */
+  inActivity?: boolean;
 }
 
 /** Browser-specific card: visual observations stay visible in the timeline. */
-export function BrowserToolCard({ message, onSelect, selected, turnEpoch, sessionId }: Props) {
+export function BrowserToolCard({
+  message,
+  onSelect,
+  selected,
+  turnEpoch,
+  sessionId,
+  inActivity,
+}: Props) {
   const args = parsedArgs(message);
   const images = message.images ?? [];
   const [zoom, setZoom] = useState<number | null>(null);
@@ -26,7 +36,7 @@ export function BrowserToolCard({ message, onSelect, selected, turnEpoch, sessio
     message.toolName === "browser_observe" || args.action === "request_takeover"
       ? readBrowserTakeover(message.result)
       : undefined;
-  if (handoff)
+  if (handoff && !inActivity)
     return (
       <BrowserTakeoverCard
         key={handoff.id + "-" + handoff.state}
@@ -35,7 +45,7 @@ export function BrowserToolCard({ message, onSelect, selected, turnEpoch, sessio
       />
     );
 
-  if (browserActivityNeedsAttention(message.result)) {
+  if (!handoff && browserActivityNeedsAttention(message.result)) {
     return (
       <p className="px-2 py-1 break-all text-xs" role="status">
         {message.result}

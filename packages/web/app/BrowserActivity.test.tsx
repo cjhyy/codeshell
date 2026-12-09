@@ -99,3 +99,28 @@ test("an activity that handed a form to the user never loads or shows its pictur
   expect(text(container)).not.toContain("signup.fixture.test");
   expect(nodes(container).filter((node) => node.tagName === "IMG")).toHaveLength(0);
 });
+
+test("narration inside one task stays in the opened body, once", async () => {
+  const container = await render(
+    {
+      kind: "browser-activity",
+      id: "browser:one",
+      items: [
+        tool("one"),
+        { kind: "assistant", id: "note", text: "NARRATION", reasoning: "", done: true },
+        tool("two"),
+      ] as any,
+    },
+    mock(async () => PAGE),
+  );
+  const narration = nodes(container).find(
+    (node) => text(node) === "NARRATION" && node.tagName === "P",
+  );
+  expect(props(narration).hidden).toBe(true);
+  await act(async () => {
+    props(nodes(container).find((node) => node.tagName === "BUTTON")).onClick();
+    await flushMicrotasks();
+  });
+  expect(props(narration).hidden).toBe(false);
+  expect(text(container).split("NARRATION")).toHaveLength(2);
+});

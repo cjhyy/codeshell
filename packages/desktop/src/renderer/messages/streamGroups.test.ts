@@ -871,7 +871,6 @@ describe("reconcileStreamItems", () => {
   });
 });
 
-
 test("browser steps stay together under the first tool id without copying the reply", () => {
   const open = tool("browser_navigate", 1, 2);
   const observe = tool("browser_observe", 3, 4, { mode: "snapshot" });
@@ -888,4 +887,104 @@ test("browser steps stay together under the first tool id without copying the re
   // The reply renders once as its own message; the activity row never repeats it.
   expect(JSON.stringify(group)).not.toContain("页面已找到");
   expect(items[1]).toMatchObject({ kind: "assistant", text: "页面已找到。后续说明。" });
+});
+
+describe("one browser task per card", () => {
+  const takeover = () => tool("browser_act", 5, 6, { action: "request_takeover" });
+  // Every message appears exactly once and in its original order.
+  const flat = (items: unknown[]): string[] =>
+    items.flatMap((item: any) =>
+      item.kind === "tool_group" || item.kind === "turn_process_group"
+        ? flat(item.items)
+        : [item.id],
+    );
+  const browserCards = (items: unknown[]): any[] =>
+    items.flatMap((item: any) =>
+      item.kind === "turn_process_group"
+        ? browserCards(item.items)
+        : item.kind === "tool_group" && item.browser
+          ? [item]
+          : [],
+    );
+
+  test("joins the same task across the assistant's progress narration", () => {
+    const ask = user("open the page");
+    const open = tool("browser_navigate", 1, 2, { url: "https://a.fixture.test/" });
+    const note = assistant("Opened it, checking the form.");
+    const look = tool("browser_observe", 3, 4, { mode: "snapshot" });
+    const hand = takeover();
+    const reply = assistant("Please finish the check.");
+    const messages = [ask, open, note, look, hand, reply];
+    const items = buildStreamItems(messages);
+    const cards = browserCards(items);
+    expect(cards).toHaveLength(1);
+    expect(cards[0].id).toBe(`group-${open.id}`);
+    expect(cards[0].items).toEqual([open, note, look, hand]);
+    // The final reply stays outside as its own message, once, in order.
+    expect(items[items.length - 1]).toBe(reply);
+    expect(flat(items)).toEqual(messages.map((m) => m.id));
+  });
+
+  test("keeps its id while later steps stream in, live and after completion", () => {
+    const ask = user("open the page");
+    const open = tool("browser_navigate", 1, 2, { url: "https://a.fixture.test/" });
+    const note = assistant("Opened it.");
+    const look = tool("browser_observe", 3, 4, { mode: "snapshot" });
+    const ids = [
+      [ask, open],
+      [ask, open, note],
+      [ask, open, note, look],
+      [ask, open, note, look, takeover()],
+    ].flatMap((messages, index) => [
+      browserCards(buildStreamItems(messages, { liveTurnActive: true }))[0].id,
+      browserCards(buildStreamItems(messages, { liveTurnActive: index % 2 === 0 }))[0].id,
+    ]);
+    expect(new Set(ids)).toEqual(new Set([`group-${open.id}`]));
+  });
+
+  test.each([
+    ["another tool", () => tool("Bash", 3, 4)],
+    ["a steer", () => injectedUser("also check prices", undefined, "steer-1")],
+    ["a wakeup", () => injectedUser("handoff finished")],
+    ["a turn end", () => ({ kind: "turn_end", id: freshId("end"), reason: "stopped" }) as Message],
+    [
+      "a sub-agent",
+      () => ({ kind: "agent", id: freshId("agent"), description: "x", done: true }) as Message,
+    ],
+    ["sub-agent reasoning", () => ({ ...thinking(), agentId: "child" })],
+    ["a new user turn", () => user("next")],
+  ])("does not join across %s", (_label, boundary) => {
+    const first = tool("browser_navigate", 1, 2, { url: "https://a.fixture.test/" });
+    const between = boundary();
+    const second = tool("browser_navigate", 3, 4, { url: "https://a.fixture.test/" });
+    const messages = [user("go"), first, assistant("note"), between, second];
+    const items = buildStreamItems(messages);
+    expect(browserCards(items).map((card) => card.items[0].id)).toEqual([first.id, second.id]);
+    expect(flat(items)).toEqual(messages.map((m) => m.id));
+  });
+
+  test("never puts two handoffs in one card, adjacent or across narration", () => {
+    const open = tool("browser_navigate", 1, 2);
+    const one = takeover();
+    const two = takeover();
+    const three = takeover();
+    const messages = [user("go"), open, one, two, assistant("again"), three];
+    const cards = browserCards(buildStreamItems(messages));
+    expect(cards.map((card) => card.items.map((item: Message) => item.id))).toEqual([
+      [open.id, one.id],
+      [two.id],
+      [three.id],
+    ]);
+  });
+
+  test("a returned handoff's follow-up steps join, but not across the wakeup message", () => {
+    const open = tool("browser_navigate", 1, 2);
+    const hand = takeover();
+    const after = tool("browser_observe", 7, 8, { mode: "snapshot" });
+    const wake = injectedUser("The user returned the browser.");
+    const resumed = tool("browser_observe", 9, 10, { mode: "snapshot" });
+    const messages = [user("go"), open, hand, assistant("ok"), after, wake, resumed];
+    const cards = browserCards(buildStreamItems(messages));
+    expect(cards.map((card) => card.items[0].id)).toEqual([open.id, resumed.id]);
+  });
 });

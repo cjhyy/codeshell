@@ -1,8 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
 import type { BrowserTakeoverReceipt } from "@cjhyy/code-shell-core";
 import { CheckCircle2, XCircle } from "lucide-react";
 import { useT } from "../i18n/I18nProvider";
 import { Button } from "@/components/ui/button";
+import { useBrowserTakeover } from "./useBrowserTakeover";
+import { browserPageHost } from "./browserPage";
 
 export function BrowserTakeoverCard({
   receipt,
@@ -12,50 +14,9 @@ export function BrowserTakeoverCard({
   sessionId?: string | null;
 }) {
   const { t } = useT();
-  const [view, setView] = useState<BrowserTakeoverReceipt>(receipt);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    if (!sessionId) return;
-    let live = true;
-    let timer: ReturnType<typeof setTimeout>;
-    async function read() {
-      try {
-        const current = await window.codeshell.browserTakeover(sessionId!, receipt.id, "status");
-        if (!live) return;
-        setView((previous) =>
-          current && (previous.state === "waiting" || previous.state === current.state)
-            ? receiptOnly(current)
-            : previous.state === "waiting" && !current
-              ? { ...previous, state: "cancelled" }
-              : previous,
-        );
-        if (view.state !== "waiting" || current?.state !== "waiting") return;
-      } catch {
-        /* A transiently disconnected host will be retried. */
-      }
-      if (live && view.state === "waiting") timer = setTimeout(read, 1200);
-    }
-    void read();
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [receipt.id, sessionId, view.state]);
-  async function act(action: "open" | "return" | "cancel") {
-    if (!sessionId || pending) return;
-    setPending(true);
-    setError("");
-    try {
-      const current = await window.codeshell.browserTakeover(sessionId, receipt.id, action);
-      setView(current ? receiptOnly(current) : { ...receipt, state: "cancelled" });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setPending(false);
-    }
-  }
-  const host = pageHost(view.url);
+  const { view: current, pending, error, act } = useBrowserTakeover(receipt, sessionId);
+  const view = current ?? receipt;
+  const host = browserPageHost(view.url);
   if (view.state !== "waiting") {
     // Settled handoffs collapse in place to one line; the page is already named
     // by the activity, so no title, address or picture is repeated here.
@@ -130,18 +91,4 @@ export function BrowserTakeoverCard({
       {error && <span role="alert">{error}</span>}
     </section>
   );
-}
-
-/** Older Hosts attached a page picture to the receipt; it is never kept or shown. */
-function receiptOnly(value: BrowserTakeoverReceipt): BrowserTakeoverReceipt {
-  const { id, reason, state, title, url } = value;
-  return { id, reason, state, title, url };
-}
-
-function pageHost(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return "";
-  }
 }

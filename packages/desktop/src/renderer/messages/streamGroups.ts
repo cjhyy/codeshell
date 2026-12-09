@@ -19,7 +19,7 @@
  */
 
 import { isBrowserActivityTool } from "@cjhyy/code-shell-web";
-import type { Message, ThinkingMessage, ToolMessage } from "../types";
+import type { AssistantMessage, Message, ThinkingMessage, ToolMessage } from "../types";
 import type { AgentGroup } from "./agentGroup";
 import { describeActivity } from "../topbar/liveActivity";
 import { translate } from "../i18n/translate";
@@ -46,7 +46,7 @@ function activeLang(): UILanguage {
  * tools. Assistant text is intentionally excluded: it is user-visible
  * narration and must split command groups.
  */
-export type ToolGroupItem = ToolMessage | ThinkingMessage;
+export type ToolGroupItem = ToolMessage | ThinkingMessage | AssistantMessage;
 
 export interface ToolGroup {
   kind: "tool_group";
@@ -54,8 +54,9 @@ export interface ToolGroup {
   id: string;
   /** Inner items, in original order. Always starts and ends with a tool. */
   items: ToolGroupItem[];
-  /** Browser activity row. The model's following reply renders as its own
-   *  message, so the row never copies a sentence out of it. */
+  /** One browser task as a single card. Its items may include the assistant's
+   *  progress narration between browser steps (see mergeBrowserActivities);
+   *  the reply after the last step stays outside as its own message. */
   browser?: true;
 }
 
@@ -286,7 +287,7 @@ export function buildStreamItems(
   opts: { liveTurnActive?: boolean } = {},
 ): StreamItem[] {
   const filtered = filterStreamMessages(messages);
-  const level1 = foldAdjacentTools(filtered);
+  const level1 = mergeBrowserActivities(foldAdjacentTools(filtered));
   return foldTurnProcess(level1, opts.liveTurnActive ?? false);
 }
 
@@ -451,7 +452,9 @@ function foldAdjacentTools(messages: Message[]): Array<Message | ToolGroup> {
       const previous = buf[0] as ToolMessage | undefined;
       if (
         previous &&
-        isBrowserActivityTool(previous.toolName) !== isBrowserActivityTool(m.toolName)
+        (isBrowserActivityTool(previous.toolName) !== isBrowserActivityTool(m.toolName) ||
+          // One card owns at most one handoff: a second one starts a new card.
+          (isBrowserHandoffTool(m) && buf.some(isBrowserHandoffTool)))
       )
         flushRun();
       buf.push(m);
@@ -468,6 +471,69 @@ function foldAdjacentTools(messages: Message[]): Array<Message | ToolGroup> {
     out.push(m);
   }
   flushRun();
+  return out;
+}
+
+// ── Level 1b: one browser task across its progress narration ─────────
+
+/** A browser call that hands the page to the user (pending or settled). */
+export function isBrowserHandoffTool(item: Message | ToolGroupItem): boolean {
+  if (item.kind !== "tool" || !isBrowserActivityTool(item.toolName)) return false;
+  if (item.result?.startsWith("Browser handoff: ")) return true;
+  if (item.argsLive?.action === "request_takeover") return true;
+  try {
+    return (JSON.parse(item.args) as { action?: unknown }).action === "request_takeover";
+  } catch {
+    return false;
+  }
+}
+
+/** Main-agent progress text or reasoning that may sit inside one browser task. */
+function isBrowserNarration(item: Message | ToolGroup): item is AssistantMessage | ThinkingMessage {
+  if (item.kind === "assistant") return true;
+  // Sub-agent reasoning belongs to another scope.
+  return item.kind === "thinking" && item.agentId === undefined;
+}
+
+/**
+ * Browser tool messages carry no task id, so a task is bounded conservatively:
+ * two level-1 browser groups join only when nothing but main-agent narration
+ * (assistant text / thinking) separates them. Any user message (including steer
+ * and wakeups), turn end, agent, question, system notice or other tool ends
+ * the task, and two handoffs never share a card. The first group's id is kept,
+ * so the card keeps its React identity while later steps append.
+ */
+function mergeBrowserActivities(items: Array<Message | ToolGroup>): Array<Message | ToolGroup> {
+  const out: Array<Message | ToolGroup> = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
+    if (item.kind !== "tool_group" || !item.browser) {
+      out.push(item);
+      continue;
+    }
+    let merged: ToolGroup | undefined;
+    let handoff = item.items.some(isBrowserHandoffTool);
+    let next = i + 1;
+    for (;;) {
+      let k = next;
+      while (k < items.length && isBrowserNarration(items[k]!)) k++;
+      const candidate = items[k];
+      if (
+        k === next ||
+        candidate?.kind !== "tool_group" ||
+        !candidate.browser ||
+        (handoff && candidate.items.some(isBrowserHandoffTool))
+      )
+        break;
+      merged ??= { ...item, items: [...item.items] };
+      for (let j = next; j < k; j++) merged.items.push(items[j] as ToolGroupItem);
+      merged.items.push(...candidate.items);
+      handoff ||= candidate.items.some(isBrowserHandoffTool);
+      next = k + 1;
+    }
+    out.push(merged ?? item);
+    i = next - 1;
+  }
   return out;
 }
 

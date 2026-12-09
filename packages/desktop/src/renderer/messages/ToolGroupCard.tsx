@@ -1,10 +1,9 @@
-import React, { memo, useState, useEffect, useRef, useId, useCallback } from "react";
+import React, { memo, useState, useEffect, useRef, useId } from "react";
 import { ChevronRight, ChevronDown } from "lucide-react";
 import { ToolCard } from "../tool-cards";
 import { ThinkingMessageView } from "./ThinkingMessageView";
 import { toolGroupActivityLabel, type ToolGroup } from "./streamGroups";
-import { browserActivityNeedsAttention, useBrowserActivityPage } from "@cjhyy/code-shell-web";
-import { useT } from "../i18n/I18nProvider";
+import { BrowserActivityCard } from "./BrowserActivityCard";
 import { Button } from "@/components/ui/button";
 import type { AttachmentContext } from "../tool-cards/attachments";
 import { useAnchoredLayoutChange } from "../chat/TranscriptScrollContext";
@@ -29,8 +28,18 @@ interface Props extends AttachmentContext {
  * At the end of its own running epoch, an untouched group returns to defaultOpen.
  * Once the reader chooses a state, completion and later turns preserve it.
  */
-function ToolGroupCardImpl({ group, turnEpoch, defaultOpen = false, ...attachmentContext }: Props) {
-  const [open, setOpen] = useState(group.browser ? false : defaultOpen);
+function ToolGroupCardImpl(props: Props) {
+  // A browser task is the same group for its whole life (its first tool fixes
+  // the id), so the branch never swaps components under one key.
+  if (props.group.browser) {
+    const { defaultOpen: _defaultOpen, ...rest } = props;
+    return <BrowserActivityCard {...rest} />;
+  }
+  return <CommandGroupCard {...props} />;
+}
+
+function CommandGroupCard({ group, turnEpoch, defaultOpen = false, ...attachmentContext }: Props) {
+  const [open, setOpen] = useState(defaultOpen);
   const anchoredChange = useAnchoredLayoutChange();
   const manuallyToggled = useRef(false);
   const detailsId = useId();
@@ -39,44 +48,18 @@ function ToolGroupCardImpl({ group, turnEpoch, defaultOpen = false, ...attachmen
   const running = group.items.some((item) => item.kind === "tool" && item.status === "running");
   useEffect(() => {
     if (turnEpoch !== undefined && previousEpochRef.current !== turnEpoch) {
-      if (ranInEpochRef.current && !manuallyToggled.current)
-        setOpen(group.browser ? false : defaultOpen);
+      if (ranInEpochRef.current && !manuallyToggled.current) setOpen(defaultOpen);
       ranInEpochRef.current = false;
     }
     // Latch activity until the turn ends, including tools that finish before
     // the assistant's final answer and the subsequent epoch bump.
     if (running) ranInEpochRef.current = true;
     previousEpochRef.current = turnEpoch;
-  }, [defaultOpen, group.browser !== undefined, running, turnEpoch]);
-  const t = useT().t;
-  const label = group.browser ? t("chat.browserActivity.title") : toolGroupActivityLabel(group);
+  }, [defaultOpen, running, turnEpoch]);
+  const label = toolGroupActivityLabel(group);
   const expanded = open;
-  const [element, setElement] = useState<HTMLDivElement | null>(null);
-  const sessionId = attachmentContext.sessionId;
-  const loadPage = useCallback(
-    (ids: string[]) =>
-      sessionId ? window.codeshell.browserActivity(sessionId, ids) : Promise.resolve(null),
-    [sessionId],
-  );
-  // A handoff row already names its page, and the page it hands over is
-  // typically a sign-in or verification form: never request that activity's
-  // Host preview, so no form pixels reach the chat, including for old records.
-  const handoff = group.browser !== undefined && group.items.some(isHandoffItem);
-  const finishedIds =
-    group.browser && !handoff
-      ? group.items.flatMap((item) =>
-          item.kind === "tool" && item.status !== "running" ? [item.id] : [],
-        )
-      : [];
-  const page = useBrowserActivityPage(sessionId ?? "", finishedIds, loadPage, element);
-  const pageLabel = page ? page.title || browserPageHost(page.url) : "";
   return (
-    <div
-      ref={setElement}
-      data-tool-group=""
-      data-browser-activity={group.browser ? "" : undefined}
-      className="min-w-0 rounded-md border border-border/40 bg-card"
-    >
+    <div data-tool-group="" className="min-w-0 rounded-md border border-border/40 bg-card">
       <Button
         data-tool-group-heading=""
         type="button"
@@ -92,37 +75,23 @@ function ToolGroupCardImpl({ group, turnEpoch, defaultOpen = false, ...attachmen
         {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">
           {label}
-          {pageLabel && (
-            <span data-browser-activity-page="" className="font-normal" title={page?.url}>
-              {" · " + pageLabel}
-            </span>
-          )}
         </span>
       </Button>
       <div
         data-tool-group-content=""
         id={detailsId}
-        hidden={!expanded && !group.browser}
-        className={expanded || group.browser ? "flex min-w-0 flex-col gap-0.5 px-1 pb-1" : "hidden"}
+        hidden={!expanded}
+        className={expanded ? "flex min-w-0 flex-col gap-0.5 px-1 pb-1" : "hidden"}
       >
-        {expanded && page?.thumbnail && (
-          <img
-            data-browser-activity-thumbnail=""
-            alt={t("chat.browserActivity.title")}
-            className="mx-1 mb-1 max-w-[152px] rounded border border-border"
-            src={"data:image/jpeg;base64," + page.thumbnail}
-          />
-        )}
-        {(expanded || group.browser) &&
+        {expanded &&
           group.items.map((it) => {
             if (it.kind === "tool") {
-              if (!expanded && !browserActivityNeedsAttention(it.result)) return null;
               return (
                 <ToolCard key={it.id} message={it} turnEpoch={turnEpoch} {...attachmentContext} />
               );
             }
-            // thinking — the only non-tool item a tool_group can hold.
-            return expanded && <ThinkingMessageView key={it.id} message={it} />;
+            // Command groups hold tools and the thinking wedged between them.
+            return it.kind === "thinking" ? <ThinkingMessageView key={it.id} message={it} /> : null;
           })}
       </div>
     </div>
@@ -130,22 +99,3 @@ function ToolGroupCardImpl({ group, turnEpoch, defaultOpen = false, ...attachmen
 }
 
 export const ToolGroupCard = memo(ToolGroupCardImpl);
-
-function isHandoffItem(item: ToolGroup["items"][number]): boolean {
-  if (item.kind !== "tool") return false;
-  if (item.result?.startsWith("Browser handoff: ")) return true;
-  if (item.argsLive?.action === "request_takeover") return true;
-  try {
-    return (JSON.parse(item.args) as { action?: unknown }).action === "request_takeover";
-  } catch {
-    return false;
-  }
-}
-
-function browserPageHost(url: string): string {
-  try {
-    return new URL(url).host || url;
-  } catch {
-    return url;
-  }
-}

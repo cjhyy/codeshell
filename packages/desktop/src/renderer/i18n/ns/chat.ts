@@ -2,7 +2,12 @@
 export const chat = {
   zh: {
     chat: {
-      browserActivity: { title: "浏览器活动" },
+      browserActivity: {
+        title: "浏览器活动",
+        running: "进行中",
+        completed: "已完成",
+        failed: "失败",
+      },
       browserHandoff: {
         title: "浏览器接管",
         login: "需要登录",
@@ -13,6 +18,8 @@ export const chat = {
         returned: "已交还",
         cancelled: "已取消",
         open: "打开页面",
+        openLogin: "去登录",
+        openVerification: "去验证",
         finish: "完成，交还",
         cancel: "取消接管",
       },
@@ -390,7 +397,12 @@ export const chat = {
   },
   en: {
     chat: {
-      browserActivity: { title: "Browser activity" },
+      browserActivity: {
+        title: "Browser activity",
+        running: "In progress",
+        completed: "Completed",
+        failed: "Failed",
+      },
       browserHandoff: {
         title: "Browser handoff",
         login: "Sign-in needed",
@@ -401,6 +413,8 @@ export const chat = {
         returned: "Returned",
         cancelled: "Cancelled",
         open: "Open page",
+        openLogin: "Complete sign-in",
+        openVerification: "Complete verification",
         finish: "Done, return control",
         cancel: "Cancel handoff",
       },
