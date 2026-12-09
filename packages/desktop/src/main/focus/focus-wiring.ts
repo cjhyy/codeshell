@@ -1,0 +1,102 @@
+import { SettingsManager, sessionsRoot } from "@cjhyy/code-shell-core";
+import type { BrowserWindow } from "electron";
+import { FOCUS_QUESTION_PREFIX } from "../../shared/focus-log.js";
+import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
+import { resolveNoRepoCwd } from "../no-repo-cwd.js";
+import { dlog } from "../desktop-logger.js";
+import type { ExternalRuntimeControl } from "../external-runtime-control.js";
+import { createPetExternalReplyModel } from "../pet/pet-external-reply-model.js";
+import {
+  createReplyModels,
+  replyModelChannel,
+  type ReplyModelOptions,
+} from "../pet/pet-notice-reply-models.js";
+import { createFocusActions, type FocusLog } from "./focus-ipc.js";
+import { createFocusOrganizer } from "./focus-organize.js";
+
+/**
+ * An answer at every text limit is about 11,000 tokens, a usual one about
+ * 2,000. The rest is room for a model that thinks before it answers: thinking
+ * counts against the same limit, and at 6,000 such a model returned nothing,
+ * or half an object. The client lowers this to the model's own ceiling.
+ */
+const ORGANIZE_MAX_TOKENS = 16_000;
+
+/**
+ * Main's composition of Focus: the log and session reads live in the Host,
+ * the model question is asked from here (starting an external runtime is
+ * authorized in Main), and windows hear `taskInbox:focusChanged`.
+ */
+export function createDesktopFocus(deps: {
+  callBusiness: CallShellBusiness;
+  externalControl(): Pick<ExternalRuntimeControl, "epoch" | "ensure" | "send" | "stop"> | null;
+  windows(): BrowserWindow[];
+  /** API-model calls are charged to Mimi's own Session once it is known. */
+  mimiSessionId(): string | undefined;
+  /** Reports the registered projects to the Host's external-session readers, as Mimi does. */
+  reportProjects(): Promise<void>;
+}) {
+  const cwd = resolveNoRepoCwd();
+  const log: FocusLog = (call) => deps.callBusiness("focus/log", call) as never;
+  const changed = () => {
+    for (const window of deps.windows()) {
+      if (window.isDestroyed() || window.webContents.isDestroyed()) continue;
+      try {
+        window.webContents.send("taskInbox:focusChanged");
+      } catch {
+        // A closing window cannot make a Focus update fail.
+      }
+    }
+  };
+  const external = createPetExternalReplyModel({
+    service: deps.externalControl,
+    cwd,
+    kind: {
+      preset: "focus-organize",
+      traceSource: "focus-organize-external",
+      sessionPrefix: FOCUS_QUESTION_PREFIX,
+      label: "Focus 整理",
+      // Each question leaves a hidden Session behind; the CLI's own record is not ours to remove.
+      discard: (sessionId) => deps.callBusiness("sessions/deleteFiles", { sessionId }),
+    },
+  });
+  const organizer = createFocusOrganizer({
+    log,
+    digests: async (request) => {
+      // The Host reads no Claude Code or Codex session until it knows the projects,
+      // and Mimi reports them late in its start: an organize right after launch would skip them.
+      await deps
+        .reportProjects()
+        .catch((error) => dlog("main", "focus.digests.projects_failed", { error: String(error) }));
+      const digests = await deps.callBusiness("focus/digests", request);
+      // Source names only: which could not be read, and which left its oldest sessions for later.
+      for (const [source, state] of Object.entries(digests.sources)) {
+        if (state.error)
+          dlog("main", "focus.digests.source_failed", { source, error: state.error });
+        if (state.truncated) dlog("main", "focus.digests.source_truncated", { source });
+      }
+      if (digests.native?.truncated)
+        dlog("main", "focus.digests.source_truncated", { source: "codeshell" });
+      return digests;
+    },
+    models: () => {
+      // One settings snapshot, so the channel reported is the chain that is asked.
+      let settings: ReturnType<SettingsManager["get"]> | undefined;
+      const options: ReplyModelOptions = {
+        readSettings: () => (settings ??= new SettingsManager(cwd, "full").get()),
+        maxTokens: ORGANIZE_MAX_TOKENS,
+        external,
+        accounting: {
+          sessionsRootDir: sessionsRoot(),
+          sessionId: deps.mimiSessionId,
+          purpose: "aux_summary",
+        },
+      };
+      return { channel: replyModelChannel(cwd, options), models: createReplyModels(cwd, options) };
+    },
+    changed,
+    // Counts only (focus-organize.ts): which batch, how many questions and answers, how it ended.
+    trace: ({ event, ...counts }) => dlog("main", `focus.organize.${event}`, counts),
+  });
+  return { organizer, actions: createFocusActions({ log, organizer, changed }) };
+}

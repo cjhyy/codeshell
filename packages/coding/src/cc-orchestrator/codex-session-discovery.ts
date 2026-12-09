@@ -9,7 +9,11 @@ import type {
   ExternalSessionDiscoveryScope,
   RecentExternalSession,
 } from "./session-discovery.js";
-import { externalSessionCwdEnabled, selectRecentStats } from "./session-discovery.js";
+import {
+  DISCOVERED_TITLE_MAX,
+  externalSessionCwdEnabled,
+  selectRecentStats,
+} from "./session-discovery.js";
 import { codexUserText } from "./codex-user-text.js";
 import { cachedSessionTitle } from "./session-title-cache.js";
 import { parseCodexRecentHistory } from "./codex-session-history.js";
@@ -296,7 +300,11 @@ export function discoverRecentCodexSessions(
       continue;
     }
     const originator = meta.originator;
-    if (opts.include && !opts.include({ sessionId: meta.id, cwd: meta.cwd, originator })) continue;
+    if (
+      opts.include &&
+      !opts.include({ sessionId: meta.id, cwd: meta.cwd, originator, mtimeMs: s.mtimeMs })
+    )
+      continue;
     out.set(meta.id, {
       sessionId: meta.id,
       cwd: meta.cwd,
@@ -465,7 +473,7 @@ function firstUserMessageFromPrefix(chunk: string): string {
     if (d?.type !== "response_item" || p?.type !== "message" || p?.role !== "user") continue;
     const t = codexUserText(p.content).trim();
     if (!t) continue;
-    return t.slice(0, 200);
+    return t.slice(0, DISCOVERED_TITLE_MAX);
   }
   return "";
 }

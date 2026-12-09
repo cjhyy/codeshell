@@ -3,22 +3,43 @@ import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-mode
 import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { ExternalReplyModel } from "./pet-notice-reply-models.js";
 
+/** What one kind of hidden question runs as; the default is the notice-reply interpreter. */
+export interface ExternalReplyModelKind {
+  preset: "pet-notice-reply" | "focus-organize";
+  traceSource: string;
+  /** Hidden Session id prefix; a random UUID follows. */
+  sessionPrefix: string;
+  /** What errors call this question; defaults to the notice reply. */
+  label?: string;
+  /** Remove what the stopped hidden Session left in CodeShell's own store. */
+  discard?(sessionId: string): Promise<void>;
+}
+
+const NOTICE_REPLY: ExternalReplyModelKind = {
+  preset: "pet-notice-reply",
+  traceSource: "pet-notice-reply-external",
+  sessionPrefix: "pet-reply-",
+};
+
 /** Hidden, tool-free interpreter calls never share Mimi's conversation or cancel one another. */
 export function createPetExternalReplyModel(deps: {
   service(): Pick<ExternalRuntimeControl, "epoch" | "ensure" | "send" | "stop"> | null;
   cwd: string;
+  kind?: ExternalReplyModelKind;
 }): ExternalReplyModel {
+  const kind = deps.kind ?? NOTICE_REPLY;
+  const label = kind.label ?? "通知回复";
   return async (modelKey, { systemPrompt, user, signal }) => {
     signal.throwIfAborted();
     const parsed = parseExternalRuntimeModelKey(modelKey);
-    if (!parsed?.model) throw new Error("外部通知回复模型配置无效，未切换到 API 模型。");
+    if (!parsed?.model) throw new Error(`外部${label}模型配置无效，未切换到 API 模型。`);
     const service = deps.service();
-    if (!service) throw new Error("外部通知回复模型尚未就绪，未切换到 API 模型。");
-    const sessionId = `pet-reply-${randomUUID()}`;
+    if (!service) throw new Error(`外部${label}模型尚未就绪，未切换到 API 模型。`);
+    const sessionId = `${kind.sessionPrefix}${randomUUID()}`;
     const assertCurrent = () => {
       signal.throwIfAborted();
       if (deps.service()?.epoch !== service.epoch)
-        throw new Error("通知回复运行环境已改变，请重试。");
+        throw new Error(`${label}运行环境已改变，请重试。`);
     };
     let stopping: Promise<void> | undefined;
     const stop = () => (stopping ??= service.stop(sessionId));
@@ -28,7 +49,7 @@ export function createPetExternalReplyModel(deps: {
     });
     void aborted.catch(() => undefined);
     const onAbort = () => {
-      rejectAbort(signal.reason ?? new Error("通知回复解读已取消。"));
+      rejectAbort(signal.reason ?? new Error(`${label}解读已取消。`));
       void stop().catch(() => undefined);
     };
     signal.addEventListener("abort", onAbort, { once: true });
@@ -43,7 +64,7 @@ export function createPetExternalReplyModel(deps: {
           model: parsed.model,
           permissionMode: "default",
           authorize: assertCurrent,
-          toolProfile: { preset: "pet-notice-reply", instructions: systemPrompt },
+          toolProfile: { preset: kind.preset, instructions: systemPrompt },
         }),
         aborted,
       ]);
@@ -53,16 +74,23 @@ export function createPetExternalReplyModel(deps: {
           text: user,
           injected: true,
           disableGoal: true,
-          modelTraceSource: "pet-notice-reply-external",
+          modelTraceSource: kind.traceSource,
         }),
         aborted,
       ]);
       assertCurrent();
-      if (!outcome.ok) throw new Error(outcome.text || "外部通知回复解读失败，未切换到 API 模型。");
+      if (!outcome.ok) throw new Error(outcome.text || `外部${label}解读失败，未切换到 API 模型。`);
       return outcome.text ?? "";
     } finally {
       signal.removeEventListener("abort", onAbort);
-      await stop();
+      // A stop that fails never replaces the answer or the original error. The runtime may
+      // still be alive then, so its Session is left for the startup sweep instead of removed.
+      const stopped = await stop().then(
+        () => true,
+        () => false,
+      );
+      // Only after the runtime is gone, and never instead of the answer or its error.
+      if (stopped) await kind.discard?.(sessionId).catch(() => undefined);
     }
   };
 }

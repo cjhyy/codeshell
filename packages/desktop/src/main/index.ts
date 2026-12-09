@@ -1211,6 +1211,8 @@ const {
   taskInboxAutomationSessions,
   taskInboxDisposers,
   appRendererNavigation,
+  mimiSessionId: () => mimiRuntime.sessionId,
+  reportProjects: () => mimiRuntime.reconcileSources(),
 });
 let closeActivityHistory: (() => Promise<void>) | undefined;
 registerDesktopOutputHistoryHost({

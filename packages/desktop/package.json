@@ -31,6 +31,7 @@
     "test:e2e:task-inbox-sources": "node scripts/e2e-task-inbox-sources.mjs",
     "test:e2e:link": "node scripts/e2e-link.mjs",
     "test:e2e:mimi-external-notices": "node scripts/e2e-mimi-external-notices.mjs",
+    "test:e2e:focus-organize-external": "node scripts/e2e-focus-organize.mjs --external",
     "test:e2e:external-session-acceptance": "node scripts/e2e-external-session-acceptance.mjs",
     "test:e2e:native-computer-use-grants": "node scripts/e2e-native-computer-use-grants.mjs",
     "test:e2e:external-computer-use-acceptance": "node scripts/e2e-external-computer-use-acceptance.mjs",

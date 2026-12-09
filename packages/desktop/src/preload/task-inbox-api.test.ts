@@ -37,6 +37,9 @@ test("task inbox bridge forwards only typed messages and cleans up event subscri
   await api.focusSource!("session:one");
   await api.focusSources!({ limit: 10 });
   await api.focus!({ type: "list" });
+  await api.focusRead!({ view: "overview" });
+  await api.focusEdit!({ op: "create", title: "0.12 发版" });
+  await api.focusOrganize!("start");
   expect(calls).toEqual([
     ["taskInbox:list", { source: "session", limit: 200 }],
     ["taskInbox:get", "session:one"],
@@ -49,6 +52,12 @@ test("task inbox bridge forwards only typed messages and cleans up event subscri
     ["taskInbox:intent", { type: "focus", operation: "source", input: "session:one" }],
     ["taskInbox:intent", { type: "focus", operation: "sources", input: { limit: 10 } }],
     ["taskInbox:intent", { type: "focus", operation: "items", input: { type: "list" } }],
+    ["taskInbox:intent", { type: "focus", operation: "read", input: { view: "overview" } }],
+    [
+      "taskInbox:intent",
+      { type: "focus", operation: "edit", input: { op: "create", title: "0.12 发版" } },
+    ],
+    ["taskInbox:intent", { type: "focus", operation: "organize", input: "start" }],
   ]);
   const versions: number[] = [];
   const off = api.onChanged((version) => versions.push(version));
