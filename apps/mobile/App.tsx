@@ -244,7 +244,16 @@ function AppContent() {
                 current={current}
                 onForget={forgetAddress}
                 lastOrigin={lastOrigin}
-                onBack={guest ? closePicker : () => setPicker({ ...picker, addComputer: false })}
+                onAdd={
+                  guest && !picker.addComputer
+                    ? () => setPicker({ ...picker, addComputer: true })
+                    : undefined
+                }
+                onBack={
+                  picker.addComputer
+                    ? () => setPicker({ ...picker, addComputer: false })
+                    : closePicker
+                }
                 onAccount={
                   guest ? chooseAccount : () => setPicker({ ...picker, addComputer: false })
                 }
@@ -253,23 +262,16 @@ function AppContent() {
             ) : (
               <AccountScreen
                 onAccountChange={onAccountChange}
+                onAddDirect={() => setPicker({ ...picker, addComputer: true })}
                 directory={
-                  <>
-                    <DirectComputers
-                      onForget={forgetAddress}
-                      current={current}
-                      onCurrent={returnToComputer}
-                      lastOrigin={lastOrigin}
-                      onConnect={selectDirect}
-                    />
-                    <Pressable
-                      accessibilityRole="button"
-                      style={ui.ghostButton}
-                      onPress={() => setPicker({ ...picker, addComputer: true })}
-                    >
-                      <Text style={ui.ghostText}>添加电脑</Text>
-                    </Pressable>
-                  </>
+                  <DirectComputers
+                    compact
+                    onForget={forgetAddress}
+                    current={current}
+                    onCurrent={returnToComputer}
+                    lastOrigin={lastOrigin}
+                    onConnect={selectDirect}
+                  />
                 }
                 onBack={closePicker}
                 currentOrigin={current?.relay ? current.origin : undefined}

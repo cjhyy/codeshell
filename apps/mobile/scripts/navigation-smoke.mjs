@@ -127,7 +127,7 @@ try {
     assert.equal(await page.getByRole("tab", { name, exact: true }).count(), 0);
   await button("关闭面板").click();
   await page.getByRole("tab", { name: "设置", exact: true }).click();
-  for (const name of ["项目设置", "电脑设置", "手机设置", "账号设置"]) await button(name).waitFor();
+  for (const name of ["项目设置", "全局设置", "手机设置", "账号设置"]) await button(name).waitFor();
   assert.equal(await button("插件").count(), 0);
   await button("项目设置").click();
   await button("插件").click();

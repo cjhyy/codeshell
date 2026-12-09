@@ -24,14 +24,13 @@ export function NewSessionActions({
         accessibilityLabel={t("newProviderSession", { name })}
         disabled={disabled}
         onPress={() => onCreate(kind)}
-        style={({ pressed }) => [
-          styles.action,
-          native && styles.native,
-          (disabled || pressed) && styles.dim,
-        ]}
+        style={({ pressed }) => [styles.action, (disabled || pressed) && styles.dim]}
       >
-        <Feather name="plus" size={14} color={native ? colors.accentText : colors.text} />
-        <Text style={[styles.text, native && { color: colors.accentText }]}>{name}</Text>
+        <View style={styles.icon}>
+          <Feather name={native ? "message-square" : "terminal"} size={19} color={colors.text} />
+        </View>
+        <Text style={styles.text}>{name}</Text>
+        <Feather name="chevron-right" size={17} color={colors.muted} />
       </Pressable>
     );
   };
@@ -41,7 +40,7 @@ export function NewSessionActions({
         <Text style={ui.muted}>{t("newBuiltInChat")}</Text>
         {action("codeshell")}
       </View>
-      <View style={[styles.group, styles.cli]}>
+      <View style={styles.group}>
         <Text style={ui.muted}>{t("newTerminalChat")}</Text>
         <View style={styles.actions}>
           {action("claude-code")}
@@ -53,20 +52,25 @@ export function NewSessionActions({
 }
 
 const styles = StyleSheet.create({
-  groups: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  group: { gap: 5 },
-  cli: { borderLeftWidth: 1, borderLeftColor: colors.border, paddingLeft: 8, flexGrow: 1 },
-  actions: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  groups: { gap: 24 },
+  group: { gap: 6 },
+  actions: { gap: 1 },
   action: {
     ...ui.row,
-    gap: 4,
-    justifyContent: "center",
-    minHeight: 44,
-    borderRadius: 10,
-    paddingHorizontal: 7,
-    backgroundColor: colors.panelAlt,
+    gap: 14,
+    minHeight: 60,
+    paddingHorizontal: 14,
+    backgroundColor: colors.panel,
+    borderRadius: 12,
   },
-  native: { backgroundColor: colors.accent },
-  text: { color: colors.text, fontSize: 14, fontWeight: "600" },
+  icon: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    backgroundColor: colors.panelAlt,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  text: { flex: 1, color: colors.text, fontSize: 16, fontWeight: "600" },
   dim: { opacity: 0.55 },
 });

@@ -241,7 +241,10 @@ try {
     type: "tool_use_start",
     toolCall: { id: "read-notes", toolName: "Read", args: { path: "notes" } },
   });
-  stream(8, { type: "tool_result", result: { id: "read-notes", result: "OK" } });
+  stream(8, {
+    type: "tool_result",
+    result: { id: "read-notes", result: "路径不存在", isError: true },
+  });
   stream(9, { type: "text_delta", text: "核对完毕。" });
   stream(10, { type: "turn_complete", reason: "completed" });
   await page.getByText("核对完毕。", { exact: true }).waitFor();
@@ -249,6 +252,8 @@ try {
   assert.equal(await page.getByText("Read", { exact: true }).count(), 0);
   await page.getByRole("button", { name: "查看运行过程" }).click();
   await page.getByText("Read", { exact: true }).waitFor();
+  await page.getByRole("button", { name: /工具 Read/ }).click();
+  await page.getByText("路径不存在", { exact: true }).waitFor();
   await page.getByRole("button", { name: "查看思考过程" }).click();
   await page.getByText("先核对资料", { exact: true }).waitFor();
   assert.deepEqual(externalRequests, []);

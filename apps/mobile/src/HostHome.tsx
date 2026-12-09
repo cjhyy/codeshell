@@ -1,4 +1,3 @@
-import { NewSessionActions, type SessionKind } from "./NewSessionActions";
 import Feather from "@expo/vector-icons/Feather";
 import { useEffect, useState } from "react";
 import { FlatList, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -73,14 +72,12 @@ export function HostHome({
   app,
   lastSession,
   onOpenSession,
-  onCreate,
   onOpenProject,
   onProjects,
 }: {
   app: RemoteApp;
   lastSession?: { id: string; title?: string } | null;
   onOpenSession: (id?: string) => void;
-  onCreate: (kind: SessionKind) => void;
   onOpenProject: (project: MobileProjectMeta) => void;
   onProjects: () => void;
 }) {
@@ -108,7 +105,6 @@ export function HostHome({
       <Text accessibilityRole="header" style={styles.headline}>
         工作台
       </Text>
-      <NewSessionActions disabled={!online} onCreate={onCreate} />
       {online && approvals.length + waiting.length > 0 && (
         <View style={styles.group}>
           <Text style={[styles.label, { color: colors.warn }]}>待我处理</Text>

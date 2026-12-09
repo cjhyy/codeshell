@@ -31,7 +31,7 @@ export function CliSessionBrowser({
   const { t } = usePhoneLanguage();
   const [visible, setVisible] = useState(false);
   const [composing, setComposing] = useState(false);
-  const [mode, setMode] = useState<RemoteApp["permissionMode"]>("default");
+  const [mode, setMode] = useState<RemoteApp["permissionMode"] | "desktop">("desktop");
   const close = () => {
     setVisible(false);
     setComposing(false);
@@ -127,7 +127,11 @@ export function CliSessionBrowser({
                 creating={!!creating}
                 onSubmit={() => {
                   if (createProblem || opening || !project) return;
-                  app.createCcRoom?.(project.path, app.ccCliKind ?? "claude-code", mode);
+                  app.createCcRoom?.(
+                    project.path,
+                    app.ccCliKind ?? "claude-code",
+                    mode === "desktop" ? undefined : mode,
+                  );
                   close();
                 }}
               />
@@ -206,8 +210,8 @@ export function CliCreateForm({
   onSubmit,
 }: {
   kind: CcCliKind;
-  mode: RemoteApp["permissionMode"];
-  setMode: (mode: RemoteApp["permissionMode"]) => void;
+  mode: RemoteApp["permissionMode"] | "desktop";
+  setMode: (mode: RemoteApp["permissionMode"] | "desktop") => void;
   createProblem?: string;
   opening: boolean;
   creating: boolean;
@@ -223,17 +227,19 @@ export function CliCreateForm({
     <View style={styles.create}>
       <Text style={ui.muted}>{t("permissionMode")}</Text>
       <View style={[styles.row, styles.wrap]}>
-        {modeOptions.map(({ value, label }) => (
-          <Pressable
-            key={value}
-            accessibilityRole="radio"
-            accessibilityState={{ checked: value === mode }}
-            style={value === mode ? ui.button : ui.ghostButton}
-            onPress={() => setMode(value)}
-          >
-            <Text style={value === mode ? ui.buttonText : ui.ghostText}>{t(label)}</Text>
-          </Pressable>
-        ))}
+        {[{ value: "desktop", label: "followDesktop" } as const, ...modeOptions].map(
+          ({ value, label }) => (
+            <Pressable
+              key={value}
+              accessibilityRole="radio"
+              accessibilityState={{ checked: value === mode }}
+              style={value === mode ? ui.button : ui.ghostButton}
+              onPress={() => setMode(value)}
+            >
+              <Text style={value === mode ? ui.buttonText : ui.ghostText}>{t(label)}</Text>
+            </Pressable>
+          ),
+        )}
       </View>
       {mode === "bypassPermissions" && <Text style={ui.muted}>{t("cliCreateBypassNote")}</Text>}
       {createProblem ? (

@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { desktopDefaultPermission } from "../mobile-remote/desktop-permission.js";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
@@ -172,6 +173,7 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
         ],
       },
       defaults: {
+        ...(options.userScope ? { permissionMode: desktopDefaultPermission("", false) } : {}),
         ...(settings.defaults.text ? { text: settings.defaults.text } : {}),
         ...(settings.defaults.auxText ? { auxText: settings.defaults.auxText } : {}),
       },
@@ -499,7 +501,7 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
           ![
             ROOT,
             ...(req.method === "PUT" ? [ROOT + "/connections"] : []),
-            ...["defaults", "plugins", "skills", "mcp", "skill", "mimi"].map(
+            ...["defaults", "plugins", "skills", "mcp", "skill", "mimi", "permissions"].map(
               (name) => ROOT + "/" + name,
             ),
           ].includes(url.pathname)
@@ -599,19 +601,40 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
         }
       } else {
         const update =
-          url.pathname === `${ROOT}/defaults`
-            ? updateDefaults
-            : url.pathname === `${ROOT}/connections`
-              ? req.method === "DELETE"
-                ? deleteConnection
-                : updateConnection
-              : url.pathname === `${ROOT}/skills`
-                ? (input: JsonObject) => updateCapability("skills", input)
-                : url.pathname === `${ROOT}/plugins`
-                  ? (input: JsonObject) => updateCapability("plugins", input)
-                  : options.userScope && url.pathname === ROOT + "/mcp"
-                    ? updateGlobalMcp
-                    : undefined;
+          options.userScope && url.pathname === ROOT + "/permissions"
+            ? (input: JsonObject) => {
+                knownFields(input, ["mode"]);
+                const mode = input.mode;
+                if (
+                  mode !== "plan" &&
+                  mode !== "default" &&
+                  mode !== "acceptEdits" &&
+                  mode !== "bypassPermissions"
+                )
+                  throw new HubConfigurationError(400, "无效的权限模式。");
+                settingsManager().mutateSettingsForScope("user", "", (layer) => {
+                  layer.permissionMode =
+                    mode === "acceptEdits"
+                      ? "accept_edits"
+                      : mode === "bypassPermissions"
+                        ? "bypass"
+                        : mode;
+                  layer.permissions = { ...objectOrEmpty(layer.permissions), defaultMode: mode };
+                });
+              }
+            : url.pathname === `${ROOT}/defaults`
+              ? updateDefaults
+              : url.pathname === `${ROOT}/connections`
+                ? req.method === "DELETE"
+                  ? deleteConnection
+                  : updateConnection
+                : url.pathname === `${ROOT}/skills`
+                  ? (input: JsonObject) => updateCapability("skills", input)
+                  : url.pathname === `${ROOT}/plugins`
+                    ? (input: JsonObject) => updateCapability("plugins", input)
+                    : options.userScope && url.pathname === ROOT + "/mcp"
+                      ? updateGlobalMcp
+                      : undefined;
         if (!update) throw new HubConfigurationError(404, "configuration endpoint not found");
         if (
           req.method !== "PUT" &&

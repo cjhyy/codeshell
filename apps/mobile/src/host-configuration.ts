@@ -46,7 +46,11 @@ export interface HostModelPreset {
 
 export interface HostConfiguration {
   workspace: { path: string; settingsScope?: "local" | "user"; skillDirectories: string[] };
-  defaults: { text?: string; auxText?: string };
+  defaults: {
+    text?: string;
+    auxText?: string;
+    permissionMode?: "default" | "acceptEdits" | "bypassPermissions" | "plan";
+  };
   connections: HostConnection[];
   catalog: Array<{
     id: string;
@@ -152,6 +156,10 @@ export function useHostConfiguration(
     async (
       change:
         | ({ resource: "connections" } & ConnectionEdit)
+        | {
+            resource: "permissions";
+            mode: NonNullable<HostConfiguration["defaults"]["permissionMode"]>;
+          }
         | { resource: "defaults"; text?: string; auxText?: string | null }
         | { resource: "skills" | "plugins" | "mcp"; name: string; enabled: boolean },
     ) => {

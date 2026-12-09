@@ -19,12 +19,11 @@ export function transcriptRows(items: ChatItem[], running = false): TranscriptRo
   const rows: TranscriptRow[] = [];
   for (const row of projectProcessActivity(items, {
     running,
+    groupToolErrors: true,
     standalone: (item) =>
       item.kind === "tool" &&
-      (item.name === "AskUserQuestion" ||
-        !!item.browserTakeover ||
-        !!item.error ||
-        (item.executionOutcome !== undefined && item.executionOutcome !== "completed")),
+      !item.error &&
+      (item.name === "AskUserQuestion" || !!item.browserTakeover),
   })) {
     if (row.kind === "answer") rows.push(...row.items);
     else if (row.kind === "browser-activity")
@@ -349,7 +348,11 @@ function CollapsedText({
 
 function ProcessDetails({ group, load }: { group: ProcessActivityGroup; load?: Loader }) {
   const [expanded, setExpanded] = useState(false);
-  const visible = expanded ? group.items : group.running ? currentProcessItems(group.items) : [];
+  const visible = expanded
+    ? group.items
+    : group.running
+      ? currentProcessItems(group.items).filter((item) => item.kind !== "tool" || !item.error)
+      : [];
   return (
     <View style={styles.block}>
       <Pressable

@@ -164,9 +164,6 @@ export function SettingsPanel({
   relay,
   section,
   onSection,
-  onSwitchComputer,
-  defaultMode,
-  onDefaultMode,
   onAccountChange,
   beforeAccountLogout,
   onAccountLogout,
@@ -182,9 +179,6 @@ export function SettingsPanel({
   relay: boolean;
   section: SettingsSection | null;
   onSection: (value: SettingsSection | null) => void;
-  onSwitchComputer: () => void;
-  defaultMode: RemoteApp["permissionMode"];
-  onDefaultMode: (mode: RemoteApp["permissionMode"]) => void;
   onAccountChange: (authenticated: boolean) => void;
   beforeAccountLogout?: () => Promise<boolean>;
   onAccountLogout: () => Promise<void>;
@@ -197,7 +191,8 @@ export function SettingsPanel({
   const cwd = target.kind === "project" ? target.cwd : undefined;
   const configSection =
     section === "workspace" ||
-    (section === "computer" && !relay) ||
+    section === "computer" ||
+    section === "permissions" ||
     sections.some((item) => item.id === section);
   const config = useHostConfiguration(api, cwd, online && configSection, global);
   const [modelEditor, setModelEditor] = useState<{
@@ -214,6 +209,9 @@ export function SettingsPanel({
   const [expanded, setExpanded] = useState<string | null>(null);
   const [skillName, setSkillName] = useState<string | null>(null);
   const value = config.value;
+  const defaultMode = value?.defaults.permissionMode;
+  const onDefaultMode = (mode: NonNullable<typeof defaultMode>) =>
+    void config.write({ resource: "permissions", mode });
   const workspace = value?.workspace.path ?? cwd;
   const choices = modelOptions(value);
   const describe = (id?: string) =>
@@ -248,9 +246,9 @@ export function SettingsPanel({
           />
           <Line
             icon="monitor"
-            title="电脑设置"
+            title="全局设置"
             onPress={() => {
-              if (!relay) onTarget({ kind: "global" });
+              onTarget({ kind: "global" });
               onSection("computer");
             }}
           />
@@ -271,12 +269,7 @@ export function SettingsPanel({
     );
   if (section === "usage") {
     return (
-      <HostUsage
-        key={origin}
-        api={api}
-        deviceName={deviceName}
-        online={online}
-        onBack={back}      />
+      <HostUsage key={origin} api={api} deviceName={deviceName} online={online} onBack={back} />
     );
   }
   return (
@@ -351,6 +344,17 @@ export function SettingsPanel({
           onClose={() => setChoosing(false)}
         >
           <ScrollView contentContainerStyle={styles.content}>
+            <Section title="电脑">
+              <Choice
+                title="全局设置"
+                detail="此电脑所有项目的默认设置"
+                selected={global}
+                onPress={() => {
+                  select({ kind: "global" });
+                  onSection("computer");
+                }}
+              />
+            </Section>
             <Section title="项目">
               {app.projects.map((project) => (
                 <Choice
@@ -368,7 +372,7 @@ export function SettingsPanel({
           </ScrollView>
         </WorkbenchSheet>
       )}
-      {(section === "workspace" || (section === "computer" && !relay)) && (
+      {(section === "workspace" || section === "computer") && (
         <Section title={global ? "全局设置" : "项目设置"}>
           {sections.map(({ id, title, icon }) => {
             const entries =
@@ -408,18 +412,27 @@ export function SettingsPanel({
       )}
       {section === "permissions" && (
         <Section title="新会话默认权限">
-          <Text style={ui.muted}>用于这部手机在当前电脑上创建的会话。</Text>
-          {(["default", "acceptEdits", "bypassPermissions"] as const).map((mode) => (
+          <Text style={ui.muted}>与桌面端共享。受信任项目的权限设置优先。</Text>
+          {defaultMode === "plan" && (
+            <Text style={ui.muted}>手机 CodeShell 会话当前以「每次询问」运行。</Text>
+          )}
+          {config.loading && <Text style={ui.muted}>正在读取电脑设置…</Text>}
+          {config.error && <Text style={ui.muted}>{config.error}</Text>}
+          {value && !defaultMode && <Text style={ui.muted}>更新电脑端后即可修改默认权限。</Text>}
+          {(["plan", "default", "acceptEdits", "bypassPermissions"] as const).map((mode) => (
             <Choice
               key={mode}
               title={
-                mode === "default"
-                  ? "每次询问"
-                  : mode === "acceptEdits"
-                    ? "自动接受编辑"
-                    : "全部放行"
+                mode === "plan"
+                  ? "计划模式"
+                  : mode === "default"
+                    ? "每次询问"
+                    : mode === "acceptEdits"
+                      ? "自动接受编辑"
+                      : "全部放行"
               }
               danger={mode === "bypassPermissions"}
+              disabled={!defaultMode || config.saving}
               selected={defaultMode === mode}
               onPress={() => {
                 setConfirmMode(mode === "bypassPermissions" && defaultMode !== mode);
@@ -716,21 +729,23 @@ export function SettingsPanel({
         ))}
       {section === "computer" && (
         <>
-          {!relay && (
-            <Section title="电脑偏好">
-              <Line icon="smile" title="Mimi 设置" value="全局" onPress={onMimiSettings} />
-            </Section>
-          )}
+          <Section title="电脑偏好">
+            <Line icon="smile" title="Mimi 设置" value="全局" onPress={onMimiSettings} />
+          </Section>
           <Section title="会话设置">
             <Line
               icon="shield"
               title="新会话默认权限"
               value={
-                defaultMode === "acceptEdits"
-                  ? "自动接受编辑"
-                  : defaultMode === "bypassPermissions"
-                    ? "全部放行"
-                    : "每次询问"
+                !defaultMode
+                  ? "跟随桌面端"
+                  : defaultMode === "plan"
+                    ? "计划模式"
+                    : defaultMode === "acceptEdits"
+                      ? "自动接受编辑"
+                      : defaultMode === "bypassPermissions"
+                        ? "全部放行"
+                        : "每次询问"
               }
               onPress={() => onSection("permissions")}
             />
@@ -739,7 +754,6 @@ export function SettingsPanel({
             <Line icon="monitor" title={deviceName} value={online ? "已连接" : "未连接"} />
             <Line icon="link" title="连接方式" value={relay ? "账号中继" : "扫码 / 直连"} />
             <Line icon="globe" title="地址" value={new URL(origin).host} />
-            <Line icon="repeat" title="切换电脑" onPress={onSwitchComputer} />
           </Section>
 
           <Section title="电脑连接">

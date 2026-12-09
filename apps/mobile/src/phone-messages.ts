@@ -62,6 +62,7 @@ const messages = {
   ],
   retry: ["重试", "Try again"],
   language: ["界面语言", "App language"],
+  followDesktop: ["跟随桌面端", "Use desktop default"],
   followSystem: ["跟随系统", "Follow system"],
   forgetFailed: [
     "暂时无法清除上次连接，可以重新选择电脑。",
@@ -345,6 +346,7 @@ const messages = {
   sessionsAfterConnect: ["连接后显示电脑上的会话", "Connect to see sessions from your computer."],
   loadingSession: ["正在载入会话…", "Loading session…"],
   loading: ["载入中…", "Loading…"],
+  retryEarlier: ["载入失败，重试更早的消息", "Couldn’t load earlier messages. Retry"],
   loadEarlier: ["载入更早的消息", "Load earlier messages"],
   startWithMessage: ["发一条消息开始", "Send a message to get started."],
   draftToRetry: ["待重发的草稿", "Draft to retry"],

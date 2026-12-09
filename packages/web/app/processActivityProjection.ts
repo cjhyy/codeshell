@@ -50,7 +50,13 @@ export function projectProcessActivity(
     running = false,
     partial = false,
     standalone,
-  }: { running?: boolean; partial?: boolean; standalone?: (item: ChatItem) => boolean } = {},
+    groupToolErrors = false,
+  }: {
+    running?: boolean;
+    partial?: boolean;
+    standalone?: (item: ChatItem) => boolean;
+    groupToolErrors?: boolean;
+  } = {},
 ): ProcessActivityRow[] {
   const rows: ProcessActivityRow[] = [];
   const counts = new Map<string, number>();
@@ -128,7 +134,7 @@ export function projectProcessActivity(
     const eligible =
       (item.kind === "assistant" ||
         (item.kind === "tool" &&
-          !item.error &&
+          (groupToolErrors || !item.error) &&
           !item.browserTakeover &&
           !(item.name === "browser_observe" && item.result?.startsWith("Browser handoff: ")) &&
           !(item.name === "browser_act" && item.args?.action === "request_takeover"))) &&

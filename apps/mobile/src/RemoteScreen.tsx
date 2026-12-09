@@ -1,3 +1,4 @@
+import { historyPaging } from "./HistoryPaging";
 import { MobilePushSettings, useNotificationOpen } from "./MobilePushSettings";
 import Feather from "@expo/vector-icons/Feather";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -116,8 +117,8 @@ export function RemoteScreen({
     external: false,
   });
   const [roomRoute, setRoomRoute] = useState<{ drawer: boolean; retry?: CcCliKind } | null>(null);
-  const [createProjectPath, setCreateProjectPath] = useState<string>();
-  const [createMode, setCreateMode] = useState<RemoteApp["permissionMode"]>("default");
+  const [createProjectPath, setCreateProjectPath] = useState<string | null>();
+  const [createMode, setCreateMode] = useState<RemoteApp["permissionMode"] | "desktop">("desktop");
   const createFromDrawer = useRef(false);
   const creatingCli =
     requestedSheet === "codex" || requestedSheet === "claude-code" ? requestedSheet : null;
@@ -170,10 +171,6 @@ export function RemoteScreen({
   const pendingModel = useRef<{ choice: string; label: string; text: string }>(undefined);
 
   const { origin } = target;
-  const [defaultMode, setDefaultMode] = useState<RemoteApp["permissionMode"]>(() => {
-    const saved = remotePlatform().storage()?.getItem("cs.defaultPermissionMode");
-    return saved === "acceptEdits" || saved === "bypassPermissions" ? saved : "default";
-  });
   const api = useMemo(() => workbenchApi(origin), [origin]);
   const environmentId = target.relay?.environmentId ?? app.hostIdentity?.environmentId;
   const deviceName = target.relay?.name ?? app.hostIdentity?.name ?? new URL(origin).host;
@@ -343,7 +340,7 @@ export function RemoteScreen({
       : app.newSession(
           target?.id ? { projectId: target.id } : (target?.path ?? { projectId: null }),
           undefined,
-          defaultMode,
+          "desktop",
         );
     if (opened) {
       if (id && id === app.activeSessionId && !app.loading.sessionHistory) app.reloadHistory?.();
@@ -423,8 +420,7 @@ export function RemoteScreen({
     : project;
   const currentCwd = currentProject?.path ?? app.activeCwd ?? undefined;
   const targetScope: SettingsTarget =
-    settingsTarget ??
-    (currentCwd || relay ? { kind: "project", cwd: currentCwd } : { kind: "global" });
+    settingsTarget ?? (currentCwd ? { kind: "project", cwd: currentCwd } : { kind: "global" });
   const panelCwd = selection
     ? (app.activeCwd ?? app.sessions.find((s) => s.id === selection.id)?.cwd ?? undefined)
     : currentProject?.path;
@@ -440,8 +436,8 @@ export function RemoteScreen({
       openSession(undefined, scope);
       return;
     }
-    setCreateMode(defaultMode);
-    setCreateProjectPath(scope?.path ?? currentProject?.path);
+    setCreateMode("desktop");
+    setCreateProjectPath(scope === null ? null : (scope?.path ?? currentProject?.path));
     setSheet(kind);
   };
   const selectedCreateProject = app.projects.find((p) => p.path === createProjectPath);
@@ -595,7 +591,7 @@ export function RemoteScreen({
               onBrowseHistory={setBrowseCli}
               tab={mimiTab}
               onTab={setMimiTab}
-              onSettings={relay ? undefined : () => setMimiSettings(true)}
+              onSettings={() => setMimiSettings(true)}
               api={api}
               onOpen={openSession}
               visible={mimiVisible}
@@ -651,18 +647,12 @@ export function RemoteScreen({
             <HostHome
               app={app}
               lastSession={lastSession}
-              onCreate={(kind) => startCreation(kind)}
               onOpenSession={openSession}
               onOpenProject={openProject}
               onProjects={() => setPage({ kind: "projects" })}
             />
           ) : tab === "settings" ? (
             <SettingsPanel
-              defaultMode={defaultMode}
-              onDefaultMode={(mode) => {
-                remotePlatform().storage()?.setItem("cs.defaultPermissionMode", mode);
-                setDefaultMode(mode);
-              }}
               onAccountChange={onAccountChange}
               onMimiSettings={() => setMimiSettings(true)}
               key={targetScope.kind === "global" ? "global" : "project-" + (targetScope.cwd ?? "")}
@@ -689,7 +679,6 @@ export function RemoteScreen({
               deviceName={deviceName}
               origin={origin}
               relay={relay}
-              onSwitchComputer={() => void chooseComputer()}
               onLogout={() => void logout()}
             />
           ) : view === "projects" ? (
@@ -704,9 +693,6 @@ export function RemoteScreen({
               app={app}
               project={project}
               scoped={view === "project"}
-              onCreate={(kind) =>
-                startCreation(kind, project ?? (view === "project" ? null : undefined))
-              }
               onOpen={(id) => openSession(id, project ?? (view === "project" ? null : undefined))}
             />
           ) : app.subagents?.view?.kind === "session" ? (
@@ -856,7 +842,9 @@ export function RemoteScreen({
             <View style={{ padding: 16 }}>
               <NewSessionActions
                 disabled={app.status !== "online"}
-                onCreate={(kind) => startCreation(kind, selectedCreateProject)}
+                onCreate={(kind) =>
+                  startCreation(kind, createProjectPath === null ? null : selectedCreateProject)
+                }
               />
             </View>
           ) : creatingCli ? (
@@ -912,7 +900,11 @@ export function RemoteScreen({
                   )
                     return;
                   setRoomRoute({ drawer: createFromDrawer.current, retry: creatingCli });
-                  app.createCcRoom(selectedCreateProject.path, creatingCli, createMode);
+                  app.createCcRoom(
+                    selectedCreateProject.path,
+                    creatingCli,
+                    createMode === "desktop" ? undefined : createMode,
+                  );
                   setSheet(null);
                 }}
               />
@@ -952,14 +944,11 @@ export function RemoteScreen({
                 options={drawer}
                 onChange={setDrawer}
                 current={panelSessionId}
-                onCreate={(kind) => startCreation(kind)}
-                onProjectCreate={(p) => {
-                  if (!p) {
-                    startCreation("codeshell", null);
-                    return;
-                  }
+                onCreate={(project) => {
                   createFromDrawer.current = true;
-                  setCreateProjectPath(p.path);
+                  setCreateProjectPath(
+                    project === null ? null : (project?.path ?? currentProject?.path),
+                  );
                   setSheet("choose-kind");
                 }}
                 onOpen={(id) => {
@@ -1150,13 +1139,11 @@ function SessionList({
   project,
   scoped,
   onOpen,
-  onCreate,
 }: {
   app: RemoteApp;
   project?: MobileProjectMeta;
   scoped: boolean;
   onOpen: (id: string) => void;
-  onCreate: (kind: SessionKind) => void;
 }) {
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
@@ -1171,7 +1158,6 @@ function SessionList({
       (projectForCwd(s.cwd, app.projects)?.name || "无项目").toLowerCase().includes(needle) ||
       s.cwd?.toLowerCase().includes(needle),
   );
-  const canCreate = app.status === "online";
   const renderItem = useCallback(
     ({ item }: { item: MobileSessionMeta }) => {
       const unread = app.unreadSessionIds.has(item.id);
@@ -1206,9 +1192,6 @@ function SessionList({
   return (
     <View style={{ flex: 1 }}>
       {!scoped && <Text style={[styles.sectionTitle, { margin: 16, marginBottom: 0 }]}>历史</Text>}
-      <View style={{ paddingHorizontal: 12, paddingTop: 12 }}>
-        <NewSessionActions disabled={!canCreate} onCreate={onCreate} />
-      </View>
       <View style={styles.listTools}>
         <View style={styles.search}>
           <Feather name="search" size={15} color={colors.muted} />
@@ -1345,27 +1328,9 @@ function ChatView({
         keyExtractor={transcriptKey}
         renderItem={renderItem}
         contentContainerStyle={{ paddingTop: 8, paddingBottom: 12 }}
+        {...historyPaging(app, app.loading.sessionHistory)}
         onScroll={onScroll}
         scrollEventThrottle={64}
-        ListFooterComponent={
-          app.historyHasEarlier || app.historyEarlierError ? (
-            <Pressable
-              style={[ui.ghostButton, { margin: 12 }]}
-              onPress={() => void app.loadEarlierHistory?.().catch(() => {})}
-              disabled={
-                app.historyLoadingEarlier || app.loading.sessionHistory || app.status !== "online"
-              }
-            >
-              <Text style={ui.ghostText}>
-                {app.historyLoadingEarlier
-                  ? "载入中…"
-                  : app.historyEarlierError
-                    ? "载入失败，重试更早的消息"
-                    : "载入更早的消息"}
-              </Text>
-            </Pressable>
-          ) : undefined
-        }
         ListEmptyComponent={
           app.loading.sessionHistory || app.outputHistoryFailed ? undefined : (
             <Text style={[ui.muted, styles.centerText]}>发一条消息开始</Text>

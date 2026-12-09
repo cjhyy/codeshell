@@ -1,4 +1,3 @@
-import { NewSessionActions, type SessionKind } from "./NewSessionActions";
 import { useMemo, useState } from "react";
 import { FlatList, Pressable, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
@@ -46,7 +45,6 @@ export function SessionDrawer({
   onOpen,
   onExternal,
   onCreate,
-  onProjectCreate,
 }: {
   app: RemoteApp;
   api: WorkbenchApi;
@@ -55,8 +53,7 @@ export function SessionDrawer({
   current?: string;
   onOpen: (id: string) => void;
   onExternal: (s: MimiRecentExternalSession) => void;
-  onCreate: (kind: SessionKind) => void;
-  onProjectCreate: (project: MobileProjectMeta | null) => void;
+  onCreate: (project?: MobileProjectMeta | null) => void;
 }) {
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
@@ -147,7 +144,6 @@ export function SessionDrawer({
   return (
     <View style={{ flex: 1 }}>
       <View style={styles.controls}>
-        <NewSessionActions disabled={!online} onCreate={onCreate} />
         <View style={styles.bar}>
           <View style={styles.segment}>
             {(["time", "project"] as const).map((mode) => (
@@ -164,6 +160,22 @@ export function SessionDrawer({
               </Pressable>
             ))}
           </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="新建会话"
+            disabled={!online}
+            style={styles.compose}
+            onPress={() =>
+              onCreate(
+                options.mode === "project" && Object.values(expanded).filter(Boolean).length === 1
+                  ? (app.projects.find((p) => expanded[groupKey(p)]) ?? null)
+                  : undefined,
+              )
+            }
+          >
+            <Feather name="edit" size={17} color={colors.text} />
+            <Text style={ui.ghostText}>新建</Text>
+          </Pressable>
         </View>
         <View style={styles.search}>
           <Feather name="search" size={15} color={colors.muted} />
@@ -231,17 +243,6 @@ export function SessionDrawer({
                     {g.rows.length || !hasMore ? g.rows.length + (hasMore ? "+" : "") : ""}
                   </Text>
                 </Pressable>
-                {open && (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={g.project ? "在此项目中新建会话" : "新建无项目会话"}
-                    style={styles.new}
-                    disabled={!online}
-                    onPress={() => onProjectCreate(g.project ?? null)}
-                  >
-                    <Feather name="plus" size={17} color={colors.text} />
-                  </Pressable>
-                )}
               </View>
             );
           }
@@ -343,7 +344,7 @@ const styles = StyleSheet.create({
   chosen: { backgroundColor: colors.panelAlt },
   filters: { ...ui.row, gap: 6 },
   filter: { borderRadius: 8, paddingHorizontal: 12, minHeight: 32, justifyContent: "center" },
-  new: { width: 40, minHeight: 40, alignItems: "center", justifyContent: "center" },
+  compose: { ...ui.row, gap: 7, minHeight: 44, paddingHorizontal: 10 },
   search: {
     ...ui.row,
     gap: 8,

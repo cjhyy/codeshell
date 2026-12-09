@@ -26,8 +26,35 @@ import { parseHostInput, type HostTarget } from "./host-target";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { colors, ui } from "./theme";
 
+export function ComputerListHeader({ onBack, onAdd }: { onBack: () => void; onAdd: () => void }) {
+  return (
+    <View style={[ui.row, { gap: 10, paddingVertical: 6 }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="返回"
+        style={styles.toolIcon}
+        onPress={onBack}
+      >
+        <Feather name="chevron-left" size={22} color={colors.text} />
+      </Pressable>
+      <Text accessibilityRole="header" style={[styles.title, { flex: 1, fontSize: 24 }]}>
+        切换电脑
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="添加电脑"
+        style={styles.toolIcon}
+        onPress={onAdd}
+      >
+        <Feather name="plus" size={22} color={colors.text} />
+      </Pressable>
+    </View>
+  );
+}
+
 export function ConnectScreen({
   guest = false,
+  onAdd,
   onForget,
   current,
   onBack,
@@ -38,6 +65,7 @@ export function ConnectScreen({
   onConnect,
 }: {
   guest?: boolean;
+  onAdd?: () => void;
   onForget: (origin: string) => Promise<void>;
   current?: CurrentComputer;
   onBack?: () => void;
@@ -97,6 +125,24 @@ export function ConnectScreen({
     );
   }
 
+  if (onAdd && onBack)
+    return (
+      <SafeAreaView style={ui.screen}>
+        <ScrollView contentContainerStyle={styles.container}>
+          <ComputerListHeader onBack={onBack} onAdd={onAdd} />
+          <DirectComputers
+            compact
+            onForget={onForget}
+            current={current}
+            onCurrent={onBack}
+            lastOrigin={lastOrigin}
+            onConnect={onConnect}
+          />
+          <Choice icon="user" title={t("signInAccount")} onPress={onAccount} />
+        </ScrollView>
+        <EdgeBack onBack={onBack} />
+      </SafeAreaView>
+    );
   return (
     <SafeAreaView style={ui.screen}>
       <ScrollView
@@ -205,12 +251,14 @@ export function ConnectScreen({
 }
 
 export function DirectComputers({
+  compact = false,
   onForget,
   current,
   onCurrent,
   lastOrigin,
   onConnect,
 }: {
+  compact?: boolean;
   current?: CurrentComputer;
   onForget: (origin: string) => Promise<void>;
   onCurrent?: () => void;
@@ -257,6 +305,7 @@ export function DirectComputers({
     ) : (
       <SwipeAddress
         key={origin}
+        compact={compact}
         open={opened === origin}
         setOpen={(open) => setOpened(open ? origin : undefined)}
         remove={async () => {
@@ -328,15 +377,17 @@ export function DirectComputers({
         <View style={styles.section}>
           <View style={styles.sectionHeading}>
             <Text style={styles.label}>{t("recentDirect")}</Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("checkAddresses")}
-              disabled={checking}
-              onPress={refresh}
-              hitSlop={8}
-            >
-              <Text style={styles.detail}>{checking ? t("checkingNow") : t("checkAgain")}</Text>
-            </Pressable>
+            {!compact && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("checkAddresses")}
+                disabled={checking}
+                onPress={refresh}
+                hitSlop={8}
+              >
+                <Text style={styles.detail}>{checking ? t("checkingNow") : t("checkAgain")}</Text>
+              </Pressable>
+            )}
           </View>
           <View style={styles.group}>
             {computers.visible.map((item, i) => recentRow(item, i, false))}
@@ -367,11 +418,13 @@ export function DirectComputers({
 }
 
 function SwipeAddress({
+  compact,
   open,
   setOpen,
   remove,
   children,
 }: {
+  compact: boolean;
   open: boolean;
   setOpen: (value: boolean) => void;
   remove: () => Promise<void>;
@@ -391,7 +444,7 @@ function SwipeAddress({
         <Pressable accessibilityRole="button" style={styles.remove} onPress={() => void remove()}>
           <Text style={{ color: "white" }}>删除地址</Text>
         </Pressable>
-      ) : (
+      ) : !compact ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="管理地址"
@@ -400,7 +453,7 @@ function SwipeAddress({
         >
           <Feather name="more-horizontal" size={18} color={colors.muted} />
         </Pressable>
-      )}
+      ) : null}
     </View>
   );
 }
@@ -462,6 +515,7 @@ function Choice({
 }
 
 const styles = StyleSheet.create({
+  toolIcon: { width: 44, height: 44, justifyContent: "center", alignItems: "center" },
   swipe: { flexDirection: "row", alignItems: "stretch", ...{ touchAction: "pan-y" } },
   remove: { backgroundColor: colors.err, paddingHorizontal: 16, justifyContent: "center" },
   more: { width: 44, alignItems: "center", justifyContent: "center" },

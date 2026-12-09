@@ -123,12 +123,16 @@ try {
           cwd: e.cwd,
           open: true,
           observing: false,
-          permissionMode: e.permissionMode,
+          permissionMode: e.permissionMode ?? "default",
           createdAt: start,
           lastActiveAt: start,
         };
         reply("room.list.ok", { rooms: [room] });
-        reply("room.opened", { roomId: room.id, status: "running" });
+        reply("room.opened", {
+          roomId: room.id,
+          status: "running",
+          permissionMode: room.permissionMode,
+        });
       }
       if (e.type === "room.history")
         reply("room.history.ok", {
@@ -164,14 +168,14 @@ try {
   const tab = (name) => page.getByRole("tab", { name, exact: true });
   const filter = (name) => page.getByRole("radio", { name, exact: true });
   await pairAsGuest(page, url);
+  await button("会话与项目").click();
+  await button("新建会话").click();
   if (process.env.DRAWER_SCREENSHOTS) {
-    await button("会话与项目").click();
     await button("新建 Codex 会话").last().waitFor();
     await page.screenshot({
       animations: "disabled",
       path: join(process.env.DRAWER_SCREENSHOTS, "phone-new-sessions.png"),
     });
-    await button("关闭面板").click();
   }
   await button("新建 Codex 会话").click();
   await filter("读书笔记").click();
@@ -181,9 +185,8 @@ try {
   await button("在电脑上启动").click();
   await page.getByLabel("消息输入框").waitFor();
   await page.getByLabel("返回会话列表").click();
-  await button("新建 CodeShell 会话").waitFor();
+  await button("新建会话").waitFor();
   assert.deepEqual(creations, Array(2).fill(["codex", "/books", "acceptEdits"]));
-  await button("会话与项目").click();
   await tab("时间").waitFor();
   await button("想法草稿").waitFor();
   const rowOrder = () =>
@@ -196,13 +199,13 @@ try {
   await button("codeshell").last().click();
   await button(nativeNames[4]).waitFor();
   assert.equal(await button(nativeNames[5]).count(), 0);
-  await button("在此项目中新建会话").click();
+  await button("新建会话").click();
   await button("新建 Claude Code 会话").last().click();
   assert.ok(await filter("codeshell").isChecked());
   await button("在电脑上启动").tap();
   await page.getByLabel("消息输入框").waitFor();
   await page.getByLabel("返回会话列表").click();
-  assert.deepEqual(creations.at(-1), ["claude-code", proj.path, "default"]);
+  assert.deepEqual(creations.at(-1), ["claude-code", proj.path, undefined]);
   await button("codeshell").last().click();
   await button(nativeNames[4]).waitFor();
   if (process.env.DRAWER_SCREENSHOTS)

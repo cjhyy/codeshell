@@ -1,14 +1,6 @@
+import { historyPaging } from "./HistoryPaging";
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  FlatList,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-  type NativeSyntheticEvent,
-  type NativeScrollEvent,
-} from "react-native";
+import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import type { PhoneApp } from "./demo-app";
 import type { MobileMessageDraft } from "./message-draft";
 import { usePhoneLanguage } from "./phone-language";
@@ -38,10 +30,12 @@ export function PhoneConversation({
 }) {
   const { t } = usePhoneLanguage();
   const list = useRef<FlatList>(null);
-  const atBottom = useRef(true);
   const { sending } = composer;
   const running = app.chat.run === "running" || app.chat.run === "waiting";
-  const rows = useMemo(() => transcriptRows(app.chat.items, running), [app.chat.items, running]);
+  const rows = useMemo(
+    () => transcriptRows(app.chat.items, running).reverse(),
+    [app.chat.items, running],
+  );
   const room = roomId && app.activeRoom?.id === roomId ? app.activeRoom : undefined;
   const kind = roomId ? "room" : "session";
   const loadingHistory = roomId ? app.loading.roomHistory || !room : app.loading.sessionHistory;
@@ -71,14 +65,9 @@ export function PhoneConversation({
     sending,
   ]);
 
-  const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-    atBottom.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 80;
-  };
-
   const send = () => {
     if (!canSend) return;
-    atBottom.current = true;
+    list.current?.scrollToOffset({ offset: 0, animated: false });
     return composer.send(
       app.sendChat,
       sessionId,
@@ -103,6 +92,8 @@ export function PhoneConversation({
         </View>
       ) : null}
       <FlatList
+        inverted
+        maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 80 }}
         ref={list}
         style={{ flex: 1 }}
         data={rows}
@@ -122,24 +113,7 @@ export function PhoneConversation({
           />
         )}
         keyboardShouldPersistTaps="handled"
-        onScroll={onScroll}
-        scrollEventThrottle={64}
-        onContentSizeChange={() => {
-          if (atBottom.current) list.current?.scrollToEnd({ animated: false });
-        }}
-        ListHeaderComponent={
-          app.historyHasEarlier ? (
-            <Pressable
-              style={[ui.ghostButton, { margin: 12 }]}
-              onPress={() => void app.loadEarlierHistory?.()}
-              disabled={app.historyLoadingEarlier}
-            >
-              <Text style={ui.ghostText}>
-                {app.historyLoadingEarlier ? t("loading") : t("loadEarlier")}
-              </Text>
-            </Pressable>
-          ) : undefined
-        }
+        {...historyPaging(app, loadingHistory)}
         ListEmptyComponent={
           loadingHistory || room?.observing ? undefined : (
             <Text style={[ui.muted, styles.centerText]}>{t("startWithMessage")}</Text>

@@ -32,6 +32,27 @@ try {
     if (u.origin === url.origin) return route.continue();
     return route.abort();
   });
+  let mode = "default";
+  await page.route("**/api/v1/desktop/session", (r) => r.fulfill({ json: { ok: true } }));
+  await page.route("**/api/v1/configuration**", (r) => {
+    const path = new URL(r.request().url()).pathname;
+    const global = path.includes("/global");
+    if (r.request().method() === "PUT") {
+      assert.equal(path, "/api/v1/configuration/global/permissions");
+      mode = r.request().postDataJSON().mode;
+    }
+    return r.fulfill({
+      json: {
+        workspace: { path: global ? "" : "/notes", settingsScope: global ? "user" : "local" },
+        defaults: { permissionMode: mode },
+        plugins: [],
+        skills: [],
+        catalog: [],
+        mcpServers: [],
+        connections: [],
+      },
+    });
+  });
   const sessions = [
     { id: "plain", cwd: "", title: "独立的讨论" },
     { id: "loose", cwd: "/tmp/loose", title: "目录外的讨论" },
@@ -67,6 +88,7 @@ try {
           projectId: e.projectId,
           cwd: e.projectId ? project.path : null,
         });
+        send({ type: "permission.mode", sessionId: "new-" + creations.length, mode });
       }
     });
   });
@@ -107,7 +129,10 @@ try {
   await choosePairingImage(page, url.origin + "/mobile?pairing=" + "A".repeat(43));
   await text("工作台").waitFor();
   await page.getByRole("tab", { name: "设置", exact: true }).click();
-  await button("电脑设置").click();
+  await button("项目设置").click();
+  await button("切换配置范围").click();
+  await page.getByRole("radio", { name: /全局设置/ }).click();
+  assert.equal(await button("切换电脑").count(), 0);
   await page.getByRole("button", { name: /新会话默认权限/ }).click();
   await page.getByRole("radio", { name: "自动接受编辑" }).click();
   await page.getByRole("tab", { name: "会话", exact: true }).click();
@@ -117,18 +142,22 @@ try {
   await button("独立的讨论").waitFor();
   await button("目录外的讨论").waitFor();
   assert.equal(await button("文件夹里的讨论").count(), 0);
-  await button("新建无项目会话").click();
+  await button("新建会话").click();
+  await button("新建 CodeShell 会话").click();
   await page.getByLabel("消息输入框").waitFor();
   await text("无项目").waitFor();
   assert.equal(creations[0].projectId, null);
-  assert.equal(creations[0].permissionMode, "acceptEdits");
+  assert.equal(mode, "acceptEdits");
+  assert.equal(creations[0].inheritDesktopPermission, true);
   await page.getByRole("tab", { name: "会话", exact: true }).click();
+  await button("会话与项目").click();
+  await button("新建会话").click();
   await button("新建 CodeShell 会话").click();
   await text("新建 CodeShell 会话").waitFor();
   await button("写作笔记，/notes").click();
   await text("项目 · 写作笔记").waitFor();
   assert.equal(creations[1].projectId, project.id);
-  assert.equal(creations[1].permissionMode, "acceptEdits");
+  assert.equal(creations[1].inheritDesktopPermission, true);
   assert.deepEqual(errors, []);
   console.log(
     "PASS: login and registration, guest QR restriction, scanner image import and QR decoding, swipe removal, unassigned sessions, creation scope and default permissions.",

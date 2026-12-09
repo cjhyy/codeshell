@@ -314,7 +314,8 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
     try {
       if (access?.() === false) return false;
       if (principal(identity.token)?.session !== identity.session) return false;
-      if (identity.global) return !options.devices.isEphemeralDevice(identity.session.deviceId);
+      if (identity.global)
+        return !options.devices.isEphemeralDevice(identity.session.deviceId) || access?.() === true;
       const resolved = await options.resolveWorkspace(identity.input, identity.session.deviceId);
       // The resolver can yield while a device is revoked or the host is stopped.
       return (
@@ -557,7 +558,14 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
         const requestGeneration = generation;
         const origin = sameOrigin(request, context.baseUrl);
         const secure = origin.protocol === "https:";
-        const token = cookieToken(request);
+        // Native relay links carry their lease without cookies. A desktop session
+        // token is accepted in a header only after that native lease was checked.
+        const nativeSession = request.headers["x-codeshell-desktop-session"];
+        const token = context.nativeAccountRelay
+          ? typeof nativeSession === "string"
+            ? nativeSession
+            : undefined
+          : cookieToken(request);
         if (request.method === "POST" && url.pathname === PANEL_ENTRY_API) {
           const input = await credentials(request);
           const device = options.devices.authenticate(input.deviceId, input.secretHash);
@@ -643,16 +651,22 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
             // Tabs share a cookie and WebSocket reconnects exchange it again.
             // Keep owner-scoped probes and Link authorizations alive across that handshake.
             existing.session.expiresAt = now() + ttl;
-            setCookie(response, token, secure);
-            json(response, 200, status(existing.session, device));
+            if (!context.nativeAccountRelay) setCookie(response, token, secure);
+            json(response, 200, {
+              ...status(existing.session, device),
+              ...(context.nativeAccountRelay ? { desktopSession: token } : {}),
+            });
             return true;
           }
           // Re-exchange replaces only this browser's cookie. Other tabs/devices remain signed in.
           if (token) dropSession(token);
           const entry = createSession(device.id);
-          setCookie(response, entry.token, secure);
+          if (!context.nativeAccountRelay) setCookie(response, entry.token, secure);
           const { session } = entry;
-          json(response, 200, status(session, device));
+          json(response, 200, {
+            ...status(session, device),
+            ...(context.nativeAccountRelay ? { desktopSession: entry.token } : {}),
+          });
           return true;
         }
         const candidate = principal(token);
@@ -707,19 +721,16 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
           usage ||
           url.pathname === GLOBAL_CONFIGURATION ||
           url.pathname.startsWith(GLOBAL_CONFIGURATION + "/");
-        // Usage (including an explicit quota refresh) is open to every phone connection the
-        // owner admitted, relay included; only Panel pages stay out. Global configuration
-        // writes remain direct-pair only.
-        if (usage && panelWorkspace)
-          throw new HubConfigurationError(403, "面板页面不能查看本机用量。");
+        // Ephemeral phones also need the matching live Host-access lease on every check.
         if (
           global &&
-          !usage &&
           (panelWorkspace ||
-            context.accessDeviceId ||
-            options.devices.isEphemeralDevice(current.device.id))
-        )
-          throw new HubConfigurationError(403, "请直接配对本机以管理电脑的全局配置。");
+            (options.devices.isEphemeralDevice(current.device.id) &&
+              (context.accessDeviceId !== current.device.id ||
+                context.isAccessAuthorized?.() !== true)))
+        ) {
+          throw new HubConfigurationError(403, "此连接无权访问电脑全局资源。");
+        }
         const cwd = global ? "" : await options.resolveWorkspace(input, current.device.id);
         if (
           closed ||

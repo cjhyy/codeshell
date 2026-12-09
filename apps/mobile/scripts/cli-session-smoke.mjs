@@ -161,12 +161,28 @@ try {
             active: true,
             roomCursor: 0,
             messages: [
+              ...(event.sessionId === thread
+                ? Array.from({ length: 30 }, (_, index) => ({
+                    role: "user",
+                    text: "近期记录 " + index,
+                  }))
+                : []),
               { role: "user", text: "之前的讨论" },
               { role: "assistant", text: "**记录已恢复**" },
             ],
-            totalCount: 2,
+            totalCount: event.sessionId === thread ? 33 : 2,
+            startIndex: event.sessionId === thread ? 1 : 0,
+            hasMore: event.sessionId === thread,
+          });
+          break;
+        case "ccRoom.readHistory":
+          assert.equal(event.before, 1);
+          reply("ccRoom.readHistory.ok", {
+            before: 1,
             startIndex: 0,
+            totalCount: 33,
             hasMore: false,
+            messages: [{ role: "user", text: "最早的记录" }],
           });
           break;
         case "room.history":
@@ -243,6 +259,38 @@ try {
     });
   assert.equal(await page.getByLabel("消息输入框").isEditable(), false);
   assert.equal(sent.filter((event) => event.type === "room.send").length, 0);
+
+  const transcript = page.getByText("记录已恢复", { exact: true });
+  const scrollBox = await transcript.evaluateHandle((node) => {
+    for (let el = node.parentElement; el; el = el.parentElement) {
+      if (
+        el.scrollHeight > el.clientHeight &&
+        ["auto", "scroll"].includes(getComputedStyle(el).overflowY)
+      )
+        return el;
+    }
+    throw new Error("Missing scrollable transcript");
+  });
+  for (let step = 0; step < 20 && !sent.some((e) => e.type === "ccRoom.readHistory"); step++) {
+    await scrollBox.evaluate((el) => el.scrollBy(0, el.clientHeight * 0.8));
+    await page.waitForTimeout(100);
+  }
+  await page
+    .getByText("最早的记录", { exact: true })
+    .waitFor()
+    .catch(async (e) => {
+      console.error(
+        sent.filter((x) => x.type.includes("History") || x.type.includes("ranscript")),
+        await scrollBox.evaluate((el) => [
+          el.scrollTop,
+          el.scrollHeight,
+          el.clientHeight,
+          el.innerText.slice(-200),
+        ]),
+      );
+      throw e;
+    });
+  assert.equal(sent.filter((event) => event.type === "ccRoom.readHistory").length, 1);
 
   await page.getByRole("button", { name: "继续对话 / 接管" }).click();
   await page.getByRole("button", { name: "确认接管" }).click();
