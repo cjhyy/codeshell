@@ -297,6 +297,26 @@ describe("Mimi's Focus reads", () => {
     expect(capped.days[1].moreRecords).toBe(50 - MIMI_FOCUS_DAY_RECORDS_MAX);
   });
 
+  test("day: today is the owner's date by the clock and offset given, whatever the process's zone", async () => {
+    const zone = process.env.TZ;
+    // 2026-12-07 23:00 in New York is already 12-08 at UTC+8, where the owner is.
+    process.env.TZ = "America/New_York";
+    try {
+      const f = fixture();
+      expect(await f.query({ action: "day" })).toMatchObject({
+        from: "2026-12-08",
+        to: "2026-12-08",
+      });
+      expect(f.calls[0]).toEqual({
+        type: "read",
+        query: { view: "days", before: "2026-12-09", limit: 1 },
+      });
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
   test("week: the newest report of any week, with its dates; none is null", async () => {
     const f = fixture();
     expect(await f.query({ action: "week" })).toEqual({ report: null });

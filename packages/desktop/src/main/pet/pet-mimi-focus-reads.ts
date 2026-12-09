@@ -1,10 +1,5 @@
 import { parsePetFocusQuery } from "@cjhyy/code-shell-pet/protocol";
-import {
-  focusDay,
-  focusLine,
-  focusShiftDay,
-  type FocusRecordView,
-} from "../../shared/focus-log.js";
+import { focusLine, focusShiftDay, type FocusRecordView } from "../../shared/focus-log.js";
 import type { FocusLog } from "../focus/focus-ipc.js";
 import { hostTimezoneOffsetMin } from "./pet-notice-policy.js";
 import { localIsoTime } from "./pet-notice-reply-interpreter.js";
@@ -40,6 +35,8 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
   const now = deps.now ?? Date.now;
   const offset = deps.timezoneOffsetMin ?? hostTimezoneOffsetMin;
   const iso = (ms: number) => localIsoTime(ms, offset(ms));
+  /** The owner's date now, by the same clock and offset as every time in an answer. */
+  const today = () => iso(now()).slice(0, 10);
 
   /** A record as Mimi reads it: what was done, when, and in which session. */
   const record = (row: FocusRecordView) => ({
@@ -165,7 +162,7 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
       if (!query) throw new Error("invalid Focus query");
       if (query.action === "list") return list();
       if (query.action === "get") return get(query.item);
-      if (query.action === "day") return days(query.day ?? focusDay(now()), query.days);
+      if (query.action === "day") return days(query.day ?? today(), query.days);
       return week();
     },
   };
