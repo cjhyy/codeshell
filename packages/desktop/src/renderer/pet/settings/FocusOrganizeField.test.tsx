@@ -185,7 +185,7 @@ describe("Mimi settings › 记忆 › Focus 与日报", () => {
       value: "removed",
       label: "removed（当前不可用）",
     });
-    expect(text(find(container, "data-focus-organize-missing")[0])).toContain("整理会失败");
+    expect(text(find(container, "data-focus-organize-missing")[0])).toContain("整理和周报会失败");
     expect(fake.writes).toEqual([]);
   });
 
@@ -277,8 +277,8 @@ describe("Mimi settings › 记忆 › Focus 与日报", () => {
     ]);
     const model = find(container, "data-focus-organize-model")[0];
     expect(descriptions(container, model)).toEqual([
-      "手动整理和每天自动整理都用它。选的模型用不了时整理会直接失败，不会换用其他模型。",
-      "这个模型现在用不了，整理会失败。请换一个，或改回跟随 Mimi。",
+      "手动整理、每天自动整理和周报都用它。选的模型用不了时会直接失败，不会换用其他模型。",
+      "这个模型现在用不了，整理和周报会失败。请换一个，或改回跟随 Mimi。",
     ]);
   });
 

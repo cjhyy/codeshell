@@ -156,7 +156,8 @@ export const PetSettingsSchema = z
      * Mimi's workbench Focus. `organize` is the daily organize: off until the
      * owner switches it on; then Mimi organizes at `time` (owner-local) the
      * same way the 「整理」 button does. `modelKey` is the model every Focus
-     * organize asks, by hand or on schedule; absent follows Mimi's model.
+     * organize asks, by hand or on schedule, and every week report; absent
+     * follows Mimi's model.
      * Each field falls back on its own.
      */
     focus: z
