@@ -98,9 +98,20 @@ export interface FocusDigestOptions extends FocusDigestRequest {
   readBefore?: Map<string, FocusReadNote>;
 }
 
-function scrub(text: string): string {
-  const cleaned = redactSecrets({ text })?.text;
-  return typeof cleaned === "string" ? cleaned : text;
+/**
+ * How much of one message the redactor sees. Its quoted-pair patterns
+ * backtrack across a whole stretch between two quotes, so a long paste costs
+ * time growing with the square of its length, on the thread that also renders
+ * Mimi's replies. Excerpts keep only the first few hundred characters.
+ */
+export const FOCUS_SCRUB_HEAD = 16 * 1024;
+
+/** A message's head with known secrets masked; a value the head cuts open is dropped. */
+export function focusScrub(text: string): string {
+  const head =
+    text.length > FOCUS_SCRUB_HEAD ? withoutOpenValue(text, text.slice(0, FOCUS_SCRUB_HEAD)) : text;
+  const cleaned = redactSecrets({ text: head })?.text;
+  return typeof cleaned === "string" ? cleaned : head;
 }
 
 function fileState(file: string): { size: number; mtime: number } | undefined {
@@ -247,7 +258,7 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
     const made = focusSegments(session, current, {
       after: after(session.session),
       dayOf: options.dayOf,
-      scrub,
+      scrub: focusScrub,
     });
     segments.push(...made);
     // Lines held back are still to come: no note may say this file was caught up with.

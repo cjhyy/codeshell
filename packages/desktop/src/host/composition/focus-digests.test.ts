@@ -25,7 +25,9 @@ import {
   type FocusEntry,
 } from "./focus-digest-segments.js";
 import {
+  FOCUS_SCRUB_HEAD,
   FOCUS_TAIL_BYTES,
+  focusScrub,
   nativeFocusEntries,
   readFocusDigests,
   type FocusReadNote,
@@ -711,6 +713,37 @@ describe("readFocusDigests", () => {
     expect(JSON.stringify([prompts(`claude:${id(0)}`), prompts(`codex:${codex}`)])).not.toContain(
       "FAKE-hunter2",
     );
+  });
+
+  test("only a message's head reaches the redactor; a value the head cuts open is dropped", async () => {
+    // Fake data only. Quotes around a long stretch naming token and value made
+    // the whole-message scrub take seconds on the history thread.
+    const secret = "FAKE-hunter2-correct-horse-battery-staple-000";
+    const long = "each token value is checked again here. ".repeat(10_000);
+    const paste = `改一下 {"password": "${secret}"} 再看 "日志" ${long} "完"`;
+    expect(paste.length).toBeGreaterThan(FOCUS_SCRUB_HEAD * 20);
+    const scrubbed = focusScrub(paste);
+    expect(scrubbed.length).toBeLessThanOrEqual(FOCUS_SCRUB_HEAD);
+    expect(scrubbed.startsWith('改一下 {"password": "[REDACTED]"} 再看 "日志" each token')).toBe(
+      true,
+    );
+    // The head ends inside a value opened after punctuation: none of it is kept.
+    expect(focusScrub(`配置 apiKey: "${"k".repeat(FOCUS_SCRUB_HEAD * 2)}"`)).toBe("配置 apiKey: ");
+    // A message within the bound is scrubbed whole, as before.
+    expect(focusScrub(`{"password": "${secret}"}`)).toBe('{"password": "[REDACTED]"}');
+
+    const f = fixture();
+    f.claudeFile(
+      "-work-app",
+      "00000000-0000-4000-8000-000000000001",
+      NOW - HOUR,
+      said("user", paste, NOW - 2 * HOUR),
+      said("assistant", paste, NOW - HOUR),
+    );
+    const [segment] = (await f.read()).segments;
+    expect(segment!.prompts[0]!.startsWith('改一下 {"password": "[REDACTED]"}')).toBe(true);
+    expect(segment!.reply!.startsWith('改一下 {"password": "[REDACTED]"}')).toBe(true);
+    expect(JSON.stringify(segment)).not.toContain("FAKE-hunter2");
   });
 
   test("sessions passed over before discovery take no place; what does not fit is marked", async () => {
