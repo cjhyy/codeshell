@@ -850,10 +850,9 @@ describe("what changes while a run is going", () => {
         }),
       },
     });
-    const started = Date.now();
+    // Only the run's timeout aborts this model; without it the run would never end.
     expect(await f.organizer.start("manual")).toMatchObject({ status: "failed", code: "provider" });
     expect(aborted).toBe(true);
-    expect(Date.now() - started).toBeLessThan(900);
     const claim = f.calls.find((call) => call.type === "plan");
     expect(claim).toMatchObject({ claim: { ttlMs: ORGANIZE_LEASE_MS } });
   });

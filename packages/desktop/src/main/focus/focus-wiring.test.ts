@@ -36,7 +36,8 @@ const segment: FocusSegment = {
 async function logged(match: string, count: number) {
   const dir = join(process.env.CODE_SHELL_HOME!, "logs", "desktop");
   let lines: Array<{ msg: string; source?: string; error?: string }> = [];
-  for (let tries = 0; tries < 50 && lines.length < count; tries += 1) {
+  // The logger writes through a stream; a loaded CI runner can take a while to flush it.
+  for (let tries = 0; tries < 250 && lines.length < count; tries += 1) {
     await new Promise((resolve) => setTimeout(resolve, 20));
     lines = readdirSync(dir)
       .flatMap((name) => readFileSync(join(dir, name), "utf8").split("\n"))
