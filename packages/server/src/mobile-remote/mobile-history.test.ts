@@ -23,6 +23,8 @@ describe("buildSessionHistory", () => {
           name: "shot.png",
           path: "/repo/.code-shell/attachments/s/0123456789abcdef-shot.png",
           size: 0,
+          // Typed from its extension so the phone renders it as an image.
+          mime: "image/png",
         },
       ],
     });

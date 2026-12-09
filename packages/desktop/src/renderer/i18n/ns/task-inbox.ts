@@ -39,7 +39,13 @@ export const taskInbox = {
       tryAgain: "请刷新后重试。",
       filters: "筛选",
       clearFilters: "清除筛选",
-      groups: { waiting: "等待处理", running: "运行中", failed: "失败", done: "已完成" },
+      groups: {
+        waiting: "等待处理",
+        running: "运行中",
+        failed: "失败",
+        interrupted: "已中断",
+        done: "已完成",
+      },
       sources: {
         session: "会话",
         "legacy-run": "历史运行",
@@ -134,6 +140,7 @@ export const taskInbox = {
         waiting: "Needs attention",
         running: "Running",
         failed: "Failed",
+        interrupted: "Interrupted",
         done: "Completed",
       },
       sources: {

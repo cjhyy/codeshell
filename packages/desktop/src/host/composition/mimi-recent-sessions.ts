@@ -12,6 +12,8 @@ import {
   type SessionTailEvent,
 } from "@cjhyy/code-shell-capability-coding/orchestration";
 import type {
+  ExternalSessionPageRequest,
+  ExternalSessionPage,
   MimiRecentExternalSession,
   MimiRecentRange,
   MimiRecentSessionsSnapshot,
@@ -412,4 +414,63 @@ export async function readMimiRecentSessions(
   await read("codex", async (scope) => readCodex(scope, options, sinceMs, now));
   sortByActivity(snapshot.sessions);
   return snapshot;
+}
+
+/** Metadata only. Read one extra visible row to decide whether another page exists. */
+export function externalSessionPage(
+  request: ExternalSessionPageRequest,
+  scopes: MimiRecentScopes,
+  homes: { claudeHome?: string; codexHome?: string } = {},
+): ExternalSessionPage {
+  const { source, before, skipped = 0 } = request;
+  const scope = scopes[source];
+  if (!scope) return { sessions: [], enabled: false, next: null };
+  const size = 40;
+  let ties = 0;
+  const afterCursor = (time: number) =>
+    before === undefined || time < before || (time === before && ++ties > skipped);
+  const codexHome = homes.codexHome ?? join(homedir(), ".codex");
+  const found =
+    source === "codex"
+      ? discoverRecentCodexSessions(
+          {
+            limit: size + 1,
+            include: (s, time) => includeCodexSession(s) && afterCursor(time),
+          },
+          codexHome,
+          scope,
+        )
+      : discoverRecentClaudeSessions(
+          {
+            limit: size + 1,
+            include: (s, time) => includeClaudeSession(s) && afterCursor(time),
+          },
+          homes.claudeHome,
+          scope,
+        );
+  const names = source === "codex" && found.length ? readCodexThreadNames(codexHome) : undefined;
+  const sessions = found.slice(0, size).map((s) => ({
+    source,
+    sessionId: s.sessionId,
+    cwd: s.cwd,
+    lastActiveAt: s.lastModified,
+    title: bounded(
+      names?.get(s.sessionId) ||
+        (source === "codex" ? codexTitleText : claudeTitleText)(s.firstMessage) ||
+        s.sessionId,
+      TITLE_MAX,
+    ),
+  }));
+  const last = sessions.at(-1)?.lastActiveAt;
+  const next =
+    found.length > size && last !== undefined
+      ? {
+          source,
+          before: last,
+          skipped:
+            (last === before ? skipped : 0) +
+            sessions.filter((s) => s.lastActiveAt === last).length,
+        }
+      : null;
+  return { sessions, enabled: true, next };
 }

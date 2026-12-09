@@ -1,3 +1,4 @@
+import { classifyHostRequest } from "@cjhyy/code-shell-host";
 /**
  * Tracks currently pending core approval requests for mobile clients.
  *
@@ -35,6 +36,7 @@ export class PendingMobileApprovals {
     if (!msg || typeof msg !== "object" || Array.isArray(msg)) return;
 
     if (msg.method === "agent/approvalRequest") {
+      if (classifyHostRequest(msg, line)) return;
       const params = msg.params as Record<string, unknown> | null;
       const sessionId = params?.sessionId;
       const requestId = params?.requestId;
@@ -81,8 +83,10 @@ export class PendingMobileApprovals {
     }
   }
 
-  pendingSessions(ids: string[]): string[] {
+  /** The given sessions that still wait for a person; without ids, every such session. */
+  pendingSessions(ids?: string[]): string[] {
     this.pruneExpired();
+    if (!ids) return [...this.bySession.keys()];
     return ids.filter((id) => this.bySession.has(id));
   }
 

@@ -1,7 +1,7 @@
-import { PhoneSettingsButton, usePhoneLanguage } from "./phone-language";
+import { usePhoneLanguage } from "./phone-language";
 import { EdgeBack } from "./EdgeBack";
 import Feather from "@expo/vector-icons/Feather";
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useState, type ComponentProps } from "react";
 import { recentComputers } from "./recent-computers";
 import {
   addressStatus,
@@ -11,78 +11,91 @@ import {
   type RecentComputer,
 } from "./direct-computer-list";
 import { useDirectReachability } from "./use-direct-reachability";
-import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { CameraView, useCameraPermissions } from "expo-camera";
+import {
+  Linking,
+  PanResponder,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { PairingScanner } from "./PairingScanner";
 import { parseHostInput, type HostTarget } from "./host-target";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { colors, ui } from "./theme";
 
+export function ComputerListHeader({ onBack, onAdd }: { onBack: () => void; onAdd: () => void }) {
+  return (
+    <View style={[ui.row, { gap: 10, paddingVertical: 6 }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="返回"
+        style={styles.toolIcon}
+        onPress={onBack}
+      >
+        <Feather name="chevron-left" size={22} color={colors.text} />
+      </Pressable>
+      <Text accessibilityRole="header" style={[styles.title, { flex: 1, fontSize: 24 }]}>
+        切换电脑
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="添加电脑"
+        style={styles.toolIcon}
+        onPress={onAdd}
+      >
+        <Feather name="plus" size={22} color={colors.text} />
+      </Pressable>
+    </View>
+  );
+}
+
 export function ConnectScreen({
+  guest = false,
+  onAdd,
+  onForget,
   current,
   onBack,
   initialError,
   onAccount,
-  onCloud,
   onDemo,
   lastOrigin,
   onConnect,
 }: {
+  guest?: boolean;
+  onAdd?: () => void;
+  onForget: (origin: string) => Promise<void>;
   current?: CurrentComputer;
   onBack?: () => void;
   initialError?: string;
   onAccount: () => void;
   onDemo?: () => void;
-  onCloud?: () => void;
   lastOrigin?: string;
   onConnect: (target: HostTarget) => void;
 }) {
   const { t } = usePhoneLanguage();
-  const [recent, setRecent] = useState<RecentComputer[]>([]);
   const [manual, setManual] = useState(false);
-  const [showOtherAddresses, setShowOtherAddresses] = useState(false);
-  const currentOrigin = current?.relay ? undefined : current?.origin;
-  const { checks, checking, refresh } = useDirectReachability(recent, currentOrigin);
-  const computers = directComputerList(recent, checks, current);
-  useEffect(() => {
-    let active = true;
-    void recentComputers(lastOrigin)
-      .then((list) => {
-        if (active) setRecent(list);
-      })
-      .catch(() => {
-        if (active && lastOrigin)
-          setRecent([{ origin: lastOrigin, name: new URL(lastOrigin).host }]);
-      });
-    return () => {
-      active = false;
-    };
-  }, [lastOrigin]);
   const [text, setText] = useState("");
   const [error, setError] = useState(initialError);
-  const scanningActive = useRef(false);
   const [scanning, setScanning] = useState(false);
-  const [permission, requestPermission] = useCameraPermissions();
 
-  const submit = (value: string) => {
+  const connectFromCode = (value: string): boolean => {
     const target = parseHostInput(value);
-    if (!target) {
-      setError(t("invalidPairing"));
-      return;
-    }
+    if (!target || (guest && (!target.pairingToken || target.relay || target.accountRelay)))
+      return false;
     setError(undefined);
+    setScanning(false);
     onConnect(target);
+    return true;
   };
 
-  const startScan = async () => {
-    if (!permission?.granted) {
-      const next = await requestPermission();
-      if (!next.granted) {
-        setError(t("noCamera"));
-        return;
-      }
+  const submit = (value: string) => {
+    if (!connectFromCode(value)) {
+      setScanning(false);
+      setError(guest ? t("directQrRequired") : t("invalidPairing"));
     }
-    scanningActive.current = true;
-    setScanning(true);
   };
 
   const helpLink = (
@@ -91,7 +104,6 @@ export function ConnectScreen({
       accessibilityRole="link"
       onPress={() =>
         void Linking.openURL("https://codeshell.site/help/mobile/").catch(() => {
-          scanningActive.current = false;
           setScanning(false);
           setError(t("helpFailed"));
         })
@@ -104,76 +116,33 @@ export function ConnectScreen({
 
   if (scanning) {
     return (
-      <View style={ui.screen}>
-        <CameraView
-          style={StyleSheet.absoluteFill}
-          facing="back"
-          barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-          onBarcodeScanned={({ data }) => {
-            if (!scanningActive.current) return;
-            scanningActive.current = false;
-            setScanning(false);
-            submit(data);
-          }}
-        />
-        <View style={styles.scanFooter}>
-          <Text style={[ui.text, { marginBottom: 12 }]}>{t("scanPrompt")}</Text>
-          <Pressable
-            style={ui.ghostButton}
-            onPress={() => {
-              scanningActive.current = false;
-              setScanning(false);
-            }}
-          >
-            <Text style={ui.ghostText}>{t("cancel")}</Text>
-          </Pressable>
-          {helpLink}
-        </View>
-        <EdgeBack
-          onBack={() => {
-            scanningActive.current = false;
-            setScanning(false);
-          }}
-        />
-      </View>
+      <PairingScanner
+        help={helpLink}
+        onClose={() => setScanning(false)}
+        onCameraCode={submit}
+        onImageCodes={(codes) => codes.some(connectFromCode)}
+      />
     );
   }
 
-  const currentStatus =
-    current &&
-    {
-      online: "已连接",
-      offline: "已断开",
-      connecting: "连接中",
-      authenticating: "验证中",
-      unpaired: "需要配对",
-    }[current.status];
-  const allUnreachable = computers.others.every((item) => checks[item.origin] === "unreachable");
-  const otherAddressesTitle =
-    (allUnreachable ? "暂不可达的地址" : "其他地址") + "（" + computers.others.length + "）";
-  const recentRow = (item: RecentComputer, index: number, showAddress: boolean) => {
-    const status = checks[item.origin] ?? "checking";
-    const name = computerName(item);
-    const ambiguous =
-      computers.visible.some(
-        (other) => other.origin !== item.origin && computerName(other) === name,
-      ) ||
-      (computers.current && computerName(computers.current) === name);
+  if (onAdd && onBack)
     return (
-      <Choice
-        key={item.origin}
-        icon="monitor"
-        title={name}
-        detail={
-          (showAddress || ambiguous ? new URL(item.origin).host + " · " : "") +
-          addressStatus[status]
-        }
-        divider={index > 0 || showAddress}
-        disabled={status === "unreachable"}
-        onPress={() => onConnect({ origin: item.origin })}
-      />
+      <SafeAreaView style={ui.screen}>
+        <ScrollView contentContainerStyle={styles.container}>
+          <ComputerListHeader onBack={onBack} onAdd={onAdd} />
+          <DirectComputers
+            compact
+            onForget={onForget}
+            current={current}
+            onCurrent={onBack}
+            lastOrigin={lastOrigin}
+            onConnect={onConnect}
+          />
+          <Choice icon="user" title={t("signInAccount")} onPress={onAccount} />
+        </ScrollView>
+        <EdgeBack onBack={onBack} />
+      </SafeAreaView>
     );
-  };
   return (
     <SafeAreaView style={ui.screen}>
       <ScrollView
@@ -185,7 +154,6 @@ export function ConnectScreen({
           <Text accessibilityRole="header" style={styles.title}>
             {current ? t("changeHost") : t("myComputer")}
           </Text>
-          <PhoneSettingsButton />
           {onBack && (
             <Pressable
               accessibilityRole="button"
@@ -197,68 +165,20 @@ export function ConnectScreen({
             </Pressable>
           )}
         </View>
-        {computers.current && current && onBack && (
-          <View style={styles.section}>
-            <Text style={styles.label}>{t("currentComputer")}</Text>
-            <View style={styles.group}>
-              <Choice
-                icon="monitor"
-                title={computerName(computers.current)}
-                detail={
-                  (current.relay ? "账号中继" : "直连") + " · " + currentStatus + " · 返回工作台"
-                }
-                onPress={onBack}
-                featured
-              />
-            </View>
-          </View>
-        )}
-        {(computers.visible.length > 0 || computers.others.length > 0) && (
-          <View style={styles.section}>
-            <View style={styles.sectionHeading}>
-              <Text style={styles.label}>{t("recentDirect")}</Text>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("checkAddresses")}
-                disabled={checking}
-                onPress={refresh}
-                hitSlop={8}
-              >
-                <Text style={styles.detail}>{checking ? t("checkingNow") : t("checkAgain")}</Text>
-              </Pressable>
-            </View>
-            <View style={styles.group}>
-              {computers.visible.map((item, i) => recentRow(item, i, false))}
-              {computers.others.length > 0 && (
-                <>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={otherAddressesTitle}
-                    accessibilityState={{ expanded: showOtherAddresses }}
-                    style={[styles.addressToggle, computers.visible.length > 0 && styles.divider]}
-                    onPress={() => setShowOtherAddresses((open) => !open)}
-                  >
-                    <Text style={styles.detail}>{otherAddressesTitle}</Text>
-                    <Feather
-                      name={showOtherAddresses ? "chevron-up" : "chevron-down"}
-                      size={16}
-                      color={colors.muted}
-                    />
-                  </Pressable>
-                  {showOtherAddresses &&
-                    computers.others.map((item, i) => recentRow(item, i, true))}
-                </>
-              )}
-            </View>
-          </View>
-        )}
+        <DirectComputers
+          onForget={onForget}
+          current={current}
+          onCurrent={onBack}
+          lastOrigin={lastOrigin}
+          onConnect={onConnect}
+        />
         <View style={styles.section}>
           <Text style={styles.label}>{t("connectHost")}</Text>
           <View style={styles.group}>
             <Choice
               icon="users"
-              title={t("accountComputers")}
-              detail={t("relayCellular")}
+              title={guest ? t("signInAccount") : t("accountComputers")}
+              detail={guest ? undefined : t("relayCellular")}
               onPress={onAccount}
             />
             <Choice
@@ -266,20 +186,25 @@ export function ConnectScreen({
               icon="maximize"
               title={t("scan")}
               detail={t("scanDesktop")}
-              onPress={() => void startScan().catch(() => setError(t("cameraUnavailable")))}
-            />
-            <Choice
-              divider
-              icon="link"
-              title={t("pasteLink")}
-              detail={t("alsoAddress")}
-              expanded={manual}
               onPress={() => {
-                setManual(!manual);
                 setError(undefined);
+                setScanning(true);
               }}
             />
-            {manual && (
+            {!guest && (
+              <Choice
+                divider
+                icon="link"
+                title={t("pasteLink")}
+                detail={t("alsoAddress")}
+                expanded={manual}
+                onPress={() => {
+                  setManual(!manual);
+                  setError(undefined);
+                }}
+              />
+            )}
+            {!guest && manual && (
               <View style={styles.form}>
                 <TextInput
                   style={ui.input}
@@ -313,19 +238,6 @@ export function ConnectScreen({
             {error}
           </Text>
         )}
-        {onCloud && (
-          <View style={styles.section}>
-            <Text style={styles.label}>{t("cloudHeading")}</Text>
-            <View style={styles.group}>
-              <Choice
-                icon="cloud"
-                title={t("cloudWorkspace")}
-                detail={t("cloudDescription")}
-                onPress={onCloud}
-              />
-            </View>
-          </View>
-        )}
         {onDemo && (
           <Pressable accessibilityRole="button" onPress={onDemo} style={ui.ghostButton}>
             <Text style={ui.ghostText}>{t("demoStart")}</Text>
@@ -335,6 +247,214 @@ export function ConnectScreen({
       </ScrollView>
       {(manual || onBack) && <EdgeBack onBack={() => (manual ? setManual(false) : onBack?.())} />}
     </SafeAreaView>
+  );
+}
+
+export function DirectComputers({
+  compact = false,
+  onForget,
+  current,
+  onCurrent,
+  lastOrigin,
+  onConnect,
+}: {
+  compact?: boolean;
+  current?: CurrentComputer;
+  onForget: (origin: string) => Promise<void>;
+  onCurrent?: () => void;
+  lastOrigin?: string;
+  onConnect: (target: HostTarget) => void;
+}) {
+  const { t } = usePhoneLanguage();
+  const [recent, setRecent] = useState<RecentComputer[]>([]);
+  const [showOtherAddresses, setShowOtherAddresses] = useState(false);
+  const currentOrigin = current?.relay ? undefined : current?.origin;
+  const { checks, checking, refresh } = useDirectReachability(recent, currentOrigin);
+  const computers = directComputerList(recent, checks, current);
+  useEffect(() => {
+    let active = true;
+    void recentComputers(lastOrigin)
+      .then((list) => {
+        if (active) setRecent(list);
+      })
+      .catch(() => {
+        if (active && lastOrigin)
+          setRecent([{ origin: lastOrigin, name: new URL(lastOrigin).host }]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [lastOrigin]);
+  const currentStatus =
+    current &&
+    {
+      online: "已连接",
+      offline: "已断开",
+      connecting: "连接中",
+      authenticating: "验证中",
+      unpaired: "需要配对",
+    }[current.status];
+  const allUnreachable = computers.others.every((item) => checks[item.origin] === "unreachable");
+  const otherAddressesTitle =
+    (allUnreachable ? "暂不可达的地址" : "其他地址") + "（" + computers.others.length + "）";
+  const [opened, setOpened] = useState<string>();
+  const [deleteError, setDeleteError] = useState("");
+  const wrapAddress = (origin: string, child: React.ReactNode, fixed = false) =>
+    fixed ? (
+      child
+    ) : (
+      <SwipeAddress
+        key={origin}
+        compact={compact}
+        open={opened === origin}
+        setOpen={(open) => setOpened(open ? origin : undefined)}
+        remove={async () => {
+          try {
+            await onForget(origin);
+            setRecent((items) => items.filter((entry) => entry.origin !== origin));
+            setDeleteError("");
+            setOpened(undefined);
+          } catch {
+            setDeleteError("删除地址失败，请重试。");
+          }
+        }}
+      >
+        {child}
+      </SwipeAddress>
+    );
+  const recentRow = (item: RecentComputer, index: number, showAddress: boolean) => {
+    const status = checks[item.origin] ?? "checking";
+    const name = computerName(item);
+    const ambiguous =
+      computers.visible.some(
+        (other) => other.origin !== item.origin && computerName(other) === name,
+      ) ||
+      (computers.current && computerName(computers.current) === name);
+    return wrapAddress(
+      item.origin,
+      <Choice
+        key={item.origin}
+        icon="monitor"
+        title={name}
+        detail={
+          (showAddress || ambiguous ? new URL(item.origin).host + " · " : "") +
+          addressStatus[status]
+        }
+        divider={index > 0 || showAddress}
+        disabled={status === "unreachable"}
+        onPress={() => onConnect({ origin: item.origin })}
+      />,
+    );
+  };
+  return (
+    <>
+      {deleteError && (
+        <Text accessibilityRole="alert" style={styles.error}>
+          {deleteError}
+        </Text>
+      )}
+      {computers.current && current && onCurrent && (
+        <View style={styles.section}>
+          <Text style={styles.label}>{t("currentComputer")}</Text>
+          <View style={styles.group}>
+            {wrapAddress(
+              current.origin,
+              <Choice
+                icon="monitor"
+                title={computerName(computers.current)}
+                detail={
+                  (current.relay ? "账号中继" : "直连") + " · " + currentStatus + " · 返回工作台"
+                }
+                onPress={onCurrent}
+                featured
+              />,
+              current.relay || !recent.some((item) => item.origin === current.origin),
+            )}
+          </View>
+        </View>
+      )}
+      {(computers.visible.length > 0 || computers.others.length > 0) && (
+        <View style={styles.section}>
+          <View style={styles.sectionHeading}>
+            <Text style={styles.label}>{t("recentDirect")}</Text>
+            {!compact && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("checkAddresses")}
+                disabled={checking}
+                onPress={refresh}
+                hitSlop={8}
+              >
+                <Text style={styles.detail}>{checking ? t("checkingNow") : t("checkAgain")}</Text>
+              </Pressable>
+            )}
+          </View>
+          <View style={styles.group}>
+            {computers.visible.map((item, i) => recentRow(item, i, false))}
+            {computers.others.length > 0 && (
+              <>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={otherAddressesTitle}
+                  accessibilityState={{ expanded: showOtherAddresses }}
+                  style={[styles.addressToggle, computers.visible.length > 0 && styles.divider]}
+                  onPress={() => setShowOtherAddresses((open) => !open)}
+                >
+                  <Text style={styles.detail}>{otherAddressesTitle}</Text>
+                  <Feather
+                    name={showOtherAddresses ? "chevron-up" : "chevron-down"}
+                    size={16}
+                    color={colors.muted}
+                  />
+                </Pressable>
+                {showOtherAddresses && computers.others.map((item, i) => recentRow(item, i, true))}
+              </>
+            )}
+          </View>
+        </View>
+      )}
+    </>
+  );
+}
+
+function SwipeAddress({
+  compact,
+  open,
+  setOpen,
+  remove,
+  children,
+}: {
+  compact: boolean;
+  open: boolean;
+  setOpen: (value: boolean) => void;
+  remove: () => Promise<void>;
+  children: React.ReactNode;
+}) {
+  const responder = PanResponder.create({
+    onMoveShouldSetPanResponderCapture: (_, gesture) =>
+      Math.abs(gesture.dx) > 14 && Math.abs(gesture.dx) > 1.5 * Math.abs(gesture.dy),
+    onPanResponderRelease: (_, gesture) => {
+      if (Math.abs(gesture.dx) > 28) setOpen(gesture.dx < 0);
+    },
+  });
+  return (
+    <View style={styles.swipe} {...responder.panHandlers}>
+      <View style={{ flex: 1 }}>{children}</View>
+      {open ? (
+        <Pressable accessibilityRole="button" style={styles.remove} onPress={() => void remove()}>
+          <Text style={{ color: "white" }}>删除地址</Text>
+        </Pressable>
+      ) : !compact ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="管理地址"
+          style={styles.more}
+          onPress={() => setOpen(true)}
+        >
+          <Feather name="more-horizontal" size={18} color={colors.muted} />
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
@@ -395,6 +515,10 @@ function Choice({
 }
 
 const styles = StyleSheet.create({
+  toolIcon: { width: 44, height: 44, justifyContent: "center", alignItems: "center" },
+  swipe: { flexDirection: "row", alignItems: "stretch", ...{ touchAction: "pan-y" } },
+  remove: { backgroundColor: colors.err, paddingHorizontal: 16, justifyContent: "center" },
+  more: { width: 44, alignItems: "center", justifyContent: "center" },
   container: {
     flexGrow: 1,
     width: "100%",
@@ -466,5 +590,4 @@ const styles = StyleSheet.create({
     marginTop: 16,
   },
   error: { color: colors.err, fontSize: 14, lineHeight: 20, marginTop: 12 },
-  scanFooter: { position: "absolute", left: 0, right: 0, bottom: 48, alignItems: "center" },
 });

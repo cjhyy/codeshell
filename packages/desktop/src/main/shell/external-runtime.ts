@@ -22,6 +22,8 @@ import {
   externalRuntimeWorkspaceForSession,
 } from "../external-runtime-tool-context.js";
 import type { ExternalApprovalEvent } from "../external-runtime-approvals.js";
+import { approvalLogSink } from "../../shared/approval-log.js";
+import { dlog } from "../desktop-logger.js";
 
 export function createNativeExternalRuntime(deps: {
   host: Pick<
@@ -95,6 +97,9 @@ export function createNativeExternalRuntime(deps: {
         windows: () => deps.windows,
         ownerWebContentsId: (sessionId) => externalBridge.panelOwnerWebContentsId(sessionId),
         onPendingChange: deps.onApproval,
+        approvalLog: approvalLogSink(deps.host.callBusiness, (error) =>
+          dlog("external-runtime", "approval.log_failed", { error: String(error) }),
+        ),
       },
       hosted: bindHostedExternalRuntime(
         deps.host,

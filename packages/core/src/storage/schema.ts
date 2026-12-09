@@ -54,6 +54,11 @@ const migrations = [
   `ALTER TABLE sessions ADD COLUMN hub_activity_at REAL;
    ALTER TABLE sessions ADD COLUMN hub_has_transcript INTEGER;`,
   `CREATE INDEX sessions_activity_order ON sessions(COALESCE(last_activity_at, 0) DESC, id);`,
+  // The session projection gained the sub-agent dispatch description. Only the
+  // reconcile reads state_size (with state_mtime_ns) to decide a row is current,
+  // so an impossible size makes it re-read these rows' state.json once. dir_mtime
+  // orders lists and metadata_json keeps rows readable until then: leave both.
+  `UPDATE sessions SET state_size = -1 WHERE origin = 'subagent' OR parent_session_id IS NOT NULL;`,
 ];
 
 export class UnrecognizedStorageSchema extends Error {}

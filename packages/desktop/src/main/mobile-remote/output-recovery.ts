@@ -105,16 +105,28 @@ function decodeBaseCursor(token: string, binding: Binding): BaseCursor {
   return value;
 }
 
+/**
+ * The phone's projection of a Session's coverage proof. Everything served
+ * through this class is a read-only display: no phone read can write the
+ * journal, the coverage state or the transcript. Unpaired coverage (visible
+ * output that never reached the journal, e.g. after an incomplete identity
+ * migration) is therefore shown as a declared historical gap, the same marker
+ * an applied history repair leaves, instead of hiding the whole Session and
+ * withholding its live output. Writers keep reading the strict persisted flag;
+ * a change of this marker during a frozen read still retires that view.
+ */
 function outputSnapshot(value: Snapshot): MobileOutputSnapshot {
   return {
     epoch: value.epoch,
     nextSeq: value.nextSeq,
     outputCursor: value.outputCursor,
-    unpaired: value.outputUnpaired === true,
+    unpaired: false,
     ...(value.outputInputIds ? { inputIds: [...value.outputInputIds] } : {}),
     ...(value.outputCoverageIdentity ? { incarnation: value.outputCoverageIdentity } : {}),
     ...(value.outputJournalIdentity ? { journalIdentity: value.outputJournalIdentity } : {}),
-    ...(value.historicalGap ? { historicalGap: true as const } : {}),
+    ...(value.historicalGap || value.outputUnpaired === true
+      ? { historicalGap: true as const }
+      : {}),
   };
 }
 
@@ -164,6 +176,7 @@ export class MobileOutputRecovery {
 
   /** A confirmed checkpoint invalidates every old viewer proof for this Session. */
   revokeSession(sessionId: string): void {
+    this.historyViews.forgetSession(sessionId);
     for (const [viewerId, binding] of this.bindings)
       if (binding.sessionId === sessionId) this.revoke(viewerId);
   }
@@ -180,7 +193,9 @@ export class MobileOutputRecovery {
   mirrorOwned(entry: OwnedExternalStreamEntry): void {
     const cursor = (entry.event as { outputCursor?: unknown } | null)?.outputCursor;
     this.mirrorHint({
-      sessionId: entry.sessionId, seq: entry.seq, epoch: entry.epoch,
+      sessionId: entry.sessionId,
+      seq: entry.seq,
+      epoch: entry.epoch,
       ownerWebContentsId: entry.ownerWebContentsId,
       ...(typeof cursor === "string" && cursor.length <= 2048 && { outputCursor: cursor }),
     });

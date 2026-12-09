@@ -30,7 +30,13 @@ import {
 /** Keys holding secrets: Keychain / Keystore on device. */
 const SECRET_KEYS = new Set(["cs.deviceSecret"]);
 /** Keys the shared client stores per Host. */
-const HOST_KEYS = ["cs.deviceId", "cs.deviceSecret", "cs.deviceName", "cs.lastSession"] as const;
+const HOST_KEYS = [
+  "cs.deviceId",
+  "cs.deviceSecret",
+  "cs.deviceName",
+  "cs.lastSession",
+  "cs.defaultPermissionMode",
+] as const;
 const LAST_HOST_KEY = "app.lastHost";
 
 // React Native supports a third WebSocket argument, absent from the DOM declarations.
@@ -124,39 +130,60 @@ export async function installHostPlatform(target: HostTarget): Promise<void> {
   const store = new HydratedStore(target.origin);
   await store.hydrate();
   let account: NativeAccountRelay | undefined;
+  // A native link whose token is gone (for example after a passcode re-claim
+  // switched it to the relay cookie) continues on that cookie: it either still
+  // works or ends into the remembered-passcode recovery below.
+  let cookieRelay = !!target.relay;
   if (target.accountRelay) {
     if (!secureStoreUsable) throw new Error("请在 CodeShell App 中打开此账号连接。");
     const key = hostStorageKey(target.origin, "accountRelay");
-    account = new NativeAccountRelay(target.origin, {
+    const storage = {
       read: () => SecureStore.getItemAsync(key),
-      save: (value) => SecureStore.setItemAsync(key, value),
+      save: (value: string) => SecureStore.setItemAsync(key, value),
       clear: () => SecureStore.deleteItemAsync(key),
-    });
-    await account.initialize(target.accountRelay.ticket);
+    };
+    if (!target.accountRelay.ticket && !(await storage.read())) cookieRelay = true;
+    else {
+      account = new NativeAccountRelay(target.origin, storage);
+      await account.initialize(target.accountRelay.ticket);
+    }
   }
   if (!target.relay)
-    await AsyncStorage.setItem(LAST_HOST_KEY, account ? `relay:${target.origin}` : target.origin);
+    await AsyncStorage.setItem(
+      LAST_HOST_KEY,
+      target.accountRelay ? `relay:${target.origin}` : target.origin,
+    );
   let pairingToken = target.pairingToken ?? null;
+  const cookieFetch = cookieRelay || target.accountRelay ? relayFetch(target.origin) : undefined;
+  const directFetch: typeof fetch = (input, init) =>
+    globalThis.fetch(typeof input === "string" ? hostUrl(input) : input, init);
+  const cookieSocket = (url: string) =>
+    new NativeSocket(url, undefined, { headers: { Origin: target.origin } });
 
   const platform: RemotePlatform = {
     hostOrigin: () => target.origin,
-    accountRelay: () => !!account || !!target.relay,
-    requireAccountRelay: !!target.relay,
+    accountRelay: () => !!account || cookieRelay,
+    // A native link re-claimed with the remembered passcode continues on the
+    // relay cookie, exactly like a computer opened from the account list.
+    get requireAccountRelay() {
+      return cookieRelay;
+    },
     // Account computers re-claim with a keychain-remembered passcode when their
     // relay authorization ends, instead of asking the user to verify again.
-    recoverAccountRelay: rememberedComputerRecovery(target, relayFetch),
+    recoverAccountRelay: rememberedComputerRecovery(target, relayFetch, () => {
+      account = undefined;
+      cookieRelay = true;
+    }),
     logConnection: (event, detail) => console.info("[codeshell] connection", event, detail ?? {}),
-    ...(account
-      ? {
-          nativeAccountRelay: account,
-          openWebSocket: account.openWebSocket.bind(account),
-        }
-      : target.relay
-        ? {
-            openWebSocket: (url: string) =>
-              new NativeSocket(url, undefined, { headers: { Origin: target.origin } }),
-          }
-        : {}),
+    get nativeAccountRelay() {
+      return account;
+    },
+    get openWebSocket() {
+      return account ? account.openWebSocket.bind(account) : cookieRelay ? cookieSocket : undefined;
+    },
+    get fetch() {
+      return account?.fetch ?? (cookieRelay ? cookieFetch! : directFetch);
+    },
     storage: () => store,
     isHidden: () => AppState.currentState === "background",
     subscribeLifecycle(handlers) {
@@ -183,12 +210,6 @@ export async function installHostPlatform(target: HostTarget): Promise<void> {
     clearPairingToken: () => {
       pairingToken = null;
     },
-    fetch:
-      account?.fetch ??
-      (target.relay
-        ? relayFetch(target.origin)
-        : (input, init) =>
-            globalThis.fetch(typeof input === "string" ? hostUrl(input) : input, init)),
     describeDevice: () =>
       [Device.modelName ?? Device.osName ?? "Phone", "CodeShell App"].filter(Boolean).join(" · "),
     legacyPlatform: () => "",

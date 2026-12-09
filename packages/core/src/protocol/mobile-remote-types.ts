@@ -216,6 +216,7 @@ export type MobileClientEvent =
     }
   | {
       type: "session.create";
+      inheritDesktopPermission?: true;
       /** Explicit fresh-session intent, including the initial default. */
       permissionMode?: PermissionMode;
       /** Optional browser request correlation; echoed with the creation acknowledgement. */
@@ -665,6 +666,12 @@ export type MobileServerEvent =
       activeSessionId?: string;
       requestId?: string;
       nextCursor?: string | null;
+      /**
+       * Every session still waiting for a person, on or off this page, so a
+       * client can also clear the badge on rows it loaded earlier. Older hosts
+       * omit it.
+       */
+      awaitingApprovalSessionIds?: string[];
     }
   | { type: "session.history.ok"; sessionId: string; events: unknown[] }
   | {
@@ -752,6 +759,7 @@ export type MobileServerEvent =
       type: "room.opened";
       roomId: string;
       status: "running" | "missing" | "observing";
+      permissionMode?: "default" | "acceptEdits" | "bypassPermissions";
       /** The room.create requestId this room answers (roomCreate capability). */
       requestId?: string;
     }

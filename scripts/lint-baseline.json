@@ -17,7 +17,6 @@
     "packages/core/src/tool-system/builtin/generate-video.ts | no-useless-assignment | unnecessaryAssignment": 1,
     "packages/core/src/tool-system/builtin/web-search.ts | no-useless-assignment | unnecessaryAssignment": 1,
     "packages/core/src/updater.ts | no-useless-assignment | unnecessaryAssignment": 1,
-    "packages/desktop/src/main/redact-secrets.ts | no-useless-escape | unnecessaryEscape": 1,
     "packages/desktop/src/renderer/automation/mergeTranscripts.test.ts | @typescript-eslint/no-unused-vars | unusedVar": 1,
     "packages/desktop/src/renderer/panels/terminalLinks.ts | no-useless-escape | unnecessaryEscape": 1,
     "packages/desktop/src/renderer/pet/PetMemoryCenterPage.tsx | @typescript-eslint/no-unused-vars | unusedVar": 1,

@@ -17,19 +17,6 @@ export function captureTakeoverTarget(
     show,
     resume,
     dispose,
-    preview: async () => {
-      const image = await contents.capturePage();
-      if (image.isEmpty()) return;
-      const size = image.getSize();
-      const scale = Math.min(1, 320 / size.width, 200 / size.height);
-      return image
-        .resize({
-          width: Math.max(1, Math.round(size.width * scale)),
-          height: Math.max(1, Math.round(size.height * scale)),
-        })
-        .toJPEG(55)
-        .toString("base64");
-    },
     closed: (listener) => {
       if (contents.isDestroyed()) {
         listener();

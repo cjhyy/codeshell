@@ -42,6 +42,20 @@ function attachmentName(path: string): string {
   return path.includes(".code-shell/attachments/") ? name.replace(/^[a-f0-9]{16}-/, "") : name;
 }
 
+const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  gif: "image/gif",
+  webp: "image/webp",
+  heic: "image/heic",
+};
+
+/** An `<attached-image-paths>` entry is an image; its extension names the type. */
+function imageMimeFromPath(path: string): string | undefined {
+  return IMAGE_MIME_BY_EXTENSION[path.split(".").pop()?.toLowerCase() ?? ""];
+}
+
 function byteSize(value: unknown): number {
   const number = typeof value === "number" ? value : Number(value);
   return Number.isSafeInteger(number) && number >= 0 ? number : 0;
@@ -116,6 +130,10 @@ export function transcriptUserDisplay(
   for (let index = 0; index < Math.max(imageBlocks.length, imagePaths.length); index++) {
     const source = object(imageBlocks[index]?.source);
     const encoded = text(source?.data).replace(/\s/g, "");
+    const mime =
+      typeof source?.media_type === "string"
+        ? source.media_type
+        : imagePaths[index] && imageMimeFromPath(imagePaths[index]);
     attachments.push({
       name: imagePaths[index] ? attachmentName(imagePaths[index]) : `图片 ${index + 1}`,
       ...(imagePaths[index] ? { path: imagePaths[index] } : {}),
@@ -125,7 +143,7 @@ export function transcriptUserDisplay(
       size: encoded
         ? Math.max(0, Math.floor((encoded.length * 3) / 4) - trailingPadding(encoded))
         : byteSize(source?.byteLength),
-      ...(typeof source?.media_type === "string" ? { mime: source.media_type } : {}),
+      ...(mime ? { mime } : {}),
     });
   }
   const explicit = Array.isArray(data.attachments)

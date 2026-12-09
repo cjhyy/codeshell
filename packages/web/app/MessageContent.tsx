@@ -440,11 +440,19 @@ export const ToolMessage = React.memo(function ToolMessage({
       : undefined);
   if (handoff)
     return (
-      <section className="message-tool-card" aria-label="浏览器接管">
+      <section
+        className="message-tool-card"
+        aria-label="浏览器接管"
+        data-browser-handoff={handoff.state}
+      >
         <strong>{takeoverReasons[handoff.reason]}</strong> ·{" "}
         {handoff.state === "waiting" ? "请在桌面查看或交还" : takeoverStates[handoff.state]}
-        <div>{handoff.title}</div>
-        <div className="message-tool-summary">{handoff.url}</div>
+        {/* A settled handoff stays one line; the activity already names the page. */}
+        {handoff.state === "waiting" && (handoff.title || handoff.url) && (
+          <div className="message-tool-summary" title={handoff.url || undefined}>
+            {handoff.title || handoff.url}
+          </div>
+        )}
       </section>
     );
   if (item.name === "browser_act" && browserActivityNeedsAttention(item.result))

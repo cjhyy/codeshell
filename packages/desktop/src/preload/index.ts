@@ -64,7 +64,13 @@ import { createProjectAuthorityApi } from "./project-authority-api";
 import { createProjectPanelVersionApi } from "./project-panel-version-api";
 import { createPanelMutationApi } from "./panel-mutation-api";
 import { createSessionCatalogApi } from "./session-catalog-api";
+import { createApprovalLogApi } from "./approval-log-api";
 import { createPreloadRpcIdFactory, takePreloadRpcResponse } from "./rpc-identity";
+import {
+  externalDecisionPayload,
+  kernelApproveParams,
+  readApprovalSubmission,
+} from "./approval-submission";
 import { rpcResult } from "./rpc-result";
 import { createGoalControlApi } from "./goal-control-api";
 import type { AgentPanelHostRequest, AgentPanelHostResponse } from "../shared/agent-panels";
@@ -638,6 +644,7 @@ contextBridge.exposeInMainWorld("codeshell", {
   hasWindowTitleBarOverlay:
     process.platform === "win32" && process.argv.includes("--codeshell-titlebar-overlay"),
   sessionCatalog: createSessionCatalogApi(ipcRenderer, configurationHost),
+  approvalLog: createApprovalLogApi(desktopHost),
   /**
    * Resolve a browser File created by an explicit picker/drop to its local
    * absolute path. Electron intentionally removed the old `file.path` field;
@@ -755,74 +762,18 @@ contextBridge.exposeInMainWorld("codeshell", {
       ok: boolean;
     }>,
   ...createBackgroundWorkApi<BackgroundWorkInfo>(ipcRenderer),
-  approve: (
-    sessionIdOrRequestId: string,
-    requestIdOrDecision: string | "approve" | "deny",
-    decisionOrReason?: "approve" | "deny" | string,
-    reasonOrAnswer?: string,
-    answer?: string,
-    scopeArg?: "once" | "session" | "project" | "file" | "dir" | "tool",
-    pathScopeArg?: "file" | "dir" | "tool",
-  ) => {
-    // Multi-session form: approve(sessionId, requestId, decision, reason?, answer?, scope?, pathScope?)
-    // Legacy form:        approve(requestId, decision, reason?, answer?, scope?, pathScope?)
-    let sessionId: string | undefined;
-    let requestId: string;
-    let decision: "approve" | "deny";
-    let reason: string | undefined;
-    let answerText: string | undefined;
-    let scope: "once" | "session" | "project" | undefined;
-    let pathScope: "file" | "dir" | "tool" | undefined;
-    if (
-      typeof requestIdOrDecision === "string" &&
-      requestIdOrDecision !== "approve" &&
-      requestIdOrDecision !== "deny"
-    ) {
-      // Multi-session: first arg is sessionId
-      sessionId = sessionIdOrRequestId;
-      requestId = requestIdOrDecision;
-      decision = decisionOrReason as "approve" | "deny";
-      reason = reasonOrAnswer;
-      answerText = answer;
-      scope = scopeArg as "once" | "session" | "project" | undefined;
-      pathScope = pathScopeArg;
-    } else {
-      // Legacy: first arg is requestId; scope/pathScope ride in the slots after
-      // answer (answer kept undefined by callers, so scope lands here).
-      requestId = sessionIdOrRequestId;
-      decision = requestIdOrDecision as "approve" | "deny";
-      reason = decisionOrReason as string | undefined;
-      answerText = reasonOrAnswer;
-      scope =
-        (answer as "once" | "session" | "project" | undefined) ??
-        (scopeArg as "once" | "session" | "project" | undefined);
-      pathScope = (scopeArg as "file" | "dir" | "tool" | undefined) ?? pathScopeArg;
-    }
-    // Build the approve branch of ApprovalResult. `once` (or absent) is the
-    // legacy payload — no always/scope — so the default path is unchanged; the
-    // core InteractiveApprovalBackend reads always+scope(+pathScope) to remember
-    // the grant.
-    const approveBranch: Record<string, unknown> = { approved: true };
-    if (answerText !== undefined) approveBranch.answer = answerText;
-    if (scope && scope !== "once") {
-      approveBranch.always = true;
-      approveBranch.scope = scope;
-      if (pathScope && pathScope !== "tool") approveBranch.pathScope = pathScope;
-    }
+  approve: (...args: unknown[]) => {
+    // A person's own click arrives as one object marked `manual`, which the Host
+    // and Main log; automatic answers use the positional forms and are not logged.
+    const submission = readApprovalSubmission(args);
+    const { requestId } = submission;
     // An external-runtime prompt has no worker to answer to, so it goes back to
-    // main instead. Intercepting HERE — after the argument parsing above — means
+    // main instead. Intercepting HERE — after the arguments are read — means
     // the renderer calls `approve(...)` identically for both transports and the
     // scope/pathScope handling is shared rather than reimplemented.
     if (externalApprovalIds.has(requestId) || requestId.startsWith("external-approval-")) {
       return ipcRenderer
-        .invoke("externalRuntime:approvalDecision", {
-          requestId,
-          approved: decision === "approve",
-          ...(reason !== undefined ? { reason } : {}),
-          ...(answerText !== undefined ? { answer: answerText } : {}),
-          ...(scope ? { scope } : {}),
-          ...(pathScope ? { pathScope } : {}),
-        })
+        .invoke("externalRuntime:approvalDecision", externalDecisionPayload(submission))
         .then((result) => {
           if (!result?.ok)
             throw new Error(result?.error?.message || "The prompt is no longer pending.");
@@ -830,11 +781,7 @@ contextBridge.exposeInMainWorld("codeshell", {
           return result;
         });
     }
-    return rpc("agent/approve", {
-      sessionId,
-      requestId,
-      decision: decision === "approve" ? approveBranch : { approved: false, reason },
-    });
+    return rpc("agent/approve", kernelApproveParams(submission));
   },
   keepWaitingForQuestion: (sessionId: string, requestId: string) =>
     rpc("agent/approvalKeepWaiting", { sessionId, requestId }),

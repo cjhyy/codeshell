@@ -505,6 +505,80 @@ describe("useRemoteApp session switching recovery", () => {
     return { hook, ws, sent: () => ws.sent.map((line) => JSON.parse(line)) };
   }
 
+  test("work history failure stays with the conversation while browsing Mimi activity and retrying", async () => {
+    setupBrowser();
+    let mimi = false;
+    const hook = await renderHook(() =>
+      useRemoteApp({
+        sessionCatalog: "all",
+        externalCliSessions: mimi,
+        externalRoomApprovals: mimi,
+      }),
+    );
+    const ws = FakeWebSocket.instances[0]!;
+    const sent = () => ws.sent.map((line) => JSON.parse(line));
+    const failRead = async () => {
+      const selection = sent().findLast((event) => event.type === "session.select");
+      ws.message({ ...selection, type: "session.recovery.ready", ok: true, journalRequired: true });
+      await flushMicrotasks();
+      const read = sent().findLast((event) => event.type === "session.historyView");
+      ws.message({ ...read, result: { status: "incomplete" } });
+      await flushMicrotasks();
+    };
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({
+          type: "auth.ok",
+          capabilities: { outputJournal: 1, historyView: 1, turnQueue: 1 },
+        });
+        await flushMicrotasks();
+        hook.result.current.selectSession("work");
+        ws.message({
+          type: "approval.request",
+          approvalId: "decision",
+          sessionId: "work",
+          title: "Read",
+          body: "fixture",
+          risk: "low",
+        });
+        await failRead();
+      });
+      expect(hook.result.current.outputHistoryFailed).toBe(true);
+      expect(hook.result.current.loading.sessionHistory).toBe(false);
+      expect(hook.result.current.approvals.map((a) => a.requestId)).toEqual(["decision"]);
+      expect(hook.result.current.notice).toBeUndefined();
+      expect(await hook.result.current.sendChat({ text: "held", attachments: [] })).toBe(false);
+      hook.result.current.retryQueuedTurn!("draft");
+      hook.result.current.resumeTurnQueue!();
+      expect(sent().some((e) => ["queue.retry", "queue.resume"].includes(e.type))).toBe(false);
+      mimi = true;
+      await hook.rerender();
+      expect(hook.result.current.activeSessionId).toBe("work");
+      expect(hook.result.current.notice).toBeUndefined();
+      mimi = false;
+      await hook.rerender();
+      expect(hook.result.current.outputHistoryFailed).toBe(true);
+      await act(async () => {
+        hook.result.current.respondApproval("decision", "approve");
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.approvals.map((a) => a.requestId)).toEqual(["decision"]);
+      expect(sent().some((e) => e.type === "approval.respond")).toBe(false);
+      await act(async () => {
+        hook.result.current.reloadHistory!();
+        expect(await hook.result.current.sendChat({ text: "held", attachments: [] })).toBe(false);
+        await failRead();
+      });
+      expect(sent().filter((e) => e.type === "session.historyView")).toHaveLength(2);
+      expect(hook.result.current.outputHistoryFailed).toBe(true);
+      expect(hook.result.current.approvals).toHaveLength(1);
+      expect(sent().some((e) => ["chat.send", "approval.respond"].includes(e.type))).toBe(false);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test.each([
     ["", true],
     ["看图", true],
@@ -1372,7 +1446,8 @@ describe("useRemoteApp session switching recovery", () => {
           await flushMicrotasks();
         });
         expect(hook.result.current.loading.sessionHistory).toBe(false);
-        expect(hook.result.current.notice).toBeTruthy();
+        expect(hook.result.current.outputHistoryFailed).toBe(true);
+        expect(hook.result.current.notice).toBeUndefined();
       } finally {
         now.mockRestore();
         await hook.unmount();
@@ -3497,6 +3572,37 @@ describe("useRemoteApp project V2 session creation", () => {
 });
 
 describe("useRemoteApp model questions", () => {
+  test("a legacy host's internal requests leave only genuine decisions on the phone", async () => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
+        for (const toolName of [
+          "__workspace_action__",
+          "__browser_action__",
+          "__credential_action__",
+          "__ask_user__",
+          "Edit",
+        ]) {
+          ws.message({
+            method: "agent/approvalRequest",
+            params: { sessionId: "s1", requestId: toolName, request: { toolName, args: {} } },
+          });
+        }
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.approvals.map((item) => item.toolName)).toEqual([
+        "__ask_user__",
+        "Edit",
+      ]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("a model question exposes Skip/default, keeps waiting on its route and updates in place", async () => {
     setupBrowser();
     const hook = await renderHook(() => useRemoteApp());
@@ -5946,7 +6052,8 @@ describe("useRemoteApp native output journal", () => {
         await flushMicrotasks();
       });
       expect(text(f.hook.result.current.chat)).toBe(before);
-      expect(f.hook.result.current.notice).toBeTruthy();
+      expect(f.hook.result.current.outputHistoryFailed).toBe(true);
+      expect(f.hook.result.current.notice).toBeUndefined();
       f.startNextRun("late-run");
       await act(async () => {
         f.ws.message(
@@ -5991,7 +6098,8 @@ describe("useRemoteApp native output journal", () => {
         }
         await f.pump();
         expect(text(f.hook.result.current.chat)).toBe(before);
-        if (fault !== "room") expect(f.hook.result.current.notice).toBeTruthy();
+        expect(f.hook.result.current.outputHistoryFailed).toBe(fault !== "room");
+        expect(f.hook.result.current.notice).toBeUndefined();
         expect(f.hook.result.current.chat.run).not.toBe("completed");
       } finally {
         await f.cleanup();
@@ -6017,7 +6125,8 @@ describe("useRemoteApp native output journal", () => {
       });
       expect(text(f.hook.result.current.chat)).toBe(before);
       expect(f.hook.result.current.chat.run).not.toBe("completed");
-      expect(f.hook.result.current.notice).toBeTruthy();
+      expect(f.hook.result.current.outputHistoryFailed).toBe(true);
+      expect(f.hook.result.current.notice).toBeUndefined();
     } finally {
       await f.cleanup();
     }
@@ -8098,4 +8207,115 @@ test("a phone-created CLI room is matched by its requestId, then chats and answe
   } finally {
     await hook.unmount();
   }
+});
+
+describe("useRemoteApp host-internal requests and approval badges", () => {
+  test("host-internal worker requests never become approval cards", async () => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    const line = (requestId: string, toolName: string, extra: Record<string, unknown>) => ({
+      method: "agent/approvalRequest",
+      params: {
+        sessionId: "s1",
+        requestId,
+        ...extra,
+        request: { toolName, args: { action: "navigate" }, riskLevel: "low" },
+      },
+    });
+    const routed = { connectionId: "worker", generation: 1 };
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
+        // Older hosts relay a sub-agent's one-way notice and host loopbacks too.
+        ws.message(
+          line("child", "__browser_action__", {
+            childHost: { sourceSessionId: "child", bindingId: "b", activate: true },
+          }),
+        );
+        for (const toolName of [
+          "__browser_action__",
+          "__panel_action__",
+          "__credential_action__",
+          "__workspace_action__",
+        ])
+          ws.message(line(toolName, toolName, routed));
+        ws.message(line("bash", "Bash", routed));
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.approvals.map((approval) => approval.requestId)).toEqual(["bash"]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("a refreshed first page drops a stale badge from a row kept from a later page", async () => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp({ sessionCatalog: "all" }));
+    const ws = FakeWebSocket.instances[0]!;
+    const latest = () =>
+      ws.sent
+        .map((sent) => JSON.parse(sent))
+        .filter((event) => event.type === "session.list")
+        .at(-1)!;
+    const row = (id: string, awaitingApproval?: boolean) => ({
+      id,
+      cwd: "/a",
+      title: id,
+      updatedAt: 1,
+      ...(awaitingApproval ? { awaitingApproval } : {}),
+    });
+    const badge = (id: string) =>
+      hook.result.current.sessions.find((session) => session.id === id)?.awaitingApproval;
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
+        ws.message({ type: "room.projects.ok", projects: [{ id: "a", path: "/a", name: "A" }] });
+        await flushMicrotasks();
+        hook.result.current.refreshSessions();
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        ws.message({
+          type: "session.list.ok",
+          requestId: latest().requestId,
+          sessions: [row("new")],
+          nextCursor: "page-2",
+        });
+        await flushMicrotasks();
+        hook.result.current.loadMoreSessions!();
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        ws.message({
+          type: "session.list.ok",
+          requestId: latest().requestId,
+          sessions: [row("old", true)],
+          nextCursor: "page-3",
+        });
+        await flushMicrotasks();
+      });
+      expect(badge("old")).toBe(true);
+      await act(async () => {
+        hook.result.current.refreshSessions();
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        ws.message({
+          type: "session.list.ok",
+          requestId: latest().requestId,
+          sessions: [row("new")],
+          nextCursor: "page-2",
+          awaitingApprovalSessionIds: [],
+        });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.sessions.map((session) => session.id)).toEqual(["new", "old"]);
+      expect(badge("old")).toBeUndefined();
+    } finally {
+      await hook.unmount();
+    }
+  });
 });

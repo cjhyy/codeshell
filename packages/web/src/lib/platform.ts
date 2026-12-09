@@ -29,6 +29,11 @@ export interface RemoteLifecycleHandlers {
   hidden(): void;
 }
 
+/** The result of one silent account relay re-authorization attempt. */
+export type AccountRelayRecovery =
+  | { outcome: "recovered" }
+  | { outcome: "rejected" | "transient"; reason: string };
+
 export interface RemotePlatform {
   /** `http(s)://host[:port]` of the Host serving `/ws` and `/api/mobile/*`. */
   hostOrigin(): string;
@@ -41,11 +46,14 @@ export interface RemotePlatform {
   /**
    * Native shells only: obtain a fresh account relay grant without user
    * interaction (for example with a computer passcode the user chose to keep in
-   * the OS keychain) after the current one ended. Resolve true once the grant
-   * is in place; false or a rejection shows the re-verification screen. The
-   * browser build leaves this unset.
+   * the OS keychain) after the current one ended. Resolve `recovered` (or true)
+   * once the grant is in place. `transient` (the computer is restarting, the
+   * relay has not seen its passcode yet, the network dropped) keeps the
+   * connection reconnecting with backoff; `rejected` (or false) shows the
+   * re-verification screen. A rejection of the promise counts as transient.
+   * The browser build leaves this unset.
    */
-  recoverAccountRelay?: (signal: AbortSignal) => Promise<boolean>;
+  recoverAccountRelay?: (signal: AbortSignal) => Promise<boolean | AccountRelayRecovery>;
   /** Optional diagnostics sink for connection lifecycle transitions. */
   logConnection?: (event: string, detail?: Record<string, unknown>) => void;
   openWebSocket?: (url: string) => WebSocket;

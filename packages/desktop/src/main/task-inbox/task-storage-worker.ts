@@ -1,4 +1,5 @@
 import { FocusLogStore } from "../../host/composition/focus-log-store.js";
+import { isApprovalLogCommand, runApprovalLog } from "../../host/composition/approval-log.js";
 import { runCookieFileWork } from "../../host/composition/cookie-files.js";
 import { commitLinkedFileSources, type LinkedFileWork } from "../../host/composition/linked-file-sources.js";
 import { readMobileInputEvidence } from "../../host/composition/mobile-input-evidence.js";
@@ -109,6 +110,7 @@ await serveSessionIndexWorker({
       focusLog ??= new FocusLogStore(ctx.sessionsRoot);
       return focusLog.run(input, permit);
     }
+    if (isApprovalLogCommand(command)) return runApprovalLog(ctx.sessionsRoot, command, payload);
     if (command === "sessions/archive" || command === "sessions/deleteFiles")
       return changeSessionFiles(ctx.sessionsRoot, command, payload as Parameters<typeof changeSessionFiles>[2]);
     if (command === "goals/read" || command === "goals/resume" || command === "goals/recent" || command === "goals/attention")

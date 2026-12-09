@@ -208,6 +208,35 @@ export function pruneUnreadSessions(
   return next;
 }
 
+/**
+ * Merge one session-list page into the rows already shown. A first page
+ * replaces the list unless `retain` keeps older loaded rows (new activity may
+ * have moved them to a later page); an appended page adds to it. Rows the page
+ * does not carry take their approval badge from the host's complete waiting
+ * set, so a handled approval stops showing; an older host without that set
+ * leaves them as they were.
+ */
+export function mergeSessionListPage<T extends { id: string; awaitingApproval?: boolean }>(
+  previous: readonly T[],
+  page: { sessions: readonly T[]; awaitingApprovalSessionIds?: readonly string[] },
+  { append, retain }: { append: boolean; retain: boolean },
+): T[] {
+  if (!append && !retain) return [...page.sessions];
+  const waiting = page.awaitingApprovalSessionIds && new Set(page.awaitingApprovalSessionIds);
+  const withBadge = (row: T): T => {
+    if (!waiting || waiting.has(row.id) === Boolean(row.awaitingApproval)) return row;
+    const { awaitingApproval: _stale, ...rest } = row;
+    return (waiting.has(row.id) ? { ...rest, awaitingApproval: true } : rest) as T;
+  };
+  if (append) {
+    const byId = new Map(previous.map((row) => [row.id, withBadge(row)]));
+    for (const row of page.sessions) byId.set(row.id, row);
+    return [...byId.values()];
+  }
+  const refreshed = new Set(page.sessions.map((row) => row.id));
+  return [...page.sessions, ...previous.filter((row) => !refreshed.has(row.id)).map(withBadge)];
+}
+
 export interface RemoteAppOptions {
   /** Browser host features may observe notifications without opening a second
    * transport or changing the session/room reducer's ownership. */

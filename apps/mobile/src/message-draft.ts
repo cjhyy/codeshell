@@ -78,6 +78,12 @@ export class MobileMessageDraft {
     for (const attachment of files) attachment.dispose?.();
   }
 
+  /** A confirmed history repair preserves the draft for a new manual send. */
+  retireDeliveryIdentity(): void {
+    this.uncertain = undefined;
+    this.revision++;
+  }
+
   private clearDelivered(): void {
     this.dispose();
     this.edit("");

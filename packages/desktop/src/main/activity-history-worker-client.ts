@@ -32,6 +32,7 @@ export interface ActivityHistoryWorkerRequest {
     | "mimiSegmentWindow"
     | "mimiSegmentMessages"
     | "mimiExternalActivity"
+    | "externalSessionPage"
     | "mimiRecentSessions"
     | "focusDigests"
     | "flush"
@@ -113,6 +114,12 @@ export class ActivityHistoryWorker {
     projectCwds?: string[];
   }): Promise<import("./pet/pet-state-aggregator.js").DesktopPetSession[]> {
     return this.request("mimiExternalActivity", input);
+  }
+  externalSessionPage(input: {
+    request: import("../shared/mimi-recent-sessions.js").ExternalSessionPageRequest;
+    roots: string[];
+  }): Promise<import("../shared/mimi-recent-sessions.js").ExternalSessionPage> {
+    return this.request("externalSessionPage", input);
   }
   /** On-demand Claude Code / Codex session read for the Mimi workbench. */
   mimiRecentSessions(input: {

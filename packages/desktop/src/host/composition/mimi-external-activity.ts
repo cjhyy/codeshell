@@ -6,13 +6,14 @@ import {
 } from "../../main/pet/external-session-visibility.js";
 import type { DesktopPetSession } from "../../main/pet/pet-state-aggregator.js";
 import type {
+  ExternalSessionPageRequest,
   MimiRecentRange,
   MimiRecentSessionsSnapshot,
 } from "../../shared/mimi-recent-sessions.js";
 import type { FocusDigestRequest } from "../../shared/focus-log.js";
 import { readFocusDigests, type FocusDigestsRead, type FocusReadNote } from "./focus-digests.js";
 import type { FocusNativeSession } from "./focus-native-sessions.js";
-import { readMimiRecentSessions } from "./mimi-recent-sessions.js";
+import { externalSessionPage, readMimiRecentSessions } from "./mimi-recent-sessions.js";
 
 /** One organize run's read: the request, and the CodeShell sessions the Host listed for it. */
 export interface FocusDigestWork {
@@ -49,11 +50,15 @@ export function createMimiExternalActivity(
       return {};
     }
   };
-  /** Which external sessions the owner chose to see; the same answer for every reader here. */
-  const scopes = () =>
+  /**
+   * Which external sessions the owner chose to see under these project roots:
+   * by default the ones the projection last reported, which every reader here
+   * uses except a page, whose caller names its own roots.
+   */
+  const scopes = (roots: readonly string[] = projectCwds ?? []) =>
     resolveExternalDiscoveryScopes(
       settings(resolveNoRepoCwd(), "user"),
-      new Map((projectCwds ?? []).map((cwd) => [cwd, settings(cwd, "project")] as const)),
+      new Map(roots.map((cwd) => [cwd, settings(cwd, "project")] as const)),
     );
   return {
     /** Keeps the project list the projection reports; returns no projection rows. */
@@ -77,6 +82,8 @@ export function createMimiExternalActivity(
       const waiting = () => ({ enabled: true, error: "project list not loaded" });
       return { ...digests, sources: { claude: waiting(), codex: waiting() } };
     },
+    page: ({ request, roots }: { request: ExternalSessionPageRequest; roots: string[] }) =>
+      externalSessionPage(request, scopes(roots)),
     close() {},
   };
 }

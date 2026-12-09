@@ -105,6 +105,7 @@ export async function handleRoomEvent(
         type: "room.opened",
         roomId: room.id,
         status: opened.status,
+        permissionMode: decided.mode,
         ...(event.requestId ? { requestId: event.requestId } : {}),
       });
       return;

@@ -84,9 +84,9 @@ export function connectMimiDispatch({
         segments.controller?.onDelegationClosed(closure) ?? Promise.resolve(),
     },
     validateFollowUpContinuation: followUpRuntime.validateContinuation,
-    taskInbox: async () => {
+    taskInbox: async (options) => {
       if (!taskInboxService || !taskInboxEnabled()) throw new Error("Task inbox is unavailable");
-      return taskInboxPetView(await taskInboxService.reconcile());
+      return taskInboxPetView(await taskInboxService.reconcile(), 100, options);
     },
     // Atomic CodeShell capabilities Mimi may request via her host-action
     // tools; each runs only after her turn, and the real outcome is folded

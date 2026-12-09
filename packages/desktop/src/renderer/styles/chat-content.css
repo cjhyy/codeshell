@@ -455,16 +455,19 @@
 /* Embedded records share the process surface. Keep standalone tool cards on
    their own readable background, and preserve selected and expanded details. */
 @layer utilities {
-  .cs-process [data-tool-group] {
+  /* A browser activity is its own card between process surfaces. */
+  .cs-process [data-tool-group]:not([data-browser-activity]) {
     border: 0;
     background: transparent;
   }
 
-  .cs-process [data-tool-group-heading] {
+  .cs-process [data-tool-group]:not([data-browser-activity]) > [data-tool-group-heading] {
     padding-inline: 0;
   }
 
-  .cs-process [data-tool-group-content]:not([hidden]) {
+  .cs-process
+    [data-tool-group]:not([data-browser-activity])
+    > [data-tool-group-content]:not([hidden]) {
     gap: 0;
     padding: 0;
   }

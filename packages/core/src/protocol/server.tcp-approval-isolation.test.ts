@@ -147,6 +147,10 @@ describe("TCP approval routing is connection-owned", () => {
       "B's forged response should be rejected",
     );
     expect(decisions).toEqual([]);
+    // B's connection holds no such request, so its host may drop any copy of it.
+    expect(b.messages.find((message) => message.id === "cross-approve")!.error.data).toEqual({
+      failure: "not_pending",
+    });
 
     a.send({
       jsonrpc: "2.0",
@@ -165,6 +169,10 @@ describe("TCP approval routing is connection-owned", () => {
       "a stale generation should be rejected",
     );
     expect(decisions).toEqual([]);
+    // A still holds the request: a wrong route must not tell its host to drop it.
+    expect(
+      a.messages.find((message) => message.id === "stale-generation")!.error.data,
+    ).toBeUndefined();
 
     a.send({
       jsonrpc: "2.0",

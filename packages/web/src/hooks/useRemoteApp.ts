@@ -32,6 +32,7 @@ import type {
   OutputHistoryRecoveryResult,
   MobileHistoryDetail,
   MobileTurnQueueState,
+  CcApprovalDecision,
 } from "@cjhyy/code-shell-core";
 import {
   QueuedLocalMessages,
@@ -85,6 +86,7 @@ import {
   maxRoomSeq,
   alignSessionEpoch,
   pruneUnreadSessions,
+  mergeSessionListPage,
   rawApprovalResolvedRoute,
   approvalMatchesRoute,
   approvalRouteKey,
@@ -215,7 +217,11 @@ export interface RemoteApp {
   }) => Promise<boolean>;
   stopRun: () => void;
   selectSession: (id: string) => boolean;
-  newSession: (target?: MobileSessionCreateTarget, name?: string) => boolean;
+  newSession: (
+    target?: MobileSessionCreateTarget,
+    name?: string,
+    defaultMode?: PermissionMode | "desktop",
+  ) => boolean;
   /** Omit roots to refresh the current scope; [] selects all projects. */
   refreshSessions: (cwds?: string[]) => void;
   respondApproval: (
@@ -250,7 +256,7 @@ export interface RemoteApp {
   setCcCliKind: (kind: CcCliKind) => void;
   openCcSession: (sessionId: string, cwd: string, mode: PermissionMode, kind?: CcCliKind) => void;
   /** Start a new Host-hosted CLI conversation (roomCreate capability), then view it. */
-  createCcRoom?: (cwd: string, kind: CcCliKind, mode: PermissionMode) => void;
+  createCcRoom?: (cwd: string, kind: CcCliKind, mode?: PermissionMode) => void;
   ccRoomCreateSupported?: boolean;
   /** This tab's room.create, until the Host answers. */
   ccRoomCreating?: CcRoomCreateRequest;
@@ -283,18 +289,12 @@ export interface RemoteApp {
   clearTurnQueue?: () => void;
 }
 
-type CcApprovalDecision = Extract<
-  import("@cjhyy/code-shell-core").MobileClientEvent,
-  { type: "ccRoom.respondApproval" }
->["decision"];
-
 export type MobileSessionCreateTarget =
   | { projectId: string; rootId?: string }
   | { projectId: null }
   | string
   | null;
 
-/** Tools whose grants can be remembered with a path scope (file/dir). */
 /** How long a 一直等 waits for Core's deadline-free republish before it reports failure. */
 const KEEP_WAITING_ACK_MS = 15_000;
 
@@ -970,7 +970,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         verifiedInputIds: result.verifiedInputIds ?? result.view?.verifiedInputIds,
       });
       setLoadingKey("sessionHistory", false);
-      setNoticeState(undefined);
+      setNoticeState((notice) =>
+        notice === t("mobile.notice.sessionRecoveryHistoryOnly") ? undefined : notice,
+      );
     },
     legacy: (sessionId, events?: Record<string, unknown>[]) => {
       if (boundSessionRef.current !== sessionId || activeRoomIdRef.current) return;
@@ -1010,7 +1012,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       }));
       sessionCursor(sessionId).awaitingSnapshot = true;
       dispatchChat({ kind: "stream_epoch_changed" });
-      setNotice(t("mobile.notice.sessionRecoveryIncomplete"));
       setLoadingKey("sessionHistory", false);
     },
   }));
@@ -1465,26 +1466,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           sessionListRequestRef.current = undefined;
           sessionListCursorRef.current = event.nextCursor ?? null;
           setSessionsHasMore(Boolean(event.nextCursor));
-          const refreshedIds = new Set(event.sessions.map((session) => session.id));
-          const retainLoadedSessions =
-            optionsRef.current.sessionCatalog === "all" && Boolean(event.nextCursor);
-          setSessions((previous) =>
-            pending?.append
-              ? [
-                  ...new Map(
-                    [...previous, ...event.sessions].map((session) => [session.id, session]),
-                  ).values(),
-                ]
-              : retainLoadedSessions
-                ? [
-                    ...event.sessions,
-                    // A refreshed first page cannot prove that older loaded
-                    // rows disappeared: new activity may have moved them into
-                    // later pages. Keep them until a complete catalog arrives.
-                    ...previous.filter((session) => !refreshedIds.has(session.id)),
-                  ]
-                : event.sessions,
-          );
+          const merge = {
+            append: Boolean(pending?.append),
+            // A refreshed first page cannot prove that older loaded rows
+            // disappeared: new activity may have moved them into later pages.
+            // Keep them until a complete catalog arrives.
+            retain: optionsRef.current.sessionCatalog === "all" && Boolean(event.nextCursor),
+          };
+          setSessions((previous) => mergeSessionListPage(previous, event, merge));
           // A page/project is only part of the catalog, so its missing ids do
           // not prove that another conversation or its unread marker was deleted.
           setUnreadSessionIds((prev) =>
@@ -1522,7 +1511,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             if (active) setActiveSessionCwd(active.cwd || null);
             // A retained older row keeps its confirmed root (including null).
             // Its absence from a refreshed first page cannot retire that target.
-            else if (!pending?.append && !sessionListScopeRef.current && !retainLoadedSessions)
+            else if (!merge.append && !sessionListScopeRef.current && !merge.retain)
               setActiveSessionCwd(undefined);
           }
           break;
@@ -2164,6 +2153,13 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
               riskLevel?: string;
             }
           | undefined;
+        // Older hosts mirror internal worker requests on the mobile connection.
+        if (
+          typeof rq?.toolName === "string" &&
+          rq.toolName.startsWith("__") &&
+          rq.toolName !== "__ask_user__"
+        )
+          return;
         if (rq) {
           const { summary, risk } = summarizeApproval(rq.args, rq.riskLevel, rq.toolName);
           const askOptions = extractAskUserOptions(rq.args);
@@ -2627,8 +2623,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         (input.clientMessageId
           ? uncertainMessageSessionsRef.current.get(input.clientMessageId)
           : undefined) ?? boundSessionRef.current;
-      if (!roomId && sessionId && recoveryFencesRef.current.has(sessionId))
-        return reject("会话记录尚未恢复完成，请先恢复记录再发送。");
+      const rejectIfHistoryFenced = () => {
+        if (roomId || !sessionId || !recoveryFencesRef.current.has(sessionId)) return false;
+        input.onRejected?.("会话记录尚未恢复完成，请先恢复记录再发送。");
+        return true;
+      };
+      if (rejectIfHistoryFenced()) return false;
       const clientMessageId =
         input.clientMessageId ??
         globalThis.crypto?.randomUUID?.() ??
@@ -2714,8 +2714,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       }
       if (conversationRevision !== conversationRevisionRef.current)
         return reject("发送前所选会话已改变，请核对当前会话后再发送。");
-      if (!roomId && sessionId && recoveryFencesRef.current.has(sessionId))
-        return reject("会话记录尚未恢复完成，请先恢复记录再发送。");
+      if (rejectIfHistoryFenced()) return false;
       const summaries = attachments.map(({ name, mime, size }) => ({ name, mime, size }));
       preparedMessagesRef.current.set(clientMessageId, {
         signature,
@@ -3032,7 +3031,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   );
 
   const newSession = useCallback(
-    (target?: MobileSessionCreateTarget, name?: string) => {
+    (
+      target?: MobileSessionCreateTarget,
+      name?: string,
+      defaultMode?: PermissionMode | "desktop",
+    ) => {
       const clientRequestId =
         globalThis.crypto?.randomUUID?.() ??
         `mobile-create-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -3044,21 +3047,26 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       // view: offline, a dropped frame used to leave the view on the new target
       // while a later first send fell back to the previous (possibly another
       // project's) session.
-      const permissionMode = permissionModeRef.current;
+      const permissionMode =
+        defaultMode === "desktop" ? "default" : (defaultMode ?? permissionModeRef.current);
+      const modeFields =
+        defaultMode === "desktop"
+          ? { permissionMode, inheritDesktopPermission: true as const }
+          : { permissionMode };
       const created = socket.send(
         stableTarget && typeof stableTarget === "object"
           ? {
               type: "session.create",
               clientRequestId,
-              permissionMode,
+              ...modeFields,
               ...stableTarget,
               ...(name ? { name } : {}),
             }
           : stableTarget === undefined
-            ? { type: "session.create", clientRequestId, permissionMode, ...(name ? { name } : {}) }
+            ? { type: "session.create", clientRequestId, ...modeFields, ...(name ? { name } : {}) }
             : {
                 type: "session.create",
-                permissionMode,
+                ...modeFields,
                 clientRequestId,
                 cwd: stableTarget,
                 ...(name ? { name } : {}),
@@ -3069,6 +3077,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         setNotice(t("mobile.notice.createOffline"));
         return false;
       }
+      permissionModeRef.current = permissionMode;
+      setPermissionModeState(permissionMode);
       // session.create already retires the Host read. A later cancel can revoke
       // the command grant for the newly created chat.
       outputClient.cancel(false);
@@ -3348,6 +3358,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     (action: "queue.cancel" | "queue.retry" | "queue.resume" | "queue.clear", entryId?: string) => {
       const target = turnQueueTargetRef.current;
       if (!target || !turnQueueSupportedRef.current) return;
+      if (
+        target.kind === "session" &&
+        recoveryFencesRef.current.has(target.sessionId) &&
+        (action === "queue.retry" || action === "queue.resume")
+      )
+        return;
       const sent =
         action === "queue.cancel" || action === "queue.retry"
           ? !!entryId && socket.send({ type: action, target, entryId })

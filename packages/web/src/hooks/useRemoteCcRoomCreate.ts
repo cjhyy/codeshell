@@ -9,7 +9,7 @@ type Mode = "default" | "acceptEdits" | "bypassPermissions";
 export interface CcRoomCreateRequest {
   cwd: string;
   kind: Kind;
-  permissionMode: Mode;
+  permissionMode?: Mode;
 }
 
 /** The Host created this tab's room: bind it as the viewed conversation. */
@@ -73,7 +73,7 @@ export function useRemoteCcRoomCreate(options: {
   };
   useEffect(() => () => clearTimeout(timer.current), []);
 
-  const create = useCallback((cwd: string, kind: Kind, permissionMode: Mode) => {
+  const create = useCallback((cwd: string, kind: Kind, permissionMode?: Mode) => {
     const o = current.current;
     if (!o.online()) return o.notice(t("mobile.connection.offlineTitle"));
     if (!supportedRef.current) return o.notice(t("mobile.notice.ccRoomCreateUnsupported"));
@@ -132,7 +132,7 @@ export function useRemoteCcRoomCreate(options: {
       status: event.status,
       cwd: request.cwd,
       kind: request.kind,
-      permissionMode: request.permissionMode,
+      permissionMode: event.permissionMode ?? request.permissionMode,
     };
   }, []);
 

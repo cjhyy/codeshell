@@ -168,8 +168,10 @@ export interface DiscoverOptions {
   /**
    * Applied after the identity read, before the title read and the limit, so
    * excluded sessions never fill the result or cost a content read.
+   * `modifiedAt` is the file's modification time, the same value as
+   * `session.mtimeMs`.
    */
-  include?: (session: DiscoveredSessionIdentity) => boolean;
+  include?: (session: DiscoveredSessionIdentity, modifiedAt: number) => boolean;
 }
 
 /** Default room-list window: last 2 weeks AND at most 20 — the intersection. */
@@ -500,7 +502,7 @@ export function discoverRecentClaudeSessions(
     const entrypoint = identity?.entrypoint;
     if (
       opts.include &&
-      !opts.include({ sessionId: s.sessionId, cwd, entrypoint, mtimeMs: s.mtimeMs })
+      !opts.include({ sessionId: s.sessionId, cwd, entrypoint, mtimeMs: s.mtimeMs }, s.mtimeMs)
     )
       continue;
     let firstMessage = "";

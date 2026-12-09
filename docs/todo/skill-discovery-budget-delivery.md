@@ -13,12 +13,15 @@ budgets can omit the listing entirely; the static Skill tool still describes
 metadata discovery.
 
 The visible catalog is filtered by the existing scanner before ranking. Priority
-is explicit allowlist, project, active Profile declarations, recent requests,
-local lexical task matches, then user and plugin defaults. Recent requests do not
+is explicit allowlist, project, active Profile declarations and bound Panel App
+skills, recent requests, local lexical task matches, then user and plugin defaults.
+Namespaces take turns among equal ranks. Recent requests do not
 claim successful skill execution. Matching includes CJK bigrams; there is no model
-call, embedding index, or semantic relevance guarantee. Names are retained first,
-then higher priority descriptions receive full or shortened metadata. Remaining
-names are omitted with an explicit count. Bodies and paths are never listing data.
+call, embedding index, or semantic relevance guarantee. The listing reserves names
+first, then fits short previews across the selected skills before expanding higher
+priority descriptions. When even 20-character previews cannot fit every row, it
+distributes those previews in rank order. Omitted names carry an explicit count.
+Bodies and paths are never listing data.
 
 `Skill({query: "keywords", offset: 0, limit: 10})` searches only visible metadata.
 An empty query pages through all visible skills. Results include exact names,

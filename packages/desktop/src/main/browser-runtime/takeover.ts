@@ -8,7 +8,6 @@ import type {
 export interface TakeoverTarget {
   title: string;
   url: string;
-  preview?(): Promise<string | undefined>;
   show(): void | Promise<void>;
   resume(): Promise<BrowserSnapshot>;
   closed(listener: () => void): () => void;
@@ -20,7 +19,6 @@ interface Entry {
   owner: string;
   receipt: BrowserTakeoverReceipt;
   target?: TakeoverTarget;
-  preview?: string;
   snapshot?: BrowserSnapshot;
   opening?: Promise<BrowserResult>;
   returning?: Promise<void>;
@@ -88,18 +86,9 @@ export class BrowserTakeovers {
         title: target.title.slice(0, 512),
         url: target.url.slice(0, 2048),
       };
+      // No page picture is taken: a handoff page is usually a sign-in,
+      // verification or personal-details form the user is about to fill in.
       entry.unsubscribe = target.closed(() => this.finish(entry, "cancelled"));
-      if (entry.receipt.state === "waiting") {
-        // Capturing a suspended or minimized Chromium surface can stall. The card
-        // and its return button must be available independently of the preview.
-        void target
-          .preview?.()
-          .then((preview) => {
-            if (this.entries.get(id) === entry && preview && preview.length <= 48_000)
-              entry.preview = preview;
-          })
-          .catch(() => {});
-      }
       return this.result(entry);
     })()
       .catch((error) => {
@@ -120,7 +109,7 @@ export class BrowserTakeovers {
     };
   }
 
-  /** The worker receives the observation. Only the owning UI can read the thumbnail or return control. */
+  /** The worker receives the observation. Only the owning UI can return control. */
   async status(owner: string, id: string, waitMs = 0, cancel = false): Promise<BrowserResult> {
     const entry = this.entries.get(id);
     if (!entry || entry.owner !== owner) return unknown();
@@ -183,7 +172,7 @@ export class BrowserTakeovers {
     }
     assertCurrent?.();
     if (this.entries.get(id) !== entry) return null;
-    return { ...entry.receipt, preview: entry.preview };
+    return { ...entry.receipt };
   }
 
   cancelOwner(owner: string): void {

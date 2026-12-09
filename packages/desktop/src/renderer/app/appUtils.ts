@@ -57,13 +57,6 @@ export type ComposerDraftsMap = Record<string, ComposerDraftState>;
 
 export const EMPTY_ATTACHMENTS: ImageAttachment[] = [];
 
-export interface ApprovalHistoryEntry {
-  decision: "approve" | "deny";
-  envelope: import("../../preload/types").ApprovalRequestEnvelope;
-  reason?: string;
-  at: number;
-}
-
 export interface PanelBucketState {
   open: boolean;
   tabs: {

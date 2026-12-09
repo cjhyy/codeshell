@@ -311,6 +311,7 @@ export function handleQueueFollowUpRequest(
     ...continuation,
     clientMessageId,
     displayText: text,
+    echoDisplayTextOnStart: true,
     trigger: "user",
     assertCanStart: () => {
       if (
@@ -324,7 +325,6 @@ export function handleQueueFollowUpRequest(
     onStream: (event) => host.stream(sessionId, event),
   });
   host.boundary(sessionId, "start");
-  host.stream(sessionId, { type: "session_user_message", text, clientMessageId });
   void run.then(
     () => host.boundary(sessionId, "end"),
     (error) => {

@@ -148,7 +148,7 @@ L2 首先开放 `app/getVersion`，供 Host 缓存版本并答复各端口的握
 
 1. **事实来源不变**：`state.json`、`transcript.jsonl`、输出记录、会话目录 `session-catalog.json` 仍是事实来源。SQLite 存的是**可重建的索引和投影**，并保存任务隐藏、删除等用户意图。存储线程在操作时另写意图镜像，供重建和 JSON 模式使用（4.5）。
 2. **执行者确认实时状态。** 投影记录最近观测的运行和等待状态，界面接收变更。恢复连接后重新核对执行者，过期投影不能授权取消任务或批准请求。
-3. **一个会话数据根对应一个库**：L3 将库放在会话根的同级目录 `.codeshell-state/<根目录名的 SHA-256>/current/state.sqlite`。同一父目录下的两个会话根各用各的库，旧版本枚举会话目录时也不会看到 SQLite 文件。默认的 Desktop 和 TUI 共享同一个根，所以共享同一个库；serve 默认使用 `<dataDir>/worker/sessions`，不同身份使用各自的根（`headless-server.ts:146`、`chat-session-manager.ts:201`），这些范围不会混在一个库里。
+3. **一个会话数据根对应一个库**：L3 将库放在会话根的同级目录 `.codeshell-state/<根目录名的 SHA-256>/current/state.sqlite`。同一父目录下的两个会话根各用各的库，旧版本枚举会话目录时也不会看到 SQLite 文件。默认的 Desktop 和 TUI 共享同一个根，所以共享同一个库；serve 默认使用 `<dataDir>/worker/sessions`，不同身份使用各自的根（`headless-server.ts:146`、`chat-session-manager.ts:201`），这些范围不会混在一个库里。审批记录（`approval-log/`）也放在这个容器里，它不能重建：删容器重建索引时不要连它一起删。
 4. **驱动按能力加载**：`node:sqlite`（Node ≥ 22.13，Electron ≥ 35）或 `bun:sqlite`，上面一层很薄的同步接口。core 仍然声明支持 Node 20.10，无法加载驱动时，会话列表扫描原文件；存储线程仍可用时，任务投影和用户意图使用 JSON（4.4–4.5）。存储线程本身退出时，在途请求报错，未经确认的用户操作不会报告成功或自动重试。
 5. **写入顺序固定**：先写事实来源（JSON），再写索引。索引写失败不影响事实，由对账修复（4.3）。
 6. **Schema 迁移**：`schema_migrations` 表，迁移脚本只增不改。发现损坏或未知版本时，先检查其他进程是否仍持有连接；可安全隔离时将库及 WAL、SHM 一起移开，重新建库。用户意图表先从镜像恢复（4.5）。
