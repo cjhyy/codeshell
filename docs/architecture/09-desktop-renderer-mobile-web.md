@@ -554,6 +554,7 @@ localStorage 键（renderer 侧，节选）：`codeshell.view`、`codeshell.uiLa
 - `App.tsx:1951` 活动会话变化 → `pet.setActiveSession(engineSessionId)`；`settlePetPeek` → `pet.markAttentionReceipt`。
 - 「Focus」标签（`pet/focus/`，`PetWorldPane` 右栏的第三个标签）只用窗口 API `taskInbox.focusRead / focusEdit / focusOrganize / onFocusChanged`（三个操作加一个变化通知），不另开 IPC。`useFocus` 在标签可见时读一次总览和整理状态，之后只在收到 `taskInbox:focusChanged` 时再读，不轮询；Main 在整理开始、每一批、结束和每次保存修改后广播。详情和日报用 `useFocusView` 按页读，一页 14 天，最多 90 天。
 - 「Focus」标签和「最近会话」里的「整理」是同一次整理（`focusOrganize("start")`，正在跑就加入）。没有新内容时不调用模型；一次整理最多问模型 6 次，用 API 模型时每次提问可能先问后台任务模型、再问主模型，最多 12 次调用。
+- 每天自动整理：Mimi 设置 › 记忆 ›「Focus 与日报」（`pet/settings/FocusOrganizeField.tsx`）写用户设置 `pet.focus.organize`，三项是开关 `enabled`（默认关）、时间 `time`（默认 22:30）和模型 `modelKey`（不填就跟随 Mimi）。Main 的 `petProactive` 把它同步成系统定时规则 `system-focus-organize`，动作是 `{ mode: "organize" }`，和晨报、收工小结用同一套规则。到点后 Host 的规则调度器回调 Main 的 `petProactive.fire`，调用同一个整理（`focusOrganizer.start("schedule")`，正在跑就加入）。Mimi 启动前和停止后都不跑。电脑睡过了头，醒来补跑一次，最多补 24 小时内的；和晨报不同，第二天补跑照样整理。选的模型对手动和定时整理都生效。选的模型不可用时整理直接失败（`model-unavailable`），不换用别的模型；外部模型失败也不改用 API 模型。这条规则在 Mimi 设置 › 规则 里带「Mimi 自带」标记，在那里开关等于改设置；Mimi 的 Triggers / ManageTrigger 工具不列它。
 - 修改都走 `focusEdit`：Focus 的改名、笔记、结束 / 重新打开、合并、删除；会话的移动、不计入 / 恢复计入；单条记录的删除。被拒绝时回 `refused` 和原因，界面翻译成整句；版本对不上（`stale`）时重读，并提示再试一次。
 - 记录能不能打开：CodeShell 会话已经删除的行不能点；Claude Code / Codex 的记录带会话目录，按外部会话打开（`focusSessions.ts` 的 `focusOpenTarget`）。
 
