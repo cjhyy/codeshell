@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { translate, type TFunction } from "../../i18n";
+import { focus as focusStrings } from "../../i18n/ns/focus";
 import type {
   FocusOrganizeStatus,
   FocusOverview,
@@ -132,6 +133,17 @@ describe("focus texts", () => {
     expect(focusFailureText(en, failed({ code: "timeout", by: "external" }))).toBe(
       "Organizing failed: the model did not answer in time (no API model was used instead)",
     );
+  });
+
+  test("Focus is never called 跟进, 事项 or 主线, in either language", () => {
+    const strings = (value: unknown): string[] =>
+      typeof value === "string"
+        ? [value]
+        : Object.values(value as Record<string, unknown>).flatMap(strings);
+    const all = strings(focusStrings);
+    expect(all.length).toBeGreaterThan(100);
+    for (const word of ["跟进", "事项", "主线"])
+      expect(all.filter((text) => text.includes(word))).toEqual([]);
   });
 
   test("a refused change says why, with the limit it ran into", () => {

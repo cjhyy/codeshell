@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import React, { act } from "react";
+import React, { act, Activity } from "react";
 import { createRoot } from "react-dom/client";
 import type {
+  FocusDaysView,
   FocusEditReply,
   FocusItem,
   FocusOrganizeStatus,
@@ -10,7 +11,7 @@ import type {
 import { ensureMiniDom, flushMicrotasks, waitForRender } from "../../test-utils/renderHook";
 ensureMiniDom();
 const { ToastProvider } = await import("../../ui/ToastProvider");
-const { useFocus } = await import("./useFocus");
+const { useFocus, useFocusView } = await import("./useFocus");
 type FocusData = ReturnType<typeof useFocus>;
 
 const ITEM: FocusItem = {
@@ -109,6 +110,32 @@ async function mount(active: boolean) {
   return { container, state, render, unmount: () => act(async () => root.unmount()) };
 }
 
+/** The day reports as `useFocusView` reads them; `mode` hides the view without unmounting it. */
+async function mountDays(limit: number) {
+  const container = document.createElement("div");
+  const root = createRoot(container as unknown as HTMLElement);
+  const state = { current: { view: null as FocusDaysView | null } };
+  function Probe({ pages }: { pages: number }) {
+    state.current = useFocusView({ view: "days", limit: pages }, 0);
+    return null;
+  }
+  const render = (pages: number, mode: "visible" | "hidden" = "visible") =>
+    act(async () => {
+      root.render(
+        <Activity mode={mode}>
+          <Probe pages={pages} />
+        </Activity>,
+      );
+      await flushMicrotasks();
+    });
+  await render(limit);
+  return { state, render, unmount: () => act(async () => root.unmount()) };
+}
+
+function page(text: string): FocusDaysView {
+  return { days: [{ day: "2026-12-08", text, records: [] }], more: true };
+}
+
 describe("useFocus", () => {
   test("reads when shown, again on each change notice, and never while hidden", async () => {
     const fake = install();
@@ -159,6 +186,67 @@ describe("useFocus", () => {
         await new Promise((resolve) => setTimeout(resolve, 20));
       });
       expect(view.state.current.overview?.items[0]?.title).toBe("B");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a read that comes back after the view was hidden is dropped", async () => {
+    const fake = install();
+    let resolveFirst: (value: FocusOverview) => void = () => undefined;
+    fake.read = () => new Promise<FocusOverview>((resolve) => (resolveFirst = resolve));
+    const view = await mount(true);
+    try {
+      await view.render(false);
+      await act(async () => {
+        resolveFirst(overview("A"));
+        await flushMicrotasks();
+      });
+      expect(view.state.current.overview).toBeNull();
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a page read that comes back late, after the next page was asked for, is dropped", async () => {
+    const fake = install();
+    const pending: Array<(view: FocusDaysView) => void> = [];
+    fake.read = () => new Promise((resolve) => pending.push(resolve));
+    const view = await mountDays(14);
+    try {
+      // 加载更早的: the same view asks for more days.
+      await view.render(28);
+      expect(fake.reads).toEqual([
+        { view: "days", limit: 14 },
+        { view: "days", limit: 28 },
+      ]);
+      await act(async () => {
+        pending[1]!(page("28 天的报告"));
+        await flushMicrotasks();
+      });
+      expect(view.state.current.view?.days[0]?.text).toBe("28 天的报告");
+      await act(async () => {
+        pending[0]!(page("14 天的报告"));
+        await flushMicrotasks();
+      });
+      expect(view.state.current.view?.days[0]?.text).toBe("28 天的报告");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a page read that comes back while its view is hidden is dropped", async () => {
+    const fake = install();
+    let resolveFirst: (view: FocusDaysView) => void = () => undefined;
+    fake.read = () => new Promise((resolve) => (resolveFirst = resolve));
+    const view = await mountDays(14);
+    try {
+      await view.render(14, "hidden");
+      await act(async () => {
+        resolveFirst(page("藏起来之后才到的"));
+        await flushMicrotasks();
+      });
+      expect(view.state.current.view).toBeNull();
     } finally {
       await view.unmount();
     }

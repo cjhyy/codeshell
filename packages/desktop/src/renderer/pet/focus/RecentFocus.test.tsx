@@ -41,11 +41,14 @@ const snapshot: MimiRecentSessionsSnapshot = {
 
 let restore = () => {};
 afterEach(() => restore());
-function setup(days: FocusDaysView = { days: [], more: false }) {
+function setup(
+  days: FocusDaysView = { days: [], more: false },
+  sessions: MimiRecentSessionsSnapshot = snapshot,
+) {
   const installed = kit.installFocusFake({
     getSettings: async () => ({ pet: { showExternalClaudeSessions: true } }),
     updateSettings: async () => undefined,
-    pet: { getRecentSessions: async () => snapshot },
+    pet: { getRecentSessions: async () => sessions },
   });
   restore = installed.restore;
   installed.fake.read = async (query) =>
@@ -139,6 +142,25 @@ describe("Focus in recent sessions", () => {
     try {
       expect(view.text()).not.toContain("昨天在排查手机端");
       expect(view.has("data-pet-recent-focus")).toBe(false);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a session whose id Focus cannot store has no Focus menu", async () => {
+    const odd = "cc 2/../x";
+    setup(undefined, {
+      ...snapshot,
+      sessions: [
+        ...snapshot.sessions,
+        { ...snapshot.sessions[0]!, sessionId: odd, title: "名字奇怪的会话" },
+      ],
+    });
+    const view = await mount();
+    try {
+      expect(view.has("data-pet-recent-row", `claude:${odd}`)).toBe(true);
+      expect(view.has("data-pet-recent-focus-menu", "claude:cc-1")).toBe(true);
+      expect(view.has("data-pet-recent-focus-menu", `claude:${odd}`)).toBe(false);
     } finally {
       await view.unmount();
     }
