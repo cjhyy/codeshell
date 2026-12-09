@@ -916,4 +916,11 @@ test("each week report is its own line; the view shows the one written last, of 
   // A week that does not start on a Monday is refused before anything is written.
   expect(() => week("2026-12-08", "周二开始的")).toThrow("Invalid Focus week");
   expect(readFileSync(file, "utf8").trim().split("\n")).toHaveLength(4);
+  // One week read by its Monday: its newest report, whichever week was written last.
+  const of = (monday: string) =>
+    (open().run({ type: "read", query: { view: "week", week: monday } }, permit()) as FocusWeekView)
+      .report;
+  expect(of("2026-12-07")).toMatchObject({ week: "2026-12-07", text: "本周第二版" });
+  expect(of("2026-11-30")).toMatchObject({ week: "2026-11-30", text: "上周重写" });
+  expect(of("2026-11-23")).toBeUndefined();
 });

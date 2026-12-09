@@ -403,8 +403,12 @@ export function focusDaysView(
   };
 }
 
-/** The week report generated last, whichever week it covers; a copy. */
-export function focusWeekView(state: FocusState): FocusWeekView {
+/** The week report generated last, whichever week it covers, or the newest of `week`; a copy. */
+export function focusWeekView(state: FocusState, week?: string): FocusWeekView {
+  if (week !== undefined) {
+    const report = state.weeks.get(week);
+    return report ? { report: { week, ...report } } : {};
+  }
   let newest: [string, { text: string; at: number; by: "external" | "api" }] | undefined;
   for (const entry of state.weeks)
     if (

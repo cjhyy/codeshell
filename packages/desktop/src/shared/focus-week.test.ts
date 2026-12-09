@@ -8,7 +8,7 @@ import {
   focusWeekBody,
   focusWeekday,
 } from "./focus-log.js";
-import { focusWeekRequest, focusWeekStart } from "./focus-week.js";
+import { focusWeekRequest, focusWeekStart, focusWeekStartOf } from "./focus-week.js";
 
 /** The seven days of the week that starts on `monday`. */
 const weekDays = (monday: string) =>
@@ -78,6 +78,19 @@ describe("Focus week window", () => {
     expect(focusWeekStart(local(2026, 11, 2, 0, 0))).toBe("2026-11-02");
   });
 
+  test("a calendar day's week is found by the same count, whatever the zone", () => {
+    for (const tz of ["America/New_York", "Asia/Shanghai"]) {
+      process.env.TZ = tz;
+      for (const day of weekDays("2026-12-07")) {
+        expect(focusWeekStartOf(day)).toBe("2026-12-07");
+        expect(focusWeekStartOf(day, "last")).toBe("2026-11-30");
+      }
+      // Across a month and a year.
+      expect(focusWeekStartOf("2027-01-01")).toBe("2026-12-28");
+      expect(focusWeekStartOf("2026-03-01", "last")).toBe("2026-02-16");
+    }
+  });
+
   test("calendar days move by whole days whatever the zone", () => {
     for (const tz of ["America/New_York", "Europe/Berlin", "Australia/Lord_Howe"]) {
       process.env.TZ = tz;
@@ -138,9 +151,20 @@ describe("Focus week requests and stored reports", () => {
     );
   });
 
-  test("the week view takes no parameter", () => {
+  test("the week view reads the report written last, or one week's by its Monday", () => {
     expect(focusViewQuery({ view: "week" })).toEqual({ view: "week" });
-    expect(() => focusViewQuery({ view: "week", week: "2026-12-07" })).toThrow(
+    expect(focusViewQuery({ view: "week", week: "2026-12-07" })).toEqual({
+      view: "week",
+      week: "2026-12-07",
+    });
+    for (const bad of [
+      { view: "week", week: "2026-12-08" },
+      { view: "week", week: "this" },
+      { view: "week", week: null },
+      { view: "week", week: "2026-12-07", limit: 1 },
+    ])
+      expect(() => focusViewQuery(bad)).toThrow();
+    expect(() => focusViewQuery({ view: "week", week: "2026-12-08" })).toThrow(
       "Invalid Focus view",
     );
   });

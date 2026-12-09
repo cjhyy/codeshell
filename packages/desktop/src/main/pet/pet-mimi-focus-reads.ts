@@ -6,15 +6,17 @@ import {
   type FocusLogResult,
   type FocusRecordView,
 } from "../../shared/focus-log.js";
+import { focusWeekStartOf, type FocusWeekChoice } from "../../shared/focus-week.js";
 import { hostTimezoneOffsetMin } from "./pet-notice-policy.js";
 import { localIsoTime } from "./pet-notice-reply-interpreter.js";
 
 /**
  * What Mimi's read-only Focus tool sees (design §9): the open Focuses, one
- * Focus's note and latest records, the day reports and the newest week
+ * Focus's note and latest records, the day reports and this or last week's
  * report, read from the log on the Host's storage thread when she asks.
  * Every answer is bounded; no session folder ever leaves main. Times are
- * owner-local ISO.
+ * owner-local ISO, and the dates a question is about (today, this week) are
+ * counted here, never left to the model.
  */
 
 /** Open Focuses in one `list`. */
@@ -50,6 +52,13 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
   const iso = (ms: number) => localIsoTime(ms, offset(ms));
   /** The owner's date now, by the same clock and offset as every time in an answer. */
   const today = () => iso(now()).slice(0, 10);
+  /** A week's dates, Monday to Sunday, counted as the Focus tab counts them. */
+  const weekOf = (choice: FocusWeekChoice) => {
+    const from = focusWeekStartOf(today(), choice);
+    return { from, to: focusShiftDay(from, 6) };
+  };
+  /** What "today" and "this week" are, for a question about them. */
+  const calendar = () => ({ today: today(), thisWeek: weekOf("this") });
 
   /** A record as Mimi reads it: what was done, when, and in which session. */
   const record = (row: FocusRecordView) => ({
@@ -70,6 +79,7 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
     const open = overview.items.filter((item) => !item.closed);
     return {
       now: iso(now()),
+      ...calendar(),
       ...(overview.status.lastRunAt !== undefined
         ? { lastOrganizedAt: iso(overview.status.lastRunAt) }
         : {}),
@@ -151,6 +161,7 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
           : {}),
       }));
       return {
+        ...calendar(),
         from: first,
         to: last,
         days: listed,
@@ -171,17 +182,17 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
     return result;
   }
 
-  async function week() {
-    const { report } = await deps.read({ type: "read", query: { view: "week" } });
+  async function week(choice: FocusWeekChoice) {
+    const asked = weekOf(choice);
+    const { report } = await deps.read({
+      type: "read",
+      query: { view: "week", week: asked.from },
+    });
     return {
-      report: report
-        ? {
-            from: report.week,
-            to: focusShiftDay(report.week, 6),
-            writtenAt: iso(report.at),
-            text: report.text,
-          }
-        : null,
+      ...calendar(),
+      week: asked,
+      // None written for that week: its days are still there to read.
+      report: report ? { writtenAt: iso(report.at), text: report.text } : null,
     };
   }
 
@@ -193,7 +204,7 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
       if (query.action === "list") return list();
       if (query.action === "get") return get(query.item);
       if (query.action === "day") return days(query.day ?? today(), query.days);
-      return week();
+      return week(query.week);
     },
   };
 }

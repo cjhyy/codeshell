@@ -131,7 +131,7 @@ export interface FocusWeekReport extends FocusWeekBody {
   at: number;
 }
 
-/** The newest week report stored, whichever week it covers. */
+/** The newest week report stored, whichever week it covers, or the asked week's newest. */
 export interface FocusWeekView {
   report?: FocusWeekReport;
 }
@@ -151,7 +151,8 @@ export type FocusViewQuery =
   | { view: "overview" }
   | { view: "item"; item: string | null; before?: string; limit?: number }
   | { view: "days"; before?: string; limit?: number }
-  | { view: "week" };
+  /** `week`: the Monday of the week to read; without it, the report written last. */
+  | { view: "week"; week?: string };
 
 /** One organize run at a time across app instances: a short lease next to the log. */
 export interface FocusClaim {
@@ -737,8 +738,11 @@ export function focusViewQuery(input: unknown): FocusViewQuery {
     };
   }
   if (view === "week") {
-    fields(input, "Focus view", ["view"]);
-    return { view };
+    const value = fields(input, "Focus view", ["view", "week"]);
+    if (value.week === undefined) return { view };
+    const week = day(value.week);
+    if (focusWeekday(week) !== 1) throw Error("Invalid Focus view");
+    return { view, week };
   }
   throw Error("Invalid Focus view");
 }

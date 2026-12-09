@@ -125,7 +125,7 @@ export class FocusLogStore {
       if (call.type === "plan") return focusPlan(this.state, call.now, this.bytes);
       const query = call.query;
       if (query.view === "overview") return focusOverview(this.state, this.bytes);
-      if (query.view === "week") return focusWeekView(this.state);
+      if (query.view === "week") return focusWeekView(this.state, query.week);
       const gone = this.goneSessions();
       return query.view === "item"
         ? focusItemView(this.state, query.item, query.before, query.limit, gone)

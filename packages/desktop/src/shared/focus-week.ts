@@ -16,11 +16,15 @@ import {
 /** The week `now` is in, or the one before it. */
 export type FocusWeekChoice = "this" | "last";
 
-/** The Monday that starts the local week of `now`, or of the week before. */
-export function focusWeekStart(now: number, choice: FocusWeekChoice = "this"): string {
-  const today = focusDay(now);
+/** The Monday that starts the week of the calendar day `today`, or of the week before. */
+export function focusWeekStartOf(today: string, choice: FocusWeekChoice = "this"): string {
   const back = ((focusWeekday(today) + 6) % 7) + (choice === "last" ? 7 : 0);
   return focusShiftDay(today, -back);
+}
+
+/** The Monday that starts the local week of `now`, or of the week before. */
+export function focusWeekStart(now: number, choice: FocusWeekChoice = "this"): string {
+  return focusWeekStartOf(focusDay(now), choice);
 }
 
 /** Why a week report was not written: the same reasons an organize run gives. */

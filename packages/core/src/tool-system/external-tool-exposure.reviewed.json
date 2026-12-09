@@ -101,7 +101,7 @@
     "status": "exposed",
     "requires": "mimi-host",
     "reason": "Reads bounded Focus records (open Focuses, one Focus's note and records, day and week reports) through the current Mimi turn's Host reader. Main checks the Mimi Session and live owner authorization before and after reading. It cannot edit a note, create a Focus or start organizing.",
-    "contractFingerprint": "bfc93c3b40ea15f4c0611d7cb8152a573a89f4ca66657253c3037d5d2ed6dfa4"
+    "contractFingerprint": "cd5f72f466bdd53d9fff88c0c93e062f3d7514c183f7a1d93b08b4f99a1b3465"
   },
   {
     "tool": "FollowUps",

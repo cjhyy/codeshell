@@ -18,6 +18,10 @@ export type PetFocusAction = (typeof PET_FOCUS_ACTIONS)[number];
 /** One `day` read covers at most this many days. */
 export const PET_FOCUS_DAYS_MAX = 7;
 
+/** The week a `week` read is about: Monday to Sunday, by the owner's local calendar. */
+export const PET_FOCUS_WEEKS = ["this", "last"] as const;
+export type PetFocusWeek = (typeof PET_FOCUS_WEEKS)[number];
+
 export type PetFocusQuery =
   /** Open Focuses, latest activity first. */
   | { action: "list" }
@@ -25,8 +29,8 @@ export type PetFocusQuery =
   | { action: "get"; item: string }
   /** `days` day reports up to `day` (owner-local, YYYY-MM-DD; today when absent). */
   | { action: "day"; day?: string; days: number }
-  /** The newest week report. */
-  | { action: "week" };
+  /** The weekly report of this week (when absent) or last week; the host counts the dates. */
+  | { action: "week"; week: PetFocusWeek };
 
 const FOCUS_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
 const DAY = /^\d{4}-\d{2}-\d{2}$/u;
@@ -49,8 +53,13 @@ function isPetFocusDay(value: unknown): value is string {
 export function parsePetFocusQuery(value: unknown): PetFocusQuery | undefined {
   if (!isRecord(value)) return undefined;
   const { action } = value;
-  if (action === "list" || action === "week")
-    return onlyKeys(value, ["action"]) ? { action } : undefined;
+  if (action === "list") return onlyKeys(value, ["action"]) ? { action } : undefined;
+  if (action === "week") {
+    const week = value.week ?? "this";
+    return onlyKeys(value, ["action", "week"]) && (week === "this" || week === "last")
+      ? { action, week }
+      : undefined;
+  }
   if (action === "get")
     return onlyKeys(value, ["action", "item"]) &&
       typeof value.item === "string" &&

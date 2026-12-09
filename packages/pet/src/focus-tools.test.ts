@@ -25,7 +25,12 @@ function requester(reply: unknown = { focuses: [] }) {
 describe("Focus query protocol", () => {
   test("accepts the four declared shapes and nothing else", () => {
     expect(parsePetFocusQuery({ action: "list" })).toEqual({ action: "list" });
-    expect(parsePetFocusQuery({ action: "week" })).toEqual({ action: "week" });
+    // This week unless last week is asked for; the host counts the dates.
+    expect(parsePetFocusQuery({ action: "week" })).toEqual({ action: "week", week: "this" });
+    expect(parsePetFocusQuery({ action: "week", week: "last" })).toEqual({
+      action: "week",
+      week: "last",
+    });
     expect(parsePetFocusQuery({ action: "get", item: ITEM })).toEqual({
       action: "get",
       item: ITEM,
@@ -39,6 +44,8 @@ describe("Focus query protocol", () => {
     for (const bad of [
       { action: "list", limit: 5 },
       { action: "week", week: "2026-12-07" },
+      { action: "week", week: "next" },
+      { action: "week", week: "this", day: "2026-12-08" },
       { action: "get" },
       { action: "get", item: "0.12 发版" },
       { action: "get", item: ITEM.toUpperCase() },
@@ -80,6 +87,12 @@ describe("Focus tool", () => {
     });
     expect(await focusTool({ action: "get", item: ITEM }, ctx, request)).toStartWith("UNTRUSTED");
     expect(calls[1]!.args).toEqual({ action: "get", item: ITEM });
+    await focusTool({ action: "week", week: "last" }, ctx, request);
+    await focusTool({ action: "week" }, ctx, request);
+    expect(calls.slice(2).map((call) => call.args)).toEqual([
+      { action: "week", week: "last" },
+      { action: "week", week: "this" },
+    ]);
   });
 
   test("an invalid query never reaches the host", async () => {
@@ -89,11 +102,12 @@ describe("Focus tool", () => {
       { action: "get" },
       { action: "list", item: ITEM },
       { action: "day", days: 30 },
+      { action: "week", week: "2026-11-30" },
       { action: "edit", item: ITEM },
     ])
       expect(await focusTool(args, ctx, request)).toStartWith("Error: Focus needs");
     expect(await focusTool({ action: "list", note: "x" }, ctx, request)).toBe(
-      "Error: Focus accepts only action, item, day and days.",
+      "Error: Focus accepts only action, item, day, days and week.",
     );
     expect(calls).toEqual([]);
   });
