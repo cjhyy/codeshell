@@ -215,6 +215,11 @@ const statusLine = (pane, text) =>
   pane.locator("[data-focus-status]").getByText(text, { exact: true }).waitFor();
 /** One of the tab's Focuses, by id; "other" is 其他. */
 const focusRow = (pane, id) => pane.locator(`[data-focus-item="${id}"]`);
+/**
+ * A row's session count. Its day reads 今天 against the window's clock, and 昨天
+ * once a run crosses local midnight, while the records keep the day they were stamped.
+ */
+const sessionCount = (count) => new RegExp(` · ${count} 个会话$`);
 /** Which rows the list shows, top to bottom. */
 const focusRows = (pane) =>
   pane
@@ -362,8 +367,8 @@ async function apiModel() {
     assert(release, `No Focus named ${RELEASE}: ${JSON.stringify(overview.items)}`);
     // The list: the new Focus with two sessions, the Codex session in 其他.
     await focusRow(pane, release).getByText(`${RELEASE}`, { exact: true }).waitFor();
-    await focusRow(pane, release).getByText("今天 · 2 个会话").waitFor();
-    await focusRow(pane, "other").getByText("今天 · 1 个会话").waitFor();
+    await focusRow(pane, release).getByText(sessionCount(2)).waitFor();
+    await focusRow(pane, "other").getByText(sessionCount(1)).waitFor();
     assert.deepEqual(await focusRows(pane), [release, "other"]);
     // The day report: the model's line for the day, and all three records.
     await pane.locator('[data-focus-view="days"]').click();
@@ -387,7 +392,7 @@ async function apiModel() {
     await win.getByText(`已移到「${PHONE}」`, { exact: true }).waitFor();
     await pane.getByText("这里还没有记录", { exact: true }).waitFor();
     await pane.locator('[data-focus-back="true"]').click();
-    await focusRow(pane, phone).getByText("今天 · 1 个会话").waitFor();
+    await focusRow(pane, phone).getByText(sessionCount(1)).waitFor();
     // Same last activity, so their order is not part of this.
     assert.deepEqual((await focusRows(pane)).sort(), [phone, release].sort());
 
@@ -471,7 +476,7 @@ async function apiModel() {
     win = await launch(fixture.env, fixture.mainEntry);
     pane = await openFocusTab(win);
     await focusRow(pane, release).getByText(RENAMED, { exact: true }).waitFor();
-    await focusRow(pane, release).getByText("今天 · 3 个会话").waitFor();
+    await focusRow(pane, release).getByText(sessionCount(3)).waitFor();
     assert.deepEqual(await focusRows(pane), [release]);
     await pane.locator('[data-focus-view="days"]').click();
     report = pane.locator(`[data-focus-day="${today}"]`);
