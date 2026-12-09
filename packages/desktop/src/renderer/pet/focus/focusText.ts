@@ -305,6 +305,8 @@ export function focusWeekFailureText(t: TFunction, failed: FocusFailedWeek): str
   switch (failed.code) {
     case "no-model":
       return t("focus.week.failure.noModel");
+    case "model-unavailable":
+      return t("focus.week.failure.modelUnavailable");
     case "invalid-answer":
       return t("focus.week.failure.invalidAnswer");
     case "timeout":

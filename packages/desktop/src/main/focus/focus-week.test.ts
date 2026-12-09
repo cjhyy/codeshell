@@ -38,7 +38,7 @@ const REPORT = JSON.stringify({
 function harness(
   options: {
     answers?: Answer[];
-    channel?: "external" | "api" | "none";
+    channel?: "external" | "api" | "none" | "unavailable";
     /** The storage call that fails. */
     failOn?: FocusLogCall["type"];
     patch?: Partial<FocusWeekDeps>;
@@ -287,6 +287,19 @@ describe("a week report that fails stores nothing", () => {
       week: "2026-12-07",
       code: "no-model",
     });
+    expect(f.report()).toBeUndefined();
+  });
+
+  test("the model chosen for Focus is gone: nothing is asked in its place", async () => {
+    // Its source still hands over a model; the report must not ask it.
+    const f = seeded({ channel: "unavailable" });
+    expect(await f.weekly.start("this")).toEqual({
+      status: "failed",
+      at: T0,
+      week: "2026-12-07",
+      code: "model-unavailable",
+    });
+    expect(f.asked).toEqual([]);
     expect(f.report()).toBeUndefined();
   });
 

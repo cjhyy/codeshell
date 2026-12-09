@@ -30,7 +30,7 @@ export function focusWeekStart(now: number, choice: FocusWeekChoice = "this"): s
 /** Why a week report was not written: the same reasons an organize run gives. */
 export type FocusWeekFailure = Extract<
   FocusOrganizeFailure,
-  "no-model" | "invalid-answer" | "timeout" | "provider" | "storage"
+  "no-model" | "model-unavailable" | "invalid-answer" | "timeout" | "provider" | "storage"
 >;
 
 export type FocusWeekResult =

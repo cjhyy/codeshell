@@ -136,6 +136,67 @@ function setup(
   return { focus, store, steps, starts, sent, claims };
 }
 
+/** An API model served here, so a test sees that it was never called; and the settings naming it. */
+async function servedApi() {
+  const api: string[] = [];
+  const server = createServer((request, response) => {
+    api.push(`${request.method} ${request.url}`);
+    response.writeHead(500).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  cleanups.push(() => void server.close());
+  const settings = {
+    credentials: [
+      {
+        id: "fixture-key",
+        catalogId: "openai",
+        apiKey: "unused-fixture-key",
+        baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+      },
+    ],
+    modelConnections: [
+      {
+        id: "main",
+        catalogId: "openai",
+        tag: "text",
+        model: "gpt-4o",
+        credentialId: "fixture-key",
+      },
+    ],
+    defaults: { text: "main" },
+  };
+  return { api, settings };
+}
+
+/** One Claude Code record this week, so a week report has something to ask about. */
+function recordThisWeek(store: FocusLogStore) {
+  store.run(
+    {
+      type: "run",
+      run: {
+        trigger: "manual",
+        by: "external",
+        newItems: [],
+        records: [
+          {
+            session: "claude:s1",
+            day: DAY,
+            item: null,
+            text: "看了 a025",
+            title: "a025",
+            source: "claude",
+            at: T0,
+          },
+        ],
+        days: [],
+        seen: [],
+        left: 0,
+      },
+    },
+    new Int32Array(new SharedArrayBuffer(4)),
+  );
+}
+
 describe("Focus in Main's composition", () => {
   test("an external question runs as Focus's hidden Session and is removed once its runtime stops", async () => {
     const f = setup();
@@ -216,61 +277,9 @@ describe("Focus in Main's composition", () => {
 
   test("a week report fails the way organizing does when the external model is not there", async () => {
     // An API model is set up too, served here: the external model failing must not reach it.
-    const api: string[] = [];
-    const server = createServer((request, response) => {
-      api.push(`${request.method} ${request.url}`);
-      response.writeHead(500).end();
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    cleanups.push(() => void server.close());
-    const f = setup({
-      runtime: false,
-      settings: {
-        credentials: [
-          {
-            id: "fixture-key",
-            catalogId: "openai",
-            apiKey: "unused-fixture-key",
-            baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
-          },
-        ],
-        modelConnections: [
-          {
-            id: "main",
-            catalogId: "openai",
-            tag: "text",
-            model: "gpt-4o",
-            credentialId: "fixture-key",
-          },
-        ],
-        defaults: { text: "main" },
-      },
-    });
-    f.store.run(
-      {
-        type: "run",
-        run: {
-          trigger: "manual",
-          by: "external",
-          newItems: [],
-          records: [
-            {
-              session: "claude:s1",
-              day: DAY,
-              item: null,
-              text: "看了 a025",
-              title: "a025",
-              source: "claude",
-              at: T0,
-            },
-          ],
-          days: [],
-          seen: [],
-          left: 0,
-        },
-      },
-      new Int32Array(new SharedArrayBuffer(4)),
-    );
+    const { api, settings } = await servedApi();
+    const f = setup({ runtime: false, settings });
+    recordThisWeek(f.store);
     expect(await f.focus.weekly.start("this")).toMatchObject({
       status: "failed",
       code: "provider",
@@ -279,6 +288,24 @@ describe("Focus in Main's composition", () => {
       // The log keeps Focus's own line, never the notice reply's.
       detail: "the external runtime is not ready",
     });
+    expect(api).toEqual([]);
+  });
+
+  test("a week report asks no model when the one chosen for Focus is gone", async () => {
+    // Mimi is on Claude Code and an API model is served here: neither stands in for it.
+    const { api, settings } = await servedApi();
+    const f = setup({
+      settings: {
+        ...settings,
+        pet: { chatModelKey: "claude-code/sonnet", focus: { organize: { modelKey: "removed" } } },
+      },
+    });
+    recordThisWeek(f.store);
+    expect(await f.focus.weekly.start("this")).toMatchObject({
+      status: "failed",
+      code: "model-unavailable",
+    });
+    expect(f.steps).toEqual(["log:read", "log:read"]);
     expect(api).toEqual([]);
   });
 

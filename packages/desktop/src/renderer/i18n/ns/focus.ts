@@ -154,6 +154,8 @@ export const focus = {
         loadFailed: "读不到周报",
         failure: {
           noModel: "周报生成失败：请先在设置里选择后台任务模型",
+          modelUnavailable:
+            "周报生成失败：选定的整理模型已不可用，没有换用其他模型。请到 Mimi 设置 › 记忆 里重新选择",
           invalidAnswer: "周报生成失败：模型的回答格式不对",
           timeout: "周报生成失败：模型没有按时回答",
           provider: "周报生成失败：模型调用出错",
@@ -349,6 +351,8 @@ export const focus = {
         loadFailed: "Could not read the weekly report",
         failure: {
           noModel: "The weekly report failed: choose a background task model in Settings first",
+          modelUnavailable:
+            "The weekly report failed: the chosen organize model is no longer available, and no other model was used. Choose another in Mimi settings › Memory",
           invalidAnswer: "The weekly report failed: the model's answer was not in the right format",
           timeout: "The weekly report failed: the model did not answer in time",
           provider: "The weekly report failed: the model call failed",

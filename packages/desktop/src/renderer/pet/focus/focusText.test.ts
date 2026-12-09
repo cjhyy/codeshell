@@ -354,6 +354,12 @@ describe("week report text", () => {
     expect(focusWeekFailureText(zh, failed("no-model"))).toBe(
       "周报生成失败：请先在设置里选择后台任务模型",
     );
+    expect(focusWeekFailureText(zh, failed("model-unavailable"))).toBe(
+      "周报生成失败：选定的整理模型已不可用，没有换用其他模型。请到 Mimi 设置 › 记忆 里重新选择",
+    );
+    expect(focusWeekFailureText(en, failed("model-unavailable"))).toBe(
+      "The weekly report failed: the chosen organize model is no longer available, and no other model was used. Choose another in Mimi settings › Memory",
+    );
     expect(focusWeekFailureText(zh, failed("invalid-answer", { by: "external" }))).toBe(
       "周报生成失败：模型的回答格式不对",
     );

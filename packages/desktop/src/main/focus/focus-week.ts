@@ -109,12 +109,13 @@ export function createFocusWeekly(deps: FocusWeekDeps) {
       try {
         source = deps.models();
       } catch (error) {
-        // The settings that name the model could not be read.
+        // The models could not be put together; nothing was asked.
         return ended({ code: "provider", detail: reason(error) });
       }
       const { channel, models } = source;
-      // No model to ask, or the one chosen for Focus is gone: nothing is asked in its place.
-      if (channel === "none" || channel === "unavailable") return ended({ code: "no-model" });
+      if (channel === "none") return ended({ code: "no-model" });
+      // The model chosen for Focus no longer resolves: nothing is asked in its place.
+      if (channel === "unavailable") return ended({ code: "model-unavailable" });
       let failure: unknown;
       const answer = await askModels<WeekAnswer>({
         models,
