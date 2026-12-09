@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTestHome } from "../../../../../tests/helpers/test-home.js";
@@ -58,6 +60,8 @@ function setup(
     leaseOwner?: string;
     /** What the external model answers, one per question; the organize answer after these. */
     answers?: string[];
+    /** More settings beside Mimi's external model. */
+    settings?: object;
   } = {},
 ) {
   const answers = [...(options.answers ?? [])];
@@ -67,7 +71,7 @@ function setup(
   mkdirSync(process.env.CODE_SHELL_HOME!, { recursive: true });
   writeFileSync(
     join(process.env.CODE_SHELL_HOME!, "settings.json"),
-    JSON.stringify({ pet: { chatModelKey: "claude-code/sonnet" } }),
+    JSON.stringify({ pet: { chatModelKey: "claude-code/sonnet" }, ...options.settings }),
   );
   const store = new FocusLogStore(join(home, "sessions"));
   const steps: string[] = [];
@@ -211,7 +215,37 @@ describe("Focus in Main's composition", () => {
   });
 
   test("a week report fails the way organizing does when the external model is not there", async () => {
-    const f = setup({ runtime: false });
+    // An API model is set up too, served here: the external model failing must not reach it.
+    const api: string[] = [];
+    const server = createServer((request, response) => {
+      api.push(`${request.method} ${request.url}`);
+      response.writeHead(500).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => void server.close());
+    const f = setup({
+      runtime: false,
+      settings: {
+        credentials: [
+          {
+            id: "fixture-key",
+            catalogId: "openai",
+            apiKey: "unused-fixture-key",
+            baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+          },
+        ],
+        modelConnections: [
+          {
+            id: "main",
+            catalogId: "openai",
+            tag: "text",
+            model: "gpt-4o",
+            credentialId: "fixture-key",
+          },
+        ],
+        defaults: { text: "main" },
+      },
+    });
     f.store.run(
       {
         type: "run",
@@ -245,6 +279,7 @@ describe("Focus in Main's composition", () => {
       // The log keeps Focus's own line, never the notice reply's.
       detail: "the external runtime is not ready",
     });
+    expect(api).toEqual([]);
   });
 
   test("the sessions are read only once the projects have been reported", async () => {
