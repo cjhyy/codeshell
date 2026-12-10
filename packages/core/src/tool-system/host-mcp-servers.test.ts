@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import {
   HOST_MCP_SERVERS_ENV,
   encodeHostMcpServers,
+  MAX_HOST_MCP_INSTRUCTIONS_LENGTH,
   hostApprovalTools,
+  hostMcpInstructions,
   readHostMcpServers,
   withHostMcpServers,
 } from "./host-mcp-servers.js";
@@ -12,6 +14,26 @@ function env(value: string | undefined): NodeJS.ProcessEnv {
 }
 
 describe("host-owned MCP servers", () => {
+  test("binds usage instructions to the exact host declaration only", () => {
+    const name = "host:fixture";
+    const source = env(
+      encodeHostMcpServers({ [name]: { command: "/fixture/proxy", instructions: "  Use it.  " } }),
+    );
+    const config = readHostMcpServers(source)[name]!;
+    expect(config).not.toHaveProperty("instructions");
+    expect(hostMcpInstructions(name, config, source)).toBe("Use it.");
+    // A workspace server that reuses the name does not inherit the guidance.
+    expect(hostMcpInstructions(name, { ...config, command: "/other" }, source)).toBeUndefined();
+    expect(hostMcpInstructions(name, config, {})).toBeUndefined();
+  });
+
+  test("rejects a declaration set with invalid or oversized instructions", () => {
+    for (const instructions of [42, "x".repeat(MAX_HOST_MCP_INSTRUCTIONS_LENGTH + 1)]) {
+      const raw = JSON.stringify({ "host:fixture": { command: "/fixture", instructions } });
+      expect(readHostMcpServers(env(raw))).toEqual({});
+    }
+  });
+
   test("round-trips a stdio declaration with the host: prefix", () => {
     const encoded = encodeHostMcpServers({
       "host:cua-driver": {

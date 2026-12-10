@@ -196,6 +196,7 @@ import {
   prepareInstructionContext,
 } from "./engine-instruction-context.js";
 import { formatMcpConnectionFailures } from "../tool-system/mcp-health.js";
+import { hostToolGuidance } from "./host-tool-guidance.js";
 import {
   buildRunToolContext,
   buildRunPermissionPipeline,
@@ -3489,7 +3490,10 @@ export class Engine {
     }
 
     return {
-      promptComposer: new PromptComposer(createPromptComposerConfig(surface.behaviorSnapshot())),
+      promptComposer: new PromptComposer({
+        ...createPromptComposerConfig(surface.behaviorSnapshot()),
+        hostToolGuidance: hostToolGuidance(mcpDisabled ? {} : mcpServers, surface, this.toolRegistry),
+      }),
       toolDefs,
       mcpFailureSummary: formatMcpConnectionFailures(mcpFailures),
       routedTools,

@@ -23,9 +23,19 @@ export interface HostMcpServerDeclaration {
   readonly hostApprovalTools?: readonly string[];
   readonly inlineImages?: boolean;
   readonly allowedTools?: readonly string[];
+  /**
+   * How to use this server's tools, written by the host. Shown to the model
+   * only while the server is connected and its tools are offered in the run,
+   * together with the exact names its tools are registered under.
+   */
+  readonly instructions?: string;
 }
 
+/** Bounds host-written usage guidance; longer text is rejected with the declaration. */
+export const MAX_HOST_MCP_INSTRUCTIONS_LENGTH = 4000;
+
 const approvalToolsByDeclaration = new WeakMap<MCPServerConfig, ReadonlySet<string>>();
+const instructionsByDeclaration = new WeakMap<MCPServerConfig, string>();
 
 const NAME_PATTERN = /^host:[A-Za-z0-9_.-]+$/;
 
@@ -79,6 +89,12 @@ export function readHostMcpServers(
     if (decl.inlineImages !== undefined && typeof decl.inlineImages !== "boolean") return {};
     if (decl.hostApprovalTools !== undefined && !isStringArray(decl.hostApprovalTools)) return {};
     if (decl.allowedTools !== undefined && !isStringArray(decl.allowedTools)) return {};
+    if (
+      decl.instructions !== undefined &&
+      (typeof decl.instructions !== "string" ||
+        decl.instructions.length > MAX_HOST_MCP_INSTRUCTIONS_LENGTH)
+    )
+      return {};
     out[name] = {
       name,
       transport: "stdio",
@@ -90,6 +106,8 @@ export function readHostMcpServers(
     };
     if (decl.hostApprovalTools?.length)
       approvalToolsByDeclaration.set(out[name]!, new Set(decl.hostApprovalTools));
+    const instructions = typeof decl.instructions === "string" ? decl.instructions.trim() : "";
+    if (instructions) instructionsByDeclaration.set(out[name]!, instructions);
   }
   return out;
 }
@@ -120,3 +138,18 @@ export function hostApprovalTools(
 
 // Tool metadata received from an MCP server cannot populate this registration.
 export const toolsWithHostApproval = new WeakSet<object>();
+
+/**
+ * The host's usage guidance for the exact stdio declaration it supplied. A
+ * workspace server with the same name never inherits it.
+ */
+export function hostMcpInstructions(
+  name: string,
+  config?: MCPServerConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  if (!config || !NAME_PATTERN.test(name)) return;
+  const declared = readHostMcpServers(env)[name];
+  if (!declared || !isDeepStrictEqual(declared, config)) return;
+  return instructionsByDeclaration.get(declared);
+}

@@ -117,6 +117,8 @@ export interface ComposerOptions {
   skillAllowlist?: string[];
   /** Volatile goal state used only in the trailing dynamic-context message. */
   goalToolState?: { hasGoal: boolean };
+  /** Guidance for this run's connected host-owned MCP tools (engine/host-tool-guidance.ts). */
+  hostToolGuidance?: string;
   /**
    * settings.memories.maxAge (days). When > 0, memories whose file mtime is
    * older than this are dropped from the injected memory context (TODO 8.1).
@@ -374,6 +376,7 @@ export class PromptComposer {
           : []),
       { key: "skill-gap", text: declaredSkillGap },
       ...capabilitySections,
+      { key: "host-tools", text: this.options.hostToolGuidance ?? "" },
       ...(memoryIndex ? [contextListSection("memory", memoryIndex)] : []),
       { key: "sources", text: sourcesContext },
       { key: "goal-tool", text: this.buildGoalToolContext() },

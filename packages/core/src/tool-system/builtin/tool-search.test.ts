@@ -339,6 +339,35 @@ describe("toolSearchTool — MCP visibility gate (worker-shared registry leak)",
   const gatedCtx = (r: ToolRegistry, allowed: string[]): ToolContext =>
     ({ toolRegistry: r, allowedMcpServers: new Set(allowed) }) as unknown as ToolContext;
 
+  it("points a short MCP tool name at the name it is registered under", async () => {
+    const r = registryWithMcp();
+    const out = await toolSearchTool(
+      { query: "select:list_pages" },
+      gatedCtx(r, ["chrome-devtools:chrome"]),
+    );
+    expect(out).toContain('Tool "list_pages" is registered as "mcp_chrome_chrome_list_pages"');
+    expect(out).not.toContain("Do not retry");
+    // A server the session did not enable is never revealed by the hint.
+    const hidden = await toolSearchTool({ query: "select:list_pages" }, gatedCtx(r, ["mine:srv"]));
+    expect(hidden).not.toContain("mcp_chrome_chrome_list_pages");
+  });
+
+  it("points a short MCP tool name at its registered name on the run surface", async () => {
+    const r = registryWithMcp();
+    const surface = new RunToolSurface([]);
+    surface.updateCatalog([
+      { name: "ToolSearch", description: "search", inputSchema: { type: "object" } },
+      callToolDef,
+      r.getToolDefinitions().find((d) => d.name === "mcp_mine_srv_doit")!,
+    ]);
+    const out = await toolSearchTool({ query: "select:doit" }, {
+      toolRegistry: r,
+      runToolSurface: surface,
+    } as unknown as ToolContext);
+    expect(out).toContain('Tool "doit" is registered as "mcp_mine_srv_doit"');
+    expect(surface.getSelection().discovered).not.toContain("doit");
+  });
+
   it("keyword search hides MCP tools from servers this session didn't enable", async () => {
     const r = registryWithMcp();
     const out = await toolSearchTool({ query: "chrome pages doit" }, gatedCtx(r, ["mine:srv"]));
