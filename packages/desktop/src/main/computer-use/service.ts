@@ -19,6 +19,7 @@ import {
   type CuaDriverHostOptions,
 } from "./cua-driver-host.js";
 import type { ComputerActivityBus } from "./computer-activity-bus.js";
+import { NATIVE_COMPUTER_USE_INSTRUCTIONS } from "./guidance.js";
 import type { ApplicationGrants } from "./app-grants.js";
 import type { InputGate } from "./input-gate.js";
 import { isSessionWideStop, onRunInterrupted } from "../run-stop-signals.js";
@@ -192,5 +193,10 @@ export function hostMcpServersEnv(current: CuaDriverHost | undefined = host): st
   if (!current) return undefined;
   const state = current.status().state;
   if (state !== "running") return undefined;
-  return encodeHostMcpServers({ [CUA_HOST_MCP_SERVER_NAME]: current.mcpDeclaration() });
+  return encodeHostMcpServers({
+    [CUA_HOST_MCP_SERVER_NAME]: {
+      ...current.mcpDeclaration(),
+      instructions: NATIVE_COMPUTER_USE_INSTRUCTIONS,
+    },
+  });
 }

@@ -12,6 +12,7 @@ import {
   setComputerUseControl,
   type CuaComputerUseInputs,
 } from "./service.js";
+import { NATIVE_COMPUTER_USE_INSTRUCTIONS } from "./guidance.js";
 import { InputGate } from "./input-gate.js";
 import {
   notifyRunInterrupted,
@@ -128,6 +129,9 @@ describe("Computer Use spike gates", () => {
       host.status().socketPath,
     ]);
     expect(parsed["host:cua-driver"].inlineImages).toBe(true);
+    // Native Sessions learn how to drive it, in the tools' short names.
+    expect(parsed["host:cua-driver"].instructions).toBe(NATIVE_COMPUTER_USE_INSTRUCTIONS);
+    expect(parsed["host:cua-driver"].instructions).toContain("get_window_state");
   });
 
   test("failed startup and stopped hosts are absent from worker declarations", async () => {

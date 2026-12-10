@@ -182,8 +182,18 @@ function formatSelectedDefinitions(
   const unavailable: string[] = [];
   for (const name of names) {
     const tool = byName.get(name);
-    if (tool) candidates.push(tool);
-    else unavailable.push(scoped ? unavailableTool(name) : `Tool "${name}" not found.`);
+    if (tool) {
+      candidates.push(tool);
+      continue;
+    }
+    const registeredAs = mcpToolsNamed(tools, name);
+    unavailable.push(
+      registeredAs.length
+        ? registeredUnderAnotherName(name, registeredAs)
+        : scoped
+          ? unavailableTool(name)
+          : `Tool "${name}" not found.`,
+    );
   }
   const entries: string[] = [];
   const loaded: string[] = [];
@@ -269,6 +279,19 @@ function definitionToSearchableTool(
     ...(registered?.mcpToolName ? { mcpToolName: registered.mcpToolName } : {}),
     permissionDefault: registered?.permissionDefault ?? "ask",
   };
+}
+
+/** MCP tools whose own (unprefixed) name is `name`, e.g. `list_windows`. */
+function mcpToolsNamed(tools: readonly ToolDefinition[], name: string): string[] {
+  return tools
+    .filter((tool) => (tool as Partial<RegisteredTool>).mcpToolName === name && tool.name !== name)
+    .map((tool) => tool.name)
+    .sort();
+}
+
+function registeredUnderAnotherName(name: string, registeredAs: readonly string[]): string {
+  const list = registeredAs.map((candidate) => `"${candidate}"`).join(", ");
+  return `Tool "${name}" is registered as ${list}. Select ${registeredAs.length > 1 ? "one of these exact names" : "that exact name"} instead.`;
 }
 
 function unavailableTool(name: string): string {
