@@ -8,6 +8,8 @@ breaking.
 
 ## [Unreleased]
 
+## [0.12.0-rc.9] - 2026-12-10
+
 ### Added
 
 - Mimi's workbench has a Focus tab. Organize reads recent CodeShell, Claude Code and Codex sessions, files them into Focuses and writes a report for each day. A Focus can be renamed, noted, ended, merged or deleted. A session can be moved to another Focus or left out of later runs, and a single record can be removed. Day reports copy as Markdown. One organize asks the model at most 6 times; with an API model each question may go to the background-task model and then the main model, so at most 12 calls. With nothing new, no model is called.
@@ -15,6 +17,24 @@ breaking.
 - Focus can organize once a day. Mimi settings › Memory › Focus & daily reports has the switch (off by default), the time (22:30 by default) and the model every organize uses (follows Mimi unless one is chosen). The daily run is one of Mimi's own rules in Mimi settings › Rules, where it can also be switched. A night the computer slept through is caught up once when CodeShell is next open, within 24 hours. A chosen model that can no longer be used makes organizing fail with that reason instead of switching to another model. The Focus tab's header says whether and when it runs and with which model, with a link to change it, and its row in Rules links to Memory as well.
 - The Focus tab's day reports start with a weekly report for this week or last week, Monday to Sunday by the local calendar. It is written from the week's day reports and records grouped by Focus, never from the notes, by the model organize uses: one question per report. A model chosen for Focus is asked alone, and one that can no longer be used makes the report fail with that reason instead of switching to another model; following Mimi with an API model, the question may go to the background-task model and then the main model. A week without records calls no model. Writing a week again keeps the older report in the log and shows the newest. A weekly report copies as Markdown.
 - Mimi has a read-only Focus tool. When the owner asks what they have been busy with or how a piece of work is going, she reads the open Focuses, one Focus's note and latest records, the day reports, or this or last week's weekly report. Its answers give today's date and this week's dates, counted by code. It answers only Mimi's own session during the owner's turn, also on an external Mimi runtime, and cannot change a note, create a Focus or start organizing.
+- The iPhone session list follows the Codex app: a project badge, the title, up to two lines of the newest message and its time. Only sessions started outside CodeShell carry a mark, "外部" with their Claude Code or Codex icon; the filters are 全部, CodeShell, Claude Code and Codex.
+- Mimi's briefs, notices and reports have their own page on the iPhone, newest first and apart from her conversation, opened from her avatar at the top, which shows a dot while one is unread.
+- On the iPhone, a message from WeChat is marked as such in Mimi's conversation, and so is the reply that went back to WeChat: what WeChat actually received.
+- The morning brief has a 【昨天做了】 part from the closure summaries of yesterday's sessions, including Claude Code and Codex sessions, and reports interrupted work once. A brief sent to WeChat is also kept in Mimi's Desktop conversation.
+- Phone notifications go through the CodeShell account the computer is signed in to; no push gateway or credential file is needed. A phone that sent Mimi a message is told when she has replied, or could not finish, and the notification opens her conversation.
+- The approvals page records the approvals and answers people make, wherever they make them. Automatic approvals are not recorded.
+- The task center has an Interrupted group. Work interrupted more than 7 days ago is no longer listed, and finished sub-agents are titled by their task instead of the raw prompt.
+- A history-gap notice can be dismissed; the choice is remembered per conversation on that client.
+
+### Changed
+
+- The iPhone chat folds tool steps by default. The composer can attach from the camera, photos or files, images show as thumbnails that open full size, and the draft survives leaving the page. Mimi opens from the centre of the tab bar; her avatar at the top opens her activity.
+- iPhone settings are split into Account (with the current computer and disconnect), Computer (models, default permissions, Mimi and usage), Project (plugins, Skill, MCP and models) and Phone.
+- Mimi's page on the iPhone shows only the owner's messages and Mimi's final replies, like the Desktop chat, without her reasoning, tool calls or sub-agents. The Recent activity list was removed; Claude Code and Codex sessions open from the session list.
+- Viewing a Claude Code session on the iPhone no longer starts the CLI; it starts with the first message. Opening it reads the transcript from its end and needs two round trips instead of four.
+- A browser task shows as one card that collects its actions and progress and keeps its handoff actions in view.
+- AI review lists the reviewed scope first, explains the difference between an independent review and a draft in the chat, and shows running, partial coverage, empty results and finding counts.
+- Skill listings share their description budget across namespaces, so skills from Panel Apps and plugins keep a description.
 
 ### Removed
 
@@ -24,6 +44,17 @@ breaking.
 ### Fixed
 
 - The hidden sessions that Mimi's notice replies, importance checks, briefs and heartbeats leave in CodeShell when it runs on Claude Code or Codex are deleted at the next start, once 15 minutes old, like leftover Focus questions.
+- Creating a session on the iPhone while the connection was coming back did nothing. It now waits for the computer, says so, and reports a failure instead of returning silently.
+- Mimi on the iPhone could stay at "已送达" without a reply. The phone now asks the computer for the reply of every delivered message that has none, and shows why when there is no reply.
+- On the iPhone, Mimi's live output arrives without a Desktop window showing her session, and her page keeps the last conversation while it reloads.
+- Every native Mimi turn on an API model and every hosted automation run ended as an unverified external write, with the reply replaced by a warning.
+- A native Desktop session with computer use reported it as unavailable, because its prompt named the tools differently from how they are registered.
+- An external Mimi runtime could end a turn without an answer after its tool budget; images sent from the phone are shown as images.
+- Phones showed sessions waiting for approvals nobody could answer.
+- On the iPhone, usage and quota work over the account relay, a transient failure no longer asks to verify the computer again, and Settings opens without waiting for the configuration.
+- Phone conversations keep their photos and draft across retries, and an external file change is shown as such.
+- A Desktop started from a Claude Code terminal no longer passes that session's variables to the Claude Code runtime.
+- Closing the image preview after keyboard use no longer leaves a focus ring on its close button, and its toolbar no longer drags the window.
 
 ## [0.12.0-rc.8] - 2026-12-09
 
