@@ -21,6 +21,8 @@ import {
   MIMI_REPLY_FAILED,
   MIMI_REPLY_TIMEOUT,
   mimiConversationRows,
+  readMimiChatNotes,
+  type MimiChatNote,
   type MimiChannelMark,
   mimiPendingAnswers,
   repliedMimiInputs,
@@ -162,7 +164,36 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
     };
   }, [api, visible, online, targetKey, reloadHistory]);
 
-  const conversation = useMemo(() => mimiConversationRows(items, outcomes), [items, outcomes]);
+  // Briefs, notices and delivery receipts exist only in her transcript; read
+  // them whenever her Session changes and every minute for a brief sent while
+  // this page is open.
+  const [notes, setNotes] = useState<MimiChatNote[]>([]);
+  const notesUnsupported = useRef(false);
+  const itemCount = items.length;
+  useEffect(() => {
+    if (!visible || !online || !viewing || notesUnsupported.current) return;
+    let active = true;
+    const read = () =>
+      void api.read("/api/v1/mobile-workbench/mimi/notes").then(
+        (value) => {
+          const sessionId = (value as { sessionId?: unknown } | undefined)?.sessionId;
+          if (active && sessionId === viewing) setNotes(readMimiChatNotes(value));
+        },
+        (error) => {
+          if (error instanceof WorkbenchCapabilityMissing) notesUnsupported.current = true;
+        },
+      );
+    read();
+    const timer = setInterval(read, 60_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [api, visible, online, viewing, itemCount, app.chat.run]);
+  const conversation = useMemo(
+    () => mimiConversationRows(items, outcomes, notes),
+    [items, outcomes, notes],
+  );
   const chronological = conversation.rows;
   const fresh = useMemo(() => [...chronological].reverse(), [chronological]);
   // Returning to Mimi shows what this page last showed while her history

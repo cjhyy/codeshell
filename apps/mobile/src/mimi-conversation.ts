@@ -34,11 +34,51 @@ const CHANNEL_NAMES: Record<string, string> = {
   discord: "Discord",
 };
 
+function channelName(channel: string | undefined): string | undefined {
+  return channel ? (CHANNEL_NAMES[channel] ?? channel) : undefined;
+}
+
 /** The chat channel a message came from, by its `im:<channel>:` input id. */
 export function mimiChannelName(clientMessageId: string | undefined): string | undefined {
   if (!clientMessageId?.startsWith("im:")) return undefined;
-  const channel = clientMessageId.split(":", 3)[1];
-  return channel ? (CHANNEL_NAMES[channel] ?? channel) : undefined;
+  return channelName(clientMessageId.split(":", 3)[1]);
+}
+
+/**
+ * A line only Mimi's transcript holds (GET /mimi/notes): a brief, notice or
+ * report, or the receipt of what a turn actually sent. `replaces` stands in
+ * for that turn's reply; anything else follows the turn of `after`.
+ */
+export type MimiChatNote = {
+  id: string;
+  text: string;
+  after?: string;
+  replaces?: string;
+  channel?: string;
+};
+
+/** The notes of a /mimi/notes response; anything malformed is left out. */
+export function readMimiChatNotes(value: unknown): MimiChatNote[] {
+  const notes = (value as { notes?: unknown } | undefined)?.notes;
+  if (!Array.isArray(notes)) return [];
+  return notes.flatMap((note) => {
+    if (!note || typeof note.id !== "string" || typeof note.text !== "string") return [];
+    const optional = (key: string) =>
+      typeof note[key] === "string" && note[key] ? { [key]: note[key] as string } : {};
+    return [
+      {
+        id: note.id,
+        text: note.text,
+        ...optional("after"),
+        ...optional("replaces"),
+        ...optional("channel"),
+      },
+    ];
+  });
+}
+
+function noteRow(note: MimiChatNote): ChatItem {
+  return { kind: "assistant", id: "note:" + note.id, text: note.text, reasoning: "", done: true };
 }
 
 /** A row's tie to a chat channel: a message from it, or a reply sent back to it. */
@@ -94,8 +134,9 @@ export function repliedMimiInputs(items: readonly ChatItem[]): ReadonlySet<strin
 export function mimiConversation(
   items: readonly ChatItem[],
   outcomes: Readonly<Record<string, MimiReplyOutcome>> = {},
+  notes: readonly MimiChatNote[] = [],
 ): ChatItem[] {
-  return mimiConversationRows(items, outcomes).rows;
+  return mimiConversationRows(items, outcomes, notes).rows;
 }
 
 /**
@@ -103,13 +144,32 @@ export function mimiConversation(
  * as such, and so is the reply that turn sent back. The reply sent is her
  * GatewayReply text when she used it (her own text after it is not what the
  * channel received), otherwise her last reply.
+ *
+ * Notes are placed as the Desktop chat places them: a receipt replaces its
+ * turn's reply, a brief or notice follows the turn before it, and one whose
+ * turn is older than what is loaded comes first.
  */
 export function mimiConversationRows(
   items: readonly ChatItem[],
   outcomes: Readonly<Record<string, MimiReplyOutcome>> = {},
+  notes: readonly MimiChatNote[] = [],
 ): { rows: ChatItem[]; marks: ReadonlyMap<string, MimiChannelMark> } {
   const rows: ChatItem[] = [];
   const marks = new Map<string, MimiChannelMark>();
+  const inputs = new Set(
+    items.flatMap((item) =>
+      item.kind === "user" && item.clientMessageId ? [item.clientMessageId] : [],
+    ),
+  );
+  const replacing = new Map<string, MimiChatNote>();
+  const following = new Map<string, MimiChatNote[]>();
+  for (const note of notes) {
+    if (note.replaces) {
+      if (inputs.has(note.replaces)) replacing.set(note.replaces, note);
+    } else if (note.after && inputs.has(note.after))
+      following.set(note.after, [...(following.get(note.after) ?? []), note]);
+    else rows.push(noteRow(note));
+  }
   let channel: string | undefined;
   let sent: { id: string; text: string } | undefined;
   const shown = new Set(items.flatMap((item) => (isReply(item) ? [item.text.trim()] : [])));
@@ -117,7 +177,12 @@ export function mimiConversationRows(
   let reply: AssistantItem | undefined;
   let errors: ChatItem[] = [];
   const close = () => {
-    if (channel && sent) {
+    const receipt = owner ? replacing.get(owner) : undefined;
+    const to = channelName(receipt?.channel) ?? channel;
+    if (receipt) {
+      rows.push(noteRow(receipt));
+      if (to) marks.set("note:" + receipt.id, { channel: to, direction: "to" });
+    } else if (channel && sent) {
       rows.push({
         kind: "assistant",
         id: "gateway:" + sent.id,
@@ -148,6 +213,7 @@ export function mimiConversationRows(
         rows.push({ kind: "system", id: "mimi-timeout:" + owner, text: MIMI_REPLY_TIMEOUT });
     }
     rows.push(...errors);
+    for (const note of owner ? (following.get(owner) ?? []) : []) rows.push(noteRow(note));
     reply = undefined;
     sent = undefined;
     errors = [];

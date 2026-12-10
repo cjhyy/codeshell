@@ -5,6 +5,7 @@ import {
   MIMI_REPLY_TIMEOUT,
   mimiConversation,
   mimiConversationRows,
+  readMimiChatNotes,
   mimiPendingAnswers,
   repliedMimiInputs,
   type MimiPendingInput,
@@ -148,4 +149,36 @@ test("a WeChat message is marked, and so is what Mimi sent back: her GatewayRepl
     u4: { channel: "微信", direction: "from" },
     a4: { channel: "微信", direction: "to" },
   });
+});
+
+test("briefs and receipts from her transcript sit where the Desktop chat shows them", () => {
+  const items: ChatItem[] = [
+    user("u1", "im:wechat:a"),
+    said("a1", "模型原话"),
+    user("u2", "mobile-b"),
+    said("a2", "好的"),
+  ];
+  const notes = readMimiChatNotes({
+    notes: [
+      { id: "old-brief", text: "【早报】\n前天", after: "not-loaded" },
+      { id: "first", text: "最早的提醒" },
+      { id: "receipt", text: "实际发到微信的话", replaces: "im:wechat:a", channel: "wechat" },
+      { id: "brief", text: "【早报】\n昨天做了两件事", after: "mobile-b" },
+      { id: "orphan", text: "不显示", replaces: "not-loaded" },
+      { id: 3, text: "malformed" },
+      null,
+    ],
+  });
+  const { rows, marks } = mimiConversationRows(items, {}, notes);
+  expect(rows.map((row) => row.id)).toEqual([
+    "note:old-brief",
+    "note:first",
+    "u1",
+    "note:receipt",
+    "u2",
+    "a2",
+    "note:brief",
+  ]);
+  expect(marks.get("note:receipt")).toEqual({ channel: "微信", direction: "to" });
+  expect(readMimiChatNotes(undefined)).toEqual([]);
 });
