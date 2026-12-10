@@ -29,6 +29,15 @@ export function mobileWorkbench(options: {
   mimiSessionId?: () => Promise<string | undefined>;
   /** The desktop character (MimiAppearance id); the phone shows its avatar. */
   mimiAppearance?: () => string | undefined;
+  /**
+   * Mimi finished a message this phone sent. The phone shows the notification
+   * only while it is not open, so this fires for every finished turn.
+   */
+  notifyPhone?: (
+    deviceId: string,
+    outcome: "mimiReply" | "mimiFailed",
+    clientMessageId: string,
+  ) => void;
 }) {
   const mimiReplies = new MobileMimiReplies();
   const mimiSessionId = async () => {
@@ -172,6 +181,11 @@ export function mobileWorkbench(options: {
             mimiSessionId,
             onLateFailure: (error) => console.warn("[mobile-workbench] Mimi turn failed", error),
             replies: mimiReplies,
+            ...(options.notifyPhone &&
+              typeof body.clientMessageId === "string" && {
+                settled: (outcome: "mimiReply" | "mimiFailed") =>
+                  options.notifyPhone!(ctx.deviceId, outcome, body.clientMessageId as string),
+              }),
           },
         );
       } catch (error) {

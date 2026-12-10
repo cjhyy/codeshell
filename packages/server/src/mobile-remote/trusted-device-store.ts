@@ -152,6 +152,14 @@ export class TrustedDeviceStore {
     return this.readAll().some((d) => d.id === id && !d.revokedAt && d.pushOptedIn === true);
   }
 
+  /** The device's current notification address id, if it has one. */
+  pushHandle(id: string): string | undefined {
+    const device = this.readAll().find((d) => d.id === id && !d.revokedAt);
+    return typeof device?.pushSubscription?.handle === "string"
+      ? device.pushSubscription.handle
+      : undefined;
+  }
+
   async pushRecipients(): Promise<
     ReadonlyMap<string, NonNullable<TrustedDevice["pushSubscription"]>>
   > {

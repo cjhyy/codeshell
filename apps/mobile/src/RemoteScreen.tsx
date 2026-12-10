@@ -130,7 +130,6 @@ export function RemoteScreen({
     discoverExternalCliSessions: false,
     externalRoomApprovals: tab === "mimi" || !!roomRoute,
   });
-  useNotificationOpen(app.reauthenticate ?? app.reconnectNow);
   const relay = !!(target.relay || target.accountRelay);
   const insets = useSafeAreaInsets();
   const keyboardVisible = useKeyboardVisible();
@@ -158,6 +157,13 @@ export function RemoteScreen({
   };
   const [settingsTarget, setSettingsTarget] = useState<SettingsTarget | null>(null);
   const [mimiSettings, setMimiSettings] = useState(false);
+  // A Mimi notification opens her conversation; others just resume the connection.
+  useNotificationOpen(app.reauthenticate ?? app.reconnectNow, (kind) => {
+    if (kind !== "mimiReply" && kind !== "mimiFailed") return;
+    setMimiSettings(false);
+    setPlace("computer");
+    selectTab("mimi");
+  });
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
   // Where tasks run. Switching only changes the visible surface: the computer
   // workbench stays mounted, so its session, scroll position and draft survive.

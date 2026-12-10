@@ -1,5 +1,5 @@
 import { classifyHostRequest } from "@cjhyy/code-shell-host";
-import { MobilePushGateway } from "./push-gateway.js";
+import type { MobilePushGateway, MobilePushNotice } from "./push-gateway.js";
 import { stampApprovalClock } from "./approval-clock.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { networkInterfaces } from "node:os";
@@ -165,7 +165,7 @@ export class RemoteHostManager extends EventEmitter {
 
   constructor(private readonly opts: RemoteHostManagerOptions) {
     super();
-    this.push = opts.pushGateway ?? MobilePushGateway.configured(opts.devices);
+    this.push = opts.pushGateway;
     this.accountAccess = new AccountRelayAccessGate(opts.devices, (id) => this.revokeDevice(id));
     // Bundled main is out/main/index.mjs → mobile app is the sibling out/mobile.
     const here = dirname(fileURLToPath(import.meta.url));
@@ -940,7 +940,7 @@ export class RemoteHostManager extends EventEmitter {
     return undefined;
   }
 
-  notifyPairedPhones(kind: "approval" | "reminder", eventId: string, deviceId?: string): void {
+  notifyPairedPhones(kind: MobilePushNotice, eventId: string, deviceId?: string): void {
     if (this.started && this.push)
       void this.push
         .notify(kind, eventId, deviceId)

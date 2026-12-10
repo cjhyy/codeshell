@@ -10,6 +10,7 @@ import {
   type NativeContextRequest,
 } from "@cjhyy/code-shell-server/account";
 import type { PrivateHostPeer } from "../native-peer.js";
+import { sendAccountPush, type MobilePushPath } from "@cjhyy/code-shell-server/mobile-remote";
 
 export type AccountIdentity = { origin: string; accountId: string };
 export type CloudAuthority = ReturnType<CloudAccountManager["nativeAuthority"]>;
@@ -22,7 +23,8 @@ export type CloudAction =
   | { op: "links"; input: CloudAccountLinksRequest }
   | { op: "profile"; input: CloudAccountProfileRequest }
   | { op: "overview"; identity: AccountIdentity }
-  | { op: "context"; input: NativeContextRequest };
+  | { op: "context"; input: NativeContextRequest }
+  | { op: "push"; path: MobilePushPath; body: object };
 export interface NativeCloudRequest {
   flow: string;
   action: CloudAction;
@@ -122,6 +124,19 @@ export class HostedCloudAccount {
           return m.context(action.input, current, scoped);
         case "overview":
           return m.overview(action.identity, current, scoped);
+        case "push": {
+          // Phone notifications go through the signed-in account; its token
+          // never leaves this process.
+          const status = m.status();
+          if (status.state !== "signed-in" || !status.origin || !status.account) return undefined;
+          const token = await m.getCredential(status.origin, status.account.id, scoped);
+          return sendAccountPush(
+            { origin: status.origin, token },
+            action.path,
+            action.body,
+            scoped,
+          );
+        }
         case "cancel":
           return m.cancelSignIn();
         case "logout":
