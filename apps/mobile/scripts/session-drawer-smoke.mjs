@@ -221,16 +221,22 @@ try {
   assert.equal(await button(nativeNames[0]).count(), 0);
   await button("codeshell").last().click();
   await tab("时间").click();
-  await filter("Codex").click();
+  // CodeShell's own sessions stay CodeShell's whichever CLI runs them.
+  await filter("CodeShell").click();
+  await button(nativeNames[0]).waitFor();
   await button(nativeNames[1]).waitFor();
-  assert.equal(await button(nativeNames[0]).count(), 0);
-  await page.getByRole("switch", { name: "外部会话" }).click();
+  assert.deepEqual(requests, []);
+  // A CLI filter lists only sessions started outside CodeShell, and turns them on.
+  await filter("Codex").click();
   await button("检查 iPhone 配对").waitFor();
+  assert.ok(await page.getByRole("switch", { name: "外部会话" }).isChecked());
+  assert.equal(await button(nativeNames[1]).count(), 0);
+  assert.equal(await button(nativeNames[0]).count(), 0);
   assert.deepEqual(requests, [["codex", false]]);
   await button("加载更多会话").click();
   await button("上周的 Codex 讨论").waitFor();
   order = await rowOrder();
-  assert.ok(order.indexOf("检查 iPhone 配对") < order.indexOf(nativeNames[1]));
+  assert.ok(order.indexOf("检查 iPhone 配对") < order.indexOf("上周的 Codex 讨论"));
   if (process.env.DRAWER_SCREENSHOTS)
     await page.screenshot({
       animations: "disabled",
@@ -276,7 +282,7 @@ try {
   await page.getByText("Codex 外部会话在电脑上未开启。", { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: chronological order, inline project expansion and paging, native and external provider filters, scoped CLI open and return, separate Codex and Claude Code launch actions with project selection and retry.",
+    "PASS: chronological order, inline project expansion and paging, CodeShell and external provider filters, scoped CLI open and return, separate Codex and Claude Code launch actions with project selection and retry.",
   );
 } finally {
   await browser.close();

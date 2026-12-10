@@ -9,16 +9,17 @@ export const providerNames: Record<SessionSource, string> = {
   codex: "Codex",
   claude: "Claude Code",
 };
-const providerIcons: Record<SessionSource, number> = {
-  codeshell: require("../assets/providers/codeshell.png"),
+const externalIcons: Record<Exclude<SessionSource, "codeshell">, number> = {
   codex: require("../assets/providers/codex.png"),
   claude: require("../assets/providers/claude-code.png"),
 };
 
 /**
  * One conversation in the phone session list: project avatar, "项目#标题"
- * with the time on the right, the newest message underneath and the provider
- * mark in the bottom-right corner.
+ * with the time on the right and the newest message underneath. A session
+ * started outside CodeShell carries "外部" and its CLI's mark in the
+ * bottom-right corner; CodeShell's own sessions carry nothing there, whatever
+ * runs them.
  */
 export const SessionListRow = memo(function SessionListRow({
   title,
@@ -89,11 +90,16 @@ export const SessionListRow = memo(function SessionListRow({
               <Text style={styles.badgeText}>待审批</Text>
             </View>
           )}
-          <Image
-            source={providerIcons[source]}
-            style={styles.provider}
-            accessibilityIgnoresInvertColors
-          />
+          {source !== "codeshell" && (
+            <View style={styles.external}>
+              <Text style={styles.externalText}>外部</Text>
+              <Image
+                source={externalIcons[source]}
+                style={styles.provider}
+                accessibilityIgnoresInvertColors
+              />
+            </View>
+          )}
         </View>
       </View>
     </Pressable>
@@ -155,4 +161,14 @@ const styles = StyleSheet.create({
   },
   badgeText: { color: colors.warn, fontSize: 11, fontWeight: "600" },
   provider: { width: 16, height: 16 },
+  external: {
+    ...ui.row,
+    gap: 4,
+    borderRadius: 6,
+    paddingLeft: 5,
+    paddingRight: 2,
+    paddingVertical: 1,
+    backgroundColor: colors.panelAlt,
+  },
+  externalText: { color: colors.muted, fontSize: 11, fontWeight: "600" },
 });
