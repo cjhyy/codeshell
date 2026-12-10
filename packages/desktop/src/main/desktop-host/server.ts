@@ -382,10 +382,6 @@ export class DesktopHostServer {
     }
   }
 
-  sessionOwner(sessionId: string): number | null {
-    return this.sessions.owner(sessionId);
-  }
-
   setOwner(sessionId: string, owner: number | null, externalRelease = false): void {
     if (owner !== null && owner !== this.sessions.owner(sessionId))
       this.revokeMobileRuns(sessionId);

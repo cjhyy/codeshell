@@ -41,7 +41,6 @@ export function bindHostWorker(
     output?: HostOutput;
     historyFence?: OutputHistoryFence;
     observeMobileRun?: DesktopHostServer["observeMobileRun"];
-    sessionOwner?: (sessionId: string) => number | null;
     runOperations?: HostRunOperations;
     observeWorkerLine?(line: ParsedWorkerLine): void;
     workerExited?(generation: number): void;
@@ -469,11 +468,7 @@ export function bindHostWorker(
     },
     pauseOutput: (paused: boolean) => core.pauseOutput(paused),
     publish(frames: OutputPublication[]) {
-      const deliveries = routeAudienceOutput(
-        frames,
-        audiences,
-        observers.sessionOwner ?? (() => null),
-      );
+      const deliveries = routeAudienceOutput(frames, audiences);
       if (deliveries.length) post({ type: "audience-output", outputs: deliveries });
       const observed = frames.filter(({ envelope }) => {
         if (allDeltas || deltaSessions.has(envelope.sessionId)) return true;

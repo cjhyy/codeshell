@@ -35,7 +35,6 @@ interface Binding {
   pending?: {
     seq: number;
     epoch: string;
-    ownerWebContentsId: number;
     outputCursor?: string;
   };
   mirroring?: boolean;
@@ -196,20 +195,23 @@ export class MobileOutputRecovery {
       sessionId: entry.sessionId,
       seq: entry.seq,
       epoch: entry.epoch,
-      ownerWebContentsId: entry.ownerWebContentsId,
       ...(typeof cursor === "string" && cursor.length <= 2048 && { outputCursor: cursor }),
     });
   }
 
+  /**
+   * Live output follows the phone's own read grant (authenticated socket,
+   * selected Session, unchanged Session authority). Which Desktop window, if
+   * any, shows the Session is not part of it.
+   */
   mirrorHint(entry: OwnedOutputHint, viewers?: ReadonlySet<string>): void {
-    if (!this.deps.owner || !this.deps.authenticated) return;
+    if (!this.deps.authenticated) return;
     for (const binding of this.bindings.values()) {
       if (binding.sessionId !== entry.sessionId || (viewers && !viewers.has(binding.viewerId)))
         continue;
       binding.pending = {
         seq: entry.seq,
         epoch: entry.epoch,
-        ownerWebContentsId: entry.ownerWebContentsId,
         ...(entry.outputCursor !== undefined && { outputCursor: entry.outputCursor }),
       };
       if (binding.authority && !binding.mirroring) this.pendingMirrors.add(binding);
@@ -240,8 +242,7 @@ export class MobileOutputRecovery {
     binding.pending = undefined;
     const valid = () =>
       this.bindings.get(binding.viewerId) === binding &&
-      this.deps.authenticated?.(binding.viewerId, binding.deviceId) === true &&
-      this.deps.owner?.(binding.sessionId) === header.ownerWebContentsId;
+      this.deps.authenticated?.(binding.viewerId, binding.deviceId) === true;
     try {
       if (!valid() || (await this.deps.authority(binding.sessionId)) !== binding.authority)
         throw new Error("selected stream unavailable");

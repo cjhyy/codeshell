@@ -335,9 +335,8 @@ export class AgentBridge implements PetStateBridge {
     report: (event, details) => dlog("bridge", event, details),
   };
   private forwardedStreamEvents = 0;
-  private readonly audiences = new OutputAudienceConnections(
-    (bindings) => this.core.hostedOutput?.setOutputAudiences(bindings),
-    (id) => this.panelOwnerWebContentsId(id),
+  private readonly audiences = new OutputAudienceConnections((bindings) =>
+    this.core.hostedOutput?.setOutputAudiences(bindings),
   );
   readonly mobileOutput: Pick<OutputAudienceConnections, "setViewers" | "setMobileSink"> = this.audiences;
   private deltaReaders = new Map<string, number>();
@@ -718,13 +717,11 @@ export class AgentBridge implements PetStateBridge {
       }
     }
     const ownerWebContentsId = this.panelOwnerWebContentsId(sessionId);
-    if (ownerWebContentsId !== undefined) {
-      for (const tap of this.ownedExternalTaps) {
-        try {
-          tap({ sessionId, event, seq, epoch, ownerWebContentsId }, true);
-        } catch {
-          /* read-only observer */
-        }
+    for (const tap of this.ownedExternalTaps) {
+      try {
+        tap({ sessionId, event, seq, epoch, ownerWebContentsId }, true);
+      } catch {
+        /* read-only observer */
       }
     }
   }
@@ -2551,7 +2548,7 @@ export class AgentBridge implements PetStateBridge {
     return () => this.externalSessionTaps.delete(listener);
   }
 
-  /** Observe the same committed snapshot entry delivered to its Desktop owner. */
+  /** Observe each committed external-runtime entry, whether or not a Desktop window shows it. */
   subscribeOwnedExternalStream(tap: (entry: OwnedExternalStreamEntry, hosted?: boolean) => void): () => void {
     this.ownedExternalTaps.add(tap);
     return () => this.ownedExternalTaps.delete(tap);
@@ -2918,13 +2915,11 @@ export class AgentBridge implements PetStateBridge {
         // Read-only observers cannot turn a committed output into a retry.
       }
     }
-    if (entry?.ownerWebContentsId !== undefined) {
-      for (const tap of this.ownedExternalTaps) {
-        try {
-          tap({ ...entry, ownerWebContentsId: entry.ownerWebContentsId });
-        } catch {
-          // Read-only observers cannot turn a committed output into a retry.
-        }
+    for (const tap of entry ? this.ownedExternalTaps : []) {
+      try {
+        tap(entry!);
+      } catch {
+        // Read-only observers cannot turn a committed output into a retry.
       }
     }
     return entry !== undefined;

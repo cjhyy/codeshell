@@ -684,12 +684,7 @@ function mirrorFixture() {
     });
   const publish = (event: StreamEvent) => {
     const entry = snapshots.append("external", event);
-    service.mirrorOwned({
-      ...entry,
-      sessionId: "external",
-      epoch: snapshots.epoch,
-      ownerWebContentsId: 77,
-    });
+    service.mirrorOwned({ ...entry, sessionId: "external", epoch: snapshots.epoch });
     return entry;
   };
   return {
@@ -703,6 +698,9 @@ function mirrorFixture() {
     },
     ownerChange: () => {
       owner = 88;
+    },
+    ownerless: () => {
+      owner = undefined;
     },
     incarnationChange: () => {
       authority = "replacement";
@@ -723,7 +721,7 @@ test("a hosted cursor is recovered only by viewers selected when its frame was p
   f.replies.length = 0;
   const entry = f.snapshots.append("external", { type: "text_delta", text: "selected" });
   f.service.mirrorHint(
-    { sessionId: "external", seq: entry.seq, epoch: f.snapshots.epoch, ownerWebContentsId: 77 },
+    { sessionId: "external", seq: entry.seq, epoch: f.snapshots.epoch },
     new Set(["already-connected"]),
   );
   await flushMirror();
@@ -749,7 +747,32 @@ test("owned mirror targets exact selected viewers, preserving Main seq/epoch and
     });
 });
 
-for (const change of ["revoke", "ownerChange", "incarnationChange"] as const) {
+// A Desktop window opening, closing or switching the Session is not a read
+// grant: phones keep following it (Mimi and background runs have no window).
+for (const change of ["ownerChange", "ownerless"] as const) {
+  test(`owned mirror keeps delivering after ${change}`, async () => {
+    const f = mirrorFixture();
+    await f.select();
+    f[change]();
+    f.replies.length = 0;
+    const entry = f.publish({ type: "text_delta", text: "still live" });
+    await flushMirror();
+    expect(f.replies).toEqual([
+      {
+        viewer: "tab",
+        event: {
+          type: "session.stream",
+          sessionId: "external",
+          epoch: f.snapshots.epoch,
+          seq: entry.seq,
+          event: { type: "text_delta", text: "still live" },
+        },
+      },
+    ]);
+  });
+}
+
+for (const change of ["revoke", "incarnationChange"] as const) {
   test(`owned mirror drops captured output after ${change} during asynchronous authority`, async () => {
     const f = mirrorFixture();
     await f.select();

@@ -6,7 +6,6 @@ import type { AudienceOutput, OutputAudiences } from "../../shared/output-audien
 export function routeAudienceOutput(
   frames: readonly OutputPublication[],
   audiences: OutputAudiences,
-  owner: (sessionId: string) => number | null,
 ): AudienceOutput[] {
   const deliveries: AudienceOutput[] = [];
   for (const { origin, envelope, line } of frames) {
@@ -24,8 +23,8 @@ export function routeAudienceOutput(
           : { type: "raw" as const, line };
       deliveries.push({ target: "mobile", viewers, output });
     } else if (origin === "owned" && seq !== undefined && epoch) {
-      const ownerWebContentsId = owner(sessionId);
-      if (ownerWebContentsId === null) continue;
+      // Whether a Desktop window shows the Session does not matter: each phone's
+      // read grant is checked again before its frame is sent.
       const cursor = (event as { outputCursor?: unknown } | null)?.outputCursor;
       deliveries.push({
         target: "mobile",
@@ -35,7 +34,6 @@ export function routeAudienceOutput(
           sessionId,
           seq,
           epoch,
-          ownerWebContentsId,
           ...(typeof cursor === "string" && cursor.length <= 2048 && { outputCursor: cursor }),
         },
       });
