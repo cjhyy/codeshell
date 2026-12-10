@@ -84,6 +84,11 @@ export async function sendMobileMimiMessage(
     onLateFailure?(error: unknown): void;
     /** Keeps the accepted turn's final text for the phone's fallback lookup. */
     replies?: MobileMimiReplies;
+    /**
+     * An accepted turn finished after the phone stopped waiting on this request:
+     * Mimi answered, or could not. A queued reply answers later, elsewhere.
+     */
+    settled?(outcome: "mimiReply" | "mimiFailed"): void;
   },
 ): Promise<MobileMimiReply> {
   const ackOnAccept = body.ack === "accepted";
@@ -103,7 +108,15 @@ export async function sendMobileMimiMessage(
   if (reply === "accepted") {
     // The turn continues in Mimi's Session; a later failure is not this
     // request's to report.
-    turn.catch((error) => deps.onLateFailure?.(error));
+    turn.then(
+      (reply) => {
+        if (reply?.suppressReply !== true) deps.settled?.("mimiReply");
+      },
+      (error) => {
+        deps.onLateFailure?.(error);
+        deps.settled?.("mimiFailed");
+      },
+    );
     deps.replies?.track(body.clientMessageId, turn);
   }
   const sessionId = await deps.mimiSessionId();

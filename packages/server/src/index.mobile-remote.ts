@@ -18,6 +18,7 @@ export * from "./mobile-remote/mobile-upload-service.js";
 export * from "./mobile-remote/pairing.js";
 export * from "./mobile-remote/path-bins.js";
 export * from "./mobile-remote/pending-approvals.js";
+export * from "./mobile-remote/push-gateway.js";
 export * from "./mobile-remote/remote-host-manager.js";
 export * from "./mobile-remote/resident-agent.js";
 export * from "./mobile-remote/room-manager.js";

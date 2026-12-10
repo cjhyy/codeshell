@@ -123,8 +123,14 @@ const messages = {
     "Could not turn off background notifications. Reconnect before disconnecting.",
   ],
   pushUpdating: ["正在更新后台通知…", "Updating background notifications…"],
-  pushEnabled: ["审批与提醒通知 · 已开启", "Approval and reminder notifications · On"],
-  pushDisabled: ["审批与提醒通知 · 已关闭", "Approval and reminder notifications · Off"],
+  pushEnabled: [
+    "审批、提醒与 Mimi 通知 · 已开启",
+    "Approval, reminder and Mimi notifications · On",
+  ],
+  pushDisabled: [
+    "审批、提醒与 Mimi 通知 · 已关闭",
+    "Approval, reminder and Mimi notifications · Off",
+  ],
   pushUnavailable: [
     "当前连接不支持后台通知",
     "This connection does not support background notifications",
@@ -151,8 +157,8 @@ const messages = {
     "Notification permission is off. You can change it in system settings.",
   ],
   pushRegistrationFailed: [
-    "这台电脑未能登记设备通知地址。",
-    "This computer could not register the device notification address.",
+    "这台电脑未能登记设备通知地址。请确认电脑已登录 CodeShell 账号。",
+    "This computer could not register the device notification address. Make sure it is signed in to a CodeShell account.",
   ],
   pushSettingsFailed: [
     "后台通知设置失败，请检查设备和推送配置。",

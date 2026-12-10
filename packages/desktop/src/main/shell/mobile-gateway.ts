@@ -10,6 +10,7 @@ import { resolve } from "node:path";
 import {
   AccessPasscode,
   CloudflaredBinary,
+  MobilePushGateway,
   MobileUploadService,
   RemoteHostManager,
   TrustedDeviceStore,
@@ -18,6 +19,7 @@ import {
 import { accountRelayRecoveryPage } from "@cjhyy/code-shell-web/account-relay-bootstrap";
 import { nativePendingApprovals } from "../../shared/pending-approvals.js";
 import { createDesktopRemoteServices } from "../desktop-remote-services.js";
+import type { NativeCloudAccount } from "../desktop-host/cloud-client.js";
 import { createDesktopWebService, deploymentRemoteLink } from "../desktop-web-service.js";
 import type { PrepareAccountGitHubLink } from "../account-github-link.js";
 import { requireLinkAccountAccess } from "../link-account-access.js";
@@ -102,7 +104,14 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
   const mobileUploads = new MobileUploadService({
     rootDir: resolve(data, "mobile-remote", "uploads"),
   });
+  // Phone notifications go through the signed-in CodeShell account, whose
+  // token stays in the host. That account is built further down.
+  let pushAccount: Pick<NativeCloudAccount, "push"> | undefined;
+  const mobilePush = new MobilePushGateway(mobileDevices, async (path, body) =>
+    pushAccount?.push(path, body),
+  );
   const mobileRemote = new RemoteHostManager({
+    pushGateway: mobilePush,
     describeHost: async () => ({
       environmentId: await environmentIdentity(resolve(codeShellHome(), "desktop")),
       name: hostname(),
@@ -146,6 +155,8 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
         externalSessions: (input) => desktopHost.callBusiness("mobile/externalSessionPage", input),
         recentSessions: () => desktopHost.callBusiness("mimi/recentSessions", { sinceDays: 1 }),
         chat: options.mimiChat,
+        notifyPhone: (deviceId, outcome, clientMessageId) =>
+          mobileRemote.notifyPairedPhones(outcome, clientMessageId, deviceId),
         ...(options.mimiSessionId && { mimiSessionId: options.mimiSessionId }),
         ...(options.mimiAppearance && { mimiAppearance: options.mimiAppearance }),
       }),
@@ -196,30 +207,36 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
   const accessPasscode = new AccessPasscode({
     filePath: resolve(data, "mobile-remote", "access.json"),
   });
-  const { mobileRemoteController, cloudManagementManager, captureLinkAccount, accountFeatures } =
-    createDesktopRemoteServices({
-      remote: desktopHost.remote,
-      documentSignal: desktopHost.documentSignal,
-      app,
-      ipcMain,
-      userDataDir: data,
-      listProjects: async () =>
-        (await getProjectStore().list()).flatMap((project) => {
-          const root = project.roots.find((entry) => entry.id === project.primaryRootId);
-          return root ? [{ id: project.id, name: project.name, path: root.path }] : [];
-        }),
-      safeStorage,
-      windows: () => mainWindows,
-      displayWindows: options.displayWindows,
-      openExternal: (url) => shell.openExternal(url),
-      prepareGitHubLink: options.prepareGitHubLink,
-      host: mobileRemote,
-      tunnel: tunnelManager,
-      binary: cloudflaredBinary,
-      passcode: accessPasscode,
-      cloudWindows: { open: openManagedCloudWorkbench, close: closeManagedCloudWorkbench },
-      openLegacyCloud: openCloudWorkbench,
-    });
+  const {
+    mobileRemoteController,
+    cloudManagementManager,
+    captureLinkAccount,
+    accountFeatures,
+    cloudAccountManager,
+  } = createDesktopRemoteServices({
+    remote: desktopHost.remote,
+    documentSignal: desktopHost.documentSignal,
+    app,
+    ipcMain,
+    userDataDir: data,
+    listProjects: async () =>
+      (await getProjectStore().list()).flatMap((project) => {
+        const root = project.roots.find((entry) => entry.id === project.primaryRootId);
+        return root ? [{ id: project.id, name: project.name, path: root.path }] : [];
+      }),
+    safeStorage,
+    windows: () => mainWindows,
+    displayWindows: options.displayWindows,
+    openExternal: (url) => shell.openExternal(url),
+    prepareGitHubLink: options.prepareGitHubLink,
+    host: mobileRemote,
+    tunnel: tunnelManager,
+    binary: cloudflaredBinary,
+    passcode: accessPasscode,
+    cloudWindows: { open: openManagedCloudWorkbench, close: closeManagedCloudWorkbench },
+    openLegacyCloud: openCloudWorkbench,
+  });
+  pushAccount = cloudAccountManager;
   function publishGatewayControlEventBestEffort(event: GatewayControlEventInput): void {
     void desktopHost.im.publish(event).catch((error) =>
       dlog("main", "im_gateway.notification_publish.failed", {

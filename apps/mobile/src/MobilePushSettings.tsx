@@ -15,17 +15,31 @@ type PushError =
   | "pushRegistrationFailed"
   | "pushSettingsFailed";
 
-export function useNotificationOpen(reconnect: () => void) {
+/** The fixed kind the account service attaches; the text itself never says more. */
+export type PushNoticeKind = "approval" | "reminder" | "mimiReply" | "mimiFailed";
+const NOTICE_KINDS = new Set<string>(["approval", "reminder", "mimiReply", "mimiFailed"]);
+
+export function useNotificationOpen(
+  reconnect: () => void,
+  opened?: (kind: PushNoticeKind | undefined) => void,
+) {
   const resume = useRef(reconnect);
   resume.current = reconnect;
+  const show = useRef(opened);
+  show.current = opened;
   useEffect(() => {
     if (!native) return;
-    function open() {
+    function open(response: Notifications.NotificationResponse) {
       Notifications.clearLastNotificationResponse();
       resume.current();
+      const kind = response.notification.request.content.data?.kind;
+      show.current?.(
+        typeof kind === "string" && NOTICE_KINDS.has(kind) ? (kind as PushNoticeKind) : undefined,
+      );
     }
     const listener = Notifications.addNotificationResponseReceivedListener(open);
-    if (Notifications.getLastNotificationResponse()) open();
+    const last = Notifications.getLastNotificationResponse();
+    if (last) open(last);
     return () => listener.remove();
   }, []);
 }

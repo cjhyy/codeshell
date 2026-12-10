@@ -279,6 +279,34 @@ test("phone entrance: a failure before acceptance is reported, a later one is no
   expect(late).toHaveLength(1);
 });
 
+test("phone entrance: an accepted turn reports when Mimi answered or failed, never for a queued reply", async () => {
+  const outcomes: string[] = [];
+  const run = (result: Promise<{ text: string; suppressReply?: boolean }>, ack?: "accepted") =>
+    sendMobileMimiMessage(
+      { message: "hi", ack, clientMessageId: "mobile-fixture-1" },
+      {
+        chat: (_message, app) => {
+          app?.accepted?.();
+          return result;
+        },
+        mimiSessionId: async () => undefined,
+        settled: (outcome) => outcomes.push(outcome),
+      },
+    );
+  let answer!: (value: { text: string }) => void;
+  await run(new Promise((resolve) => (answer = resolve)), "accepted");
+  expect(outcomes).toEqual([]);
+  answer({ text: "done" });
+  await Bun.sleep(0);
+  expect(outcomes).toEqual(["mimiReply"]);
+  await run(Promise.reject(new Error("worker lost")), "accepted");
+  await run(Promise.resolve({ text: "", suppressReply: true }), "accepted");
+  // An old phone waits on the request itself: nothing to notify.
+  await run(Promise.resolve({ text: "inline" }));
+  await Bun.sleep(0);
+  expect(outcomes).toEqual(["mimiReply", "mimiFailed"]);
+});
+
 test("phone entrance: an accepted turn's final text stays available for the fallback lookup", async () => {
   const replies = new MobileMimiReplies();
   let finish!: (reply: { text: string; suppressReply?: boolean }) => void;

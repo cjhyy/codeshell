@@ -15,6 +15,7 @@ import type {
   CloudAccountLogoutResult,
 } from "@cjhyy/code-shell-server/account";
 import type { PrivateHostPeer } from "../../host/native-peer.js";
+import type { MobilePushPath } from "@cjhyy/code-shell-server/mobile-remote";
 import type {
   CloudAuthority,
   CloudAction,
@@ -221,6 +222,10 @@ export class NativeCloudAccount {
     this.authority.abort();
     this.authority = new AbortController();
     return this.call<CloudAccountLogoutResult>({ op: "logout" });
+  }
+  /** One phone-notification request through the signed-in account, run in the host. */
+  push(path: MobilePushPath, body: object) {
+    return this.call<{ status: number; value?: unknown } | undefined>({ op: "push", path, body });
   }
   captureRootAccount(origin: string, accountId: string, authorized: () => boolean) {
     const signal = this.authority.signal;
