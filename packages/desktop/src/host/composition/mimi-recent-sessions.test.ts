@@ -11,11 +11,6 @@ import {
   readMimiRecentSessions,
   type MimiRecentScopes,
 } from "./mimi-recent-sessions";
-import {
-  buildMimiRecentSummaryInput,
-  createMimiRecentSummary,
-  parseMimiRecentSummaryParams,
-} from "./mimi-recent-summary";
 
 const NOW = Date.parse("2026-12-02T12:00:00Z");
 const everywhere = { includeUnregistered: true, projectRoots: [] };
@@ -422,80 +417,6 @@ describe("recent session inputs", () => {
     expect(parseMimiRecentSessionsParams({ sinceDays: 3 })).toEqual({ sinceDays: 3 });
     for (const bad of [undefined, {}, { sinceDays: 2 }, { sinceDays: 1, extra: true }, []])
       expect(() => parseMimiRecentSessionsParams(bad)).toThrow();
-  });
-});
-
-describe("recent summary", () => {
-  const row = { source: "claude" as const, title: "Fix login", project: "app", lastActiveAt: NOW };
-
-  test("validates and bounds the rows the workbench sends", () => {
-    expect(parseMimiRecentSummaryParams({ generate: false })).toEqual({ generate: false });
-    const parsed = parseMimiRecentSummaryParams({
-      generate: true,
-      rows: [{ ...row, latest: "x".repeat(2_000), ignored: "dropped" }],
-    });
-    expect(parsed.generate && parsed.rows[0]!.latest!.length).toBe(400);
-    expect(parsed.generate && "ignored" in parsed.rows[0]!).toBe(false);
-    const mixed = parseMimiRecentSummaryParams({
-      generate: true,
-      rows: [row, { ...row, title: "", project: "app" }, { ...row, source: "other" }],
-    });
-    expect(mixed.generate && mixed.rows.map((value) => value.title)).toEqual(["Fix login", "app"]);
-    for (const bad of [
-      { generate: true, rows: [] },
-      { generate: true, rows: Array.from({ length: 41 }, () => row) },
-      { generate: true, rows: [{ ...row, source: "other" }] },
-      { generate: true, rows: [{ source: "claude", title: " ", lastActiveAt: NOW }] },
-      { generate: "yes" },
-    ])
-      expect(() => parseMimiRecentSummaryParams(bad)).toThrow();
-  });
-
-  test("formats one line per session for the model", () => {
-    expect(
-      buildMimiRecentSummaryInput([{ ...row, status: "等你批准", latest: "要跑测试吗？" }]),
-    ).toContain("- [Claude Code] Fix login｜项目：app｜状态：等你批准｜最后活跃：");
-  });
-
-  test("calls the model only when asked, once per click, and keeps the last result", async () => {
-    let calls = 0;
-    let release: (() => void) | undefined;
-    const summary = createMimiRecentSummary({
-      cwd: () => "/tmp",
-      now: () => NOW,
-      complete: async (systemPrompt, content) => {
-        calls += 1;
-        expect(systemPrompt).toContain("不要补充或猜测");
-        expect(content).toContain("Fix login");
-        await new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        return "  app：登录修复在等你批准  ";
-      },
-    });
-    expect(await summary.read({ generate: false })).toBeNull();
-    const first = summary.read({ generate: true, rows: [row] });
-    const second = summary.read({ generate: true, rows: [row] });
-    await Promise.resolve();
-    release?.();
-    const [a, b] = await Promise.all([first, second]);
-    expect(calls).toBe(1);
-    expect(a).toEqual({ text: "app：登录修复在等你批准", generatedAt: NOW, rowCount: 1 });
-    expect(b).toBe(a);
-    expect(await summary.read({ generate: false })).toEqual(a);
-  });
-
-  test("an empty model reply is an error and keeps the previous result", async () => {
-    let reply = "first";
-    const summary = createMimiRecentSummary({
-      cwd: () => "/tmp",
-      now: () => NOW,
-      complete: async () => reply,
-    });
-    await summary.read({ generate: true, rows: [row] });
-    reply = "   ";
-    await expect(summary.read({ generate: true, rows: [row] })).rejects.toThrow();
-    expect((await summary.read({ generate: false }))?.text).toBe("first");
   });
 });
 

@@ -27,6 +27,7 @@ import { PetWorkDelegationHost } from "../pet/pet-work-delegation-host.js";
 import { getSessionCwdIndex } from "../session-cwd-index.js";
 import { wirePetNotices, type PetNoticeWiring } from "../pet/pet-notice-wiring.js";
 import { createExternalSessionCatalog } from "../pet/pet-notice-external-sessions.js";
+import { sendExternalSessionProjects } from "../pet/external-session-visibility.js";
 import { hostedExternalGoalNoticeSource } from "../pet/pet-notice-goal-reconcile.js";
 import { createPetNoticeControls, type PetNoticeControls } from "../pet/pet-notice-ipc.js";
 import { wireMimiNoticeTools } from "../pet/pet-mimi-notice-tools.js";
@@ -55,6 +56,11 @@ import {
   petMemoryAutoExtractSettingsPatch,
   resolvePetDelegatedPermissionMode,
 } from "../../shared/pet-settings.js";
+import {
+  focusOrganizeSettingsPatch,
+  type FocusOrganizeChange,
+} from "../../shared/focus-settings.js";
+import { createFocusOrganizeSettings } from "../focus/focus-organize-settings.js";
 import { sessionModelKeyFromSettings } from "../../shared/session-model-default.js";
 import { createExternalRuntimeHostSubmission } from "../external-runtime-host-submission.js";
 import {
@@ -86,6 +92,8 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
   let unsubscribePetLongTaskStream: (() => void) | null = null;
   let unsubscribePetReportStream: (() => void) | null = null;
   let disposePetIpc: (() => void) | null = null;
+  // Mimi's own Session id, once known: rules and watches never apply to it.
+  let mimiSessionId: string | undefined;
 
   let sessionBridge: SessionBridgeWiring | undefined;
   const subscriptions: Array<() => void> = [];
@@ -171,9 +179,10 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     const petWorkMemory = nativeMimiWorkMemory(desktopHost.callBusiness);
     const aggregator = desktopHost.mimiProjection;
     petStateAggregator = aggregator;
-    const reconcileSources = async () =>
-      aggregator.sources(
-        (await mobileOrchestrator.projectList().catch(() => [])).map((project) => project.path),
+    const reconcileSources = () =>
+      sendExternalSessionProjects(
+        () => mobileOrchestrator.projectList(),
+        (projectCwds) => aggregator.sources(projectCwds),
       );
     reconcileExternalAdapters = reconcileSources;
 
@@ -191,8 +200,6 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       runtime: () => externalRuntime.mirror,
       readState: (id) => sessionStore.readSessionState(id),
     });
-    // Mimi's own Session id, once known: rules and watches never apply to it.
-    let mimiSessionId: string | undefined;
     void petMetadata
       .ensure()
       .then((metadata) => {
@@ -268,12 +275,35 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         currentMimiRuleDocument(),
       );
     };
-    // Mimi's Notices / Triggers / ManageTrigger / NotificationSettings (design §4.7).
+    // `pet.focus.organize`, kept briefly like the notices' settings (unreadable
+    // reads as the defaults, as theirs does); written like them. Any settings
+    // change main hears of drops the kept read, and so does every write here.
+    const focusSettings = createFocusOrganizeSettings({
+      readSettings: () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user"),
+      now: Date.now,
+      log: (event, data) => dlog("main", event, data),
+    });
+    notices.onSettingsChange(focusSettings.changed);
+    const readFocusOrganize = focusSettings.read;
+    const writeFocusOrganize = async (change: FocusOrganizeChange) => {
+      try {
+        await desktopHost.callBusiness(
+          "settings/patch",
+          { scope: "user", patch: focusOrganizeSettingsPatch(change) },
+          currentMimiRuleDocument(),
+        );
+      } finally {
+        // The caller reads back at once, before the host's change notice lands.
+        focusSettings.changed();
+      }
+    };
+    // Mimi's Notices / Triggers / ManageTrigger / NotificationSettings (design §4.7) and Focus.
     const mimiNoticeTools = wireMimiNoticeTools({
       bridge,
       isMimiSession: (sessionId) => sessionId === mimiSessionId,
       ledger: notices.ledger,
       queryTasks: (query) => longTaskStore.query(query),
+      focusRead: (call) => desktopHost.callBusiness("focus/log", call) as never,
       controls: () => petNoticeControls,
       settingsView: notices.settingsView,
       writeNotificationSettings: writePetNotificationSettings,
@@ -354,9 +384,13 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       record: (input) => desktopHost.callBusiness("mimi/recordReceipt", input),
     };
     petHostActionReceiptService = hostActionReceiptService;
-    // Briefs and the heartbeat are system schedule rules on the same scheduler.
+    // Briefs, the heartbeat and the daily Focus organize are system schedule rules on the
+    // same scheduler, which starts only after Mimi has (`startRules`).
+    const { focusOrganizer } = options;
     const petProactive = wirePetProactive({
       notices,
+      focusOrganize: readFocusOrganize,
+      organizeFocus: (trigger) => focusOrganizer.start(trigger),
       state: nativeMimiProactiveState(desktopHost.callBusiness),
       cwd: resolveNoRepoCwd(),
       accounting: {
@@ -511,6 +545,8 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         goals: sessionStore,
         proactive: () => petProactive.status(),
         writeNotificationSettings: writePetNotificationSettings,
+        focusOrganize: readFocusOrganize,
+        writeFocusOrganize,
         cancelFollowUp: (followUpId, expectedRevision) =>
           followUpHost({ action: "cancel", followUpId, expectedRevision }),
       })),
@@ -644,6 +680,10 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     },
     get ready() {
       return petRuntimeReady && petDispatchService !== null;
+    },
+    /** Mimi's own Session id; undefined until its metadata has loaded. */
+    get sessionId() {
+      return mimiSessionId;
     },
     startRules: () => petRuleScheduler?.start(),
     async reconcileSources() {

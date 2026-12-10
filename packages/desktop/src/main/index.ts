@@ -646,6 +646,7 @@ async function createWindow(): Promise<BrowserWindow> {
       pendingMobileApprovals,
       taskInboxService,
       markSessionTaskDirty,
+      focusOrganizer,
       startMobileRemote,
       stopMobileRemote,
       getMobileRemoteGatewayStatus,
@@ -1201,6 +1202,7 @@ const {
   markSessionTaskDirty,
   userContinuedTask,
   observeWorkerTasks,
+  focusOrganizer,
 } = createDesktopTaskInbox({
   desktopHost,
   mainWindows,
@@ -1211,6 +1213,8 @@ const {
   taskInboxAutomationSessions,
   taskInboxDisposers,
   appRendererNavigation,
+  mimiSessionId: () => mimiRuntime.sessionId,
+  reportProjects: () => mimiRuntime.reconcileSources(),
 });
 let closeActivityHistory: (() => Promise<void>) | undefined;
 registerDesktopOutputHistoryHost({

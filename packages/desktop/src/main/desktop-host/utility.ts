@@ -1,4 +1,3 @@
-import { createFocusSummaryService } from "../../host/composition/focus-summary.js";
 import type { PetDispatchOptions } from "../pet/pet-dispatch-service.js";
 import { DeferredMemoryRecovery } from "../../host/composition/startup-memory-host.js";
 import { externalRuntimeWorkbench } from "../../host/composition/external-runtime-workbench.js";
@@ -10,6 +9,8 @@ import { HostedExternalRuntimePorts } from "../../host/composition/external-runt
 import { readPanelTaskModels } from "../panel-app-agent-task-models.js";
 import { transcriptContextOperation } from "../../host/composition/transcript-context.js";
 import { sessionFileOperations } from "../../host/composition/session-files.js";
+import { listFocusNativeSessions } from "../../host/composition/focus-native-sessions.js";
+import { focusDigestRequest, type FocusLogReply } from "../../shared/focus-log.js";
 import { goalRecoveryOperations } from "../../host/composition/goal-recovery.js";
 import { hostedMimiRuleScheduler } from "../../host/composition/mimi-rule-scheduler.js";
 import type { MimiRuleReply } from "../../shared/mimi-rules.js";
@@ -54,11 +55,6 @@ import { mimiRecordsOperations, readMimiList } from "../../host/composition/mimi
 import { getProjectStore } from "../project-store.js";
 import { parseExternalSessionPage } from "../../shared/mimi-recent-sessions.js";
 import { parseMimiRecentSessionsParams } from "../../host/composition/mimi-recent-sessions.js";
-import {
-  createMimiRecentSummary,
-  parseMimiRecentSummaryParams,
-} from "../../host/composition/mimi-recent-summary.js";
-import { withDesktopSessionModelTrace } from "../auxiliary-model-tracing.js";
 import { resolveNoRepoCwd } from "../no-repo-cwd.js";
 import { HostScheduler } from "../../host/automation/host-scheduler.js";
 import { installDefaultLinkProviders } from "@cjhyy/code-shell-server/links";
@@ -246,19 +242,6 @@ const mimiTasks = new HostedMimiTasks(
   externalWork,
   () => taskChanges.mark(["mimi-delegation"]),
 );
-// Generated only when the workbench asks; charged to Mimi's own session.
-const recentSummary = createMimiRecentSummary({
-  cwd: resolveNoRepoCwd,
-  around: async (operation) => {
-    const petSessionId = await readMimiList(storage, "metadata").then(
-      (metadata) => metadata.petSessionId,
-      () => undefined,
-    );
-    return petSessionId
-      ? withDesktopSessionModelTrace(sessionsRoot(), petSessionId, "aux_summary", operation)
-      : operation();
-  },
-});
 const segments = hostedMimiSegments(storage, historyWorker, (domain) =>
   parent.postMessage({ type: "mimi-records-changed", domain }),
 );
@@ -364,7 +347,6 @@ const directSettings = workbenchSettings(
   (requestId, effects) => parent.postMessage({ type: "settings-committed", requestId, effects }),
 );
 const memory = memoryOperations(storage, dreams);
-const summarizeFocus = createFocusSummaryService();
 const business = new HostBusinessCalls({
   ...startupOperations,
   ...cookieFileOperations(storage),
@@ -468,23 +450,18 @@ const business = new HostBusinessCalls({
   "transcripts/mobileInput": async (input) =>
     (await (await storage).request<"delivered" | "absent" | "unknown">("transcripts/mobileInput", input)) ?? "unknown",
   "transcripts/context": transcriptContextOperation(storage),
-  "focus/summary": (input, grant) => summarizeFocus(input,grant.signal),
-  "focus/usage": async (input, grant) => {
+  "focus/log": async (input, grant) => {
     const owner = await storage;
     grant.assertCurrent();
-    const result = await owner.request<import("../../shared/focus-items.js").FocusUsage>("focus/usage", input);
-    if (!result) throw Error("Focus usage unavailable");
-    return result;
-  },
-  "focus/items": async (input, grant) => {
-    const owner = await storage;
-    grant.assertCurrent();
-    const result = await owner.request<import("../../shared/focus-items.js").FocusReply>(
-      "focus/items",
-      { input, permit: grant.permit },
-    );
+    const result = await owner.request<FocusLogReply>("focus/log", { input, permit: grant.permit });
     if (!result) throw Error("Focus storage unavailable");
     return result;
+  },
+  "focus/digests": async (input, grant) => {
+    const request = focusDigestRequest(input);
+    const native = await listFocusNativeSessions((options) => catalog.list(options), request);
+    grant.assertCurrent();
+    return historyWorker.focusDigests({ request, native });
   },
   ...sessionFileOperations(
     storage,
@@ -767,9 +744,6 @@ parent.on("message", ({ data, ports }) => {
         businessRead("mimi/workInbox", noBusinessArguments, () => readMimiList(storage,"inboxSnapshot")),
         businessRead("mimi/recentSessions", parseMimiRecentSessionsParams, (params) =>
           historyWorker.mimiRecentSessions(params),
-        ),
-        businessRead("mimi/recentSummary", parseMimiRecentSummaryParams, (params) =>
-          recentSummary.read(params),
         ),
         businessRead("mimi/segmentMessages", parseMimiSegmentRange, (range) =>
           segments["mimi/segmentMessages"](range),

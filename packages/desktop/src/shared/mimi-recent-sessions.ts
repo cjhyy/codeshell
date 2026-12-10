@@ -38,28 +38,6 @@ export interface MobileRecentActivitySnapshot {
   errors: string[];
 }
 
-export type MimiRecentSummarySource = "codeshell" | MimiRecentSource;
-
-/** One visible workbench row, as the user sees it, sent to the summary model. */
-export interface MimiRecentSummaryRow {
-  source: MimiRecentSummarySource;
-  title: string;
-  project?: string;
-  status?: string;
-  lastActiveAt: number;
-  latest?: string;
-}
-
-export interface MimiRecentSummary {
-  text: string;
-  generatedAt: number;
-  rowCount: number;
-}
-
-export type MimiRecentSummaryParams =
-  | { generate: false }
-  | { generate: true; rows: MimiRecentSummaryRow[] };
-
 export const MIMI_RECENT_RANGES: readonly MimiRecentRange[] = [1, 3, 7];
 
 /**
@@ -69,9 +47,6 @@ export const MIMI_RECENT_RANGES: readonly MimiRecentRange[] = [1, 3, 7];
 export function recentRangeStart(days: number, now: number): number {
   return now - days * 24 * 60 * 60_000;
 }
-
-export const MIMI_RECENT_SUMMARY_MAX_ROWS = 40;
-export const MIMI_RECENT_SUMMARY_FIELD_MAX = 400;
 
 export interface ExternalSessionPageRequest {
   source: MimiRecentSource;

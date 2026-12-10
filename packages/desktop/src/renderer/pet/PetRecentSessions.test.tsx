@@ -127,7 +127,6 @@ describe("PetRecentSessions", () => {
     const calls = {
       reads: [] as unknown[],
       settings: [] as unknown[],
-      summaries: [] as unknown[],
       opened: [] as unknown[],
     };
     const testWindow = window as unknown as Record<string, any>;
@@ -138,14 +137,9 @@ describe("PetRecentSessions", () => {
         calls.settings.push([scope, patch]);
       },
       pet: {
-        getRecentSummary: async () => null,
         getRecentSessions: async (params: unknown) => {
           calls.reads.push(params);
           return snapshot;
-        },
-        generateRecentSummary: async (rows: unknown) => {
-          calls.summaries.push(rows);
-          return { text: "app：登录修复在等你批准", generatedAt: NOW, rowCount: 2 };
         },
       },
     };
@@ -211,44 +205,23 @@ describe("PetRecentSessions", () => {
     }
   });
 
-  test("an untitled CodeShell session is summarized under a readable title", async () => {
+  test("an untitled CodeShell session shows a readable title", async () => {
     const view = await mount({ items: [item("u", NOW - HOUR, { title: "" })] });
     try {
       expect(textOf(view.container)).toContain("未命名会话");
-      await view.click("data-pet-recent-summarize");
-      const rows = view.calls.summaries[0] as Array<{ source: string; title: string }>;
-      expect(rows.find((row) => row.source === "codeshell")?.title).toBe("未命名会话");
     } finally {
       await view.done();
     }
   });
 
-  test("summarizes the visible rows only when asked and opens rows in place", async () => {
+  test("opens rows in place; without the Focus API there is nothing to organize and no row menu", async () => {
     const view = await mount();
     try {
-      expect(view.calls.summaries).toEqual([]);
-      await view.click("data-pet-recent-summarize");
-      expect(view.calls.summaries).toEqual([
-        [
-          {
-            source: "claude",
-            title: "Fix the login bug",
-            lastActiveAt: NOW - HOUR,
-            project: "app",
-            status: "等你批准",
-            latest: "Claude Code：Run the tests?",
-          },
-          {
-            source: "codeshell",
-            title: "Session a",
-            lastActiveAt: NOW - 2 * HOUR,
-            project: "codeshell",
-            status: "进行中",
-            latest: "Working on a",
-          },
-        ],
-      ]);
-      expect(textOf(view.container)).toContain("app：登录修复在等你批准");
+      expect(
+        reactPropsOf(findElementByProp(view.container, "data-pet-recent-organize")).disabled,
+      ).toBe(true);
+      expect(findElementByProp(view.container, "data-pet-recent-focus-menu")).toBeUndefined();
+      expect(findElementByProp(view.container, "data-pet-recent-focus")).toBeUndefined();
       await view.click("data-pet-recent-open", "claude:cc-1");
       await view.click("data-pet-recent-open", "codeshell:a");
       expect(view.calls.opened).toEqual(["cc-1", "running:a"]);

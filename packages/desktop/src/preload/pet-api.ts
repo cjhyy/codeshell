@@ -442,14 +442,6 @@ export interface PetApi {
   getRecentSessions?(params: {
     sinceDays: import("../shared/mimi-recent-sessions.js").MimiRecentRange;
   }): Promise<import("../shared/mimi-recent-sessions.js").MimiRecentSessionsSnapshot>;
-  /** The last summary generated in this Host, or null. Never calls a model. */
-  getRecentSummary?(): Promise<
-    import("../shared/mimi-recent-sessions.js").MimiRecentSummary | null
-  >;
-  /** One background-model call over the rows the user is looking at. */
-  generateRecentSummary?(
-    rows: import("../shared/mimi-recent-sessions.js").MimiRecentSummaryRow[],
-  ): Promise<import("../shared/mimi-recent-sessions.js").MimiRecentSummary | null>;
   /** Bound IM channels, the "every Session" rule and `pet.notifications` (defaults applied). */
   getNoticesState?(): Promise<PetNoticesState>;
   /** `available: false` for Mimi's own, external and unknown Sessions (the bell is hidden there). */
@@ -626,14 +618,6 @@ export function createPetApi(
     getRecentSessions: (params) =>
       host
         ? host.readBusiness("mimi/recentSessions", params)
-        : Promise.reject(new Error("Desktop Host unavailable")),
-    getRecentSummary: () =>
-      host
-        ? host.readBusiness("mimi/recentSummary", { generate: false })
-        : Promise.reject(new Error("Desktop Host unavailable")),
-    generateRecentSummary: (rows) =>
-      host
-        ? host.readBusiness("mimi/recentSummary", { generate: true, rows })
         : Promise.reject(new Error("Desktop Host unavailable")),
     getNoticesState: () => ipcRenderer.invoke("pet:notices:get-state") as Promise<PetNoticesState>,
     getSessionBell: (sessionId) =>

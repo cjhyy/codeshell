@@ -30,26 +30,35 @@ test("task inbox bridge forwards only typed messages and cleans up event subscri
   await routed.get("session:one");
   await routed.list({ visibility: "hidden" });
   await routed.intent(intent);
-  const item = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-  await api.focusView!(item, true);
-  await api.focusSummary!(item, false);
-  await api.focusUsage!(30);
-  await api.focusSource!("session:one");
-  await api.focusSources!({ limit: 10 });
-  await api.focus!({ type: "list" });
+  // The old Focus page's operations are gone; the workbench's four are left.
+  for (const name of ["focusView", "focusSummary", "focusUsage", "focusSource", "focusSources", "focus"])
+    expect(name in api).toBe(false);
+  await api.focusRead!({ view: "overview" });
+  await api.focusEdit!({ op: "create", title: "0.12 发版" });
+  await api.focusOrganize!("start");
+  await api.focusWeek!({ action: "start", week: "last" });
   expect(calls).toEqual([
     ["taskInbox:list", { source: "session", limit: 200 }],
     ["taskInbox:get", "session:one"],
     ["taskInbox:act", { taskKey: "session:one", action: "cancel", expectedRevision: "r1" }],
     ["taskInbox:list", { visibility: "hidden" }],
     ["taskInbox:intent", intent],
-    ["taskInbox:intent", { type: "focus", operation: "view", input: { id: item, visible: true } }],
-    ["taskInbox:intent", { type: "focus", operation: "summary", input: { id: item, automatic: false } }],
-    ["taskInbox:intent", { type: "focus", operation: "usage", input: 30 }],
-    ["taskInbox:intent", { type: "focus", operation: "source", input: "session:one" }],
-    ["taskInbox:intent", { type: "focus", operation: "sources", input: { limit: 10 } }],
-    ["taskInbox:intent", { type: "focus", operation: "items", input: { type: "list" } }],
+    ["taskInbox:intent", { type: "focus", operation: "read", input: { view: "overview" } }],
+    [
+      "taskInbox:intent",
+      { type: "focus", operation: "edit", input: { op: "create", title: "0.12 发版" } },
+    ],
+    ["taskInbox:intent", { type: "focus", operation: "organize", input: "start" }],
+    [
+      "taskInbox:intent",
+      { type: "focus", operation: "week", input: { action: "start", week: "last" } },
+    ],
   ]);
+  let focusChanged = 0;
+  const offFocus = api.onFocusChanged!(() => focusChanged++);
+  listeners.get("taskInbox:focusChanged")!({});
+  expect(focusChanged).toBe(1);
+  offFocus();
   const versions: number[] = [];
   const off = api.onChanged((version) => versions.push(version));
   const emit = listeners.get("taskInbox:changed")!;
