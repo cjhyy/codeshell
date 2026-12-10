@@ -26,6 +26,10 @@ try {
   page.on("websocket", (socket) => unexpected.push("WebSocket " + socket.url()));
   await page.route("**/*", (route) => {
     const request = route.request();
+    if (new URL(request.url()).origin === "https://codeshell.site")
+      return route.fulfill({
+        json: { authenticated: false, cloudTarget: null, registrationAllowed: false },
+      });
     if (
       new URL(request.url()).origin !== url.origin ||
       (demoStarted && ["fetch", "xhr"].includes(request.resourceType()))
@@ -47,6 +51,13 @@ try {
   await page.goto(url.href);
   const demo = page.getByRole("button", { name: "体验本地演示" });
   await demo.waitFor();
+  const languageSettings = page.getByRole("button", { name: /^(手机设置|界面语言)$/ });
+  assert.equal(await languageSettings.count(), 0);
+  await page.waitForFunction(() =>
+    [...document.fonts].some(
+      (font) => font.family.toLowerCase().includes("feather") && font.status === "loaded",
+    ),
+  );
   const before = await page.evaluate(() => JSON.stringify(localStorage));
   demoStarted = true;
   await context.setOffline(true);
@@ -58,6 +69,7 @@ try {
     await page.getByLabel("发送", { exact: true }).click();
   };
   await text("本地演示 · 示例数据").waitFor();
+  assert.equal(await languageSettings.count(), 0);
   await text("确认活动海报").click();
   await page.getByLabel("允许", { exact: true }).click();
   await page.getByText("已批准示例海报。", { exact: false }).waitFor();
@@ -95,19 +107,17 @@ try {
     new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort(),
   );
   await localized.goto(url.href);
+  await localized.getByRole("button", { name: "Skip sign-in and pair by QR code" }).click();
   await localized.getByText("My computers", { exact: true }).waitFor();
-  await localized.getByRole("button", { name: "Phone settings" }).click();
-  await localized.getByRole("button", { name: "App language" }).click();
-  await localized.getByRole("radio", { name: "中文" }).click();
-  await localized.getByRole("button", { name: "关闭", exact: true }).click();
-  await localized.getByText("我的电脑", { exact: true }).waitFor();
+  assert.equal(
+    await localized.getByRole("button", { name: /^(Phone settings|App language)$/ }).count(),
+    0,
+  );
+  // A preference saved in workbench settings still applies before pairing.
+  await localized.evaluate(() => localStorage.setItem("app.uiLanguage", "zh"));
   await localized.reload();
+  await localized.getByRole("button", { name: "跳过登录，扫码直连" }).click();
   await localized.getByText("我的电脑", { exact: true }).waitFor();
-  await localized.getByRole("button", { name: "手机设置" }).click();
-  await localized.getByRole("button", { name: "界面语言" }).click();
-  await localized.getByRole("radio", { name: "跟随系统" }).click();
-  await localized.getByRole("button", { name: "Close", exact: true }).click();
-  await localized.getByText("My computers", { exact: true }).waitFor();
   await englishContext.close();
   console.log(
     "PASS: offline sessions, chat, stop, both approval decisions, reset and pairing isolation.",

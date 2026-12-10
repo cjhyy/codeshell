@@ -1,15 +1,24 @@
+import { parseExternalSessionPage } from "../../shared/mimi-recent-sessions.js";
 import { MessageChannelMain, type BrowserWindow } from "electron";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DesktopWebRequestContext } from "@cjhyy/code-shell-server/desktop-web";
 import { listPlugins } from "../plugins-service.js";
 import type { ListSessions } from "../../shared/disk-session-query.js";
 import { readMobileRecentActivity } from "./recent-activity.js";
-import type { MimiRecentSessionsSnapshot } from "../../shared/mimi-recent-sessions.js";
-import { sendMobileMimiMessage, type MobileMimiChat } from "./mimi-entrance.js";
+import type {
+  ExternalSessionPageRequest,
+  ExternalSessionPage,
+  MimiRecentSessionsSnapshot,
+} from "../../shared/mimi-recent-sessions.js";
+import { join } from "node:path";
+import { sessionsRoot } from "@cjhyy/code-shell-core";
+import { readMimiChatNotes } from "./mimi-notes.js";
+import { MobileMimiReplies, sendMobileMimiMessage, type MobileMimiChat } from "./mimi-entrance.js";
 
 export function mobileWorkbench(options: {
   windows: Set<BrowserWindow>;
   list: ListSessions;
+  externalSessions: (input: ExternalSessionPageRequest) => Promise<ExternalSessionPage>;
   recentSessions: () => Promise<MimiRecentSessionsSnapshot>;
   /**
    * The phone app's Mimi entrance. `accepted` fires once the message has
@@ -18,7 +27,10 @@ export function mobileWorkbench(options: {
   chat: MobileMimiChat;
   /** Mimi's own Session id; the phone views it read-only. */
   mimiSessionId?: () => Promise<string | undefined>;
+  /** The desktop character (MimiAppearance id); the phone shows its avatar. */
+  mimiAppearance?: () => string | undefined;
 }) {
+  const mimiReplies = new MobileMimiReplies();
   const mimiSessionId = async () => {
     try {
       const id = await options.mimiSessionId?.();
@@ -48,7 +60,28 @@ export function mobileWorkbench(options: {
           }),
         ),
       };
-    } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/recent-sessions") {
+    } else if (
+      req.method === "GET" &&
+      url.pathname === "/api/v1/mobile-workbench/external-sessions"
+    ) {
+      const source = url.searchParams.get("source");
+      const before = url.searchParams.has("before")
+        ? Number(url.searchParams.get("before"))
+        : undefined;
+      const skipped = url.searchParams.has("skipped")
+        ? Number(url.searchParams.get("skipped"))
+        : undefined;
+      let request: ExternalSessionPageRequest;
+      try {
+        request = parseExternalSessionPage({ source, before, skipped });
+      } catch {
+        return json(400, { error: "无效的会话分页参数" });
+      }
+      result = await options.externalSessions(request);
+    } else if (
+      req.method === "GET" &&
+      url.pathname === "/api/v1/mobile-workbench/recent-sessions"
+    ) {
       result = await readMobileRecentActivity(options.list, options.recentSessions);
     } else if (req.method === "GET" && url.pathname.endsWith("/activity")) {
       const live = new Map<string, string[]>();
@@ -98,7 +131,23 @@ export function mobileWorkbench(options: {
     } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/mimi") {
       const sessionId = await mimiSessionId();
       if (!sessionId) return json(503, { error: "Mimi 尚未就绪，请稍后重试" });
-      result = { sessionId };
+      let appearance: string | undefined;
+      try {
+        appearance = options.mimiAppearance?.();
+      } catch {}
+      // Older phones ignore the extra field; older desktops omit it.
+      result = { sessionId, ...(typeof appearance === "string" && appearance && { appearance }) };
+    } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/mimi/notes") {
+      // Briefs, notices and delivery receipts live only in Mimi's transcript;
+      // the phone places them into her conversation as the Desktop chat does.
+      const sessionId = await mimiSessionId();
+      if (!sessionId) return json(503, { error: "Mimi 尚未就绪，请稍后重试" });
+      const notes = await readMimiChatNotes(join(sessionsRoot(), sessionId, "transcript.jsonl"));
+      result = { sessionId, notes };
+    } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/mimi/reply") {
+      // Fallback for a phone whose view of Mimi's Session failed: the final
+      // text of its own accepted message, once that turn has completed.
+      result = mimiReplies.lookup(url.searchParams.get("clientMessageId"));
     } else if (req.method === "POST" && url.pathname.endsWith("/mimi")) {
       let size = 0;
       const chunks: Buffer[] = [];
@@ -122,6 +171,7 @@ export function mobileWorkbench(options: {
             chat: options.chat,
             mimiSessionId,
             onLateFailure: (error) => console.warn("[mobile-workbench] Mimi turn failed", error),
+            replies: mimiReplies,
           },
         );
       } catch (error) {

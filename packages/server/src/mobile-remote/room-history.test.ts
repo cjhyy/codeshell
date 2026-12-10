@@ -180,3 +180,31 @@ test("multi-megabyte snapshot manifests remain bounded and page block boundaries
   expect(seen.map((message) => message.seq)).toEqual(messages.map((message) => message.seq));
   expect(page.complete).toBe(true);
 });
+
+test("an up-to-date catch-up answers from the tail without freezing a snapshot", () => {
+  const f = fixture();
+  for (let n = 0; n < 5; n++) f.append(`m${n}`);
+  const latest = f.manager.latestSeq(f.room.id);
+  const snapshots = () => {
+    try {
+      return readdirSync(join(f.root, f.room.id, "history-snapshots")).length;
+    } catch {
+      return 0;
+    }
+  };
+  const before = snapshots();
+  for (const sinceSeq of [latest, latest + 3]) {
+    const page = f.make().getHistoryPage(f.room.id, { sinceSeq });
+    expect(page).toMatchObject({ throughSeq: latest, messages: [], complete: true });
+    expect(page.snapshotId).toBeTruthy();
+    expect(page.nextCursor).toBeUndefined();
+  }
+  expect(snapshots()).toBe(before);
+  // Anything new still uses the strict frozen path.
+  const behind = f.manager.getHistoryPage(f.room.id, { sinceSeq: latest - 1 });
+  expect(behind.messages.map((m) => m.seq)).toEqual([latest]);
+  expect(snapshots()).toBe(before + 2);
+  // A torn tail is never trusted by the fast path.
+  appendFileSync(f.file, "{broken");
+  expect(() => f.manager.getHistoryPage(f.room.id, { sinceSeq: latest })).toThrow();
+});

@@ -1,5 +1,5 @@
 import React from "react";
-import { Archive, ExternalLink, Loader2, RefreshCw, Search, Sparkles, X } from "lucide-react";
+import { Archive, ExternalLink, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useT } from "../i18n";
 import { writeSettings } from "../settingsBus";
@@ -8,13 +8,10 @@ import type {
   MimiRecentExternalSession,
   MimiRecentRange,
   MimiRecentSessionsSnapshot,
-  MimiRecentSummary,
-  MimiRecentSummaryRow,
 } from "../../shared/mimi-recent-sessions";
-import {
-  MIMI_RECENT_RANGES,
-  MIMI_RECENT_SUMMARY_MAX_ROWS,
-} from "../../shared/mimi-recent-sessions";
+import { MIMI_RECENT_RANGES } from "../../shared/mimi-recent-sessions";
+import { RecentFocusMenu, RecentFocusOrganize, RecentFocusResult } from "./focus/RecentFocus";
+import { useFocus } from "./focus/useFocus";
 import { formatPetRelativeTime } from "./SessionStatusSection";
 import type { PetWorkItem } from "./petWorkMap";
 import { PetMimiTag } from "./PetMimiDelegation";
@@ -67,6 +64,7 @@ export function PetRecentSessions({
   onOpenItem,
   onOpenExternal,
   onArchive,
+  onShowFocus,
 }: {
   items: readonly PetWorkItem[];
   active: boolean;
@@ -74,6 +72,8 @@ export function PetRecentSessions({
   onOpenItem: (item: PetWorkItem) => void;
   onOpenExternal: (session: MimiRecentExternalSession) => void;
   onArchive?: (item: PetWorkItem) => Promise<void>;
+  /** 去看 after 整理: the workbench's Focus tab. */
+  onShowFocus?: () => void;
 }) {
   const { t } = useT();
   const api = window.codeshell.pet;
@@ -90,10 +90,7 @@ export function PetRecentSessions({
   const [snapshot, setSnapshot] = React.useState<MimiRecentSessionsSnapshot | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [loadError, setLoadError] = React.useState<string | null>(null);
-  const [summary, setSummary] = React.useState<MimiRecentSummary | null>(null);
-  const [summaryOpen, setSummaryOpen] = React.useState(true);
-  const [summarizing, setSummarizing] = React.useState(false);
-  const [summaryError, setSummaryError] = React.useState<string | null>(null);
+  const focus = useFocus(active);
   const [clock, setClock] = React.useState(() => fixedNow ?? Date.now());
   const sequence = React.useRef(0);
   const lastLoad = React.useRef(0);
@@ -140,11 +137,7 @@ export function PetRecentSessions({
 
   React.useEffect(() => {
     void loadSettings();
-    void api.getRecentSummary?.().then(
-      (stored) => stored && setSummary(stored),
-      () => {},
-    );
-  }, [api, loadSettings]);
+  }, [loadSettings]);
 
   React.useEffect(() => {
     if (!active) return;
@@ -217,35 +210,6 @@ export function PetRecentSessions({
         });
   };
 
-  const summarize = async () => {
-    if (!api.generateRecentSummary || !rows.length || summarizing) return;
-    const input: MimiRecentSummaryRow[] = rows.slice(0, MIMI_RECENT_SUMMARY_MAX_ROWS).map((row) => {
-      const status = statusLabel(row);
-      const latest = latestLine(row);
-      return {
-        source: row.source,
-        title: row.title || t("pet.session.untitled"),
-        lastActiveAt: row.lastActiveAt,
-        ...(row.project ? { project: row.project } : {}),
-        ...(status ? { status } : {}),
-        ...(latest ? { latest } : {}),
-      };
-    });
-    setSummarizing(true);
-    setSummaryError(null);
-    try {
-      const next = await api.generateRecentSummary(input);
-      if (next) {
-        setSummary(next);
-        setSummaryOpen(true);
-      }
-    } catch (error) {
-      setSummaryError(errorText(error));
-    } finally {
-      setSummarizing(false);
-    }
-  };
-
   const sourceErrors = (["claude", "codex"] as const).flatMap((source) => {
     const error = snapshot?.sources[source].error;
     return error
@@ -315,33 +279,7 @@ export function PetRecentSessions({
               className={loading ? "animate-spin motion-reduce:animate-none" : ""}
             />
           </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            data-pet-recent-summarize="true"
-            disabled={summarizing || rows.length === 0 || !api.generateRecentSummary}
-            title={t("pet.recent.summarizeHint")}
-            className="h-7 gap-1 px-2 text-xs"
-            onClick={() => void summarize()}
-          >
-            {summarizing ? (
-              <Loader2
-                size={12}
-                aria-hidden="true"
-                className="animate-spin motion-reduce:animate-none"
-              />
-            ) : (
-              <Sparkles size={12} aria-hidden="true" />
-            )}
-            {t(
-              summarizing
-                ? "pet.recent.summarizing"
-                : summary
-                  ? "pet.recent.resummarize"
-                  : "pet.recent.summarize",
-            )}
-          </Button>
+          <RecentFocusOrganize focus={focus} />
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <div role="group" aria-label={t("pet.recent.rangeLabel")} className="flex gap-0.5">
@@ -387,40 +325,7 @@ export function PetRecentSessions({
         data-pet-world-scroll="true"
         className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3"
       >
-        {summaryError && (
-          <p role="alert" className="rounded-lg bg-status-err/10 px-3 py-2 text-xs text-status-err">
-            {t("pet.recent.summaryError", { error: summaryError })}
-          </p>
-        )}
-        {summary && summaryOpen && (
-          <section
-            data-pet-recent-summary="true"
-            className="rounded-xl border border-primary/25 bg-primary/5 px-3 py-2.5"
-          >
-            <div className="flex items-center gap-2">
-              <h3 className="text-xs font-medium">{t("pet.recent.summaryTitle")}</h3>
-              <span className="text-[11px] text-muted-foreground">
-                {t("pet.recent.summaryMeta", {
-                  time: formatPetRelativeTime(t, summary.generatedAt, now),
-                  count: summary.rowCount,
-                })}
-              </span>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                aria-label={t("pet.recent.summaryHide")}
-                className="ml-auto h-6 w-6 p-0"
-                onClick={() => setSummaryOpen(false)}
-              >
-                <X size={12} aria-hidden="true" />
-              </Button>
-            </div>
-            <p className="mt-1.5 whitespace-pre-wrap break-words text-xs leading-relaxed">
-              {summary.text}
-            </p>
-          </section>
-        )}
+        <RecentFocusResult focus={focus} now={now} onShowFocus={onShowFocus} />
         {loadError && (
           <p role="status" className="text-xs text-muted-foreground">
             {t("pet.recent.unavailable")}
@@ -462,6 +367,7 @@ export function PetRecentSessions({
                         ? () => onArchive(row.item!)
                         : undefined
                     }
+                    focusMenu={<RecentFocusMenu focus={focus} session={row.id} />}
                   />
                 ))}
               </ul>
@@ -480,6 +386,7 @@ function RecentRowView({
   latest,
   onOpen,
   onArchive,
+  focusMenu,
 }: {
   row: RecentRow;
   now: number;
@@ -487,6 +394,8 @@ function RecentRowView({
   latest?: string;
   onOpen: () => void;
   onArchive?: () => Promise<void>;
+  /** The row's Focus menu; its open panel wraps onto a line of its own. */
+  focusMenu?: React.ReactNode;
 }) {
   const { t } = useT();
   const toast = useToast();
@@ -494,7 +403,7 @@ function RecentRowView({
   const [archiveError, setArchiveError] = React.useState(false);
   const waiting = row.external?.status === "waiting" || row.item?.group === "pending";
   return (
-    <li data-pet-recent-row={row.id} className="group flex items-start gap-2 py-2">
+    <li data-pet-recent-row={row.id} className="group flex flex-wrap items-start gap-2 py-2">
       <span
         className="mt-0.5 shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
         data-pet-recent-badge={row.source}
@@ -573,6 +482,7 @@ function RecentRowView({
           <Archive size={12} aria-hidden="true" />
         </Button>
       )}
+      {focusMenu}
     </li>
   );
 }

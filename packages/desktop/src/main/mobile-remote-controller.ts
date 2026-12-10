@@ -164,6 +164,10 @@ export class MobileRemoteController {
         : {}),
     };
   }
+  /** The passcode version phones may use right now, for a gateway in another process. */
+  computerPasscodeVersion(): string | undefined {
+    return this.state === "ready" ? this.passcodeVersion : undefined;
+  }
   private publish(state: DesktopRelayState) {
     this.state = state;
     try {

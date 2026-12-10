@@ -375,7 +375,7 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
     const prepared = this.options.prepareInbound?.(line, meta);
     this.writeLine(
       prepared?.line ?? line,
-      meta.origin === "mobile" && meta.mirrorMobileChat === true,
+      (meta.origin === "mobile" || meta.origin === "host") && meta.mirrorMobileChat === true,
     );
   }
 

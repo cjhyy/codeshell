@@ -7,7 +7,8 @@ type NativeApprovalRead =
   | { scope: "mimi" }
   | { scope: "window"; owner: number };
 export interface PendingApprovalOperations {
-  "approvals/pendingSessions": { input: { sessionIds: string[] }; result: string[] };
+  /** Without sessionIds: every session that still waits for a person. */
+  "approvals/pendingSessions": { input: { sessionIds?: string[] }; result: string[] };
   "approvals/replay": { input: NativeApprovalRead; result: string[] };
   "approvals/find": { input: { sessionId: string; requestId: string }; result: Route | undefined };
   "approvals/resolve": {
@@ -32,7 +33,8 @@ export interface MobileApprovalAccess {
 }
 export function nativePendingApprovals(call: CallShellBusiness) {
   return {
-    pendingSessions: (sessionIds: string[]) => call("approvals/pendingSessions", { sessionIds }),
+    pendingSessions: (sessionIds?: string[]) =>
+      call("approvals/pendingSessions", sessionIds ? { sessionIds } : {}),
     find: (sessionId: string, requestId: string) =>
       call("approvals/find", { sessionId, requestId }),
     resolve: (

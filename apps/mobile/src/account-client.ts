@@ -65,8 +65,10 @@ export async function registrationPolicy(signal: AbortSignal) {
   const data = await response.json();
   if (typeof data.registrationAllowed !== "boolean")
     throw new Error("账号服务返回的注册方式无效。");
+  const features = readAccountFeatures(data);
   return {
-    cloudProjects: readAccountFeatures(data)["cloud.projects"],
+    cloudChat: features["cloud.chat"],
+    cloudProjects: features["cloud.projects"],
     allowed: data.registrationAllowed === true,
     invitation: data.invitationRequired === true,
   };

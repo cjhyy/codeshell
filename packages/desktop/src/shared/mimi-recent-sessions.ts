@@ -38,28 +38,6 @@ export interface MobileRecentActivitySnapshot {
   errors: string[];
 }
 
-export type MimiRecentSummarySource = "codeshell" | MimiRecentSource;
-
-/** One visible workbench row, as the user sees it, sent to the summary model. */
-export interface MimiRecentSummaryRow {
-  source: MimiRecentSummarySource;
-  title: string;
-  project?: string;
-  status?: string;
-  lastActiveAt: number;
-  latest?: string;
-}
-
-export interface MimiRecentSummary {
-  text: string;
-  generatedAt: number;
-  rowCount: number;
-}
-
-export type MimiRecentSummaryParams =
-  | { generate: false }
-  | { generate: true; rows: MimiRecentSummaryRow[] };
-
 export const MIMI_RECENT_RANGES: readonly MimiRecentRange[] = [1, 3, 7];
 
 /**
@@ -70,5 +48,27 @@ export function recentRangeStart(days: number, now: number): number {
   return now - days * 24 * 60 * 60_000;
 }
 
-export const MIMI_RECENT_SUMMARY_MAX_ROWS = 40;
-export const MIMI_RECENT_SUMMARY_FIELD_MAX = 400;
+export interface ExternalSessionPageRequest {
+  source: MimiRecentSource;
+  before?: number;
+  skipped?: number;
+}
+export interface ExternalSessionPage {
+  sessions: MimiRecentExternalSession[];
+  enabled: boolean;
+  next: ExternalSessionPageRequest | null;
+}
+
+export function parseExternalSessionPage(input: unknown): ExternalSessionPageRequest {
+  if (!input || typeof input !== "object") throw new TypeError("Invalid session page");
+  const { source, before, skipped } = input as ExternalSessionPageRequest;
+  if (
+    (source !== "claude" && source !== "codex") ||
+    (before !== undefined && (!Number.isFinite(before) || before < 0)) ||
+    (skipped !== undefined &&
+      (before === undefined || !Number.isSafeInteger(skipped) || skipped < 0))
+  ) {
+    throw new TypeError("Invalid session page");
+  }
+  return { source, before, skipped };
+}

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createReplyModels } from "./pet-notice-reply-models.js";
+import { createReplyModels, replyModelChannel } from "./pet-notice-reply-models.js";
 import { interpretReply } from "./pet-notice-reply-interpreter.js";
 
 function settings(extra: Record<string, unknown> = {}) {
@@ -224,5 +224,112 @@ describe("notice reply accounting", () => {
     current.sessionId = "pet-session";
     expect(await models[0]!(request as never)).toBe('{"ok":true}');
     expect(lookups).toEqual(["none", "pet-session"]);
+  });
+});
+
+describe("a pinned model", () => {
+  const request = () => ({ systemPrompt: "s", user: "u", signal: new AbortController().signal });
+
+  test("an external key is asked alone, whatever Mimi uses", async () => {
+    const asked: string[] = [];
+    const models = createReplyModels("/unused", {
+      modelKey: "claude-code/sonnet",
+      readSettings: () => settings({ pet: { chatModelKey: "main" } }),
+      external: async (model) => {
+        asked.push(model);
+        return "{}";
+      },
+      callNative: async () => {
+        throw new Error("Native inference must not run");
+      },
+    });
+    expect(models).toHaveLength(1);
+    expect(await models[0]!(request())).toBe("{}");
+    expect(asked).toEqual(["claude-code/sonnet"]);
+  });
+
+  test("a text connection is asked alone: no auxiliary first, no fallback after", async () => {
+    const asked: string[] = [];
+    const models = createReplyModels("/unused", {
+      modelKey: "main",
+      readSettings: () => settings({ sessionDefaults: { model: "codex/gpt-6.1-sol" } }),
+      external: async () => {
+        throw new Error("External inference must not run");
+      },
+      callNative: async (config) => {
+        asked.push(config.model);
+        throw new Error("Provider unavailable");
+      },
+    });
+    expect(models).toHaveLength(1);
+    await expect(models[0]!(request())).rejects.toThrow("Provider unavailable");
+    expect(asked).toEqual(["gpt-4o"]);
+  });
+
+  test("a connection that no longer exists is an error, never another model", async () => {
+    let calls = 0;
+    const models = createReplyModels("/unused", {
+      modelKey: "removed",
+      readSettings: () => settings(),
+      callNative: async () => {
+        calls++;
+        return "{}";
+      },
+    });
+    await expect(models[0]!(request())).rejects.toThrow("所选模型已不可用");
+    expect(calls).toBe(0);
+  });
+
+  test("a pinned external key that fails is an error, never an API model", async () => {
+    let native = 0;
+    const models = createReplyModels("/unused", {
+      modelKey: "codex/gpt-6.1-sol",
+      readSettings: () => settings(),
+      external: async () => {
+        throw new Error("External quota unavailable");
+      },
+      callNative: async () => {
+        native++;
+        return "{}";
+      },
+    });
+    expect(models).toHaveLength(1);
+    await expect(models[0]!(request())).rejects.toThrow("External quota unavailable");
+    expect(native).toBe(0);
+  });
+
+  test("an empty key pins nothing: Mimi's external runtime still answers alone", async () => {
+    const options = {
+      modelKey: "",
+      readSettings: () => settings({ pet: { chatModelKey: "codex/gpt-6.1-sol" } }),
+      external: async () => "{}",
+      callNative: async () => {
+        throw new Error("Native inference must not run");
+      },
+    };
+    expect(replyModelChannel("/unused", options)).toBe("external");
+    const models = createReplyModels("/unused", options);
+    expect(models).toHaveLength(1);
+    expect(await models[0]!(request())).toBe("{}");
+  });
+});
+
+describe("which kind of model a question would use", () => {
+  test("follows the same selection as the chain, without asking anything", () => {
+    const channel = (extra: Record<string, unknown>, modelKey?: string) =>
+      replyModelChannel("/unused", { modelKey, readSettings: () => settings(extra) });
+    expect(channel({ sessionDefaults: { model: "codex/gpt-6.1-sol" } })).toBe("external");
+    expect(channel({ sessionDefaults: { model: "main" } })).toBe("api");
+    expect(channel({ sessionDefaults: { model: "codex/gpt-6.1-sol" } }, "main")).toBe("api");
+    expect(channel({ sessionDefaults: { model: "main" } }, "claude-code/sonnet")).toBe("external");
+    expect(channel({}, "removed")).toBe("none");
+    expect(channel({ modelConnections: [] })).toBe("none");
+    expect(
+      replyModelChannel("/unused", {
+        readSettings: () => {
+          throw new Error("Settings unavailable");
+        },
+      }),
+    ).toBe("none");
   });
 });

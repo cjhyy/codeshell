@@ -542,7 +542,7 @@ test("a new Session selection retries the old viewer's occupied read slot withou
 });
 
 for (const type of ["error", "goal_updated", "goal_cleared", "session_started"] as const) {
-  test(`evicted wrapper-external ${type} cannot be skipped by a journal join`, async () => {
+  test(`evicted wrapper-external ${type} is a declared gap, never fabricated by a journal join`, async () => {
     const f = fixture();
     f.observe({ type, message: "not durable", goal: { objective: "not durable" } });
     f.publish({ type: "text_delta", text: "later" });
@@ -559,9 +559,15 @@ for (const type of ["error", "goal_updated", "goal_cleared", "session_started"] 
         }),
     ).toBe(true);
     await f.select();
-    await expect(
-      recoverMobileOutput({ read: f.read, canContinue: () => true, latestCursor: () => undefined }),
-    ).rejects.toThrow("unpaired");
+    // The phone view is read-only: unpaired output is shown as a known gap
+    // rather than hiding the Session, and the missing event is not invented.
+    const result = await recoverMobileOutput({
+      read: f.read,
+      canContinue: () => true,
+      latestCursor: () => undefined,
+    });
+    expect(result?.snapshot).toMatchObject({ unpaired: false, historicalGap: true });
+    expect(JSON.stringify(result?.chat)).not.toContain("not durable");
   });
 }
 
@@ -582,18 +588,25 @@ test("stable preliminary input is covered by the candidate's same submit identit
   ]);
 });
 
-for (const [preliminary, message] of [
-  [[{ type: "session_user_message", text: "no identity" }], "unpaired"],
-  [[{ type: "session_user_message", clientMessageId: "different-submit" }], "recorded anchor"],
-] as const) {
-  test("unidentified or unmatched preliminary input stays behind the barrier", async () => {
-    const f = fixture([], [...preliminary]);
-    await f.select();
-    await expect(
-      recoverMobileOutput({ read: f.read, canContinue: () => true, latestCursor: () => undefined }),
-    ).rejects.toThrow(message);
+test("unidentified preliminary input is a declared gap in the read-only view", async () => {
+  const f = fixture([], [{ type: "session_user_message", text: "no identity" }]);
+  await f.select();
+  const result = await recoverMobileOutput({
+    read: f.read,
+    canContinue: () => true,
+    latestCursor: () => undefined,
   });
-}
+  expect(result?.snapshot).toMatchObject({ unpaired: false, historicalGap: true });
+  expect(JSON.stringify(result?.chat)).not.toContain("no identity");
+});
+
+test("unmatched preliminary input stays behind the barrier", async () => {
+  const f = fixture([], [{ type: "session_user_message", clientMessageId: "different-submit" }]);
+  await f.select();
+  await expect(
+    recoverMobileOutput({ read: f.read, canContinue: () => true, latestCursor: () => undefined }),
+  ).rejects.toThrow("recorded anchor");
+});
 
 test("repeat submit identity is paired to its original recorded input, not caller text", async () => {
   const f = fixture(
@@ -619,9 +632,13 @@ test("repeat submit identity is paired to its original recorded input, not calle
 test("a recorded new run cannot silently erase older no-run Goal metadata", async () => {
   const f = fixture([], [{ type: "goal_updated", goal: { objective: "old no-run state" } }]);
   await f.select();
-  await expect(
-    recoverMobileOutput({ read: f.read, canContinue: () => true, latestCursor: () => undefined }),
-  ).rejects.toThrow("unpaired");
+  // Not silent: the read-only view carries the declared gap marker.
+  const result = await recoverMobileOutput({
+    read: f.read,
+    canContinue: () => true,
+    latestCursor: () => undefined,
+  });
+  expect(result?.snapshot).toMatchObject({ unpaired: false, historicalGap: true });
 });
 
 test("reselecting the same viewer cannot overlap its retired page read", async () => {
@@ -667,12 +684,7 @@ function mirrorFixture() {
     });
   const publish = (event: StreamEvent) => {
     const entry = snapshots.append("external", event);
-    service.mirrorOwned({
-      ...entry,
-      sessionId: "external",
-      epoch: snapshots.epoch,
-      ownerWebContentsId: 77,
-    });
+    service.mirrorOwned({ ...entry, sessionId: "external", epoch: snapshots.epoch });
     return entry;
   };
   return {
@@ -686,6 +698,9 @@ function mirrorFixture() {
     },
     ownerChange: () => {
       owner = 88;
+    },
+    ownerless: () => {
+      owner = undefined;
     },
     incarnationChange: () => {
       authority = "replacement";
@@ -706,7 +721,7 @@ test("a hosted cursor is recovered only by viewers selected when its frame was p
   f.replies.length = 0;
   const entry = f.snapshots.append("external", { type: "text_delta", text: "selected" });
   f.service.mirrorHint(
-    { sessionId: "external", seq: entry.seq, epoch: f.snapshots.epoch, ownerWebContentsId: 77 },
+    { sessionId: "external", seq: entry.seq, epoch: f.snapshots.epoch },
     new Set(["already-connected"]),
   );
   await flushMirror();
@@ -732,7 +747,32 @@ test("owned mirror targets exact selected viewers, preserving Main seq/epoch and
     });
 });
 
-for (const change of ["revoke", "ownerChange", "incarnationChange"] as const) {
+// A Desktop window opening, closing or switching the Session is not a read
+// grant: phones keep following it (Mimi and background runs have no window).
+for (const change of ["ownerChange", "ownerless"] as const) {
+  test(`owned mirror keeps delivering after ${change}`, async () => {
+    const f = mirrorFixture();
+    await f.select();
+    f[change]();
+    f.replies.length = 0;
+    const entry = f.publish({ type: "text_delta", text: "still live" });
+    await flushMirror();
+    expect(f.replies).toEqual([
+      {
+        viewer: "tab",
+        event: {
+          type: "session.stream",
+          sessionId: "external",
+          epoch: f.snapshots.epoch,
+          seq: entry.seq,
+          event: { type: "text_delta", text: "still live" },
+        },
+      },
+    ]);
+  });
+}
+
+for (const change of ["revoke", "incarnationChange"] as const) {
   test(`owned mirror drops captured output after ${change} during asynchronous authority`, async () => {
     const f = mirrorFixture();
     await f.select();

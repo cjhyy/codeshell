@@ -1,10 +1,7 @@
 import { startExternalRendererSession } from "./external-runtime-renderer-start.js";
 import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
 import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "./external-runtime-control.js";
-import {
-  ExternalRuntimeApprovals,
-  parseExternalApprovalDecision,
-} from "./external-runtime-approvals.js";
+import { ExternalRuntimeApprovals, settleWindowDecision } from "./external-runtime-approvals.js";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import { createExternalRendererCommands } from "./external-runtime-renderer-commands.js";
 import type { ReadExternalRuntimeSessionContext } from "./external-runtime-session-context.js";
@@ -93,17 +90,10 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
   /** The renderer answering a prompt this session's runtime is parked on. */
   ipcMain.handle(
     "externalRuntime:approvalDecision",
-    (event, payload: { requestId?: unknown; approved?: unknown; [key: string]: unknown }) => {
-      const requestId = typeof payload?.requestId === "string" ? payload.requestId : "";
-      const settled =
-        requestId &&
-        deps
-          .externalRuntimeApprovals()
-          ?.settle(requestId, parseExternalApprovalDecision(payload), event.sender.id);
-      return settled
+    (event, payload: { requestId?: unknown; approved?: unknown; [key: string]: unknown }) =>
+      settleWindowDecision(deps.externalRuntimeApprovals(), payload, event.sender.id)
         ? { ok: true }
-        : { ok: false, error: { message: "This prompt is no longer pending in this window." } };
-    },
+        : { ok: false, error: { message: "This prompt is no longer pending in this window." } },
   );
 
   return { externalRuntimeModelService, runWorkbench };

@@ -535,3 +535,26 @@ test("a delegated worker can request a decision after its parent turn ends until
     f.close();
   }
 });
+
+test("Main's run admission refusal reaches the Host before an external run claims the Session", async () => {
+  let workerRunning = true;
+  const a = fixture("a", {
+    services: {
+      readMainAuthority: () => ({ projectTrusted: false }),
+      registerSession: () => {},
+      releaseSession: () => {},
+      assertRunAdmissible: () => {
+        if (workerRunning) throw new Error("该会话正在执行上一轮任务");
+      },
+    },
+  });
+  try {
+    await rejects(a.client.admitRun(), /not registered/);
+    await a.client.register();
+    await rejects(a.client.admitRun(), /该会话正在执行上一轮任务/);
+    workerRunning = false;
+    await a.client.admitRun();
+  } finally {
+    a.close();
+  }
+});

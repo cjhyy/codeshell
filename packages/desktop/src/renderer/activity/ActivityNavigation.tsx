@@ -15,15 +15,14 @@ export function ActivityNavigation({
   taskInboxEnabled: boolean;
 }) {
   const { t } = useT();
+  const shown = ACTIVITY_PAGES.filter((entry) => entry.page !== "task_inbox" || taskInboxEnabled);
   return (
     <nav
       aria-label={t("settingsX.menu.activity")}
       className="flex min-w-0 shrink-0 flex-nowrap items-center gap-1 overflow-x-auto border-b border-border/70 bg-background px-3 py-2 sm:px-5"
     >
       <History size={15} aria-hidden className="mx-2 shrink-0 text-muted-foreground" />
-      {ACTIVITY_PAGES.filter(
-        (entry) => !(entry.page === "task_inbox" || entry.page === "focus") || taskInboxEnabled,
-      ).map(({ page: target, label, Icon }) => (
+      {shown.map(({ page: target, label, Icon }) => (
         <Button
           key={target}
           type="button"

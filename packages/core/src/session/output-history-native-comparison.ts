@@ -71,6 +71,14 @@ const observations = new Set([
   "thinking_delta",
   "assistant_message",
   "tool_summary",
+  // Execution status of a call whose canonical tool_use/tool_result are compared.
+  "tool_execution_settled",
+  // Content-free durability marker for already journaled streamed deltas.
+  "output_checkpoint",
+  // Display-only external thread observations (protocol/stream-event.ts).
+  "runtime_thread_status",
+  "runtime_background_tasks",
+  "runtime_background_terminals",
 ]);
 const object = (value: unknown): value is RecordValue =>
   !!value && typeof value === "object" && !Array.isArray(value);
@@ -119,6 +127,15 @@ function result(id: unknown, name: unknown, value: RecordValue): Result {
   )
     throw Error();
   return { id, name, result: value.result, error: value.error, contentBlocks: value.contentBlocks };
+}
+function externalFileChanges(data: RecordValue): boolean {
+  return (
+    typeof data.jobId === "string" &&
+    !!data.jobId &&
+    typeof data.cwd === "string" &&
+    Array.isArray(data.changedFiles) &&
+    data.changedFiles.every((file: unknown) => typeof file === "string")
+  );
 }
 function put<T>(map: Map<string, T>, id: string, value: T): void {
   if (map.has(id)) throw Error();
@@ -356,6 +373,12 @@ export function compareNativeOutputHistory(
           break;
         // Model-replay only: display keeps the user message's original text.
         case "prompt_rewrite":
+          break;
+        // Provenance of a delegated job's file changes. It is never model
+        // context; its display counterpart is the journal's (observational)
+        // background_agent_completed card, so it adds nothing to compare.
+        case "external_file_changes":
+          if (!externalFileChanges(data)) return unsupported();
           break;
         case "subagent":
           if (typeof data.agentId !== "string" || typeof data.description !== "string")

@@ -41,6 +41,8 @@ interface PetActiveChatTurn {
   steers: Map<string, PetQueuedSteer>;
   /** Only admitted input and worker-confirmed consumed steers may cross to Work. */
   inputAttachments: InputAttachmentMeta[];
+  /** The leader's own dispatch, whose final reply also answers consumed steers. */
+  leaderResult?: Promise<PetDispatchResult>;
   runDone: Promise<void>;
   resolveRunDone: () => void;
   fullyDone: Promise<void>;
@@ -65,6 +67,9 @@ function isPetContextControl(command: PetChatCommand): boolean {
   return command.message.trim().toLowerCase() === "/clear";
 }
 
+/** Merged phone inputs whose absorbing turn is kept until the phone entrance collects it. */
+const ABSORBED_LIMIT = 32;
+
 function readWorkerBoolean(result: unknown, key: string): boolean | undefined {
   if (!result || typeof result !== "object" || Array.isArray(result)) return undefined;
   const value = (result as Record<string, unknown>)[key];
@@ -77,6 +82,7 @@ export class PetManagerTurnScheduler {
   private readonly admission = new AdmissionGate();
   private readonly reportAdmission = new AdmissionGate();
   private readonly waitingChats = new Set<Promise<void>>();
+  private readonly absorbed = new Map<string, Promise<PetDispatchResult>>();
   private readonly chatInputs = new Map<
     string,
     { command: PetChatCommand; createdAt: number; result: Promise<PetDispatchResult> }
@@ -137,6 +143,17 @@ export class PetManagerTurnScheduler {
       return false;
     active.acceptingFollowers = false;
     return true;
+  }
+
+  /**
+   * The result of the turn that consumed this phone input as a steer. Its
+   * final reply answers that input too, which owns no reply of its own.
+   * Each entry is handed out once.
+   */
+  takeAbsorbingTurn(clientMessageId: string): Promise<PetDispatchResult> | undefined {
+    const turn = this.absorbed.get(clientMessageId);
+    this.absorbed.delete(clientMessageId);
+    return turn;
   }
 
   recordLeaderAttachments(
@@ -315,7 +332,9 @@ export class PetManagerTurnScheduler {
       if (admission.kind === "leader") {
         try {
           command.onAdmitted?.();
-          const result = await this.dispatchNow(command);
+          const run = this.dispatchNow(command);
+          admission.active.leaderResult = run;
+          const result = await run;
           return result.ok && result.type === "chat"
             ? { ...result, inputDisposition: result.inputDisposition ?? "turn" }
             : result;
@@ -395,7 +414,16 @@ export class PetManagerTurnScheduler {
         this.finishActiveChatTurnIfDrained(admission.active);
       });
 
-      if (consumed) return this.steeredChatResult(admission.active.sessionId);
+      if (consumed) {
+        const leader = admission.active.leaderResult;
+        if (command.entrance === "mobile-app" && command.clientMessageId && leader) {
+          this.absorbed.delete(command.clientMessageId);
+          this.absorbed.set(command.clientMessageId, leader);
+          while (this.absorbed.size > ABSORBED_LIMIT)
+            this.absorbed.delete(this.absorbed.keys().next().value!);
+        }
+        return this.steeredChatResult(admission.active.sessionId);
+      }
       await admission.active.fullyDone;
       // The turn ended before consuming this input (or steering was rejected).
       // Retry admission as a normal queued turn; the stable clientMessageId

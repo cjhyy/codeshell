@@ -334,6 +334,7 @@ export function createMobileMimiSettings(deps: {
         schedule: "定时提醒",
         "system-brief": "定时简报",
         "system-heartbeat": "心跳检查",
+        "system-focus": "每天整理 Focus",
       };
       const states = {
         active: "已启用",

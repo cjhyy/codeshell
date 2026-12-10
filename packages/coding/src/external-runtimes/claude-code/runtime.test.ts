@@ -263,6 +263,56 @@ const PNG_BYTES = Buffer.from(
   "base64",
 );
 
+describe("ClaudeCodeRuntime: what the CLI inherits", () => {
+  // A desktop build started from a Claude Code terminal carries that session's
+  // markers. Inherited, they make the CLI refuse to start nested, or label its
+  // session with the parent's entrypoint instead of its own sdk-* one, so the
+  // workbench and Focus would read CodeShell's own runs as the owner's.
+  const INHERITED: Record<string, string> = {
+    CLAUDECODE: "1",
+    CLAUDE_CODE_ENTRYPOINT: "cli",
+    CLAUDE_CODE_SIMPLE: "1",
+    CODESHELL_CODEX_MCP_TOKEN: "parent-bridge-token",
+    CODE_SHELL_HOST_MCP_SERVERS: "parent-host-config",
+    CODESHELL_MODEL_TRACE_FD: "3",
+  };
+
+  test("a surrounding session's markers and CodeShell's own plumbing never reach the CLI", async () => {
+    const saved = Object.keys(INHERITED).map((name) => [name, process.env[name]] as const);
+    Object.assign(process.env, INHERITED);
+    try {
+      const names = [...Object.keys(INHERITED), CLAUDE_SESSION_STATE_ENV];
+      const fake = fakeClaude(`
+const names = ${JSON.stringify(names)};
+writeFileSync(MARKER + ".env", JSON.stringify(Object.fromEntries(names.map((name) => [name, process.env[name] ?? null]))));
+const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+send({ type: "system", subtype: "init", session_id: "env-session" });
+send({ type: "result", subtype: "success", is_error: false });
+`);
+      // Production hands the bridge token over under this very name.
+      const claude = runtime(fake.command, {
+        bridge: { ...FAKE_BRIDGE, tokenEnvVar: "CODESHELL_CODEX_MCP_TOKEN" },
+      });
+      const turn = await claude.send({ text: "go" }, () => {});
+      await turn.done;
+      expect(JSON.parse(readFileSync(fake.marker + ".env", "utf8"))).toEqual({
+        CLAUDECODE: null,
+        CLAUDE_CODE_ENTRYPOINT: null,
+        CLAUDE_CODE_SIMPLE: null,
+        CODESHELL_CODEX_MCP_TOKEN: FAKE_BRIDGE.token,
+        CODE_SHELL_HOST_MCP_SERVERS: null,
+        CODESHELL_MODEL_TRACE_FD: null,
+        [CLAUDE_SESSION_STATE_ENV]: "1",
+      });
+    } finally {
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+});
+
 describe("ClaudeCodeRuntime user message (stream-json input)", () => {
   async function recordedTurn(
     input: Parameters<ClaudeCodeRuntime["send"]>[0],

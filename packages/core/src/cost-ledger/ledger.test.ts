@@ -819,3 +819,18 @@ test("index reconciliation reads only changed folders, within its budget", () =>
   const reader = new UsageLedger({ sessionsRoot: root, index: { db, complete: true } });
   expect(reader.summary({ scope: "store" }).requests).toBe(4);
 });
+
+test("receipts of the retired Focus summary purpose no longer pass the check", () => {
+  const root = directory();
+  const receipt = bill(new UsageLedger({ sessionsRoot: root }), "focus-analysis");
+  const file = join(detached(root, "focus-analysis"), `${receipt.requestId}.json`);
+  const stored = JSON.parse(readFileSync(file, "utf8")) as UsageReceipt;
+  expect(stored.purpose).toBe("main");
+  // What the removed Focus summary wrote; the desktop deletes these at start.
+  writeFileSync(file, JSON.stringify({ ...stored, purpose: "focus_summary" }));
+  expect(new UsageLedger({ sessionsRoot: root }).summary({ scope: "store" })).toMatchObject({
+    requests: 0,
+    invalidReceipts: 1,
+    partial: true,
+  });
+});

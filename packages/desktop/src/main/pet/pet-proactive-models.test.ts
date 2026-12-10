@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createReplyModels } from "./pet-notice-reply-models.js";
-import { askModels, parseJsonObject } from "./pet-proactive-models.js";
+import { askModels, ModelTimeoutError, parseJsonObject } from "./pet-proactive-models.js";
 
 function settings(model: string) {
   return {
@@ -117,5 +117,27 @@ describe("proactive provider snapshots", () => {
       }),
     ).toBeUndefined();
     expect(errors).toHaveLength(1);
+  });
+
+  test("a timeout is reported as the timeout even when the model rejects first on the abort", async () => {
+    const errors: unknown[] = [];
+    const result = await askModels({
+      ...QUESTION,
+      timeoutMs: 5,
+      models: [
+        ({ signal }) =>
+          new Promise<string>((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(new Error("External stopped")));
+          }),
+        async () => {
+          throw new Error("Codex 未登录");
+        },
+      ],
+      onError: (error) => errors.push(error),
+    });
+    expect(result).toBeUndefined();
+    expect(errors[0]).toBeInstanceOf(ModelTimeoutError);
+    expect((errors[0] as Error).message).toBe("model timed out");
+    expect((errors[1] as Error).message).toBe("Codex 未登录");
   });
 });

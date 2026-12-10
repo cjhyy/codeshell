@@ -136,7 +136,7 @@ test("external runtime registration opens one Host control lazily and awaits its
   const calls: string[] = [];
   const stopped = Promise.withResolvers<void>();
   const external = createExternalRuntimeModule(() => ({
-    approvals: { windows: () => [] },
+    approvals: { windows: () => [], approvalLog: { append: () => {}, failed: () => {} } },
     hosted(epoch) {
       calls.push("connect");
       return {
@@ -183,6 +183,7 @@ test("approval listeners subscribed before the module starts hear its router, an
     approvals: {
       windows: () => [window] as never,
       onPendingChange: (event) => void mobile.push(event.type),
+      approvalLog: { append: () => {}, failed: () => {} },
     },
     hosted() {
       throw Error("Approval subscriptions must not start an external runtime");

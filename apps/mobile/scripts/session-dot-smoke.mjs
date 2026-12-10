@@ -1,3 +1,4 @@
+import { pairAsGuest } from "./guest-pairing.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 const { chromium } = createRequire(
@@ -32,28 +33,28 @@ try {
     lastActivityAt,
   }));
   const externalTitle = "独立终端会话";
+  let cliRoom;
   await page.route("**/*", (route) => {
     const path = new URL(route.request().url());
     if (path.origin !== url.origin) return route.abort();
-    if (path.pathname === "/api/v1/mobile-workbench/recent-sessions") {
-      const now = Date.now();
+    if (path.pathname === "/api/v1/mobile-workbench/external-sessions") {
+      const source = path.searchParams.get("source");
       return route.fulfill({
         json: {
-          refreshedAt: now,
-          errors: [],
-          nativeSessions: [],
-          external: {
-            sources: { claude: { enabled: true }, codex: { enabled: true } },
-            sessions: [
-              {
-                sessionId: "external",
-                source: "claude",
-                cwd: "/repo",
-                title: externalTitle,
-                lastActiveAt: now,
-              },
-            ],
-          },
+          enabled: true,
+          next: null,
+          sessions:
+            source === "claude"
+              ? [
+                  {
+                    sessionId: "external",
+                    source,
+                    cwd: "/repo",
+                    title: externalTitle,
+                    lastActiveAt: Date.now(),
+                  },
+                ]
+              : [],
         },
       });
     }
@@ -86,18 +87,41 @@ try {
         case "terminal.list":
           reply("terminal.list.ok", { enabled: false, terminals: [] });
           break;
+        case "room.list":
+          reply("room.list.ok", { rooms: cliRoom ? [cliRoom] : [] });
+          break;
+        case "ccRoom.openSession":
+          cliRoom = {
+            id: "cli-room",
+            name: externalTitle,
+            cwd: e.cwd,
+            kind: e.kind,
+            sessionId: e.sessionId,
+            observing: true,
+            open: true,
+            permissionMode: "default",
+          };
+          reply("ccRoom.opened", {
+            roomId: cliRoom.id,
+            status: "observing",
+            permissionMode: "default",
+          });
+          break;
+        case "ccRoom.subscribeTranscript":
+          reply("ccRoom.transcriptSubscribed", {
+            active: true,
+            roomId: cliRoom.id,
+            roomCursor: 0,
+            messages: [{ role: "assistant", text: "外部历史已恢复" }],
+          });
+          break;
       }
     }),
   );
   const dot = page.getByRole("button", { name: "打开 Dot", exact: true });
   const text = (value) => page.getByText(value, { exact: true }).filter({ visible: true });
   const close = () => page.getByRole("button", { name: "关闭面板", exact: true }).click();
-  await page.goto(url.href);
-  await text("粘贴配对链接").click();
-  await page
-    .getByLabel("配对链接或电脑地址")
-    .fill(url.origin + "/mobile?pairing=" + "A".repeat(43));
-  await page.getByRole("button", { name: "连接电脑", exact: true }).click();
+  await pairAsGuest(page, url);
   await text("最近项目").waitFor();
   assert.equal(await dot.count(), 0);
   await text("测试项目").click();
@@ -107,26 +131,61 @@ try {
   assert.equal(await dot.count(), 0);
   assert.equal(await text(externalTitle).count(), 0);
   for (const title of ["核对模型清单", "讨论方案"]) {
-    await text(title).click();
+    if (title === "讨论方案") await page.getByRole("button", { name: title, exact: true }).click();
+    else await text(title).click();
     await dot.click();
     await page.getByText(" · " + title, { exact: false }).waitFor();
     await text("面板").click();
     await text("这台电脑还没有安装面板。").waitFor();
     await close();
-    await text("‹ 测试项目").click();
-    await page.getByLabel("搜索会话").waitFor();
-    assert.equal(await dot.count(), 0);
+    await page.getByRole("button", { name: "会话与项目", exact: true }).click();
+    await page.getByRole("tab", { name: "项目", exact: true }).click();
+    // The drawer expands the current project inline.
+    const folder = page.getByRole("button", { name: "测试项目", exact: true });
+    if (!(await page.getByRole("button", { name: "讨论方案", exact: true }).isVisible()))
+      await folder.click();
+    await page.getByRole("button", { name: "讨论方案", exact: true }).waitFor();
+    if (title === "讨论方案") await close();
   }
   assert.deepEqual(cliRequests, []);
+  // External CLI history is reached from the session drawer, not Mimi.
+  await page.getByRole("button", { name: "会话与项目", exact: true }).click();
+  await page.getByRole("tab", { name: "时间", exact: true }).click();
+  await page.getByRole("switch", { name: "外部会话" }).click();
+  await page.getByRole("radio", { name: "Claude Code", exact: true }).click();
+  await page.getByRole("button", { name: externalTitle, exact: true }).click();
+  const back = page.getByLabel("返回会话列表");
+  await back.waitFor();
+  await page.getByText("外部历史已恢复", { exact: true }).last().waitFor();
+  // Dot is bound to native sessions; a CLI room does not offer it.
+  assert.equal(await dot.count(), 0);
+  await back.click();
+  await page.getByRole("switch", { name: "外部会话" }).waitFor();
+  await close();
   await page.getByRole("tab", { name: "Mimi", exact: true }).click();
-  await text(externalTitle).click();
+  assert.equal(await page.getByRole("button", { name: "最近活动", exact: true }).count(), 0);
   assert.equal(await dot.count(), 0);
   await page.getByRole("tab", { name: "设置", exact: true }).click();
   assert.equal(await dot.count(), 0);
   assert.deepEqual(errors, []);
-  assert.deepEqual(cliRequests, [{ type: "room.list", includePendingApprovals: true }]);
+  assert.deepEqual(cliRequests[0], { type: "room.list", includePendingApprovals: true });
+  const openRequests = cliRequests.filter((e) => e.type === "ccRoom.openSession");
+  assert.equal(openRequests.length, 1);
+  const { requestId, type, sessionId, cwd, mode, kind } = openRequests[0];
+  assert.ok(requestId);
+  // Extra view/backlog hints may ride along; the target and mode must not change.
+  assert.deepEqual(
+    { type, sessionId, cwd, mode, kind },
+    {
+      type: "ccRoom.openSession",
+      sessionId: "external",
+      cwd: "/repo",
+      mode: "default",
+      kind: "claude-code",
+    },
+  );
   console.log(
-    "PASS: precise session times, session-bound Dot across providers and external history in Mimi.",
+    "PASS: precise session times, session-bound Dot across providers and external history opened from the session drawer.",
   );
 } finally {
   await browser.close();

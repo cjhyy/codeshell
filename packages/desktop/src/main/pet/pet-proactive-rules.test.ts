@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { focusOrganizeFromSettings } from "../../shared/focus-settings.js";
 import { parsePetNotificationSettings } from "./pet-notice-settings.js";
 import {
   dailyCron,
@@ -24,8 +25,14 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-function settings(notifications: Record<string, unknown> = {}) {
-  return parsePetNotificationSettings({ pet: { notifications } });
+function settings(
+  notifications: Record<string, unknown> = {},
+  organize: Record<string, unknown> = {},
+) {
+  return {
+    ...parsePetNotificationSettings({ pet: { notifications } }),
+    focusOrganize: focusOrganizeFromSettings({ pet: { focus: { organize } } }),
+  };
 }
 
 describe("system rule timing", () => {
@@ -57,6 +64,26 @@ describe("system rule timing", () => {
       state: "paused",
       when: { cron: "0,30 9-21 * * *", missedPolicy: "skip" },
     });
+    // The daily Focus organize: off until the owner switches it on, 22:30,
+    // and a night slept through is caught up once.
+    expect(inputs["system-focus-organize"]).toMatchObject({
+      state: "paused",
+      when: { cron: "30 22 * * *", timezone: "Asia/Shanghai", missedPolicy: "fire-once" },
+    });
+  });
+
+  test("the Focus organize follows pet.focus.organize; a bad time falls back to 22:30", () => {
+    const on = Object.fromEntries(
+      systemScheduleInputs(settings({}, { enabled: true, time: "07:05" }), "UTC"),
+    );
+    expect(on["system-focus-organize"]).toMatchObject({
+      state: "active",
+      when: { cron: "5 7 * * *", timezone: "UTC", missedPolicy: "fire-once" },
+    });
+    const bad = Object.fromEntries(
+      systemScheduleInputs(settings({}, { enabled: true, time: "25:00" }), "UTC"),
+    );
+    expect(bad["system-focus-organize"]?.when.cron).toBe("30 22 * * *");
   });
 });
 
@@ -89,6 +116,40 @@ describe("syncSystemSchedules", () => {
     expect(morning?.version).toBe(2);
     expect(store.get("system-heartbeat")?.state).toBe("paused");
     expect(log).toEqual([]);
+  });
+
+  test("the Focus organize: switched on, retimed and off, each a new version", async () => {
+    const store = new PetRuleStore({ path: join(dir, "rules.json"), now: () => clock });
+    await store.load();
+    const sync = (organize: Record<string, unknown>) =>
+      syncSystemSchedules(store, settings({}, organize), "UTC", () => undefined);
+    // Never switched on: no rule at all.
+    await sync({ time: "06:00" });
+    expect(store.get("system-focus-organize")).toBeUndefined();
+
+    await sync({ enabled: true });
+    expect(store.get("system-focus-organize")).toMatchObject({
+      version: 1,
+      state: "active",
+      origin: "system",
+      then: { mode: "organize" },
+      when: { cron: "30 22 * * *", missedPolicy: "fire-once" },
+      wake: { status: "scheduled", occurrence: Date.UTC(2023, 10, 14, 22, 30) },
+    });
+    // The same settings again change nothing.
+    await sync({ enabled: true });
+    expect(store.get("system-focus-organize")?.version).toBe(1);
+
+    await sync({ enabled: true, time: "06:45" });
+    expect(store.get("system-focus-organize")).toMatchObject({
+      version: 2,
+      when: { cron: "45 6 * * *" },
+      wake: { occurrence: Date.UTC(2023, 10, 15, 6, 45) },
+    });
+    await sync({ enabled: false, time: "06:45" });
+    expect(store.get("system-focus-organize")).toMatchObject({ version: 3, state: "paused" });
+    // The other system rules were never switched on and stay absent.
+    expect(store.list().map((rule) => rule.id)).toEqual(["system-focus-organize"]);
   });
 
   test("switching the heartbeat off pauses a pending recheck", async () => {

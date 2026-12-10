@@ -148,7 +148,7 @@ L2 首先开放 `app/getVersion`，供 Host 缓存版本并答复各端口的握
 
 1. **事实来源不变**：`state.json`、`transcript.jsonl`、输出记录、会话目录 `session-catalog.json` 仍是事实来源。SQLite 存的是**可重建的索引和投影**，并保存任务隐藏、删除等用户意图。存储线程在操作时另写意图镜像，供重建和 JSON 模式使用（4.5）。
 2. **执行者确认实时状态。** 投影记录最近观测的运行和等待状态，界面接收变更。恢复连接后重新核对执行者，过期投影不能授权取消任务或批准请求。
-3. **一个会话数据根对应一个库**：L3 将库放在会话根的同级目录 `.codeshell-state/<根目录名的 SHA-256>/current/state.sqlite`。同一父目录下的两个会话根各用各的库，旧版本枚举会话目录时也不会看到 SQLite 文件。默认的 Desktop 和 TUI 共享同一个根，所以共享同一个库；serve 默认使用 `<dataDir>/worker/sessions`，不同身份使用各自的根（`headless-server.ts:146`、`chat-session-manager.ts:201`），这些范围不会混在一个库里。
+3. **一个会话数据根对应一个库**：L3 将库放在会话根的同级目录 `.codeshell-state/<根目录名的 SHA-256>/current/state.sqlite`。同一父目录下的两个会话根各用各的库，旧版本枚举会话目录时也不会看到 SQLite 文件。默认的 Desktop 和 TUI 共享同一个根，所以共享同一个库；serve 默认使用 `<dataDir>/worker/sessions`，不同身份使用各自的根（`headless-server.ts:146`、`chat-session-manager.ts:201`），这些范围不会混在一个库里。审批记录（`approval-log/`）也放在这个容器里，它不能重建：删容器重建索引时不要连它一起删。
 4. **驱动按能力加载**：`node:sqlite`（Node ≥ 22.13，Electron ≥ 35）或 `bun:sqlite`，上面一层很薄的同步接口。core 仍然声明支持 Node 20.10，无法加载驱动时，会话列表扫描原文件；存储线程仍可用时，任务投影和用户意图使用 JSON（4.4–4.5）。存储线程本身退出时，在途请求报错，未经确认的用户操作不会报告成功或自动重试。
 5. **写入顺序固定**：先写事实来源（JSON），再写索引。索引写失败不影响事实，由对账修复（4.3）。
 6. **Schema 迁移**：`schema_migrations` 表，迁移脚本只增不改。发现损坏或未知版本时，先检查其他进程是否仍持有连接；可安全隔离时将库及 WAL、SHM 一起移开，重新建库。用户意图表先从镜像恢复（4.5）。
@@ -205,6 +205,8 @@ L3 的目录查询继续使用已有的目录修改时间和 ID 游标，兼容�
   - `task-inbox/user-state.json`：用户意图在确认本次操作时写入镜像，用于数据库重建和 JSON 模式（4.5）。
 - **旧版本遇到更新的 schema**：只退回扫描目录（JSON 模式），不隔离、不改名 `current/`，新版本的索引原样保留。只有真正的损坏才隔离。
 - **历史验收记录**：早期 [macOS arm64 降级实测](evidence/l4-downgrade-macos-arm64.json)覆盖 0.12.0-rc.1 到 0.11.0-rc.7，作为历史记录保留，不再是发布门槛。
+- **退役的 Focus 摘要**：旧 Focus 页的摘要缓存 `sessions/.focus-summary-v1.json` 是派生数据。它的用量收据在 `sessions/.usage-ledger/sessions/focus-analysis/` 下；用途 `focus_summary` 已经从账本里删掉，这些收据通不过校验，留着会让每个用量合计都显示「数据不完整」。Host 的启动维护（`startup/quickChats`）找到就删：链接不跟随也不删，收据目录空了才删，失败就等下次启动。「最近会话」旧的整理结果只在 Host 内存里，没有要清的。[清理](../../packages/desktop/src/host/composition/retired-focus-summary.ts)
+- **隐藏问答会话**：Mimi 在外部运行时上问的每个隐藏问题各用一个会话：Focus 整理是 `pet-focus-<UUID>`，通知回复、通知的重要性、主动简报和心跳是 `pet-reply-<UUID>`。会话目录里有问过的内容。Focus 的会话在运行时停掉后就删；通知回复的问完不删。退出、崩溃或停不掉时留下的，以及通知回复的，由启动维护（`startup/quickChats`）删掉目录修改时间早于 15 分钟前的：整理的问题 180 秒就停，其他最多 30 秒，正在问的删不到。链接不跟随也不删。Claude Code / Codex 自己的会话记录不在会话目录里，这里不删。[清扫](../../packages/desktop/src/host/composition/hidden-question-sweep.ts)
 
 ### 4.5 用户意图的持久化
 
@@ -288,7 +290,7 @@ L3 的目录查询继续使用已有的目录修改时间和 ID 游标，兼容�
 
 ### 6.3 保持文件
 
-设置和项目设置、模型目录（人工编辑，其他工具也读）；`credentials.json`（自有的加密和权限模型）；`state.json`、transcript、输出记录、按会话存放的用量收据（事实来源，只在 SQLite 里建索引）；转录缓存（可重建，已在独立线程）；日志和 TUI 输入历史（只追加）；agent 记忆文件（人和 agent 都直接读写）；插件、面板应用、运行时、备份（大块二进制）；几 KB 的小配置。
+设置和项目设置、模型目录（人工编辑，其他工具也读）；`credentials.json`（自有的加密和权限模型）；`state.json`、transcript、输出记录、按会话存放的用量收据（事实来源，只在 SQLite 里建索引）；转录缓存（可重建，已在独立线程）；日志和 TUI 输入历史（只追加）；Focus 日志 `.focus-log-v2.jsonl`（只追加；记的是模型的整理结果和主人的更正，重跑不出来，视图由存储线程从它重放）；agent 记忆文件（人和 agent 都直接读写）；插件、面板应用、运行时、备份（大块二进制）；几 KB 的小配置。
 
 ## 7. 服务迁移范围（主进程盘点）
 

@@ -60,11 +60,26 @@ port.on("message", ({ id, method, input, permit }: ActivityHistoryWorkerRequest)
       );
     return;
   }
+  if (method === "focusDigests") {
+    // The same kind of read-only scan, over more files: it must not hold the queue either.
+    void externalActivity
+      .digests(input as Parameters<typeof externalActivity.digests>[0], options.sessionsDir)
+      .then(
+        (value) => port.postMessage({ id, value } satisfies ActivityHistoryWorkerReply),
+        (error: unknown) =>
+          port.postMessage({
+            id,
+            error: error instanceof Error ? error.message : String(error),
+          } satisfies ActivityHistoryWorkerReply),
+      );
+    return;
+  }
   // FIFO includes configuration writes and the shutdown maintenance barrier.
   tail = tail.then(async () => {
     try {
       let value: unknown;
-      if (method === "externalMemoryIndex") {
+      if (method === "externalSessionPage") value = externalActivity.page(input as Parameters<typeof externalActivity.page>[0]);
+      else if (method === "externalMemoryIndex") {
         const {projectDir, profileDir} = input as ExternalMemoryIndexInput;
         const maxAgeDays = new SettingsManager(projectDir, "full", true).get().memories?.maxAge;
         value = PromptComposer.memoryIndexSnapshot({baseDir: dirname(options.sessionsDir), projectDir, profileDir, maxAgeDays});

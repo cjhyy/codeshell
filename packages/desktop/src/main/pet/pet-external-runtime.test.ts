@@ -67,8 +67,9 @@ beforeEach(() => {
     featureFlags: () => flags,
     immediateDelegation: (id, input) => immediate(id, input),
     mimiTools: () => ({
-      readNotice: async (id, action) => {
+      readNotice: async (id, action, args) => {
         expect(id).toBe("pet-external");
+        if (action === "pet.focus.query") return { focuses: [{ title: "fixture focus", args }] };
         expect(action).toBe("pet.notices.query");
         return { notices: [{ title: "fixture notice" }] };
       },
@@ -275,12 +276,18 @@ describe("actual external Mimi runtime composition", () => {
             "ManageTrigger",
             "DelegatedTasks",
             "NotificationSettings",
+            "Focus",
           ]),
         );
         expect(names).not.toContain("RequestMimiDelivery");
         const notices = await host.execute({ id: "read", name: "Notices", input: { limit: 2 } });
         expect(notices.isError).not.toBe(true);
         expect(JSON.stringify(notices)).toContain("fixture notice");
+        // Focus reads through the same owner-turn Host reader.
+        const focus = await host.execute({ id: "focus", name: "Focus", input: { action: "list" } });
+        expect(focus.isError).not.toBe(true);
+        expect(JSON.stringify(focus)).toContain("fixture focus");
+        expect(JSON.stringify(focus)).toContain("UNTRUSTED DATA");
         const change = await host.execute({
           id: "change",
           name: "NotificationSettings",

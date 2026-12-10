@@ -78,6 +78,24 @@ try {
   });
   assert.equal(workbenchReplies[0]?.id, "workbench-disk");
   assert.equal(workbenchReplies[0]?.result?.revision, 2);
+  // One Session has one live run: while an external runtime run owns it, a
+  // worker run is refused at ingress instead of claiming its runId.
+  bridge.externalRunActive = (id) => id === state.sessionId;
+  const busyRun = JSON.stringify({
+    jsonrpc: "2.0",
+    id: "busy-run",
+    method: "agent/run",
+    params: { sessionId: state.sessionId, task: "继续", cwd },
+  });
+  const refusals = [];
+  bridge.handleWorkerLine = (line) => refusals.push(JSON.parse(line));
+  bridge.injectWorkerMessage(busyRun, { origin: "renderer" });
+  assert.equal(refusals[0]?.id, "busy-run");
+  assert.equal(refusals[0]?.error?.code, -32001);
+  assert.ok(refusals[0]?.error?.message.includes("外部运行时"), JSON.stringify(refusals));
+  assert.equal(bridge.core.hasChild(), false);
+  delete bridge.handleWorkerLine;
+  bridge.externalRunActive = undefined;
   const replies = [];
   const ctx = {
     getBridge: () => bridge,

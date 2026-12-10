@@ -11,8 +11,14 @@ import {
 import { readAskQuestions } from "../src/ask-question";
 import { phoneAutoResolveText, phoneTranslate, type PhoneTranslate } from "../src/phone-messages";
 import { composerBottomPadding, keyboardOverlap } from "../src/keyboard-layout";
-import { unsettledMimiInputs, type MimiPendingInput } from "../src/mimi-activity";
+import { unsettledMimiInputs, type MimiPendingInput } from "../src/mimi-conversation";
 import { cliCreateProblem, cliKindNames } from "../src/cli-room-create";
+import {
+  MIMI_DEFAULT_AVATAR,
+  mimiAvatarFor,
+  mimiTurnStarts,
+  readMimiAppearance,
+} from "../src/mimi-avatar";
 
 const translate =
   (language: "zh" | "en"): PhoneTranslate =>
@@ -201,4 +207,40 @@ test("the new CLI session panel names the first reason it cannot start", () => {
   expect(translate("zh")("startingCli", { name: cliKindNames["claude-code"] })).toBe(
     "正在启动 Claude Code…",
   );
+});
+
+test("Mimi's appearance is read from the workbench reply, absent on older desktops", () => {
+  expect(readMimiAppearance({ sessionId: "pet-1", appearance: "shiro-sprite" })).toBe(
+    "shiro-sprite",
+  );
+  expect(readMimiAppearance({ sessionId: "pet-1" })).toBeUndefined();
+  expect(readMimiAppearance({ sessionId: "pet-1", appearance: "" })).toBeUndefined();
+  expect(readMimiAppearance({ sessionId: "pet-1", appearance: 3 })).toBeUndefined();
+  expect(readMimiAppearance(null)).toBeUndefined();
+  expect(readMimiAppearance("mimi-sprite")).toBeUndefined();
+});
+
+test("each desktop character maps to its bundled avatar, anything else to the default", () => {
+  expect(mimiAvatarFor("mimi-sprite")).toBe("mimi");
+  expect(mimiAvatarFor("shiro-sprite")).toBe("shiro");
+  expect(mimiAvatarFor("maki-sprite")).toBe("maki");
+  expect(MIMI_DEFAULT_AVATAR).toBe("mimi");
+  for (const unknown of [undefined, null, "", "future-sprite", "toString", "__proto__", 1])
+    expect(mimiAvatarFor(unknown)).toBe(MIMI_DEFAULT_AVATAR);
+});
+
+test("Mimi's avatar heads each of her turns, not every row inside one", () => {
+  const rows = [
+    { id: "a", kind: "tool_group" },
+    { id: "b", kind: "assistant" },
+    { id: "u1", kind: "user" },
+    { id: "s", kind: "system" },
+    { id: "c", kind: "assistant" },
+    { id: "d", kind: "tool" },
+    { id: "u2", kind: "user" },
+    { id: "u3", kind: "user" },
+    { id: "e", kind: "tool_records" },
+  ];
+  expect([...mimiTurnStarts(rows)]).toEqual(["a", "c", "e"]);
+  expect(mimiTurnStarts([]).size).toBe(0);
 });

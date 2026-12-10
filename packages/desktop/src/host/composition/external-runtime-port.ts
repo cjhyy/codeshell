@@ -132,6 +132,10 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
   userStarted() {
     return this.peer.call<void>("user/started", null);
   }
+  /** Main rejects a new run while the native worker still owns this Session. */
+  admitRun() {
+    return this.peer.call<void>("run/admit", null);
+  }
   register() {
     return this.peer.call<void>("session/register", null);
   }

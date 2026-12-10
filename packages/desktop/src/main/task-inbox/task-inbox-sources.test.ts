@@ -174,6 +174,48 @@ describe("task inbox authoritative sources", () => {
     expect(cancels).toBe(0);
   });
 
+  test("a durable sub-agent is titled by the dispatch description, falling back to its own title", async () => {
+    const sources = createTaskInboxSources(
+      base({
+        diskSessions: async () => [
+          disk({
+            id: "child-described",
+            engineSessionId: "child-described",
+            parentSessionId: "p",
+            origin: "subagent",
+            status: "completed",
+            title: "# Handoff Packet ## Task long prompt",
+            subagentDescription: "Review the cut",
+          }),
+          disk({
+            id: "child-plain",
+            engineSessionId: "child-plain",
+            parentSessionId: "p",
+            origin: "subagent",
+            status: "completed",
+            title: "Original title",
+          }),
+          disk({
+            id: "child-blank",
+            engineSessionId: "child-blank",
+            parentSessionId: "p",
+            origin: "subagent",
+            status: "completed",
+            title: "Blank fallback",
+            subagentDescription: "  \n ",
+          }),
+          disk({ id: "regular", engineSessionId: "regular", title: "Chat", status: "completed" }),
+        ],
+      }),
+    );
+    expect((await read(sources, "subagent")).map((row) => [row.sourceId, row.title])).toEqual([
+      ["child-described", "Review the cut"],
+      ["child-plain", "Original title"],
+      ["child-blank", "Blank fallback"],
+    ]);
+    expect((await read(sources, "session")).map((row) => row.title)).toEqual(["Chat"]);
+  });
+
   test("durable child tasks rebuild without their parents or live worker and never duplicate as Sessions", async () => {
     const sources = createTaskInboxSources(
       base({
@@ -626,6 +668,37 @@ describe("task inbox authoritative sources", () => {
       (await adapter(sources, "subagent").act(agents[0]!, "cancel", { webContentsId: 7 })).status,
     ).toBe("ok");
     expect(calls).toEqual([[entries[0], { webContentsId: 7 }]]);
+  });
+
+  test("a running sub-agent's title is trimmed and cut like the finished card's", async () => {
+    const long = "研".repeat(199) + "😀" + "尾".repeat(100);
+    const entry = (agentId: string, description: string): TaskInboxBackgroundEntry => ({
+      kind: "subagent",
+      agentId,
+      childSessionId: `child-${agentId}`,
+      runtimeGeneration: 1,
+      description,
+      status: "running",
+      startedAt: 40,
+      canCancel: false,
+      sourceSession: { sessionId: "session-a" },
+    });
+    const sources = createTaskInboxSources(
+      base({
+        background: {
+          available: () => true,
+          list: async () => [entry("blank", "  \n "), entry("long", long)],
+          cancel: async () => true,
+        },
+      }),
+    );
+    const agents = await read(sources, "subagent");
+    const blank = agents.find((row) => row.sessionId === "child-blank")!;
+    const cut = agents.find((row) => row.sessionId === "child-long")!;
+    expect(blank.title.trim()).not.toBe("");
+    expect(blank.title).toBe(blank.sourceId);
+    expect(Array.from(cut.title)).toHaveLength(200);
+    expect(cut.title).toBe(Array.from(long).slice(0, 200).join(""));
   });
 
   test("legacy active Run snapshot remains read-only interrupted history", async () => {

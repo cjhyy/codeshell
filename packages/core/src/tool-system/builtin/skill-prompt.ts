@@ -43,7 +43,18 @@ function terms(text: string): string[] {
   ].slice(0, 128);
 }
 
-/** Local lexical ranking only; never reads skill bodies or changes visibility. */
+const UNGROUPED = "用户 / 项目";
+
+function listingGroup(name: string): string {
+  const colon = name.indexOf(":");
+  return colon > 0 ? name.slice(0, colon) : UNGROUPED;
+}
+
+function compareNames(a: SkillDefinition, b: SkillDefinition): number {
+  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+}
+
+/** Local metadata ranking only; never reads skill bodies or changes visibility. */
 export function rankSkillsForDiscovery(
   skills: readonly SkillDefinition[],
   options: SkillListingOptions = {},
@@ -52,7 +63,9 @@ export function rankSkillsForDiscovery(
   const declared = new Set(options.declaredSkills);
   const recent = new Map((options.recentSkills ?? []).map((name, i) => [name, i]));
   const query = terms(options.task ?? "");
-  return skills
+  const groupCounts = new Map<string, number>();
+  return [...skills]
+    .sort(compareNames)
     .map((skill) => {
       const metadata = `${skill.name} ${skillMetadataText(skill.description)}`.toLowerCase();
       const score = query.reduce((sum, term) => sum + Number(metadata.includes(term)), 0);
@@ -60,7 +73,7 @@ export function rankSkillsForDiscovery(
         ? 0
         : skill.source === "project"
           ? 1
-          : declared.has(skill.name)
+          : declared.has(skill.name) || skill.source === "panel-app"
             ? 2
             : recent.has(skill.name)
               ? 3
@@ -69,14 +82,15 @@ export function rankSkillsForDiscovery(
                 : skill.source === "user"
                   ? 5
                   : 6;
-      return { skill, tier, score, recent: recent.get(skill.name) ?? Number.MAX_SAFE_INTEGER };
+      const recency = recent.get(skill.name) ?? Number.MAX_SAFE_INTEGER;
+      // Among exact priority ties, serve each namespace once before its second skill.
+      const group = `${tier}:${score}:${recency}:${listingGroup(skill.name)}`;
+      const round = groupCounts.get(group) ?? 0;
+      groupCounts.set(group, round + 1);
+      return { skill, tier, score, recency, round };
     })
     .sort(
-      (a, b) =>
-        a.tier - b.tier ||
-        b.score - a.score ||
-        a.recent - b.recent ||
-        (a.skill.name < b.skill.name ? -1 : a.skill.name > b.skill.name ? 1 : 0),
+      (a, b) => a.tier - b.tier || b.score - a.score || a.recency - b.recency || a.round - b.round,
     )
     .map(({ skill }) => skill);
 }
@@ -90,7 +104,16 @@ export function skillListingBudget(options: SkillListingOptions = {}): number {
     : 0;
 }
 
-const UNGROUPED = "用户 / 项目";
+/** Prefer a whole word when the limit falls in one; also works for unspaced text. */
+function descriptionPrefix(description: string, limit: number): string {
+  if (description.length <= limit) return description;
+  const space = description.lastIndexOf(" ", limit);
+  const end = space >= limit / 2 ? space : limit;
+  return description
+    .slice(0, end)
+    .replace(/[\uD800-\uDBFF]$/u, "")
+    .trimEnd();
+}
 
 /**
  * The listing as header + one item per line + footer, so a caller can report a
@@ -105,19 +128,13 @@ export function buildSkillListingParts(
   if (skills.length === 0) return null;
   const budget = skillListingBudget(options);
   const ranked = rankSkillsForDiscovery(skills, options);
-  const selected = new Map<SkillDefinition, string>();
+  const selected = new Map<SkillDefinition, ContextSectionItem>();
   const parts = (): ContextListParts => {
     const groups = new Map<string, ContextSectionItem[]>();
-    for (const [skill, description] of [...selected].sort(([a], [b]) =>
-      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
-    )) {
-      const colon = skill.name.indexOf(":");
-      const group = colon > 0 ? skill.name.slice(0, colon) : UNGROUPED;
+    for (const [skill, row] of [...selected].sort(([a], [b]) => compareNames(a, b))) {
+      const group = listingGroup(skill.name);
       const rows = groups.get(group) ?? [];
-      rows.push({
-        id: skill.name,
-        text: `- ${skill.name}:${description ? ` ${description}` : ""}`,
-      });
+      rows.push(row);
       groups.set(group, rows);
     }
     const items: ContextSectionItem[] = [];
@@ -135,24 +152,49 @@ export function buildSkillListingParts(
       footer: `${items.length > 0 ? "\n\n" : ""}${omitted ? `${omitted} more skills omitted. ` : ""}Use Skill({query: "keywords"}) to search metadata, then Skill({skill: "exact-name"}) to load instructions.`,
     };
   };
-  const fits = (): boolean => estimateStringTokens(joinContextListParts(parts())) <= budget;
-  if (!fits()) return null;
-  // Names first preserve broad discovery; expand descriptions in priority order.
+  const fits = (listing: ContextListParts): boolean =>
+    estimateStringTokens(joinContextListParts(listing)) <= budget;
+  if (!fits(parts())) return null;
   for (const skill of ranked) {
-    selected.set(skill, "");
-    if (!fits()) selected.delete(skill);
+    selected.set(skill, { id: skill.name, text: `- ${skill.name}:` });
+    if (!fits(parts())) selected.delete(skill);
   }
-  for (const skill of ranked) {
-    if (!selected.has(skill)) continue;
-    const description = skillMetadataText(skill.description);
-    for (const text of [description, skillMetadataText(description, 160)]) {
-      selected.set(skill, text);
-      if (fits()) break;
-      selected.set(skill, "");
+  if (!selected.size) return null;
+
+  const listing = parts();
+  const descriptions = [...selected]
+    .map(([skill, row]) => ({
+      row,
+      nameOnly: row.text,
+      description: skillMetadataText(skill.description),
+    }))
+    .filter(({ description }) => description.length > 0);
+  // Reserve a useful prefix for everyone. Narrow crowded listings together
+  // before spending any spare budget on a higher-ranked skill.
+  const allPreviewsFit = [80, 40, 20].some((limit) => {
+    for (const { row, nameOnly, description } of descriptions) {
+      row.text = `${nameOnly} ${descriptionPrefix(description, limit)}`;
+    }
+    return fits(listing);
+  });
+  if (!allPreviewsFit) {
+    for (const { row, nameOnly } of descriptions) row.text = nameOnly;
+  }
+  for (const { row, nameOnly, description } of descriptions) {
+    const preview = row.text;
+    // If even the shortest previews overflow, allocate just those in rank order.
+    const candidates = allPreviewsFit
+      ? [description, descriptionPrefix(description, 160)]
+      : [descriptionPrefix(description, 20)];
+    for (const candidate of candidates) {
+      const text = `${nameOnly} ${candidate}`;
+      if (text.length <= preview.length) break;
+      row.text = text;
+      if (fits(listing)) break;
+      row.text = preview;
     }
   }
-  const result = parts();
-  return estimateStringTokens(joinContextListParts(result)) <= budget ? result : null;
+  return listing;
 }
 
 /** Read-only metadata discovery with the same scanner visibility as invocation. */

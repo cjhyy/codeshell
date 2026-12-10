@@ -124,7 +124,6 @@ import {
   toMobilePermissionMode,
   type ComposerDraftsMap,
 } from "./app/appUtils";
-import { useApprovalHistory } from "./approvals/useApprovalHistory";
 import { useBucketOverrides } from "./app/useBucketOverrides";
 import { useTranscriptBuckets } from "./app/useTranscriptBuckets";
 import { useAutomationSessionImport } from "./app/useAutomationSessionImport";
@@ -236,7 +235,6 @@ function App() {
   const [transcripts, dispatch] = useReducer(transcriptsReducer, {} as TranscriptsMap);
   const [approval, setApproval] = useState<ApprovalState>(null);
   const [approvalQueue, setApprovalQueue] = useState<ApprovalRequestEnvelope[]>([]);
-  const [approvalHistory, setApprovalHistory] = useApprovalHistory();
   const [lifecycle, setLifecycle] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
@@ -1131,7 +1129,6 @@ function App() {
       approvalQueue,
       setApprovalQueue,
       setApproval,
-      setApprovalHistory,
       approvalBucketsRef,
     },
   });
@@ -2519,6 +2516,8 @@ function App() {
                     selectedLongTaskId={petInitialTaskId}
                     excludedSessionIds={archivedPetSessionIds}
                     onNavigate={(request) => void handleOpenPetTarget(request)}
+                    modelOptions={petModelOptions}
+                    onOpenFocusSettings={() => openMimiSettings({ section: "memory" })}
                   />
                   <PetChatHost
                     defaultProjectPath={activeProject?.path ?? null}
@@ -2589,7 +2588,8 @@ function App() {
                 <React.Suspense fallback={<PageLoading label={t("ext.common.loading")} />}>
                   <ApprovalsView
                     queue={approvalQueue}
-                    history={approvalHistory}
+                    sessionIndices={sessionIndices}
+                    projects={projects}
                     onDecide={decideEnvelope}
                   />
                 </React.Suspense>

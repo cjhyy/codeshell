@@ -1,5 +1,5 @@
-import { focusUsage } from "../../host/composition/focus-usage.js";
-import { storeFocusItems } from "../../host/composition/focus-items.js";
+import { FocusLogStore } from "../../host/composition/focus-log-store.js";
+import { isApprovalLogCommand, runApprovalLog } from "../../host/composition/approval-log.js";
 import { runCookieFileWork } from "../../host/composition/cookie-files.js";
 import { commitLinkedFileSources, type LinkedFileWork } from "../../host/composition/linked-file-sources.js";
 import { readMobileInputEvidence } from "../../host/composition/mobile-input-evidence.js";
@@ -90,6 +90,7 @@ let mimiTurns:ReturnType<typeof storedMimiTurns>|undefined;
 let mimiWork: StoredMimiWorkMemory | undefined;
 let mimi: StoredMimiRecords | undefined;
 let batches: OperationBatches | undefined;
+let focusLog: FocusLogStore | undefined;
 // Link-backed source definitions are validated against this process-local registry.
 installDefaultLinkProviders();
 await serveSessionIndexWorker({
@@ -104,11 +105,12 @@ await serveSessionIndexWorker({
       return readTranscriptContext(ctx.sessionsRoot, payload as Parameters<typeof readTranscriptContext>[1]);
     if (command === "usage/reconcile" || command === "usage/summary")
       return usageIndexCommand(ctx, command, payload);
-    if (command === "focus/usage") return focusUsage(ctx,payload as import("../../shared/focus-items.js").FocusUsageQuery);
-    if (command === "focus/items") {
+    if (command === "focus/log") {
       const { input, permit } = payload as { input: unknown; permit: Int32Array };
-      return storeFocusItems(ctx.sessionsRoot, input, permit);
+      focusLog ??= new FocusLogStore(ctx.sessionsRoot);
+      return focusLog.run(input, permit);
     }
+    if (isApprovalLogCommand(command)) return runApprovalLog(ctx.sessionsRoot, command, payload);
     if (command === "sessions/archive" || command === "sessions/deleteFiles")
       return changeSessionFiles(ctx.sessionsRoot, command, payload as Parameters<typeof changeSessionFiles>[2]);
     if (command === "goals/read" || command === "goals/resume" || command === "goals/recent" || command === "goals/attention")

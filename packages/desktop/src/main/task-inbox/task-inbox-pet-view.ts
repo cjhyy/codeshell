@@ -1,9 +1,30 @@
-import type { TaskInboxSnapshot } from "./task-inbox-types.js";
-import { compareTaskInboxRecords, deduplicateTaskInboxRecords } from "./task-inbox-mappers.js";
+import type { TaskInboxSnapshot, TaskStatus } from "./task-inbox-types.js";
+import {
+  compareTaskInboxRecords,
+  deduplicateTaskInboxRecords,
+  isTaskInboxDefaultVisible,
+} from "./task-inbox-mappers.js";
+
+export interface TaskInboxPetViewOptions {
+  /** Keep only these statuses; applied before the cut so they cannot be crowded out. */
+  statuses?: readonly TaskStatus[];
+  now?: number;
+}
 
 /** Bounded disclosure only: registry payloads, commands, artifact URIs and errors stay in Main. */
-export function taskInboxPetView(snapshot: TaskInboxSnapshot, limit = 100) {
-  const visible = deduplicateTaskInboxRecords(snapshot.records).sort(compareTaskInboxRecords);
+export function taskInboxPetView(
+  snapshot: TaskInboxSnapshot,
+  limit = 100,
+  options: TaskInboxPetViewOptions = {},
+) {
+  const now = options.now ?? Date.now();
+  const visible = deduplicateTaskInboxRecords(snapshot.records)
+    .filter(
+      (record) =>
+        isTaskInboxDefaultVisible(record, now) &&
+        (!options.statuses || options.statuses.includes(record.status)),
+    )
+    .sort(compareTaskInboxRecords);
   const records = visible.slice(0, Math.max(1, Math.min(100, limit)));
   return {
     version: snapshot.version,

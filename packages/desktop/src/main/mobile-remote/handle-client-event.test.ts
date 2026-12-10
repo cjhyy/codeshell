@@ -6,6 +6,7 @@ import { ExternalRuntimeMirror } from "../external-runtime-control.js";
 import { prepareAgentRunMetadata } from "../agent-run-metadata.js";
 import type { SessionCwdIndexEntry } from "../session-cwd-index.js";
 import { MobileExternalRuntimeCommands } from "./external-runtime-commands.js";
+import { phoneApprovalLog } from "./approval-log-phone.js";
 import { MobileNativeSubmissions } from "./native-submissions.js";
 import { answerMobileModelCatalog, prepareMobileNativeModel } from "./native-model.js";
 import { BUILTIN_CATALOG, createWorkspaceContext } from "@cjhyy/code-shell-core/internal";
@@ -803,6 +804,337 @@ describe("mobile question answer acknowledgment", () => {
       expect(outbound.size).toBe(0);
     });
   }
+
+  test("a request the worker no longer holds is cleared everywhere instead of staying stuck", async () => {
+    const harness = createHarness({
+      requestedWorkspaceRoot: "/primary",
+      lookupSession: () => undefined,
+    });
+    const outbound = new Set<OutboundListener>();
+    const requests: Array<{ id: string }> = [];
+    const resolved: Record<string, unknown>[] = [];
+    harness.pendingApprovals.observeOutboundLine(
+      JSON.stringify({
+        method: "agent/approvalRequest",
+        params: {
+          sessionId: "session-1",
+          requestId: "gone",
+          connectionId: "worker",
+          generation: 2,
+          request: { toolName: "Bash", args: { command: "ls" } },
+        },
+      }),
+    );
+    harness.ctx.broadcastApprovalResolved = (value) => {
+      resolved.push(value);
+    };
+    harness.ctx.getBridge = () =>
+      ({
+        getLastRunContext: () => ({}),
+        subscribeOutbound: (listener: OutboundListener) => {
+          outbound.add(listener);
+          return () => {
+            outbound.delete(listener);
+          };
+        },
+        injectWorkerMessage: (line: string) => {
+          requests.push(JSON.parse(line));
+        },
+      }) as unknown as AgentBridge;
+    const submitted = handleClientEvent(harness.ctx, {
+      type: "approval.respond",
+      deviceId: "phone-1",
+      sessionId: "session-1",
+      approvalId: "gone",
+      decision: "approve",
+    });
+    await Promise.resolve(); // the pending decision is read from its Host owner
+    const error = {
+      code: -32602,
+      message: "No pending approval",
+      data: { failure: "not_pending" },
+    };
+    for (const listener of outbound) listener(JSON.stringify({ id: requests[0]!.id, error }));
+    await submitted;
+    expect(resolved).toEqual([
+      { sessionId: "session-1", requestId: "gone", connectionId: "worker", generation: 2 },
+    ]);
+    expect(harness.replies).toEqual([
+      {
+        type: "error",
+        approvalId: "gone",
+        message:
+          "This confirmation has expired, was already handled, or belongs to another session.",
+      },
+    ]);
+  });
+});
+
+describe("a phone's decision in the approval log", () => {
+  async function decide(options: {
+    event: Record<string, unknown>;
+    response: Record<string, unknown>;
+    log?: Partial<OrchestratorCtx["approvalLog"]>;
+    /** The whole log, as a composition root builds it. */
+    approvalLog?: OrchestratorCtx["approvalLog"];
+  }) {
+    const harness = createHarness({
+      requestedWorkspaceRoot: "/primary",
+      lookupSession: () => undefined,
+    });
+    const outbound = new Set<OutboundListener>();
+    const requests: Array<{ id: string }> = [];
+    const resolved: Record<string, unknown>[] = [];
+    const recorded: unknown[] = [];
+    const failures: unknown[] = [];
+    harness.pendingApprovals.observeOutboundLine(
+      JSON.stringify({
+        method: "agent/approvalRequest",
+        params: {
+          sessionId: "session-1",
+          requestId: "bash-1",
+          connectionId: "worker",
+          generation: 2,
+          request: { toolName: "Bash", args: { command: "rm -rf build" } },
+        },
+      }),
+    );
+    harness.ctx.approvalLog = options.approvalLog ?? {
+      record: (decision) => recorded.push(decision),
+      deviceName: (id) => (id === "phone-1" ? "Test iPhone" : undefined),
+      failed: (error) => failures.push(error),
+      ...options.log,
+    };
+    harness.ctx.broadcastApprovalResolved = (value) => {
+      resolved.push(value);
+    };
+    harness.ctx.getBridge = () =>
+      ({
+        getLastRunContext: () => ({}),
+        subscribeOutbound: (listener: OutboundListener) => {
+          outbound.add(listener);
+          return () => {
+            outbound.delete(listener);
+          };
+        },
+        injectWorkerMessage: (line: string) => {
+          requests.push(JSON.parse(line));
+        },
+      }) as unknown as AgentBridge;
+    const submitted = handleClientEvent(harness.ctx, {
+      type: "approval.respond",
+      deviceId: "phone-1",
+      sessionId: "session-1",
+      approvalId: "bash-1",
+      ...options.event,
+    } as Parameters<typeof handleClientEvent>[1]);
+    await Promise.resolve(); // the pending decision is read from its Host owner
+    expect(requests).toHaveLength(1);
+    expect(recorded).toEqual([]); // nothing is kept before the kernel answers
+    const before = Date.now();
+    for (const listener of outbound)
+      listener(JSON.stringify({ id: requests[0]!.id, ...options.response }));
+    await submitted;
+    // Recorded after delivery; a rejected record reports later still.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return { recorded, failures, resolved, replies: harness.replies, before, after: Date.now() };
+  }
+  const accepted = { result: { ok: true } };
+
+  test("as the gateway wires it, an accepted decision is one Host call naming the phone", async () => {
+    const calls: unknown[] = [];
+    const { resolved, replies } = await decide({
+      event: { decision: "approve" },
+      response: accepted,
+      approvalLog: phoneApprovalLog({
+        callBusiness: async (method, input) => void calls.push([method, input]),
+        devices: { listDevices: () => [{ id: "phone-1", name: "Test iPhone" }] },
+        failed: (error) => {
+          throw error;
+        },
+      }),
+    });
+    expect(calls).toEqual([
+      [
+        "approvalLog/recordDecision",
+        {
+          sessionId: "session-1",
+          requestId: "bash-1",
+          decision: { approved: true },
+          via: { kind: "phone", device: "Test iPhone" },
+          at: expect.any(Number),
+        },
+      ],
+    ]);
+    expect(resolved).toHaveLength(1);
+    expect(replies).toEqual([]);
+  });
+
+  test("is kept once the kernel accepts it, naming the phone", async () => {
+    const { recorded, failures, resolved, replies, before, after } = await decide({
+      event: { decision: "approve", scope: "session", pathScope: "dir" },
+      response: accepted,
+    });
+    expect(recorded).toEqual([
+      {
+        sessionId: "session-1",
+        requestId: "bash-1",
+        decision: { approved: true, always: true, scope: "session", pathScope: "dir" },
+        via: { kind: "phone", device: "Test iPhone" },
+        at: expect.any(Number),
+      },
+    ]);
+    const { at } = recorded[0] as { at: number };
+    expect(at >= before && at <= after).toBe(true);
+    expect(failures).toEqual([]);
+    expect(resolved).toHaveLength(1);
+    expect(replies).toEqual([]);
+  });
+
+  test("a denial keeps the person's reason; a phone without a known name stays unnamed", async () => {
+    const { recorded } = await decide({
+      event: { decision: "reject", reason: "Not on main" },
+      response: accepted,
+      log: { deviceName: () => undefined },
+    });
+    expect(recorded).toEqual([
+      {
+        sessionId: "session-1",
+        requestId: "bash-1",
+        decision: { approved: false, reason: "Not on main" },
+        via: { kind: "phone" },
+        at: expect.any(Number),
+      },
+    ]);
+  });
+
+  test("is not kept when the kernel refuses it or no longer holds it", async () => {
+    for (const error of [
+      { code: -32602, message: "Question expired" },
+      { code: -32602, message: "No pending approval", data: { failure: "not_pending" } },
+    ]) {
+      const { recorded, failures, replies } = await decide({
+        event: { decision: "approve" },
+        response: { error },
+      });
+      expect(recorded).toEqual([]);
+      expect(failures).toEqual([]);
+      expect(replies).toHaveLength(1);
+    }
+  });
+
+  test("a phone that cannot be named is still kept, as a phone", async () => {
+    const unreadable = new Error("Trusted device store is corrupt");
+    const { recorded, failures, resolved } = await decide({
+      event: { decision: "approve" },
+      response: accepted,
+      log: {
+        deviceName: () => {
+          throw unreadable;
+        },
+      },
+    });
+    expect(recorded).toMatchObject([{ requestId: "bash-1", via: { kind: "phone" } }]);
+    expect((recorded[0] as { via: object }).via).toEqual({ kind: "phone" });
+    expect(failures).toEqual([unreadable]);
+    expect(resolved).toHaveLength(1);
+  });
+
+  test("a log that throws or rejects never fails the decision or keeps it from the phone", async () => {
+    const broken = new Error("log unavailable");
+    for (const log of [
+      {
+        record: () => {
+          throw broken;
+        },
+      },
+      { record: () => Promise.reject(broken) },
+      {
+        record: () => Promise.reject(broken),
+        failed: () => {
+          throw new Error("logger down");
+        },
+      },
+    ]) {
+      const { failures, resolved, replies } = await decide({
+        event: { decision: "approve" },
+        response: accepted,
+        log,
+      });
+      expect(resolved).toEqual([
+        {
+          requestId: "bash-1",
+          sessionId: "session-1",
+          connectionId: "worker",
+          generation: 2,
+          approved: true,
+        },
+      ]);
+      expect(replies).toEqual([]);
+      if (!log.failed) expect(failures).toEqual([broken]);
+    }
+  });
+
+  test("an external session's prompt is answered first; the phone is named when it is recorded", async () => {
+    const harness = createHarness({
+      requestedWorkspaceRoot: "/primary",
+      lookupSession: () => undefined,
+    });
+    const calls: unknown[][] = [];
+    harness.ctx.externalCommands = {
+      observe: () => undefined,
+      isExternal: () => true,
+      respondApproval: async (...args: unknown[]) => {
+        calls.push(args);
+        return true;
+      },
+    } as unknown as MobileExternalRuntimeCommands;
+    let lookups = 0;
+    const failures: unknown[] = [];
+    const log = {
+      record: () => undefined,
+      deviceName: (_id: string): string | undefined => {
+        lookups++;
+        return "Test iPhone";
+      },
+      failed: (error: unknown) => void failures.push(error),
+    };
+    harness.ctx.approvalLog = log;
+    const answer = () =>
+      handleClientEvent(harness.ctx, {
+        type: "approval.respond",
+        deviceId: "phone-1",
+        sessionId: "session-1",
+        approvalId: "external-approval-1",
+        decision: "approve",
+        answer: "main",
+      });
+    await answer();
+    // Only the phone's id travels with the answer; its pairing record is not read yet.
+    expect(lookups).toBe(0);
+    expect(calls).toEqual([
+      [
+        undefined,
+        "phone-1",
+        "session-1",
+        "external-approval-1",
+        { approved: true, answer: "main" },
+        expect.any(Function),
+      ],
+    ]);
+    const via = calls[0]![5] as () => unknown;
+    expect(via()).toEqual({ kind: "phone", device: "Test iPhone" });
+    expect(lookups).toBe(1);
+    // A store it cannot read still leaves a phone, reported.
+    const unreadable = new Error("Trusted device store is corrupt");
+    log.deviceName = () => {
+      throw unreadable;
+    };
+    expect(via()).toEqual({ kind: "phone" });
+    expect(failures).toEqual([unreadable]);
+    expect(harness.replies).toEqual([]);
+  });
 });
 
 test("session creation echoes optional browser correlation while legacy clients keep the original reply", async () => {

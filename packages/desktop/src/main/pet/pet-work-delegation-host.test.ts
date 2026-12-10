@@ -18,12 +18,14 @@ function fakeBridge(
   knownSessionIds: readonly string[] = [],
 ) {
   const lines: string[] = [];
+  const metas: unknown[] = [];
   const announcements: unknown[] = [];
   const reserved: Array<[string, string]> = [];
   const forgotten: string[] = [];
   const listeners = new Set<(line: string) => void>();
   return {
     lines,
+    metas,
     announcements,
     reserved,
     forgotten,
@@ -32,8 +34,9 @@ function fakeBridge(
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
-      injectWorkerMessage: (line: string) => {
+      injectWorkerMessage: (line: string, meta?: unknown) => {
         lines.push(line);
+        metas.push(meta);
         const request = JSON.parse(line) as { id: string };
         queueMicrotask(() => {
           for (const listener of listeners) {
@@ -499,6 +502,11 @@ describe("PetWorkDelegationHost", () => {
       },
     });
     expect(JSON.parse(fake.lines[0]!).params).not.toHaveProperty("goal");
+    // The Session has no owning window. Without a workbench mirror its output,
+    // including turn_complete, never reaches the window the announcement made busy.
+    expect(fake.metas).toEqual([
+      { origin: "host", producer: "pet-work-delegation", mirrorMobileChat: true },
+    ]);
     expect(fake.reserved).toEqual([[first.sessionId, "/work/mimi-test-videos"]]);
     // The brief is model-only: title and announced bubble show the objective.
     expect(fake.announcements).toEqual([

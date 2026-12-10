@@ -47,6 +47,7 @@ export function Row({
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={detail ? title + "，" + detail : title}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.panelAlt }]}
@@ -174,30 +175,26 @@ export function HostHome({
           <Text style={ui.muted}>{online ? "这台电脑还没有项目" : "连接后显示项目"}</Text>
         )}
       </View>
-      <Pressable
-        accessibilityRole="button"
-        style={[styles.newChat, !online && styles.dim]}
-        disabled={!online}
-        onPress={() => onOpenSession()}
-      >
-        <Feather name="edit-3" color={colors.text} size={17} />
-        <Text style={ui.text}>新对话</Text>
-      </Pressable>
     </ScrollView>
   );
 }
 
 export function ProjectList({
+  onUnassigned,
   projects,
   online,
   onOpen,
 }: {
+  onUnassigned: () => void;
   projects: MobileProjectMeta[];
   online: boolean;
   onOpen: (project: MobileProjectMeta) => void;
 }) {
   return (
     <FlatList
+      ListHeaderComponent={
+        <Row title="无项目" icon="message-square" disabled={!online} onPress={onUnassigned} />
+      }
       data={projects}
       keyExtractor={(p) => p.id ?? p.path}
       contentContainerStyle={styles.content}
@@ -227,16 +224,6 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   sectionHeading: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  newChat: {
-    alignSelf: "flex-start",
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingVertical: 12,
-    paddingHorizontal: 18,
-    backgroundColor: colors.panelAlt,
-    borderRadius: 24,
-  },
   content: { padding: 16, paddingBottom: 40, gap: 12 },
   group: { gap: 8, marginBottom: 8 },
   label: { color: colors.muted, fontWeight: "600", fontSize: 14, marginVertical: 3 },

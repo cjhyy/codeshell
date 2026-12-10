@@ -33,10 +33,6 @@ export function setDesktopAccountTheme(value: Theme | undefined) {
   accountTheme = value;
   publishTheme();
 }
-export function followDesktopAccountTheme() {
-  localStorage.removeItem(KEY);
-  publishTheme();
-}
 export function saveTheme(t: Theme): void {
   localStorage.setItem(KEY, t);
   if (typeof window !== "undefined") window.dispatchEvent(new Event(DESKTOP_THEME_CHANGE));

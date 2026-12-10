@@ -19,12 +19,12 @@ const output = await mkdtemp(path.join(tmpdir(), "codeshell-mobile-workbench-"))
 const source = `
 import React from 'react';import{createRoot}from'react-dom/client';
 import{Workbench}from'./Workbench';import{DesktopModelPicker}from'./DesktopModelPicker';import{DesktopSidebar,DesktopApproval,DesktopChatControls}from'./DesktopControls';
-const noop=()=>{},long='ownedlongidentifier'.repeat(35);window.sends=[];window.opened=[];window.modelChanges=[];window.permissionChanges=[];const models=Array.from({length:60},(_,i)=>({key:(i<30?'claude-code':'codex')+'/fixture-'+i,label:(i<30?'Claude Code':'Codex')+' Fixture '+i+(i===58?' '+long:''),kind:i<30?'claude-code':'codex',provider:i<30?'claude-code':'codex',maxContextTokens:1000}));
+const noop=()=>{},long='ownedlongidentifier'.repeat(35);window.sends=[];window.opened=[];window.modelChanges=[];window.permissionChanges=[];window.activityRequests=[];const models=Array.from({length:60},(_,i)=>({key:(i<30?'claude-code':'codex')+'/fixture-'+i,label:(i<30?'Claude Code':'Codex')+' Fixture '+i+(i===58?' '+long:''),kind:i<30?'claude-code':'codex',provider:i<30?'claude-code':'codex',maxContextTokens:1000}));
 function Fixture(){const[state,setState]=React.useState({draft:'First line',model:'',running:false,asking:false,retry:false,scope:'initial',permissionMode:'acceptEdits',large:false});
 window.patchFixture=patch=>setState(current=>({...current,...patch}));
 const approval={id:'owned-approval',requestId:'owned-approval',toolName:'__ask_user__',description:long,summary:long,risk:'low',options:[long],optionsOnly:false};
 const app={status:'online',sessions:[],activeSessionId:'owned-session',permissionMode:state.permissionMode,setPermissionMode:mode=>{window.permissionChanges.push(mode);setState(current=>({...current,permissionMode:mode}));},activeProjectId:'owned-project',activeProjectCwd:'/owned',activeCwd:'/owned',projects:[{id:'owned-project',name:'Owned project',path:'/owned'}],loading:{sessions:false,ccSessions:false},ccCliKind:'codex',ccProbe:{available:true},ccSessions:[{sessionId:'owned-cli',firstMessage:long,cwd:'/owned',messageCount:1}],selectProject:noop,refreshSessions:noop,setCcCliKind:noop,newSession:noop,openCcSession:(...args)=>window.opened.push(args),respondApproval:noop};
-const controller={panelSessionId:undefined,host:'desktop',workspaceApi:true,connection:'open',activeId:'owned-session',chat:{goal:long,items:[{kind:'assistant',id:'owned-output',text:'Owned transcript',done:true},...(state.handoff ? [{kind:'tool',id:'fixture-handoff-tool',name:state.scheduled?'browser_observe':'browser_act',done:true,browserTakeover:{id:'b0c3d259-4ba7-48fa-a0c2-d00ac3045a9b',reason:'login',state:state.handoff,title:'Fixture sign-in',url:'https://example.test/sign-in'}}] : [])],run:state.running?'running':'idle'},sessions:[],workspaceCwd:'/owned',workspaceName:'Owned workspace',workspaceKey:'owned',title:long,configuration:null,configurationVersion:0,sessionsVersion:0,draft:state.draft,files:[],uploading:false,uploadBusy:false,hasUnsent:false,uncertain:false,running:state.running,localDrafts:[],approvals:state.asking?[approval]:[],approvalCount:()=>0,approvalContent:state.asking?<DesktopApproval approval={approval} app={app}/>:null,error:'',clearError:noop,setDraft:draft=>setState(current=>({...current,draft})),removeFile:noop,selectSession:noop,newSession:noop,send:()=>{window.sends.push(state.draft);setState(current=>({...current,draft:''}));return true},stop:noop,addFiles:noop,cameraAttachments:true,refreshSessions:noop,refreshConfiguration:noop,onAuthLost:noop,loadBrowserActivity:async ids=>ids.includes('fixture-handoff-tool')?{title:'Current page fixture',url:'https://example.test/activity',thumbnail:'/9j/2Q=='}:null,composerControls:<DesktopChatControls app={app}/>,modelSelector:<DesktopModelPicker key={state.scope} models={state.retry?[]:models} nativeChoices={state.large?Array.from({length:1000},(_,i)=>({value:'native:owned-'+i,label:'Native model '+i,group:'Owned provider'})):[]} value={state.model} defaultLabel='Default' disabled={state.running} onRefresh={noop} onRetryCreation={state.retry?noop:undefined} onChange={model=>{window.modelChanges.push(model);setState(current=>({...current,model}));}}/>,renderSidebar:navigation=><DesktopSidebar app={app} navigation={navigation}/>};
+const controller={panelSessionId:undefined,host:'desktop',workspaceApi:true,connection:'open',activeId:'owned-session',chat:{goal:long,items:[{kind:'assistant',id:'owned-output',text:'Owned transcript',done:true},...(state.handoff ? [{kind:'tool',id:'fixture-page-tool',name:'browser_navigate',done:true},{kind:'user',id:'owned-follow-up',text:'Owned follow-up'},{kind:'tool',id:'fixture-handoff-tool',name:state.scheduled?'browser_observe':'browser_act',done:true,browserTakeover:{id:'b0c3d259-4ba7-48fa-a0c2-d00ac3045a9b',reason:'login',state:state.handoff,title:'Fixture sign-in',url:'https://example.test/sign-in'}}] : [])],run:state.running?'running':'idle'},sessions:[],workspaceCwd:'/owned',workspaceName:'Owned workspace',workspaceKey:'owned',title:long,configuration:null,configurationVersion:0,sessionsVersion:0,draft:state.draft,files:[],uploading:false,uploadBusy:false,hasUnsent:false,uncertain:false,running:state.running,localDrafts:[],approvals:state.asking?[approval]:[],approvalCount:()=>0,approvalContent:state.asking?<DesktopApproval approval={approval} app={app}/>:null,error:'',clearError:noop,setDraft:draft=>setState(current=>({...current,draft})),removeFile:noop,selectSession:noop,newSession:noop,send:()=>{window.sends.push(state.draft);setState(current=>({...current,draft:''}));return true},stop:noop,addFiles:noop,cameraAttachments:true,refreshSessions:noop,refreshConfiguration:noop,onAuthLost:noop,loadBrowserActivity:async ids=>{window.activityRequests.push(ids);return ids.includes('fixture-page-tool')?{title:'Current page fixture',url:'https://example.test/activity',thumbnail:'/9j/2Q=='}:null},composerControls:<DesktopChatControls app={app}/>,modelSelector:<DesktopModelPicker key={state.scope} models={state.retry?[]:models} nativeChoices={state.large?Array.from({length:1000},(_,i)=>({value:'native:owned-'+i,label:'Native model '+i,group:'Owned provider'})):[]} value={state.model} defaultLabel='Default' disabled={state.running} onRefresh={noop} onRetryCreation={state.retry?noop:undefined} onChange={model=>{window.modelChanges.push(model);setState(current=>({...current,model}));}}/>,renderSidebar:navigation=><DesktopSidebar app={app} navigation={navigation}/>};
 return <Workbench controller={controller}/>};createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/></React.StrictMode>);`;
 const bundle = await build({
   stdin: { contents: source, resolveDir: path.join(repo, "packages/web/app"), loader: "tsx" },
@@ -103,12 +103,38 @@ try {
       await page.evaluate(() => window.patchFixture({ handoff: "waiting", scheduled: window.innerWidth < 390 }));
       const handoff = page.getByRole("region", { name: "浏览器接管" });
       await handoff.getByText("Fixture sign-in").waitFor();
-      const card = page.getByRole("region", { name: "浏览器活动" });
+      const activities = page.getByRole("region", { name: "浏览器活动" });
+      // An ordinary page visit names its page on the collapsed row; its Host
+      // picture appears only once the reader opens the activity.
+      // Pages load lazily when their activity scrolls into view; the ordinary
+      // visit comes first and may sit above a short viewport.
+      await activities.first().scrollIntoViewIfNeeded();
+      const card = activities.filter({ hasText: "Current page fixture" });
       await card.getByText("Current page fixture").waitFor();
-      assert.match(await card.getByRole("img", { name: "浏览器页面缩略图" }).getAttribute("src"), /^data:image\/jpeg;base64,/);
+      assert.equal(await card.getByRole("img").count(), 0);
+      await card.getByRole("button", { name: /浏览器活动/ }).tap();
+      assert.match(
+        await card.getByRole("img", { name: "浏览器页面缩略图" }).getAttribute("src"),
+        /^data:image\/jpeg;base64,/,
+      );
+      // The activity that hands a sign-in form to the user never asks the Host
+      // for its page preview, so no form title or picture reaches the chat.
+      const handoffCard = activities.filter({ has: handoff });
+      assert.equal(await handoffCard.count(), 1);
+      assert.equal(await handoffCard.getByRole("img").count(), 0);
+      assert.ok(!(await handoffCard.innerText()).includes("Current page fixture"));
+      assert.ok(
+        (await page.evaluate(() => window.activityRequests)).every(
+          (ids) => !ids.includes("fixture-handoff-tool"),
+        ),
+      );
       assert.match(await handoff.innerText(), /请在桌面查看或交还/);
       await page.evaluate(() => window.patchFixture({ handoff: "returned" }));
+      // The fixture patch commits after evaluate() returns; wait for the render.
+      await handoff.getByText(/已交还/).waitFor();
       assert.match(await handoff.innerText(), /已交还/);
+      // Settled: one line, no repeated page title or address.
+      assert.ok(!/Fixture sign-in|example\.test/.test(await handoff.innerText()));
       await page.evaluate(() => window.patchFixture({ handoff: null }));
       const permission = page.getByRole("button", { name: "权限模式", exact: true });
       assert.equal(await permission.getAttribute("value"), "acceptEdits");

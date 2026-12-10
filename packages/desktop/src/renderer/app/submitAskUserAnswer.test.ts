@@ -25,8 +25,17 @@ for (const sessionId of ["origin-session", undefined]) {
       },
     });
     expect(await submitAskUserAnswer(sessionId, "request", "answer", () => true)).toBe(true);
+    // The person's own answer, marked so the approval log keeps it.
     expect(calls).toEqual([
-      [...(sessionId ? [sessionId] : []), "request", "approve", undefined, "answer"],
+      [
+        {
+          ...(sessionId ? { sessionId } : {}),
+          requestId: "request",
+          decision: "approve",
+          answer: "answer",
+          manual: true,
+        },
+      ],
     ]);
   });
 }
@@ -72,6 +81,15 @@ for (const sessionId of ["origin-session", undefined]) {
       },
     });
     expect(await submitAskUserAnswer(sessionId, "request", "已跳过", () => true, true)).toBe(true);
-    expect(calls).toEqual([[...(sessionId ? [sessionId] : []), "request", "deny"]]);
+    expect(calls).toEqual([
+      [
+        {
+          ...(sessionId ? { sessionId } : {}),
+          requestId: "request",
+          decision: "deny",
+          manual: true,
+        },
+      ],
+    ]);
   });
 }

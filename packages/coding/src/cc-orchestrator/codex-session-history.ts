@@ -56,38 +56,50 @@ function* codexMessages(lines: Iterable<string>): Generator<HistoryMessage> {
   let last: HistoryMessage | undefined;
   for (const line of lines) {
     if (!line.trim()) continue;
-    let d: any;
+    let d: unknown;
     try {
       d = JSON.parse(line);
     } catch {
       continue;
     }
-    if (d?.type !== "response_item") continue;
-    const p = d.payload;
-    if (!p) continue;
-
-    if (p.type === "message" && (p.role === "user" || p.role === "assistant")) {
-      const t = (p.role === "user" ? codexUserText(p.content) : textOf(p.content)).trim();
-      if (!t) continue;
+    const message = codexHistoryMessage(d);
+    if (!message) continue;
+    if (message.text) {
       if (last) yield last;
-      last = { role: p.role, text: t };
-    } else if (p.type === "function_call" || p.type === "custom_tool_call") {
-      const tool = {
-        name: typeof p.name === "string" ? p.name : "tool",
-        summary: summaryOf(p),
-        args: argsOf(p),
-      };
+      last = message;
+    } else if (last && last.role === "assistant") {
       // Attach the tool to the preceding assistant turn; otherwise start one.
-      if (last && last.role === "assistant") {
-        (last.tools ??= []).push(tool);
-      } else {
-        if (last) yield last;
-        last = { role: "assistant", text: "", tools: [tool] };
-      }
+      (last.tools ??= []).push(...message.tools!);
+    } else {
+      if (last) yield last;
+      last = message;
     }
   }
 
   if (last) yield last;
+}
+
+/** The history message one already-parsed Codex rollout record contributes:
+ * a text message, or a tool-only assistant message the caller merges into a
+ * preceding assistant turn (as `parseCodexRecentHistory` does). */
+export function codexHistoryMessage(record: unknown): HistoryMessage | undefined {
+  const d = record as any;
+  if (d?.type !== "response_item") return undefined;
+  const p = d.payload;
+  if (!p) return undefined;
+  if (p.type === "message" && (p.role === "user" || p.role === "assistant")) {
+    const t = (p.role === "user" ? codexUserText(p.content) : textOf(p.content)).trim();
+    return t ? { role: p.role, text: t } : undefined;
+  }
+  if (p.type === "function_call" || p.type === "custom_tool_call") {
+    const tool = {
+      name: typeof p.name === "string" ? p.name : "tool",
+      summary: summaryOf(p),
+      args: argsOf(p),
+    };
+    return { role: "assistant", text: "", tools: [tool] };
+  }
+  return undefined;
 }
 
 function codexHistoryWindow(
@@ -124,12 +136,18 @@ function codexHistoryWindow(
  * authoritative rendered stream; parallel `event_msg.agent_message` records
  * are deliberately ignored to avoid duplicate assistant bubbles. */
 export function parseCodexTranscriptLine(line: string): SessionTailEvent[] {
-  let d: any;
+  let d: unknown;
   try {
     d = JSON.parse(line);
   } catch {
     return [];
   }
+  return codexTranscriptEvents(d);
+}
+
+/** `parseCodexTranscriptLine` for a record the caller already parsed. */
+export function codexTranscriptEvents(record: unknown): SessionTailEvent[] {
+  const d = record as any;
   if (d?.type === "event_msg" && d.payload?.type === "task_complete") {
     return [{ type: "turn_end", reason: "completed" }];
   }
