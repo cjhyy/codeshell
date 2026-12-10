@@ -24,6 +24,33 @@ export const MIMI_REPLY_TIMEOUT = "暂时没有收到 Mimi 的回复。";
 
 type AssistantItem = Extract<ChatItem, { kind: "assistant" }>;
 
+const CHANNEL_NAMES: Record<string, string> = {
+  wechat: "微信",
+  wecom: "企业微信",
+  lark: "飞书",
+  dingtalk: "钉钉",
+  telegram: "Telegram",
+  slack: "Slack",
+  discord: "Discord",
+};
+
+/** The chat channel a message came from, by its `im:<channel>:` input id. */
+export function mimiChannelName(clientMessageId: string | undefined): string | undefined {
+  if (!clientMessageId?.startsWith("im:")) return undefined;
+  const channel = clientMessageId.split(":", 3)[1];
+  return channel ? (CHANNEL_NAMES[channel] ?? channel) : undefined;
+}
+
+/** A row's tie to a chat channel: a message from it, or a reply sent back to it. */
+export type MimiChannelMark = { channel: string; direction: "from" | "to" };
+
+function gatewayReplyText(item: ChatItem): string | undefined {
+  if (item.kind !== "tool" || item.agentId || item.name !== "GatewayReply" || item.error)
+    return undefined;
+  const text = item.args?.text;
+  return typeof text === "string" && text.trim() ? text : undefined;
+}
+
 function isReply(item: ChatItem): item is AssistantItem {
   return item.kind === "assistant" && !item.agentId && (!!item.text.trim() || !!item.textDetailRef);
 }
@@ -68,15 +95,41 @@ export function mimiConversation(
   items: readonly ChatItem[],
   outcomes: Readonly<Record<string, MimiReplyOutcome>> = {},
 ): ChatItem[] {
+  return mimiConversationRows(items, outcomes).rows;
+}
+
+/**
+ * The conversation plus channel marks: a message from a chat channel is marked
+ * as such, and so is the reply that turn sent back. The reply sent is her
+ * GatewayReply text when she used it (her own text after it is not what the
+ * channel received), otherwise her last reply.
+ */
+export function mimiConversationRows(
+  items: readonly ChatItem[],
+  outcomes: Readonly<Record<string, MimiReplyOutcome>> = {},
+): { rows: ChatItem[]; marks: ReadonlyMap<string, MimiChannelMark> } {
   const rows: ChatItem[] = [];
+  const marks = new Map<string, MimiChannelMark>();
+  let channel: string | undefined;
+  let sent: { id: string; text: string } | undefined;
   const shown = new Set(items.flatMap((item) => (isReply(item) ? [item.text.trim()] : [])));
   let owner: string | undefined;
   let reply: AssistantItem | undefined;
   let errors: ChatItem[] = [];
   const close = () => {
-    if (reply) {
+    if (channel && sent) {
+      rows.push({
+        kind: "assistant",
+        id: "gateway:" + sent.id,
+        text: sent.text,
+        reasoning: "",
+        done: true,
+      });
+      marks.set("gateway:" + sent.id, { channel, direction: "to" });
+    } else if (reply) {
       const { reasoningDetailRef: _hidden, ...text } = reply;
       rows.push({ ...text, reasoning: "" });
+      if (channel) marks.set(reply.id, { channel, direction: "to" });
     } else if (owner) {
       const outcome = outcomes[owner];
       if (outcome?.kind === "reply") {
@@ -96,6 +149,7 @@ export function mimiConversation(
     }
     rows.push(...errors);
     reply = undefined;
+    sent = undefined;
     errors = [];
   };
   for (const item of items) {
@@ -103,11 +157,17 @@ export function mimiConversation(
       close();
       rows.push(item);
       owner = item.clientMessageId;
+      channel = mimiChannelName(owner);
+      if (channel) marks.set(item.id, { channel, direction: "from" });
     } else if (isReply(item)) reply = item;
     else if (item.kind === "system_error") errors.push(item);
+    else {
+      const text = gatewayReplyText(item);
+      if (text) sent = { id: item.id, text: sent ? sent.text + "\n\n" + text : text };
+    }
   }
   close();
-  return rows;
+  return { rows, marks };
 }
 
 /**

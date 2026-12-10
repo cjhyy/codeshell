@@ -13,6 +13,13 @@ export const HISTORY_PAGE_ITEMS = 80;
 /** Unsupported display shapes retain the existing full, strictly verified journal path. */
 export class UnsupportedHistoryView extends Error {}
 
+/**
+ * Mimi's reply to a chat channel is a GatewayReply call whose text is what the
+ * channel received; the phone shows that text, so a short one stays inline.
+ */
+const INLINE_ARGS_TOOLS = new Set(["GatewayReply"]);
+const INLINE_ARGS_BYTES = 4096;
+
 function preview(text: string): string {
   let end = Math.min(text.length, 2048);
   if (end && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
@@ -58,8 +65,13 @@ export function projectHistoryView(chat: ChatState, groups: ReadonlyMap<string, 
       if (args !== undefined && (!args || typeof args !== "object" || Array.isArray(args)))
         throw new UnsupportedHistoryView("History tool arguments are not a supported object");
       if (!item.done) return display;
+      const inline =
+        args !== undefined &&
+        INLINE_ARGS_TOOLS.has(item.name) &&
+        Buffer.byteLength(JSON.stringify(args)) <= INLINE_ARGS_BYTES;
       return {
         ...summary,
+        ...(inline ? { args } : {}),
         ...(args !== undefined || result !== undefined
           ? {
               detailRef: save({

@@ -4,6 +4,7 @@ import {
   MIMI_REPLY_FAILED,
   MIMI_REPLY_TIMEOUT,
   mimiConversation,
+  mimiConversationRows,
   mimiPendingAnswers,
   repliedMimiInputs,
   type MimiPendingInput,
@@ -107,4 +108,44 @@ test("a message merged into another turn does not repeat that turn's reply", () 
   expect(mimiPendingAnswers(pending.slice(0, 1), both, [said("a1", "两件事都办好了。")])).toEqual(
     {},
   );
+});
+
+test("a WeChat message is marked, and so is what Mimi sent back: her GatewayReply text, else her reply", () => {
+  const gateway = (id: string, text: string, extra: object = {}): ChatItem =>
+    ({ kind: "tool", id, name: "GatewayReply", args: { text }, done: true, ...extra }) as ChatItem;
+  const items: ChatItem[] = [
+    user("u1", "im:wechat:abc"),
+    gateway("g1", "明天九点提醒你"),
+    said("a1", "已回复。"),
+    user("u2", "im:wechat:def"),
+    said("a2", "好的，收到"),
+    user("u3", "mobile-x"),
+    gateway("g3", "not for a channel"),
+    said("a3", "手机上的回复"),
+    user("u4", "im:wechat:ghi"),
+    gateway("g4", "failed", { error: true }),
+    gateway("g5", "child", { agentId: "child" }),
+    said("a4", "最后的回复"),
+  ];
+  const { rows, marks } = mimiConversationRows(items);
+  expect(
+    rows.map((row) => [row.id, row.kind === "assistant" || row.kind === "user" ? row.text : ""]),
+  ).toEqual([
+    ["u1", "ask u1"],
+    ["gateway:g1", "明天九点提醒你"],
+    ["u2", "ask u2"],
+    ["a2", "好的，收到"],
+    ["u3", "ask u3"],
+    ["a3", "手机上的回复"],
+    ["u4", "ask u4"],
+    ["a4", "最后的回复"],
+  ]);
+  expect(Object.fromEntries(marks)).toEqual({
+    u1: { channel: "微信", direction: "from" },
+    "gateway:g1": { channel: "微信", direction: "to" },
+    u2: { channel: "微信", direction: "from" },
+    a2: { channel: "微信", direction: "to" },
+    u4: { channel: "微信", direction: "from" },
+    a4: { channel: "微信", direction: "to" },
+  });
 });

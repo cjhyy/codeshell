@@ -20,7 +20,8 @@ import { ChatItemView } from "./ChatItemView";
 import {
   MIMI_REPLY_FAILED,
   MIMI_REPLY_TIMEOUT,
-  mimiConversation,
+  mimiConversationRows,
+  type MimiChannelMark,
   mimiPendingAnswers,
   repliedMimiInputs,
   unsettledMimiInputs,
@@ -161,7 +162,8 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
     };
   }, [api, visible, online, targetKey, reloadHistory]);
 
-  const chronological = useMemo(() => mimiConversation(items, outcomes), [items, outcomes]);
+  const conversation = useMemo(() => mimiConversationRows(items, outcomes), [items, outcomes]);
+  const chronological = conversation.rows;
   const fresh = useMemo(() => [...chronological].reverse(), [chronological]);
   // Returning to Mimi shows what this page last showed while her history
   // reloads, instead of an empty page each visit. Display only.
@@ -328,10 +330,10 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
                 <View style={styles.turnByline}>
                   <MimiByline appearance={appearance} />
                 </View>
-                <ChatItemView item={item} load={app.loadHistoryDetail} />
+                <MarkedItem item={item} mark={conversation.marks.get(item.id)} app={app} />
               </View>
             ) : (
-              <ChatItemView item={item} load={app.loadHistoryDetail} />
+              <MarkedItem item={item} mark={conversation.marks.get(item.id)} app={app} />
             )
           }
           contentContainerStyle={{ paddingTop: 8, paddingBottom: 12 }}
@@ -413,6 +415,29 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
   );
 }
 
+/** A conversation row, with where it came from or went to when that is a chat channel. */
+function MarkedItem({
+  item,
+  mark,
+  app,
+}: {
+  item: ChatItem;
+  mark: MimiChannelMark | undefined;
+  app: RemoteApp;
+}) {
+  const view = <ChatItemView item={item} load={app.loadHistoryDetail} />;
+  if (!mark) return view;
+  const from = mark.direction === "from";
+  const label = from ? `来自${mark.channel}` : `已发到${mark.channel}`;
+  return (
+    <View>
+      {from && <Text style={[styles.channelMark, styles.channelMarkFrom]}>{label}</Text>}
+      {view}
+      {!from && <Text style={styles.channelMark}>{label}</Text>}
+    </View>
+  );
+}
+
 export function MimiWorkspace({
   api,
   app,
@@ -450,6 +475,8 @@ export function MimiWorkspace({
   );
 }
 const styles = StyleSheet.create({
+  channelMark: { fontSize: 11, color: colors.muted, paddingHorizontal: 16, marginTop: -6 },
+  channelMarkFrom: { alignSelf: "flex-end", paddingHorizontal: 18, marginTop: 4, marginBottom: -6 },
   pane: { flex: 1, minHeight: 0, minWidth: 0 },
   wide: { flex: 1, minHeight: 0, width: "100%", maxWidth: 760, alignSelf: "center" },
   gear: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
