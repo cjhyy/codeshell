@@ -40,7 +40,8 @@ describe("frozen behavior instructions follow the tool-cache cycle", () => {
         "Proceed directly",
       ])
         expect(initial.split("**" + instruction + "**")).toHaveLength(2);
-      expect(initial).toContain("Get confirmation before entering sensitive information");
+      expect(initial).toContain("Before entering sensitive information");
+      expect(initial).toContain("Do not invent extra confirmations");
       expect(initial).toContain("\nToolSearch\n");
       surface.select([browser.name]);
       surface.updateCatalog([discovery]);

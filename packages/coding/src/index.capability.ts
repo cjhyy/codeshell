@@ -313,7 +313,7 @@ export const TERMINAL_CODING_PRESET: AgentPreset = {
   name: "terminal-coding",
   label: "Terminal Coding Assistant",
   description: "General orchestration plus coding-focused guidance and code-navigation tools.",
-  promptSections: ["base", "orchestration", "coding", "browser", "tone"],
+  promptSections: ["base", "orchestration", "coding", "browser", "control-surfaces", "tone"],
   initialToolNames: [
     ...(generalBase.initialToolNames ?? []).filter((name) => name !== "Write"),
     "ApplyPatch",

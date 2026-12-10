@@ -1,6 +1,10 @@
 import { loadSection } from "@cjhyy/code-shell-core";
 
-export const CONTROL_SURFACE_GUIDANCE = loadSection("control-surfaces");
+/** External runtimes get the bridge's browser tools but not the native browser section. */
+export const CONTROL_SURFACE_GUIDANCE =
+  "Use browser_navigate, browser_observe and browser_act for CodeShell's built-in browser. " +
+  "Find a tab in the user's panel with list_tabs and select its tabId. " +
+  loadSection("control-surfaces");
 
 /** Stable Host guidance shared by every external runtime session. */
 export const EXTERNAL_MEDIA_INSTRUCTIONS =

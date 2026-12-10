@@ -114,6 +114,9 @@ describe("PromptComposer tool listing", () => {
     expect(disabled).not.toContain("browser_navigate");
     expect(disabled).not.toContain("## Browser automation");
     expect(disabled).toContain("Working style");
+    // Computer control and the confirmation rules outlive the built-in browser.
+    expect(disabled).toContain("### Confirming actions on websites and in apps");
+    expect(disabled).toContain("Settings → Computer use");
 
     const enabledAgain = await composer.buildSystemPrompt([browserTool]);
     expect(enabledAgain).toContain("tools field.\nbrowser_navigate");

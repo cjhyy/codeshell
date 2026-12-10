@@ -208,7 +208,7 @@ export const BUILTIN_AGENT_PRESETS: Record<BuiltinPresetName, AgentPreset> = {
     label: "General Orchestrator",
     description:
       "Domain-agnostic orchestration for research, operations, automation, and long-running tasks.",
-    promptSections: ["base", "orchestration", "browser", "tone"],
+    promptSections: ["base", "orchestration", "browser", "control-surfaces", "tone"],
     builtinTools: GENERAL_EXPOSURE.builtinTools,
     initialToolNames: INITIAL_GENERAL_TOOLS,
     initialToolRouting: GENERAL_INITIAL_TOOL_ROUTING,

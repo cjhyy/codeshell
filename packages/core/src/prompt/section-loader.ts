@@ -19,7 +19,10 @@ const BUILTIN_SECTIONS: Record<string, string> = {
   base: readSectionFile("base"),
   orchestration: readSectionFile("orchestration"),
   "control-surfaces": controlSurfaces,
-  browser: [readSectionFile("browser").trim(), controlSurfaces].join("\n\n"),
+  // Presets list "control-surfaces" separately so it is not dropped with the
+  // built-in browser: computer control and the confirmation rules also apply to
+  // the user's own apps when the built-in browser is off.
+  browser: readSectionFile("browser").trim(),
   tone: readSectionFile("tone"),
   "context-notes": readSectionFile("context-notes"),
 };
