@@ -40,6 +40,10 @@ try {
       cwd: "/work/code",
       provider: i % 2 ? "codex" : "claude-code",
       lastActivityAt: start - i * day,
+      preview: [
+        "列表改成两行预览后，长消息会在第二行末尾截断，不会把整行撑高。",
+        "已经把发布笔记按模块整理好了，等你确认。",
+      ][i],
       updatedAt: start + day,
       origin: "desktop",
     }))
@@ -189,6 +193,9 @@ try {
   assert.deepEqual(creations, Array(2).fill(["codex", "/books", "acceptEdits"]));
   await tab("时间").waitFor();
   await button("想法草稿").waitFor();
+  // The newest message shows under the title, without a "项目#" prefix.
+  await page.getByText("已经把发布笔记按模块整理好了，等你确认。", { exact: true }).waitFor();
+  assert.equal(await page.getByText("codeshell#", { exact: false }).count(), 0);
   const rowOrder = () =>
     page.getByRole("button").evaluateAll((nodes) => nodes.map((n) => n.getAttribute("aria-label")));
   let order = await rowOrder();

@@ -296,7 +296,6 @@ export function SessionDrawer({
           return (
             <SessionListRow
               title={item.title}
-              project={grouped ? undefined : item.project && item.projectName}
               avatarKey={
                 grouped ? undefined : item.projectKey === groupKey() ? item.key : item.projectKey
               }

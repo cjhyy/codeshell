@@ -15,15 +15,14 @@ const externalIcons: Record<Exclude<SessionSource, "codeshell">, number> = {
 };
 
 /**
- * One conversation in the phone session list: project avatar, "项目#标题"
- * with the time on the right and the newest message underneath. A session
+ * One conversation in the phone session list: project avatar, the title with
+ * the time on the right and up to two lines of the newest message underneath. A session
  * started outside CodeShell carries "外部" and its CLI's mark in the
  * bottom-right corner; CodeShell's own sessions carry nothing there, whatever
  * runs them.
  */
 export const SessionListRow = memo(function SessionListRow({
   title,
-  project,
   avatarKey,
   avatarName,
   preview,
@@ -37,8 +36,6 @@ export const SessionListRow = memo(function SessionListRow({
   onPress,
 }: {
   title: string;
-  /** Muted prefix of the title line; omitted inside a project group. */
-  project?: string;
   /** Omit to draw the row without an avatar (project-mode groups). */
   avatarKey?: string;
   avatarName?: string;
@@ -76,13 +73,12 @@ export const SessionListRow = memo(function SessionListRow({
         <View style={styles.line}>
           {!palette && unread && <View style={styles.dot} />}
           <Text numberOfLines={1} style={styles.title}>
-            {project ? <Text style={styles.project}>{project + "#"}</Text> : null}
             {title}
           </Text>
           <Text style={[styles.time, unread && styles.timeUnread]}>{time}</Text>
         </View>
-        <View style={styles.line}>
-          <Text numberOfLines={1} style={[ui.muted, styles.preview]}>
+        <View style={styles.previewLine}>
+          <Text numberOfLines={2} style={styles.preview}>
             {preview}
           </Text>
           {awaitingApproval && (
@@ -106,15 +102,15 @@ export const SessionListRow = memo(function SessionListRow({
   );
 });
 
-const AVATAR = 44;
+const AVATAR = 48;
 const styles = StyleSheet.create({
   row: {
     ...ui.row,
     gap: 12,
     paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingVertical: 14,
     marginHorizontal: 6,
-    borderRadius: 10,
+    borderRadius: 12,
   },
   // Same left guide as the group's "加载更多"/empty rows.
   nested: {
@@ -145,14 +141,14 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: colors.bg,
   },
-  body: { flex: 1, minWidth: 0, gap: 3 },
+  body: { flex: 1, minWidth: 0, gap: 4 },
   line: { ...ui.row, gap: 6 },
+  previewLine: { flexDirection: "row", alignItems: "flex-end", gap: 6 },
   dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.link },
-  title: { ...ui.text, flex: 1, fontWeight: "500" },
-  project: { color: colors.muted, fontWeight: "400" },
+  title: { ...ui.text, flex: 1, fontSize: 16, fontWeight: "600" },
   time: { color: colors.muted, fontSize: 12 },
   timeUnread: { color: colors.link },
-  preview: { flex: 1 },
+  preview: { flex: 1, color: colors.muted, fontSize: 14, lineHeight: 19 },
   badge: {
     borderRadius: 6,
     paddingHorizontal: 5,
