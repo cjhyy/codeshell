@@ -10,6 +10,9 @@ import type {
   ExternalSessionPage,
   MimiRecentSessionsSnapshot,
 } from "../../shared/mimi-recent-sessions.js";
+import { join } from "node:path";
+import { sessionsRoot } from "@cjhyy/code-shell-core";
+import { readMimiChatNotes } from "./mimi-notes.js";
 import { MobileMimiReplies, sendMobileMimiMessage, type MobileMimiChat } from "./mimi-entrance.js";
 
 export function mobileWorkbench(options: {
@@ -143,6 +146,13 @@ export function mobileWorkbench(options: {
       } catch {}
       // Older phones ignore the extra field; older desktops omit it.
       result = { sessionId, ...(typeof appearance === "string" && appearance && { appearance }) };
+    } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/mimi/notes") {
+      // Briefs, notices and delivery receipts live only in Mimi's transcript;
+      // the phone places them into her conversation as the Desktop chat does.
+      const sessionId = await mimiSessionId();
+      if (!sessionId) return json(503, { error: "Mimi 尚未就绪，请稍后重试" });
+      const notes = await readMimiChatNotes(join(sessionsRoot(), sessionId, "transcript.jsonl"));
+      result = { sessionId, notes };
     } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/mimi/reply") {
       // Fallback for a phone whose view of Mimi's Session failed: the final
       // text of its own accepted message, once that turn has completed.

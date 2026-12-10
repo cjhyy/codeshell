@@ -1135,3 +1135,31 @@ test("mobile history views exclude local checkpoint and hook context", async () 
   expect(wire).toContain(PUBLIC_ANSWER);
   expect(JSON.stringify(f.session.transcript.toMessages())).toContain(`${CONTEXT_CANARY}:rewrite`);
 });
+
+test("a short GatewayReply keeps its text inline so the phone can show what a channel received", () => {
+  const tool = (id: string, name: string, text: string) => ({
+    kind: "tool" as const,
+    id,
+    name,
+    args: { text },
+    result: "ok",
+    done: true,
+  });
+  const view = projectHistoryView(
+    {
+      ...initialChatState(),
+      items: [
+        tool("reply", "GatewayReply", "发到微信的话"),
+        tool("long", "GatewayReply", "长".repeat(4000)),
+        tool("read", "Read", "/tmp/a"),
+      ],
+    },
+    new Map(),
+  );
+  expect(view.items[0]).toMatchObject({
+    args: { text: "发到微信的话" },
+    detailRef: expect.any(String),
+  });
+  expect(view.items[1]).not.toHaveProperty("args");
+  expect(view.items[2]).not.toHaveProperty("args");
+});

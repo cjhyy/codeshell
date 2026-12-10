@@ -1,3 +1,4 @@
+import type { FocusOrganizeRead } from "../../shared/focus-settings.js";
 import type { PetRuleAccess } from "../../shared/mimi-rules.js";
 import { localMinuteOfDay } from "./pet-notice-policy.js";
 import type { PetNotificationSettings } from "./pet-notice-settings.js";
@@ -6,9 +7,10 @@ import type { ScheduleWhen } from "./pet-schedule-rule.js";
 
 /**
  * Mimi's proactive behaviour as rules (design §10): the morning brief, the
- * evening wrap-up and the heartbeat are system `schedule` rules in the rule
- * table, fired by the same scheduler as the owner's follow-ups. This module
- * turns the owner's settings into those rules' timing; nothing here fires.
+ * evening wrap-up, the heartbeat and the daily Focus organize are system
+ * `schedule` rules in the rule table, fired by the same scheduler as the
+ * owner's follow-ups. This module turns the owner's settings into those
+ * rules' timing; nothing here fires.
  */
 
 const MINUTES_PER_DAY = 24 * 60;
@@ -80,18 +82,27 @@ export function heartbeatCron(window: ClockWindow): string {
   return `${first},${first + HEARTBEAT_INTERVAL_MIN} ${hourField(sorted)} * * *`;
 }
 
+/** The settings the system schedule rules follow: `pet.notifications` and `pet.focus.organize`. */
+export type SystemScheduleSettings = Pick<PetNotificationSettings, "briefs" | "heartbeat"> & {
+  focusOrganize: FocusOrganizeRead;
+};
+
 /** What the settings ask of each system schedule rule (the recheck is armed by the heartbeat). */
 export function systemScheduleInputs(
-  settings: Pick<PetNotificationSettings, "briefs" | "heartbeat">,
+  settings: SystemScheduleSettings,
   timezone: string,
 ): Array<[SystemScheduleRuleId, SystemScheduleInput]> {
-  const brief = (time: string, enabled: boolean, name: string): SystemScheduleInput => ({
+  /**
+   * Once a day at `time`. Slept through: caught up once on wake, within the
+   * day the cron allows (a brief then checks it is still the same day; the
+   * Focus organize does not need to, it reads whatever came in meanwhile).
+   */
+  const daily = (time: string, enabled: boolean, name: string): SystemScheduleInput => ({
     when: {
       kind: "schedule",
       cron: dailyCron(time),
       label: `${name} 每天 ${time}`,
       timezone,
-      // Slept through: caught up once on wake, but only the same day (the brief checks).
       missedPolicy: "fire-once",
     },
     state: enabled ? "active" : "paused",
@@ -105,20 +116,28 @@ export function systemScheduleInputs(
     // A heartbeat that was missed is not owed: the next one looks again.
     missedPolicy: "skip",
   };
-  return [
+  const { focusOrganize } = settings;
+  const inputs: Array<[SystemScheduleRuleId, SystemScheduleInput]> = [
     [
       "system-brief-morning",
-      brief(settings.briefs.morning.time, settings.briefs.morning.enabled, "早报"),
+      daily(settings.briefs.morning.time, settings.briefs.morning.enabled, "早报"),
     ],
     [
       "system-brief-evening",
-      brief(settings.briefs.evening.time, settings.briefs.evening.enabled, "收工小结"),
+      daily(settings.briefs.evening.time, settings.briefs.evening.enabled, "收工小结"),
     ],
     [
       "system-heartbeat",
       { when: heartbeat, state: settings.heartbeat.enabled ? "active" : "paused" },
     ],
   ];
+  // Settings that cannot be read are not the owner switching it off: leave the rule as it is.
+  if (!focusOrganize.unreadable)
+    inputs.push([
+      "system-focus-organize",
+      daily(focusOrganize.time, focusOrganize.enabled, "整理 Focus"),
+    ]);
+  return inputs;
 }
 
 /**
@@ -128,7 +147,7 @@ export function systemScheduleInputs(
  */
 export async function syncSystemSchedules(
   rules: Pick<PetRuleAccess, "setSystemSchedule" | "get" | "update">,
-  settings: Pick<PetNotificationSettings, "briefs" | "heartbeat">,
+  settings: SystemScheduleSettings,
   timezone: string,
   log: (event: string, data: Record<string, unknown>) => void,
 ): Promise<void> {

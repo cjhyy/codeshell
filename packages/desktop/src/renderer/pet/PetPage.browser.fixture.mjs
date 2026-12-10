@@ -86,8 +86,6 @@ const api={
   throw new Error('Unexpected fixture command: '+command.type);
  },
 };
-api.getRecentSummary=async()=>null;
-api.generateRecentSummary=async rows=>({text:options.lang==='zh'?'Mimi 工作空间：Codex 已更新模型列表；Claude Code 在等你批准测试命令。':'Mimi workspace: Codex refreshed the model list; Claude Code is waiting for approval.',generatedAt:stamp+30000,rowCount:rows.length});
 api.getRecentSessions=async({sinceDays})=>({refreshedAt:stamp+30000,sinceDays,sources:{claude:{enabled:true},codex:{enabled:true}},sessions:options.scenario==='empty'?[]:[
  {source:'claude',sessionId:'fixture-cc',cwd:'/work/mimi',title:options.lang==='zh'?'修复登录页的跳转问题':'Fix the login redirect',lastActiveAt:stamp-5*60000,status:'waiting',waitingFor:'permission prompt',latest:{role:'assistant',text:options.lang==='zh'?'改好了，要跑测试吗？':'Done. Run the tests?'}},
  {source:'codex',sessionId:'01a2302d-4af2-7b72-936e-fe9d5abd9fac',cwd:'/work/mimi',title:options.lang==='zh'?'更新 Codex 模型列表':'Refresh the Codex model list',lastActiveAt:stamp-40*60000,status:'running',latest:{role:'assistant',text:options.lang==='zh'?'已更新模型缓存，正在核对。':'Updated the cache; verifying.'}},
@@ -515,9 +513,6 @@ try {
             `${phase}: search finds older sessions`,
           );
           await recentSearch.fill("");
-          await page.locator("[data-pet-recent-summarize]").click();
-          await page.locator("[data-pet-recent-summary]").waitFor();
-          await page.screenshot({ path: path.join(output, `${phase}-recent-summary.png`) });
           await page.locator('[data-pet-recent-open="claude:fixture-cc"]').click();
           assert.deepEqual(await page.evaluate(() => window.fixture.calls.opened.at(-1)), {
             agentSessionId: "fixture-cc",

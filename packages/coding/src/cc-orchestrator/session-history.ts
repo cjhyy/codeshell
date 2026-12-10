@@ -200,29 +200,50 @@ export function parseRecentHistory(
         tool.isError = result.isError;
         pending.delete(result.id!);
       }
-      const t = textOf(d.message?.content).trim();
-      if (!t || NOISE.some((n) => t.startsWith(n))) continue;
-      all.push({ role: "user", text: t });
-    } else if (d.type === "assistant") {
-      const t = textOf(d.message?.content).trim();
-      const tools = toolsOf(d.message?.content);
-      for (const tool of tools) if (tool.id) pending.set(tool.id, tool);
-      if (!t && tools.length === 0) continue;
-      all.push({ role: "assistant", text: t, tools: tools.length ? tools : undefined });
     }
+    const message = claudeHistoryMessage(d);
+    if (!message) continue;
+    for (const tool of message.tools ?? []) if (tool.id) pending.set(tool.id, tool);
+    all.push(message);
   }
   return historyWindow(all, limit, before);
+}
+
+/** The history message one already-parsed Claude Code record contributes, if
+ * any. Tool results are paired by the caller (`applyHistoryToolResult` or the
+ * pending map in `parseRecentHistory`), so callers parse each line once. */
+export function claudeHistoryMessage(record: unknown): HistoryMessage | undefined {
+  const d = record as any;
+  if (!d || typeof d !== "object") return undefined;
+  if (d.type === "user") {
+    const t = textOf(d.message?.content).trim();
+    if (!t || NOISE.some((n) => t.startsWith(n))) return undefined;
+    return { role: "user", text: t };
+  }
+  if (d.type === "assistant") {
+    const t = textOf(d.message?.content).trim();
+    const tools = toolsOf(d.message?.content);
+    if (!t && tools.length === 0) return undefined;
+    return { role: "assistant", text: t, tools: tools.length ? tools : undefined };
+  }
+  return undefined;
 }
 
 /** Parse one newly-appended Claude Code transcript JSONL line into the compact
  * event vocabulary consumed by the desktop room follower. */
 export function parseClaudeTranscriptLine(line: string): SessionTailEvent[] {
-  let d: any;
+  let d: unknown;
   try {
     d = JSON.parse(line);
   } catch {
     return [];
   }
+  return claudeTranscriptEvents(d);
+}
+
+/** `parseClaudeTranscriptLine` for a record the caller already parsed. */
+export function claudeTranscriptEvents(record: unknown): SessionTailEvent[] {
+  const d = record as any;
   if (!d || typeof d !== "object") return [];
   const out: SessionTailEvent[] = [];
   if (d.type === "user") {

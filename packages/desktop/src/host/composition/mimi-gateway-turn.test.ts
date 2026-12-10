@@ -224,6 +224,59 @@ test("a phone message merged into a running turn returns no reply of its own", a
   expect(effects.some((effect) => effect.startsWith("receipt:"))).toBe(false);
 });
 
+test("a phone message merged into a running turn gets that turn's final reply", async () => {
+  const { effects, deps } = fixture({
+    ok: true,
+    type: "chat",
+    result: { text: "", reason: "steered" },
+    petSessionId: "pet-local",
+    suppressReply: true,
+  });
+  const taken: string[] = [];
+  let finishLeader!: (result: PetDispatchResult) => void;
+  deps.manager.takeAbsorbingTurn = (id) => {
+    taken.push(id);
+    return new Promise((resolve) => {
+      finishLeader = resolve;
+    });
+  };
+  const phone: MimiGatewayInput = {
+    message: "also",
+    sessionId: "pet-local",
+    attachments: [],
+    entrance: "mobile-app",
+    clientMessageId: "mobile-merged-0001",
+  };
+  const reply = runMimiGatewayTurn(phone, deps);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(taken).toEqual(["mobile-merged-0001"]);
+  finishLeader({
+    ok: true,
+    type: "chat",
+    petSessionId: "pet-local",
+    result: { text: "both done" },
+  });
+  expect(await reply).toEqual({
+    text: "both done (enriched)",
+    petSessionId: "pet-local",
+    reason: "steered",
+  });
+  // The absorbing turn's own caller writes its receipt; this message adds none.
+  expect(effects.some((effect) => effect.startsWith("receipt:"))).toBe(false);
+
+  // A failed or reply-less absorbing turn leaves the merged message without text.
+  deps.manager.takeAbsorbingTurn = () => Promise.reject(new Error("worker lost"));
+  expect(await runMimiGatewayTurn(phone, deps)).toMatchObject({ text: "", suppressReply: true });
+  deps.manager.takeAbsorbingTurn = async () => ({
+    ok: true,
+    type: "chat",
+    petSessionId: "pet-local",
+    result: { text: "" },
+    suppressReply: true,
+  });
+  expect(await runMimiGatewayTurn(phone, deps)).toMatchObject({ text: "", suppressReply: true });
+});
+
 test("phone entrance: new phones get an early acknowledgement, old phones the full reply", async () => {
   const calls: Array<{ message: string; clientMessageId?: string }> = [];
   let finish!: (reply: { text: string; suppressReply?: boolean }) => void;

@@ -45,6 +45,7 @@ import { activitySessions } from "./ns/activity-sessions";
 import { observability } from "./ns/observability";
 import { usagePage } from "./ns/usage";
 import { perfDebug } from "./ns/perf-debug";
+import { focus } from "./ns/focus";
 
 export const messages = {
   zh: {
@@ -70,6 +71,7 @@ export const messages = {
     ...sourceCollections.zh,
     ...taskInbox.zh,
     ...optimizationLab.zh,
+    ...focus.zh,
   },
   en: {
     ...usagePage.en,
@@ -94,6 +96,7 @@ export const messages = {
     ...sourceCollections.en,
     ...taskInbox.en,
     ...optimizationLab.en,
+    ...focus.en,
   },
 } as const;
 

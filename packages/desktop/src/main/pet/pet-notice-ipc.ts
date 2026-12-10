@@ -4,6 +4,7 @@ import {
   NOTICE_EVENTS,
   parseNoticeEvents,
 } from "@cjhyy/code-shell-pet/protocol";
+import type { FocusOrganizeChange, FocusOrganizeSettings } from "../../shared/focus-settings.js";
 import type {
   PetNoticeChannel,
   PetNoticeRuleAction,
@@ -75,6 +76,10 @@ export interface PetNoticeControlsDeps {
   proactive?: () => PetProactiveStatus | undefined | Promise<PetProactiveStatus | undefined>;
   /** Writes `pet.notifications` (briefs / heartbeat switches from the rule list). */
   writeNotificationSettings?: NotificationSettingsWrite;
+  /** `pet.focus.organize`: the daily Focus organize's row (absent: not listed). */
+  focusOrganize?(): FocusOrganizeSettings;
+  /** Writes `pet.focus.organize` (its switch from the rule list). */
+  writeFocusOrganize?(change: FocusOrganizeChange): Promise<void>;
   /** The follow-up control's cancel, used when the list cancels a follow-up. */
   cancelFollowUp?: NoticeRuleUpdaterDeps["cancelFollowUp"];
   now?: () => number;
@@ -217,6 +222,8 @@ export function createPetNoticeControls(deps: PetNoticeControlsDeps): PetNoticeC
     ...(deps.writeNotificationSettings
       ? { writeNotificationSettings: deps.writeNotificationSettings }
       : {}),
+    ...(deps.focusOrganize ? { focusOrganize: deps.focusOrganize } : {}),
+    ...(deps.writeFocusOrganize ? { writeFocusOrganize: deps.writeFocusOrganize } : {}),
     ...(deps.cancelFollowUp ? { cancelFollowUp: deps.cancelFollowUp } : {}),
   };
 

@@ -6,6 +6,7 @@ import {
   writeFileSync,
   utimesSync,
   rmSync,
+  statSync,
   unlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +20,7 @@ import {
   claudeProjectDirEnabled,
   selectRecentStats,
   discoverRecentClaudeSessions,
+  DISCOVERED_TITLE_MAX,
   externalSessionCwdEnabled,
   externalSessionProjectRootFor,
 } from "./session-discovery.js";
@@ -332,6 +334,41 @@ describe("discoverRecentClaudeSessions", () => {
     );
     expect(sessions.map((s) => [s.sessionId, s.entrypoint])).toEqual([["sess-cli", "cli"]]);
     expect(titleReads.some((file) => file.endsWith("sess-sdk.jsonl"))).toBe(false);
+  });
+
+  it("gives the filter each file's modification time, so a skipped session takes no place", () => {
+    const home = mkdtempSync(join(tmpdir(), "claude-home-"));
+    const user = (content: string) => ({
+      type: "user",
+      cwd: "/Users/me/proj-t",
+      entrypoint: "cli",
+      message: { content },
+    });
+    const quiet = writeClaudeSession(home, "/Users/me/proj-t", "sess-quiet", [user("untouched")]);
+    const changed = writeClaudeSession(home, "/Users/me/proj-t", "sess-changed", [
+      user("x".repeat(DISCOVERED_TITLE_MAX + 50)),
+    ]);
+    const now = Date.now();
+    utimesSync(quiet, new Date(now - 1_000), new Date(now - 1_000));
+    utimesSync(changed, new Date(now - 60_000), new Date(now - 60_000));
+    const told: Record<string, number | undefined> = {};
+    const sessions = discoverRecentClaudeSessions(
+      {
+        limit: 1,
+        include: (session) => {
+          told[session.sessionId] = session.mtimeMs;
+          return session.mtimeMs! < now - 30_000;
+        },
+      },
+      home,
+    );
+    expect(told).toEqual({
+      "sess-quiet": statSync(quiet).mtimeMs,
+      "sess-changed": statSync(changed).mtimeMs,
+    });
+    expect(sessions.map((s) => s.sessionId)).toEqual(["sess-changed"]);
+    // Titles are cut at the published bound, which readers use to tell a cut title.
+    expect(sessions[0]!.firstMessage).toBe("x".repeat(DISCOVERED_TITLE_MAX));
   });
 
   it("reads cwd past leading metadata records such as the mode line", () => {

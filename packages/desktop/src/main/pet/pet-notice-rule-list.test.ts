@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  focusOrganizeFromSettings,
+  type FocusOrganizeChange,
+} from "../../shared/focus-settings.js";
 import type { PetNotificationSettingsView } from "../../shared/pet-notices.js";
 import { petNotificationSettingsView } from "./pet-notice-settings.js";
 import {
@@ -39,14 +43,36 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
+/** The `pet` settings as main holds them. */
+function pet(): Record<string, any> {
+  return structuredClone((settings as { pet?: Record<string, any> }).pet ?? {});
+}
+
+/** What main's proactive sync does after any settings write. */
+async function sync(store: PetRuleStore) {
+  const view = petNotificationSettingsView(settings);
+  await syncSystemSchedules(
+    store,
+    {
+      briefs: view.briefs!,
+      heartbeat: view.heartbeat!,
+      focusOrganize: focusOrganizeFromSettings(settings),
+    },
+    "UTC",
+    () => undefined,
+  );
+}
+
 function harness(overrides: Partial<NoticeRuleUpdaterDeps> = {}) {
   const store = new PetRuleStore({ path: join(dir, "rules.json"), now: () => clock });
   const writes: Array<Record<string, unknown>> = [];
+  const focusWrites: FocusOrganizeChange[] = [];
   const cancels: Array<[string, number]> = [];
   const view = (): PetNotificationSettingsView => petNotificationSettingsView(settings);
   const deps: NoticeRuleUpdaterDeps = {
     rules: store,
     settings: view,
+    focusOrganize: () => focusOrganizeFromSettings(settings),
     channels: () => [
       { id: "wechat", label: "微信", ready: "ready" },
       { id: "lark", label: "飞书", ready: "unknown" },
@@ -64,8 +90,8 @@ function harness(overrides: Partial<NoticeRuleUpdaterDeps> = {}) {
     writeNotificationSettings: async (notifications) => {
       writes.push(notifications);
       // Main's settings write deep-merges, then the proactive sync retimes the rules.
-      const pet = (settings as { pet?: { notifications?: Record<string, unknown> } }).pet ?? {};
-      const merged = structuredClone(pet.notifications ?? {}) as Record<string, any>;
+      const current = pet();
+      const merged = (current.notifications ?? {}) as Record<string, any>;
       for (const [key, value] of Object.entries(notifications))
         merged[key] =
           typeof value === "object" && value
@@ -73,14 +99,19 @@ function harness(overrides: Partial<NoticeRuleUpdaterDeps> = {}) {
             : value;
       for (const brief of ["morning", "evening"] as const)
         if (merged.briefs?.[brief]) merged.briefs[brief] = { ...merged.briefs[brief] };
-      settings = { pet: { notifications: merged } };
-      const parsed = view();
-      await syncSystemSchedules(
-        store,
-        { briefs: parsed.briefs!, heartbeat: parsed.heartbeat! },
-        "UTC",
-        () => undefined,
-      );
+      settings = { pet: { ...current, notifications: merged } };
+      await sync(store);
+    },
+    writeFocusOrganize: async (change) => {
+      focusWrites.push(change);
+      const current = pet();
+      settings = {
+        pet: {
+          ...current,
+          focus: { organize: { ...current.focus?.organize, ...change } },
+        },
+      };
+      await sync(store);
     },
     cancelFollowUp: async (id, revision) => {
       cancels.push([id, revision]);
@@ -88,7 +119,7 @@ function harness(overrides: Partial<NoticeRuleUpdaterDeps> = {}) {
     },
     ...overrides,
   };
-  return { store, deps, writes, cancels };
+  return { store, deps, writes, focusWrites, cancels };
 }
 
 async function sessionRule(
@@ -206,7 +237,22 @@ describe("rule summaries", () => {
         activeHours: { start: "09:00", end: "22:00" },
         actions: ["resume"],
       }),
+      {
+        id: "system-focus-organize",
+        version: 0,
+        kind: "system-focus",
+        state: "paused",
+        source: "system",
+        dailyAt: "22:30",
+        target: { kind: "focus" },
+        actions: ["resume"],
+        updatedAt: 0,
+      },
     ]);
+    // A list that does not know Focus leaves its row out.
+    expect(
+      noticeRuleSummaries({ ...deps, focusOrganize: undefined }).map((row) => row.id),
+    ).not.toContain("system-focus-organize");
   });
 
   test("a switched-on brief shows its next time and how its last one went", async () => {
@@ -214,13 +260,7 @@ describe("rule summaries", () => {
     settings = {
       pet: { notifications: { briefs: { morning: { enabled: true, time: "09:30" } } } },
     };
-    const view = petNotificationSettingsView(settings);
-    await syncSystemSchedules(
-      store,
-      { briefs: view.briefs!, heartbeat: view.heartbeat! },
-      "UTC",
-      () => undefined,
-    );
+    await sync(store);
     const nine30 = Date.UTC(2026, 10, 11, 9, 30);
     const morning = () =>
       noticeRuleSummaries(deps).find((row) => row.id === "system-brief-morning");
@@ -542,6 +582,86 @@ describe("update-rule", () => {
         action: "cancel",
       }),
     ).toMatchObject({ ok: false, reason: "not_allowed" });
+  });
+
+  test("the daily Focus organize switches through pet.focus.organize, like its settings switch", async () => {
+    const { store, deps, focusWrites, writes } = harness();
+    await store.load();
+    const on = await updateNoticeRule(deps, {
+      ruleId: "system-focus-organize",
+      expectedVersion: 0,
+      action: "resume",
+    });
+    // Only the switch is written: the time and the model stay the owner's.
+    expect(focusWrites).toEqual([{ enabled: true }]);
+    expect(writes).toEqual([]);
+    expect(on).toMatchObject({
+      ok: true,
+      rule: {
+        state: "active",
+        version: 1,
+        dailyAt: "22:30",
+        schedule: { cron: "30 22 * * *", timezone: "UTC", nextAt: Date.UTC(2026, 10, 11, 22, 30) },
+        target: { kind: "focus" },
+        actions: ["pause"],
+      },
+    });
+    expect(store.get("system-focus-organize")).toMatchObject({
+      state: "active",
+      then: { mode: "organize" },
+    });
+
+    // Retimed on the settings page: the row follows, as a new version.
+    settings = { pet: { focus: { organize: { enabled: true, time: "06:15" } } } };
+    await sync(store);
+    const row = () =>
+      noticeRuleSummaries(deps).find((summary) => summary.id === "system-focus-organize");
+    expect(row()).toMatchObject({ version: 2, dailyAt: "06:15", schedule: { cron: "15 6 * * *" } });
+
+    // A run that stored nothing shows as such.
+    const six15 = Date.UTC(2026, 10, 12, 6, 15);
+    clock = six15 + 1_000;
+    await store.claimOccurrence("system-focus-organize", 2, six15);
+    await store.settleOccurrence("system-focus-organize", six15, {
+      status: "failed",
+      detail: "整理失败：模型没有按时回答。",
+    });
+    expect(row()).toMatchObject({ lastFiredAt: six15 + 1_000, lastOutcome: "failed" });
+
+    const off = await updateNoticeRule(deps, {
+      ruleId: "system-focus-organize",
+      expectedVersion: 2,
+      action: "pause",
+    });
+    expect(focusWrites.at(-1)).toEqual({ enabled: false });
+    expect(off).toMatchObject({ ok: true, rule: { state: "paused", dailyAt: "06:15" } });
+    expect(store.get("system-focus-organize")?.state).toBe("paused");
+    expect(
+      await updateNoticeRule(deps, {
+        ruleId: "system-focus-organize",
+        expectedVersion: 3,
+        action: "cancel",
+      }),
+    ).toMatchObject({ ok: false, reason: "not_allowed" });
+    expect(
+      await updateNoticeRule(deps, {
+        ruleId: "system-focus-organize",
+        expectedVersion: 1,
+        action: "resume",
+      }),
+    ).toMatchObject({ ok: false, reason: "version_conflict" });
+  });
+
+  test("without a Focus settings writer the daily organize cannot be switched from the list", async () => {
+    const { store, deps } = harness({ writeFocusOrganize: undefined });
+    await store.load();
+    await expect(
+      updateNoticeRule(deps, {
+        ruleId: "system-focus-organize",
+        expectedVersion: 0,
+        action: "resume",
+      }),
+    ).rejects.toThrow("Focus settings are read-only");
   });
 
   test("without a settings writer the briefs cannot be switched from the list", async () => {

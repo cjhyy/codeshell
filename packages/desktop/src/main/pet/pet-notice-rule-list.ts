@@ -11,6 +11,7 @@ import type {
   PetNotificationSettingsView,
 } from "../../shared/pet-notices.js";
 import { PET_NOTICE_ENDED_RULES_LIMIT } from "../../shared/pet-notices.js";
+import type { FocusOrganizeChange, FocusOrganizeSettings } from "../../shared/focus-settings.js";
 import { DEFAULT_ACTIVE_HOURS, DEFAULT_BRIEF_TIMES } from "./pet-notice-settings.js";
 import {
   isScheduleRule,
@@ -40,6 +41,8 @@ const LISTED_SYSTEM_SCHEDULES = [
   "system-heartbeat",
 ] as const satisfies readonly SystemScheduleRuleId[];
 type ListedSystemSchedule = (typeof LISTED_SYSTEM_SCHEDULES)[number];
+/** The daily Focus organize: listed with Mimi's rules, switched in `pet.focus.organize`. */
+const FOCUS_ORGANIZE_ID = "system-focus-organize" satisfies SystemScheduleRuleId;
 const ENDED: ReadonlySet<NoticeRule["state"]> = new Set(["spent", "completed", "cancelled"]);
 
 export interface NoticeRuleListSource {
@@ -53,6 +56,11 @@ export interface NoticeRuleListSource {
     target: NoticeRule["target"],
   ): { label: string; ready: PetNoticeChannel["ready"] } | undefined;
   sessionTitle(sessionId: string): string | undefined;
+  /**
+   * `pet.focus.organize` with defaults: the source of truth for the daily
+   * Focus organize. Absent: a list that does not know Focus leaves it out.
+   */
+  focusOrganize?(): FocusOrganizeSettings;
   now?: () => number;
 }
 
@@ -262,6 +270,37 @@ function systemScheduleSummary(
   };
 }
 
+/** The daily Focus organize: on/off and time from the settings, progress from its rule row. */
+function focusOrganizeSummary(
+  rule: NoticeRule | undefined,
+  focus: FocusOrganizeSettings,
+): PetNoticeRuleSummary {
+  const scheduled = rule && isSystemScheduleRule(rule) ? rule : undefined;
+  const next = scheduled && focus.enabled ? nextAt(scheduled) : undefined;
+  return {
+    id: FOCUS_ORGANIZE_ID,
+    version: rule?.version ?? 0,
+    kind: "system-focus",
+    state: focus.enabled ? "active" : "paused",
+    source: "system",
+    dailyAt: focus.time,
+    ...(scheduled
+      ? {
+          schedule: {
+            ...(scheduled.when.cron !== undefined ? { cron: scheduled.when.cron } : {}),
+            timezone: scheduled.when.timezone,
+            ...(next !== undefined ? { nextAt: next } : {}),
+          },
+          ...lastFired(scheduled),
+        }
+      : {}),
+    // It writes Focus and tells no one.
+    target: { kind: "focus" },
+    actions: [focus.enabled ? "pause" : "resume"],
+    updatedAt: rule?.updatedAt ?? 0,
+  };
+}
+
 const newestFirst = (a: NoticeRule, b: NoticeRule) =>
   b.updatedAt - a.updatedAt || a.id.localeCompare(b.id);
 
@@ -273,11 +312,13 @@ export function noticeRuleSummaries(source: NoticeRuleListSource): PetNoticeRule
   const all = source.rules.list();
   const byId = new Map(all.map((rule) => [rule.id, rule]));
   const settings = source.settings();
+  const focus = source.focusOrganize?.();
   const system: PetNoticeRuleSummary[] = [
     allSessionsSummary(source.rules.systemRule("all-sessions"), source),
     ...LISTED_SYSTEM_SCHEDULES.map((id) =>
       systemScheduleSummary(id, byId.get(id), settings, source),
     ),
+    ...(focus ? [focusOrganizeSummary(byId.get(FOCUS_ORGANIZE_ID), focus)] : []),
   ];
   const owned = all.filter((rule) => rule.origin !== "system").sort(newestFirst);
   const summarize = (rules: NoticeRule[]) =>
@@ -303,6 +344,8 @@ export interface NoticeRuleUpdaterDeps extends Omit<NoticeRuleListSource, "rules
   >;
   /** Briefs and the heartbeat are switched in the settings; main then syncs their rules. */
   writeNotificationSettings?: NotificationSettingsWrite;
+  /** The daily Focus organize is switched in `pet.focus.organize`; main then syncs its rule. */
+  writeFocusOrganize?(change: FocusOrganizeChange): Promise<void>;
   /** The follow-up control's cancel (`pet:follow-up-control`), so both paths stay one. */
   cancelFollowUp?(followUpId: string, expectedRevision: number): Promise<unknown>;
 }
@@ -365,10 +408,11 @@ function settingsPatchFor(id: ListedSystemSchedule, on: boolean): Record<string,
 /**
  * Pause, resume or cancel one listed rule with optimistic concurrency:
  * `expectedVersion` is the version the owner saw. Mimi's own rules only
- * pause and resume (the briefs and heartbeat through the settings, the
- * every-Session rule through its system-rule path); the owner's and
- * delegation rules are changed in the rule store; a follow-up is cancelled
- * through the follow-up control. Refusals come back as results, not throws.
+ * pause and resume (the briefs, the heartbeat and the daily Focus organize
+ * through the settings, the every-Session rule through its system-rule
+ * path); the owner's and delegation rules are changed in the rule store; a
+ * follow-up is cancelled through the follow-up control. Refusals come back
+ * as results, not throws.
  */
 export async function updateNoticeRule(
   deps: NoticeRuleUpdaterDeps,
@@ -398,6 +442,10 @@ export async function updateNoticeRule(
       if (!deps.writeNotificationSettings) throw new Error("notification settings are read-only");
       // Settings are the source of truth; writing them re-syncs the rule.
       await deps.writeNotificationSettings(settingsPatchFor(current.id, on));
+    } else if (current.id === FOCUS_ORGANIZE_ID) {
+      if (!deps.writeFocusOrganize) throw new Error("Focus settings are read-only");
+      // The same switch as the settings page's: only `enabled` is written.
+      await deps.writeFocusOrganize({ enabled: on });
     } else if (current.kind === "schedule" && request.action === "cancel" && deps.cancelFollowUp) {
       await deps.cancelFollowUp(current.id, current.version);
     } else {

@@ -116,6 +116,7 @@ export async function handleCcRoomEvent(
           cwd: event.cwd,
           kind: event.kind ?? "claude-code",
           mode: event.mode,
+          ...(event.view ? { view: true } : {}),
           requester: {
             key: mobileRoomModeRequesterKey(viewerId ?? `device:${deviceId ?? ""}`),
             channel: "mobile",
@@ -126,6 +127,10 @@ export async function handleCcRoomEvent(
             },
           },
         });
+        const transcript =
+          event.transcriptLimit && result.status !== "missing"
+            ? subscribeOnOpen(ctx, event, result.roomId)
+            : undefined;
         reply({
           type: "ccRoom.opened",
           roomId: result.roomId,
@@ -136,6 +141,7 @@ export async function handleCcRoomEvent(
           modelKey: result.modelKey ?? null,
           changed: result.changed,
           ...(requestId ? { requestId } : {}),
+          ...(transcript ? { transcript } : {}),
         });
         // Other phones and Desktop windows must not keep showing the old mode.
         if (result.changed) ctx.broadcastRoomState?.(result.roomId);
@@ -249,5 +255,29 @@ export async function handleCcRoomEvent(
       ...("roomId" in event && event.roomId ? { roomId: event.roomId } : {}),
       ...(event.type === "ccRoom.respondApproval" ? { approvalRequestId: event.requestId } : {}),
     });
+  }
+}
+
+/** Subscribe the opening viewer in the same round trip as the open. A failure
+ * is not the open's failure: the viewer falls back to ccRoom.subscribeTranscript. */
+function subscribeOnOpen(
+  ctx: MobileCcRoomContext,
+  event: Extract<AuthenticatedMobileClientEvent, { type: "ccRoom.openSession" }>,
+  roomId: string,
+): ReturnType<MobileCcRoomContext["transcriptSubscriptions"]["subscribe"]> | undefined {
+  const kind = event.kind ?? "claude-code";
+  try {
+    if (!event.viewerId || !ctx.roomMatchesTranscript(roomId, event.cwd, event.sessionId, kind))
+      return undefined;
+    return ctx.transcriptSubscriptions.subscribe({
+      subscriberId: mobileTranscriptSubscriberId(event.viewerId),
+      roomId,
+      cwd: event.cwd,
+      sessionId: event.sessionId,
+      kind,
+      limit: event.transcriptLimit ?? 150,
+    });
+  } catch {
+    return undefined;
   }
 }

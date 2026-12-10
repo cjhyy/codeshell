@@ -27,7 +27,8 @@ import { useRemoteApp, type CcCliKind, type RemoteApp } from "@codeshell/web/hoo
 import type { MobileProjectMeta, MobileSessionMeta } from "@cjhyy/code-shell-core";
 import { projectForCwd } from "@codeshell/web/lib/format";
 import { remotePlatform } from "@codeshell/web/lib/platform";
-import { NewSessionActions, type SessionKind } from "./NewSessionActions";
+import { ConnectWaitNotice, NewSessionActions, type SessionKind } from "./NewSessionActions";
+import { useWhenOnline } from "./create-when-online";
 import { CliCreateForm } from "./CliSessionBrowser";
 import { cliCreateProblem, cliKindNames } from "./cli-room-create";
 import { HostHome, Row, ProjectList, useTerminalList } from "./HostHome";
@@ -110,7 +111,6 @@ export function RemoteScreen({
 }) {
   const [tab, setTab] = useState<WorkbenchTab>("chat");
   const { t } = usePhoneLanguage();
-  const [browseCli, setBrowseCli] = useState(false);
   const [requestedSheet, setSheet] = useState<Sheet | null>(null);
   const [drawer, setDrawer] = useState<DrawerOptions>({
     mode: "time",
@@ -127,7 +127,7 @@ export function RemoteScreen({
   const app = useRemoteApp({
     sessionCatalog: "all",
     externalCliSessions: tab === "mimi" || drawerCli || !!roomRoute || !!creatingCli,
-    discoverExternalCliSessions: browseCli,
+    discoverExternalCliSessions: false,
     externalRoomApprovals: tab === "mimi" || !!roomRoute,
   });
   const relay = !!(target.relay || target.accountRelay);
@@ -147,14 +147,12 @@ export function RemoteScreen({
   const [page, setPage] = useState<Page>({ kind: "home" });
   const tabHistory = useRef<WorkbenchTab[]>([]);
   const sessionOrigin = useRef<WorkbenchTab>("chat");
-  const [mimiTab, setMimiTab] = useState<"activity" | "chat">("chat");
   const selectTab = (next: WorkbenchTab) => {
     if (next === tab) return;
     tabHistory.current = [
       ...tabHistory.current.filter((item) => item !== next && item !== tab),
       tab,
     ];
-    if (next !== "mimi") setBrowseCli(false);
     setTab(next);
   };
   const [settingsTarget, setSettingsTarget] = useState<SettingsTarget | null>(null);
@@ -295,10 +293,6 @@ export function RemoteScreen({
       setSettingsSection(parentSettingsSection(settingsSection, settingsTarget?.kind === "global"));
       return true;
     }
-    if (tab === "mimi" && mimiTab === "activity") {
-      setMimiTab("chat");
-      return true;
-    }
     if (tab !== "chat") {
       setTab(tabHistory.current.pop() ?? "chat");
       return true;
@@ -326,7 +320,6 @@ export function RemoteScreen({
     tab,
     settingsSection,
     settingsTarget,
-    mimiTab,
     selection,
     page.kind,
     app.refreshSessions,
@@ -339,11 +332,15 @@ export function RemoteScreen({
   }, [back]);
 
   const openSession = (id?: string, target?: MobileProjectMeta | null) => {
-    if (app.status !== "online") return;
     if (!id && target === undefined) {
       setSheet("create");
       return;
     }
+    // Right after returning from the background the relay is still connecting:
+    // hold the tap and run it once online instead of dropping it silently.
+    if (app.status !== "online") return whenOnline.defer(() => openLater.current(id, target));
+    // A new conversation supersedes a pending CLI open (the Host cancels it too).
+    if (!id && app.ccModeRequest) setRoomRoute(null);
     const opened = id
       ? id === app.activeSessionId || app.selectSession(id)
       : app.newSession(
@@ -361,6 +358,9 @@ export function RemoteScreen({
       setSelection({ id, creationFailures: app.sessionCreationFailures ?? 0 });
     }
   };
+  const whenOnline = useWhenOnline(app.status);
+  const openLater = useRef(openSession);
+  openLater.current = openSession;
 
   const openUnassigned = () => {
     setSelection(undefined);
@@ -438,7 +438,9 @@ export function RemoteScreen({
     setSheet("sessions");
   };
   const startCreation = (kind: SessionKind, scope?: MobileProjectMeta | null) => {
-    if (app.status !== "online" || app.ccRoomCreating || app.ccModeRequest) return;
+    // Offline: the CLI form says why it cannot start yet; CodeShell waits in openSession.
+    // A pending CLI open is superseded by the new session, not a reason to ignore the tap.
+    if (app.ccModeRequest) setRoomRoute(null);
     if (requestedSheet !== "choose-kind") createFromDrawer.current = picker;
     app.subagents?.close();
     if (kind === "codeshell") {
@@ -458,6 +460,7 @@ export function RemoteScreen({
       })
     : undefined;
   const closeSheet = () => {
+    whenOnline.cancel();
     if (
       (creatingCli || sheet === "create" || sheet === "choose-kind") &&
       createFromDrawer.current
@@ -595,17 +598,13 @@ export function RemoteScreen({
             </Text>
           )}
           {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
+          <ConnectWaitNotice state={whenOnline.state} />
           <View style={{ flex: 1, display: tab === "mimi" ? "flex" : "none" }}>
             <MimiWorkspace
-              onBrowseHistory={setBrowseCli}
-              tab={mimiTab}
-              onTab={setMimiTab}
               onSettings={() => setMimiSettings(true)}
               api={api}
-              onOpen={openSession}
               visible={mimiVisible}
               app={app}
-              recent={recentTranscripts}
             />
           </View>
           {tab === "chat" && view === "chat" && (
@@ -668,6 +667,7 @@ export function RemoteScreen({
               key={targetScope.kind === "global" ? "global" : "project-" + (targetScope.cwd ?? "")}
               target={targetScope}
               onTarget={setSettingsTarget}
+              projectCwd={currentCwd}
               section={settingsSection}
               onSection={(next) => {
                 if (next === "account") setCloudOpened(false);
@@ -787,10 +787,8 @@ export function RemoteScreen({
               accessibilityLabel={item.label}
               onPress={() => {
                 // Tapping the tab already shown returns it to its first page.
-                if (place === "computer" && tab === item.kind) {
-                  if (item.kind === "chat") returnToChatRoot();
-                  if (item.kind === "mimi") setMimiTab("chat");
-                }
+                if (place === "computer" && tab === item.kind && item.kind === "chat")
+                  returnToChatRoot();
                 setPlace("computer");
                 selectTab(item.kind);
                 if (item.kind === "settings") setSettingsSection(null);
@@ -852,11 +850,12 @@ export function RemoteScreen({
           {sheet === "choose-kind" ? (
             <View style={{ padding: 16 }}>
               <NewSessionActions
-                disabled={app.status !== "online"}
+                disabled={app.status === "unpaired"}
                 onCreate={(kind) =>
                   startCreation(kind, createProjectPath === null ? null : selectedCreateProject)
                 }
               />
+              <ConnectWaitNotice state={whenOnline.state} />
             </View>
           ) : creatingCli ? (
             <ScrollView
@@ -899,14 +898,14 @@ export function RemoteScreen({
                 mode={createMode}
                 setMode={setCreateMode}
                 createProblem={createProblem}
-                opening={!!app.ccRoomCreating || !!app.ccModeRequest}
+                opening={!!app.ccRoomCreating}
                 creating={!!app.ccRoomCreating}
                 onSubmit={() => {
+                  // A pending CLI open does not block: room.create supersedes it.
                   if (
                     createProblem ||
                     !selectedCreateProject ||
                     app.ccRoomCreating ||
-                    app.ccModeRequest ||
                     !app.createCcRoom
                   )
                     return;
@@ -949,6 +948,7 @@ export function RemoteScreen({
                   {app.notice}
                 </Text>
               )}
+              <ConnectWaitNotice state={whenOnline.state} />
               <SessionDrawer
                 app={app}
                 api={api}

@@ -11,7 +11,7 @@ import {
 import { readAskQuestions } from "../src/ask-question";
 import { phoneAutoResolveText, phoneTranslate, type PhoneTranslate } from "../src/phone-messages";
 import { composerBottomPadding, keyboardOverlap } from "../src/keyboard-layout";
-import { unsettledMimiInputs, type MimiPendingInput } from "../src/mimi-activity";
+import { unsettledMimiInputs, type MimiPendingInput } from "../src/mimi-conversation";
 import { cliCreateProblem, cliKindNames } from "../src/cli-room-create";
 import {
   MIMI_DEFAULT_AVATAR,
