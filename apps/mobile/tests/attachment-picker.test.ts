@@ -7,6 +7,8 @@ import {
 
 const cache = new Map<string, Uint8Array<ArrayBuffer>>();
 const copies: Array<() => void> = [];
+let cameraPermission = true;
+let cameraCanceled = false;
 let asset: { uri: string; name: string; mimeType: string };
 class FixtureFile {
   uri: string;
@@ -48,6 +50,11 @@ mock.module("expo-document-picker", () => ({
   getDocumentAsync: async () => ({ assets: [asset] }),
 }));
 mock.module("expo-image-picker", () => ({
+  requestCameraPermissionsAsync: async () => ({ granted: cameraPermission }),
+  launchCameraAsync: async () =>
+    cameraCanceled
+      ? { canceled: true, assets: [] }
+      : { assets: [{ ...asset, fileName: asset.name }] },
   launchImageLibraryAsync: async () => ({ assets: [{ ...asset, fileName: asset.name }] }),
 }));
 mock.module("expo-image-manipulator", () => ({
@@ -70,6 +77,8 @@ const { pickPhoneAttachments } = await import("../src/attachment-picker");
 afterEach(() => {
   for (const finish of copies.splice(0)) finish();
   cache.clear();
+  cameraPermission = true;
+  cameraCanceled = false;
 });
 
 // Synthetic one-pixel pictures. Four JPEG comment segments exercise the PUT threshold.
@@ -178,4 +187,19 @@ test("an ordinary native draft sends only after it contains text or an attachmen
   await send();
   expect(submitted).toEqual(["文字"]);
   expect(draft.empty).toBe(true);
+});
+
+test("camera cancel and denial preserve the draft, and a captured photo can open at full size", async () => {
+  cameraPermission = false;
+  await expect(pickPhoneAttachments("camera", 1, (key) => key)).rejects.toThrow(
+    "photoCameraDenied",
+  );
+  cameraPermission = true;
+  cameraCanceled = true;
+  expect(await pickPhoneAttachments("camera", 1, (key) => key)).toEqual([]);
+  cameraCanceled = false;
+  asset = { uri: "camera/photo", name: "camera.jpg", mimeType: "image/jpeg" };
+  cache.set(asset.uri, Uint8Array.from(jpeg));
+  const [photo] = await pickPhoneAttachments("camera", 1, (key) => key);
+  expect(await photo!.fullImage!()).toBe("data:image/jpeg;base64," + jpeg.toString("base64"));
 });

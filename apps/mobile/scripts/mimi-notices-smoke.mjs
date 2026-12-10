@@ -68,7 +68,22 @@ try {
           reply("session.list.ok", { sessions: [], activeSessionId: null, nextCursor: null });
           break;
         case "session.history":
-          reply("session.history.ok", { events: [] });
+          reply("session.history.ok", {
+            events: [
+              { type: "user_message", text: "看看今天的项目进展" },
+              { type: "stream_request_start", turnNumber: 1 },
+              {
+                type: "tool_use_start",
+                toolCall: { id: "read-project", toolName: "Read", args: { path: "notes.md" } },
+              },
+              {
+                type: "tool_result",
+                result: { id: "read-project", result: "已读取项目笔记", isError: false },
+              },
+              { type: "text_delta", text: "我看过项目笔记了。今天的早报里有手机会话列表的进展。" },
+              { type: "turn_complete", reason: "completed" },
+            ],
+          });
           break;
         case "terminal.list":
           reply("terminal.list.ok", { enabled: false, terminals: [] });
@@ -82,8 +97,12 @@ try {
   const text = (value) => page.getByText(value, { exact: true }).filter({ visible: true });
   await pairAsGuest(page, url);
   await page.getByRole("tab", { name: "Mimi", exact: true }).click();
-  const unread = page.getByRole("button", { name: "晨报与提醒，有新内容", exact: true });
+  const unread = page.getByRole("button", { name: "Mimi 最近活动，有新内容", exact: true });
   await unread.waitFor();
+  const pet = await unread.boundingBox();
+  assert.ok(pet && Math.abs(pet.x + pet.width / 2 - page.viewportSize().width / 2) <= 2);
+  const message = page.getByLabel("给 Mimi 发消息");
+
   // Nothing of the notices is drawn into her conversation.
   assert.equal(await text("早报").count(), 0);
   assert.equal(
@@ -94,8 +113,11 @@ try {
     0,
   );
   if (shots) await page.screenshot({ path: shots + "/mimi-chat.png" });
+  await message.fill("回来继续问");
   await unread.click();
   await page.getByRole("heading", { name: "晨报与提醒" }).waitFor();
+  await text("最近执行").waitFor();
+  await page.getByRole("button", { name: /读取 ×1/ }).waitFor();
   await text("早报").waitFor();
   await text("提醒").waitFor();
   await page.getByText("手机会话列表改版", { exact: false }).waitFor();
@@ -111,7 +133,8 @@ try {
   assert.deepEqual(titles, ["早报", "提醒"]);
   if (shots) await page.screenshot({ path: shots + "/mimi-notices.png" });
   await page.getByRole("button", { name: "返回 Mimi 对话", exact: true }).click();
-  await page.getByRole("button", { name: "晨报与提醒", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Mimi 最近活动", exact: true }).waitFor();
+  assert.equal(await message.inputValue(), "回来继续问");
   assert.deepEqual(errors, []);
   console.log("PASS mimi notices");
 } finally {

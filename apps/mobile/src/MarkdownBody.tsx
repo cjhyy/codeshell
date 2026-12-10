@@ -1,3 +1,4 @@
+import { ChatImage } from "./ChatImage";
 import type { PhoneTranslate } from "./phone-messages";
 import { usePhoneLanguage } from "./phone-language";
 import { memo, useDeferredValue, useMemo, type ReactNode } from "react";
@@ -70,12 +71,56 @@ function phrases(
 function blocks(children: RootContent[], definitions: Definitions, t: PhoneTranslate): ReactNode[] {
   return children.map((node, index) => {
     switch (node.type) {
-      case "paragraph":
+      case "paragraph": {
+        // Native Text cannot contain a block image. Keep consecutive prose together.
+        const runs: ReactNode[] = [];
+        let words: PhrasingContent[] = [];
+        const flush = () => {
+          if (!words.length) return;
+          runs.push(
+            <Text selectable key={"text-" + runs.length} style={ui.chatText}>
+              {phrases(words, definitions, t)}
+            </Text>,
+          );
+          words = [];
+        };
+        for (const child of node.children) {
+          const part =
+            child.type === "link" && child.children.length === 1 ? child.children[0] : child;
+          if (!part || (part.type !== "image" && part.type !== "imageReference")) {
+            words.push(child);
+            continue;
+          }
+          const url = part.type === "image" ? part.url : definitions.get(part.identifier);
+          if (!url) {
+            words.push(child);
+            continue;
+          }
+          flush();
+          const data =
+            url.length <= 14_000_000 &&
+            /^data:image\/(png|jpeg|gif|webp);base64,[a-zA-Z0-9+/]+=*$/i.test(url)
+              ? url
+              : undefined;
+          const remoteUrl = phoneMarkdownLink(url);
+          runs.push(
+            <ChatImage
+              key={"image-" + runs.length + (data ? "" : url)}
+              markdown
+              name={part.alt || t("image")}
+              preview={data}
+              remoteUrl={remoteUrl}
+              path={remoteUrl || data ? undefined : url}
+            />,
+          );
+        }
+        flush();
         return (
-          <Text selectable key={index} style={ui.text}>
-            {phrases(node.children, definitions, t)}
-          </Text>
+          <View key={index} style={styles.blocks}>
+            {runs}
+          </View>
         );
+      }
       case "heading":
         return (
           <Text
@@ -176,7 +221,7 @@ function blocks(children: RootContent[], definitions: Definitions, t: PhoneTrans
         return <View key={index} style={styles.divider} />;
       case "html":
         return (
-          <Text selectable key={index} style={ui.text}>
+          <Text selectable key={index} style={ui.chatText}>
             {node.value}
           </Text>
         );
@@ -203,7 +248,7 @@ export const MarkdownBody = memo(function MarkdownBody({
   );
   if (!document)
     return (
-      <Text selectable style={ui.text}>
+      <Text selectable style={ui.chatText}>
         {source}
       </Text>
     );
@@ -214,16 +259,16 @@ export const MarkdownBody = memo(function MarkdownBody({
 
 const mono = Platform.select({ ios: "Menlo", default: "monospace" });
 const styles = StyleSheet.create({
-  blocks: { gap: 7, minWidth: 0 },
+  blocks: { gap: 11, minWidth: 0 },
   strong: { fontWeight: "700" },
   emphasis: { fontStyle: "italic" },
   delete: { textDecorationLine: "line-through" },
   heading: { color: colors.text, fontWeight: "700", marginTop: 3 },
   inlineCode: { fontFamily: mono, color: colors.text, backgroundColor: colors.panelAlt },
-  link: { color: colors.accent, textDecorationLine: "underline" },
+  link: { color: colors.chatAccent, textDecorationLine: "underline" },
   quote: { borderLeftWidth: 2, borderColor: colors.border, paddingLeft: 10, gap: 6 },
   listRow: { flexDirection: "row", gap: 8 },
-  marker: { ...ui.text, flexShrink: 0 },
+  marker: { ...ui.chatText, flexShrink: 0 },
   listBody: { flex: 1 },
   codeBlock: {
     backgroundColor: colors.panel,

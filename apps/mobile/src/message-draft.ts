@@ -12,6 +12,8 @@ type SendOptions = Pick<
 >;
 
 export interface PhoneAttachment extends MobileComposerAttachment {
+  previewUri?: string;
+  fullImage?: () => Promise<string>;
   dispose?(): void;
 }
 
@@ -24,6 +26,11 @@ export class MobileMessageDraft {
   text = "";
   sending = false;
   attachments: PhoneAttachment[] = [];
+  // Only this conversation’s recent locally picked thumbnails. Host paths never become image URLs.
+  readonly sentPreviews = new Map<
+    string,
+    { name: string; uri?: string; fullImage?: () => Promise<string>; size: number }[]
+  >();
   private revision = 0;
   model?: PhoneModelChoice;
   private uncertain?: { id: string; options: SendOptions };
@@ -73,6 +80,11 @@ export class MobileMessageDraft {
   }
 
   dispose(): void {
+    this.sentPreviews.clear();
+    this.clearAttachments();
+  }
+
+  private clearAttachments(): void {
     const files = this.attachments;
     this.attachments = [];
     for (const attachment of files) attachment.dispose?.();
@@ -85,7 +97,7 @@ export class MobileMessageDraft {
   }
 
   private clearDelivered(): void {
-    this.dispose();
+    this.clearAttachments();
     this.edit("");
     this.uncertain = undefined;
   }
@@ -132,7 +144,39 @@ export class MobileMessageDraft {
       ...(this.model?.kind === "native" ? { nativeConnectionId: this.model.id } : {}),
       ...(this.model?.kind === "external" ? { modelKey: this.model.id } : {}),
     };
-    const options: SendOptions = { ...model, ...(permissionMode ? { permissionMode } : {}) };
+    const options: SendOptions = {
+      ...model,
+      ...(permissionMode ? { permissionMode } : {}),
+    };
+    const hasPreview = kind === "session" && this.attachments.some((item) => item.previewUri);
+    const clientMessageId =
+      this.uncertain?.id ??
+      (hasPreview
+        ? (globalThis.crypto?.randomUUID?.() ??
+          "mobile-image-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2))
+        : undefined);
+    if (clientMessageId && hasPreview) {
+      this.sentPreviews.set(
+        clientMessageId,
+        this.attachments.map((item) => ({
+          name: item.file.name,
+          uri: item.previewUri,
+          fullImage: item.fullImage,
+          size: item.fullImage ? item.file.size : 0,
+        })),
+      );
+      let retained = 0;
+      let messages = 0;
+      for (const [id, entries] of [...this.sentPreviews].reverse()) {
+        messages++;
+        retained += entries.reduce((sum, entry) => sum + entry.size, 0);
+        if (
+          (retained > MOBILE_MAX_ATTACHMENT_TOTAL_BYTES || messages > 8) &&
+          id !== clientMessageId
+        )
+          this.sentPreviews.delete(id);
+      }
+    }
     this.sending = true;
     refresh();
     try {
@@ -140,7 +184,7 @@ export class MobileMessageDraft {
         text,
         ...(kind === "room" ? { expectedRoomId: sessionId } : { expectedSessionId: sessionId }),
         attachments: this.attachments,
-        clientMessageId: this.uncertain?.id,
+        clientMessageId,
         ...options,
         onUncertain: (id) => {
           if (revision === this.revision) this.uncertain = { id, options };
@@ -153,7 +197,7 @@ export class MobileMessageDraft {
       else if (ok) {
         // Images cannot change while sending, so they were part of this message;
         // only text edited in flight is a new draft.
-        this.dispose();
+        this.clearAttachments();
         this.uncertain = undefined;
         this.revision++;
       }

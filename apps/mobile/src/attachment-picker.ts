@@ -1,3 +1,4 @@
+import { imageDataUri } from "./chat-image-source";
 import type { PhoneTranslate } from "./phone-messages";
 import { Platform } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
@@ -45,7 +46,7 @@ function removeCachedFile(file: LocalFile): void {
 
 type ImageRef = Awaited<ReturnType<ReturnType<typeof ImageManipulator.manipulate>["renderAsync"]>>;
 
-function releaseRef(ref: ImageRef): void {
+function releaseRef(ref: { release(): void }): void {
   try {
     ref.release();
   } catch {
@@ -105,6 +106,35 @@ async function compressImage(uri: string, t: PhoneTranslate): Promise<LocalFile>
   }
 }
 
+/** A small local copy for chat thumbnails. Its bytes never enter the Host request. */
+async function thumbnail(uri: string): Promise<string | undefined> {
+  let context: ReturnType<typeof ImageManipulator.manipulate> | undefined;
+  let base: ImageRef | undefined;
+  let small: ImageRef | undefined;
+  try {
+    context = ImageManipulator.manipulate(uri);
+    base = await context.renderAsync();
+    const size = phoneImageResize(base.width, base.height, 192);
+    if (size) small = await context.resize(size).renderAsync();
+    const saved = await (small ?? base).saveAsync({
+      format: SaveFormat.JPEG,
+      compress: 0.65,
+      base64: true,
+    });
+    if (Platform.OS !== "web") removeCachedFile(new LocalFile(saved.uri));
+    else if (saved.uri.startsWith("blob:")) URL.revokeObjectURL(saved.uri);
+    return saved.base64 && saved.base64.length <= 64_000
+      ? "data:image/jpeg;base64," + saved.base64
+      : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (small) releaseRef(small);
+    if (base) releaseRef(base);
+    if (context) releaseRef(context);
+  }
+}
+
 async function nativeImage(
   asset: PickedAsset,
   id: string,
@@ -141,6 +171,8 @@ async function nativeImage(
     if (problem) throw new Error(t(problem === "empty" ? "imageEmpty" : "imageTooLarge"));
     return {
       clientId: id,
+      previewUri: await thumbnail(source.uri),
+      fullImage: async () => imageDataUri(bytes, normalizedMime),
       file: {
         kind: "native-image",
         name: normalizedName,
@@ -169,7 +201,18 @@ async function browserAttachment(
     if (file.size > MOBILE_MAX_ATTACHMENT_TOTAL_BYTES) throw new Error(t("fileSize"));
     return { clientId: randomUUID(), kind: "file", file };
   }
-  return { clientId: randomUUID(), file: await normalizeMobileImage(file) };
+  const normalized = await normalizeMobileImage(file);
+  const uri = URL.createObjectURL(normalized);
+  try {
+    return {
+      clientId: randomUUID(),
+      file: normalized,
+      previewUri: await thumbnail(uri),
+      fullImage: async () => imageDataUri(await normalized.arrayBuffer(), normalized.type),
+    };
+  } finally {
+    URL.revokeObjectURL(uri);
+  }
 }
 
 async function nativeFile(asset: PickedAsset, t: PhoneTranslate): Promise<PhoneAttachment> {
@@ -199,24 +242,30 @@ async function nativeFile(asset: PickedAsset, t: PhoneTranslate): Promise<PhoneA
 }
 
 export async function pickPhoneAttachments(
-  kind: "photos" | "files",
+  kind: "camera" | "photos" | "files",
   limit: number,
   t: PhoneTranslate,
 ): Promise<PhoneAttachment[]> {
+  if (kind === "camera" && Platform.OS !== "web") {
+    const permission = await ImagePicker.requestCameraPermissionsAsync();
+    if (!permission.granted) throw new Error(t("photoCameraDenied"));
+  }
   const result =
-    kind === "photos"
-      ? await ImagePicker.launchImageLibraryAsync({
-          mediaTypes: ["images"],
-          allowsMultipleSelection: limit > 1,
-          selectionLimit: limit,
-          quality: 1,
-        })
-      : await DocumentPicker.getDocumentAsync({
-          type: "*/*",
-          multiple: limit > 1,
-          copyToCacheDirectory: true,
-          base64: false,
-        });
+    kind === "camera"
+      ? await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 1 })
+      : kind === "photos"
+        ? await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ["images"],
+            allowsMultipleSelection: limit > 1,
+            selectionLimit: limit,
+            quality: 1,
+          })
+        : await DocumentPicker.getDocumentAsync({
+            type: "*/*",
+            multiple: limit > 1,
+            copyToCacheDirectory: true,
+            base64: false,
+          });
   if (result.canceled) return [];
   const attachments: PhoneAttachment[] = [];
   try {
