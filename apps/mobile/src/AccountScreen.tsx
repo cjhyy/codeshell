@@ -59,6 +59,7 @@ export function AccountScreen({
   beforeLogout,
   onAccountSettings,
   onConnect,
+  computer,
 }: {
   onBack: () => void;
   entry?: boolean;
@@ -69,6 +70,8 @@ export function AccountScreen({
   directory?: ReactNode;
   onCloud?: () => void;
   settingsOnly?: boolean;
+  /** Settings only: the connected computer's details and disconnect action. */
+  computer?: ReactNode;
   onAccountSettings?: () => void;
   beforeLogout?: () => Promise<boolean>;
   onSignedOut?: () => Promise<void>;
@@ -892,6 +895,7 @@ export function AccountScreen({
                 )}
               </>
             )}
+            {settingsOnly && !deletion && computer}
             {entry && !session?.authenticated && (
               <Pressable
                 accessibilityRole="button"

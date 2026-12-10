@@ -4032,6 +4032,34 @@ describe("PetDispatchService", () => {
     expect(h.steers.map((steer) => steer.id)).toEqual(["wechat-2", "wechat-3"]);
   });
 
+  test("a phone message merged into a running turn can collect that turn's result once", async () => {
+    const h = mergeHarness();
+    const chat = (message: string, clientMessageId: string, entrance?: "mobile-app") =>
+      h.service.dispatch({
+        type: "chat",
+        message,
+        clientMessageId,
+        ...(entrance && { entrance }),
+      });
+    const leader = chat("first", "desktop-1");
+    while (!h.calls.includes("agent/run")) await new Promise((resolve) => setTimeout(resolve, 5));
+    const phone = chat("from the phone", "mobile-merged-0001", "mobile-app");
+    const desktop = chat("from the desktop", "desktop-2");
+    await h.waitForSteers(2);
+    h.firstRun.resolve({ ok: true, result: { text: "one reply for all" } });
+    expect(await phone).toMatchObject({ inputDisposition: "steered", suppressReply: true });
+    expect(await desktop).toMatchObject({ inputDisposition: "steered", suppressReply: true });
+    const absorbing = await h.service.takeAbsorbingTurn("mobile-merged-0001");
+    expect(absorbing).toMatchObject({ ok: true, type: "chat", petSessionId: "pet-one" });
+    expect((absorbing as { result?: unknown }).result).toEqual(
+      (await leader as { result?: unknown }).result,
+    );
+    expect(await leader).toMatchObject({ inputDisposition: "turn" });
+    // Handed out once, and only for the phone entrance.
+    expect(h.service.takeAbsorbingTurn("mobile-merged-0001")).toBeUndefined();
+    expect(h.service.takeAbsorbingTurn("desktop-2")).toBeUndefined();
+  });
+
   test("a follower admitted during preparation falls back when the leader never runs", async () => {
     const prepGate = deferred<void>();
     const h = mergeHarness({

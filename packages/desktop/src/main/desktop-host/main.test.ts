@@ -88,6 +88,65 @@ test("native Room confirmation verifies the current document and discards a deci
   expect(await decision).toMatchObject({ message: "Document navigated" });
 });
 
+test("a phone view open that subscribed on open is re-subscribed after a Host restart", async () => {
+  const calls: Array<[string, Record<string, unknown>]> = [];
+  const peer = {
+    async call(method: string, params: Record<string, unknown>) {
+      calls.push([method, params]);
+      if (method === "rooms/catalog") return [];
+      if (method === "rooms/phone" && params.type === "ccRoom.openSession")
+        return { transcriptRoomId: "room-v" };
+      return true;
+    },
+    notify() {},
+  };
+  const unused = () => {
+    throw Error("Unexpected fixture call");
+  };
+  const rooms = new NativeRooms(() => peer as never, {
+    workbenchDocument: unused,
+    confirm: unused,
+    remote: {
+      hasAuthenticatedViewer: () => true,
+      isTrustedDevice: () => true,
+      sendToViewer: unused,
+      sendToDevice: unused,
+      broadcast: unused,
+      onlineDeviceIds: () => [],
+    },
+    uploads: { claim: unused, retain: unused, discard: unused, release: unused, finalize: unused },
+    listBackground: unused,
+    projects: unused,
+    publish: () => undefined,
+  });
+  await rooms.phone({
+    type: "ccRoom.openSession",
+    sessionId: "thread-v",
+    cwd: "/repo",
+    kind: "codex",
+    mode: "default",
+    view: true,
+    transcriptLimit: 120,
+    deviceId: "device",
+    viewerId: "tab",
+  });
+  rooms.disconnect();
+  await rooms.connected();
+  expect(calls.filter(([method]) => method === "rooms/phone").map(([, event]) => event)).toEqual([
+    expect.objectContaining({ type: "ccRoom.openSession", view: true }),
+    {
+      type: "ccRoom.subscribeTranscript",
+      roomId: "room-v",
+      sessionId: "thread-v",
+      cwd: "/repo",
+      limit: 120,
+      kind: "codex",
+      deviceId: "device",
+      viewerId: "tab",
+    },
+  ]);
+});
+
 class TestChild extends EventEmitter {
   messages: unknown[] = [];
   killed = false;

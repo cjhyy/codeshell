@@ -127,13 +127,29 @@ try {
     assert.equal(await page.getByRole("tab", { name, exact: true }).count(), 0);
   await button("关闭面板").click();
   await page.getByRole("tab", { name: "设置", exact: true }).click();
-  for (const name of ["项目设置", "全局设置", "手机设置", "账号设置"]) await button(name).waitFor();
+  // Root entries carry a short summary after the title in their accessible name.
+  const entry = (name) => page.getByRole("button", { name: new RegExp("^" + name + "(，|$)") });
+  for (const name of ["账号设置", "电脑设置", "项目设置", "手机设置"]) await entry(name).waitFor();
+  assert.equal(await entry("全局设置").count(), 0);
   assert.equal(await button("插件").count(), 0);
-  await button("项目设置").click();
-  await button("插件").click();
+  // 电脑设置: computer-wide models, permissions, Mimi and usage; no project extensions.
+  await entry("电脑设置").click();
+  for (const name of ["模型", "新会话默认权限", "Mimi 设置", "用量"]) await entry(name).waitFor();
+  for (const name of ["插件", "Skill", "MCP 服务"]) assert.equal(await entry(name).count(), 0);
   await button("返回上一级设置").click();
-  await button("Skill").waitFor();
+  // 项目设置: plugins, Skill, MCP and the project's models.
+  await entry("项目设置").click();
+  await entry("插件").click();
   await button("返回上一级设置").click();
+  for (const name of ["Skill", "MCP 服务", "模型"]) await entry(name).waitFor();
+  assert.equal(await entry("Mimi 设置").count(), 0);
+  await button("返回上一级设置").click();
+  // 账号设置 now also holds the current computer and its disconnect action.
+  await entry("账号设置").click();
+  await page.getByText("当前电脑", { exact: true }).waitFor();
+  await button("断开并忘记这台电脑").waitFor();
+  await button("返回").click();
+  await entry("账号设置").waitFor();
   await button("切换工作区").click();
   const relay = button("办公室电脑，账号中继，在线");
   await relay.waitFor();
@@ -147,7 +163,7 @@ try {
   await page.getByText("最近对话", { exact: true }).waitFor();
   await button("切换工作区").click();
   await page.getByRole("button", { name: /直连.*返回工作台/ }).click();
-  await button("账号设置").click();
+  await entry("账号设置").click();
   await button("注销账号").click();
   await page.getByText("自助注销暂未开放。", { exact: true }).waitFor();
   assert.equal(logoutCount, 0);

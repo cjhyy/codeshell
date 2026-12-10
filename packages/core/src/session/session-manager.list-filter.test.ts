@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, utimesSync, writeFileSync, symlinkSync, readFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { listSessionEntries, SessionManager } from "./session-manager.js";
+import { readTranscriptLastMessage } from "./session-list.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -144,4 +145,42 @@ test("raw preview line breaks survive for host attachment projection and optiona
   transcript.append("message", { role: "assistant", content: "x".repeat(3 * 1024 * 1024) });
   expect(manager.list(1)[0]?.preview).toBeUndefined();
   expect(manager.list(1)[0]?.sessionId).toBe(state.sessionId);
+});
+
+test("last-message preview reads only the tail and skips context, injected and tool-only rows", async () => {
+  const root = mkdtempSync(join(tmpdir(), "cs-session-last-message-"));
+  roots.push(root);
+  const manager = new SessionManager(join(root, "sessions"));
+  const { state, transcript } = manager.create(join(root, "workspace"), "model", "provider");
+  const file = join(root, "sessions", state.sessionId, "transcript.jsonl");
+  expect(await readTranscriptLastMessage(file)).toBeUndefined();
+  transcript.append("message", { role: "user", content: "  first\n\n  question  " });
+  expect(await readTranscriptLastMessage(file)).toEqual({ role: "user", text: "first question" });
+  transcript.append("message", {
+    role: "assistant",
+    content: [
+      { type: "text", text: "Done." },
+      { type: "tool_use", id: "t", name: "Read", input: {} },
+    ],
+  });
+  transcript.append("message", { role: "assistant", content: [{ type: "tool_use", id: "u" }] });
+  transcript.append("message", { role: "user", content: "reminder", injected: true });
+  transcript.append("message", { role: "user", content: "ledger", contextLedger: { v: 1 } });
+  expect(await readTranscriptLastMessage(file)).toEqual({ role: "assistant", text: "Done." });
+  transcript.append("message", { role: "user", content: "raw", displayText: "shown" });
+  expect(await readTranscriptLastMessage(file)).toEqual({ role: "user", text: "shown" });
+  expect(await readTranscriptLastMessage(file, { userText: () => "projected 文本" })).toEqual({
+    role: "user",
+    text: "projected 文本",
+  });
+  transcript.append("message", { role: "assistant", content: "长".repeat(300) });
+  const capped = await readTranscriptLastMessage(file, { maxChars: 10 });
+  expect(Array.from(capped!.text)).toHaveLength(10);
+  expect(capped!.text.endsWith("…")).toBe(true);
+  // A huge trailing row past the scan bound yields no preview instead of a full read.
+  transcript.append("tool_result", { output: "x".repeat(300 * 1024) });
+  expect(await readTranscriptLastMessage(file)).toBeUndefined();
+  expect(
+    await readTranscriptLastMessage(join(root, "missing", "transcript.jsonl")),
+  ).toBeUndefined();
 });

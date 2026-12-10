@@ -3,6 +3,7 @@ import type { PetLongTask } from "@cjhyy/code-shell-pet";
 import type { FollowUpRule } from "./pet-follow-up-rules.js";
 import type { NoticeRecord } from "./pet-notice-ledger.js";
 import {
+  briefText,
   collectBrief,
   parseBriefWriteUp,
   renderBrief,
@@ -60,7 +61,163 @@ function empty(): BriefSources {
   return { tasks: [], sessions: [], pending: [], followUps: [], items: [] };
 }
 
+function ended(id: string, title: string, at: number): DesktopPetSession {
+  return {
+    agentSessionId: id,
+    title,
+    runState: "terminal",
+    terminal: { status: "completed", at },
+  } as DesktopPetSession;
+}
+
+describe("briefText", () => {
+  test("a title is the first line's first sentence", () => {
+    expect(
+      briefText(
+        "排查并修复 CodeShell 手机端 / Mimi Pet 发图片失败。卡密sama 连续反馈…本次微信入站已被\n第二行",
+        40,
+        "title",
+      ),
+    ).toBe("排查并修复 CodeShell 手机端 / Mimi Pet 发图片失败");
+    expect(briefText("Fix the login page. Then add tests", 40, "title")).toBe("Fix the login page");
+    // A version number is not a sentence end.
+    expect(briefText("升级到 v1.2 并发版", 40, "title")).toBe("升级到 v1.2 并发版");
+  });
+
+  test("a long line is cut at a phrase break with one ellipsis, never two", () => {
+    const cut = briefText(
+      "把手机端的图片上传链路，从选择图片到发送，全部重新检查一遍并且补上测试",
+      24,
+    );
+    expect(cut).toBe("把手机端的图片上传链路，从选择图片到发送…");
+    expect(cut!.length).toBeLessThanOrEqual(24);
+    // Text that was already cut upstream ("…") gets no second ellipsis.
+    expect(briefText(`${"甲".repeat(17)}……${"乙".repeat(10)}`, 20)).toBe(`${"甲".repeat(17)}…`);
+    expect(briefText("a".repeat(50), 10)).toBe(`${"a".repeat(9)}…`);
+  });
+
+  test("a cut at a sentence end needs no ellipsis", () => {
+    expect(
+      briefText("登录页已经修好了。另外顺手把注册页的样式也统一了一下，还补了三个测试用例", 20),
+    ).toBe("登录页已经修好了。");
+    expect(briefText("短的", 20)).toBe("短的");
+    expect(briefText("  \n ", 20)).toBeUndefined();
+  });
+});
+
 describe("collectBrief", () => {
+  test("morning: what was worked on, after what finished; not Mimi's own or a task's Session", () => {
+    const facts = collectBrief("morning", WINDOW, {
+      ...empty(),
+      tasks: [task({ id: "a", sessionId: "task-s", objective: "写周报", completedAt: NOW - HOUR })],
+      sessions: [
+        ended("desk-1", "修复登录页", NOW - 2 * HOUR),
+        ended("desk-old", "上周的", WINDOW.since - HOUR),
+        ended("pet-mimi", "Mimi", NOW - HOUR),
+        ended("task-s", "周报会话", NOW - HOUR),
+        { ...ended("ext-1", "外部", NOW - HOUR), external: { cli: "codex" } },
+      ],
+      summaryOf: (id) => (id === "desk-1" ? "要不要再补测试" : undefined),
+      external: [
+        {
+          source: "codex",
+          sessionId: "cx-1",
+          cwd: "/w",
+          title: "重构存储层\n细节很多",
+          lastActiveAt: NOW - 3 * HOUR,
+          latest: { role: "assistant", text: "拆好了，测试都过了。" },
+        },
+        {
+          source: "claude",
+          sessionId: "cc-1",
+          cwd: "/w",
+          title: "问了个问题",
+          lastActiveAt: NOW - 4 * HOUR,
+          latest: { role: "user", text: "还没回" },
+        },
+        {
+          source: "claude",
+          sessionId: "cc-old",
+          cwd: "/w",
+          title: "很早的",
+          lastActiveAt: WINDOW.since - HOUR,
+        },
+      ],
+    });
+    expect(
+      facts?.records.map(({ type, status, title, detail, source }) => ({
+        type,
+        status,
+        title,
+        detail,
+        source,
+      })),
+    ).toEqual([
+      { type: "done", status: "【完成】", title: "周报会话", detail: undefined, source: undefined },
+      {
+        type: "worked",
+        status: "【昨天做了】",
+        title: "修复登录页",
+        detail: "待跟进：要不要再补测试",
+        source: undefined,
+      },
+      {
+        type: "worked",
+        status: "【昨天做了】",
+        title: "重构存储层",
+        detail: "拆好了，测试都过了。",
+        source: "Codex",
+      },
+      {
+        type: "worked",
+        status: "【昨天做了】",
+        title: "问了个问题",
+        detail: undefined,
+        source: "Claude Code",
+      },
+    ]);
+    expect(templateBrief(facts!, { now: NOW, offsetMin: () => 0 })).toContain(
+      "- 【昨天做了】「重构存储层」（Codex）：拆好了，测试都过了。",
+    );
+  });
+
+  test("worked-on Sessions are capped per type and left out of the evening", () => {
+    const sessions = Array.from({ length: 12 }, (_, index) =>
+      ended(`desk-${index}`, `会话${index}`, NOW - (index + 1) * 60_000),
+    );
+    const facts = collectBrief("morning", WINDOW, { ...empty(), sessions });
+    expect(facts?.records).toHaveLength(8);
+    // The latest first.
+    expect(facts?.records[0]?.title).toBe("会话0");
+    expect(collectBrief("evening", WINDOW, { ...empty(), sessions })).toBeUndefined();
+  });
+
+  test("an interrupted task is reported once, in plain words, under its own label", () => {
+    const fresh = task({
+      id: "i",
+      sessionId: "si",
+      objective: "修发图",
+      status: "interrupted",
+      updatedAt: WINDOW.since + HOUR,
+      waitingFor: "The work session finished a later run",
+    } as Partial<PetLongTask>);
+    const facts = collectBrief("morning", WINDOW, { ...empty(), tasks: [fresh] });
+    expect(facts?.records).toEqual([
+      expect.objectContaining({
+        status: "【中断了】",
+        title: "修发图",
+        detail: "上次没跑完，要继续可以跟我说",
+      }),
+    ]);
+    // Already said in an earlier brief.
+    expect(
+      collectBrief("morning", WINDOW, {
+        ...empty(),
+        tasks: [{ ...fresh, updatedAt: WINDOW.since - HOUR }],
+      }),
+    ).toBeUndefined();
+  });
+
   test("nothing to say: no brief", () => {
     expect(collectBrief("morning", WINDOW, empty())).toBeUndefined();
     // Finished before the last brief: not news.
@@ -147,7 +304,8 @@ describe("collectBrief", () => {
       ["r2", "item", "构建"],
       ["r3", "failed", "跑测试"],
       ["r4", "done", "写周报"],
-      ["r5", "running", "迁移数据"],
+      // The task's Session title is preferred over its raw objective.
+      ["r5", "running", "迁移数据会话"],
       ["r6", "running", "调研"],
       ["r7", "follow-up", "交材料"],
     ]);
@@ -256,6 +414,18 @@ describe("the write-up", () => {
     expect(bad({ items: [{ refs: ["r1"], text: "x" }], extra: 1 })).toBeUndefined();
     expect(bad({ items: [] })).toBeUndefined();
     expect(parseBriefWriteUp("就是一段话", facts)).toBeUndefined();
+  });
+
+  test("an empty optional frame is the same as leaving it out", () => {
+    const parsed = parseBriefWriteUp(
+      JSON.stringify({
+        opening: "主人，早上好！",
+        items: [{ refs: ["r3"], text: "周报" }],
+        closing: "",
+      }),
+      facts,
+    );
+    expect(parsed).toEqual({ opening: "主人，早上好！", items: [{ refs: ["r3"], text: "周报" }] });
   });
 
   test("the host leads each line with the record's status and adds what must not be left out", () => {

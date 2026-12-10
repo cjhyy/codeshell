@@ -20,7 +20,8 @@ export interface CreatedCcRoom extends CcRoomCreateRequest {
 
 /** What a room.opened / ccRoom.opened says about the room it opened. */
 export interface OpenedRoom {
-  status: "running" | "missing" | "observing";
+  /** "idle": opened for viewing; its CLI starts on the first send. */
+  status: "running" | "missing" | "observing" | "idle";
   permissionMode?: Mode;
   modelKey?: string | null;
 }
@@ -40,10 +41,35 @@ export function withOpenedRoom(rooms: RoomPublic[], roomId: string, opened: Open
   );
 }
 
-type Pending = CcRoomCreateRequest & { requestId: string; revision: number };
+type Pending = CcRoomCreateRequest & {
+  requestId: string;
+  revision: number;
+  /** Rooms that existed before this create, and when it was sent. */
+  known: Set<string>;
+  startedAt: number;
+  /** The socket was replaced meanwhile: the Host's answer may have been lost. */
+  reconnected?: boolean;
+};
 
 /** Host-side create can wait on project/trust checks; never wait forever. */
 export const CC_ROOM_CREATE_TIMEOUT_MS = 30_000;
+/** Phone and computer clocks differ a little; a room this much older is not ours. */
+const CREATED_CLOCK_SLACK_MS = 60_000;
+
+/** After a reconnect lost the Host's answer: the open room this create most likely made. */
+export function recoveredCcRoom(request: Pending, rooms: RoomPublic[]): RoomPublic | undefined {
+  const trim = (path: string) => path.replace(/\/+$/, "");
+  return rooms
+    .filter(
+      (room) =>
+        room.open &&
+        room.kind === request.kind &&
+        trim(room.cwd) === trim(request.cwd) &&
+        !request.known.has(room.id) &&
+        room.createdAt >= request.startedAt - CREATED_CLOCK_SLACK_MS,
+    )
+    .sort((a, b) => b.createdAt - a.createdAt)[0];
+}
 
 /**
  * New Host-hosted Claude Code / Codex conversations (room.create). Only Hosts
@@ -57,6 +83,10 @@ export function useRemoteCcRoomCreate(options: {
   /** Conversation revision: navigating away while creating keeps the user there. */
   revision(): number;
   notice(message: string): void;
+  /** The last room catalog, to tell this create's room from older ones. */
+  rooms?(): RoomPublic[];
+  /** room.create supersedes this tab's pending CLI open on the Host. */
+  superseding?(): void;
 }) {
   const current = useRef(options);
   current.current = options;
@@ -79,7 +109,16 @@ export function useRemoteCcRoomCreate(options: {
     if (!supportedRef.current) return o.notice(t("mobile.notice.ccRoomCreateUnsupported"));
     if (pending.current) return;
     const requestId = `cc-create-${Date.now().toString(36)}-${++sequence.current}`;
-    pending.current = { cwd, kind, permissionMode, requestId, revision: o.revision() };
+    pending.current = {
+      cwd,
+      kind,
+      permissionMode,
+      requestId,
+      revision: o.revision(),
+      known: new Set((o.rooms?.() ?? []).map((room) => room.id)),
+      startedAt: Date.now(),
+    };
+    o.superseding?.();
     if (!o.send({ type: "room.create", cwd, kind, permissionMode, requestId })) {
       settle();
       return o.notice(t("mobile.connection.offlineTitle"));
@@ -94,30 +133,12 @@ export function useRemoteCcRoomCreate(options: {
     }, CC_ROOM_CREATE_TIMEOUT_MS);
   }, []);
 
-  /** true: consumed; a CreatedCcRoom: consumed, bind it; false: not ours. */
-  const handle = useCallback((event: MobileServerEvent): boolean | CreatedCcRoom => {
-    if (event.type === "auth.ok" || event.type === "pair.ok") {
-      supportedRef.current = event.capabilities?.roomCreate === 1;
-      setSupported(supportedRef.current);
-      // A reconnect cannot learn this create's outcome; the list shows the room if it exists.
-      if (pending.current) {
-        settle();
-        current.current.notice(t("mobile.notice.ccRoomCreateTimeout"));
-      }
-      return false;
-    }
-    const request = pending.current;
-    if (
-      !request ||
-      (event.type !== "room.opened" && event.type !== "room.error") ||
-      event.requestId !== request.requestId
-    )
-      return false;
+  /** The Host answered this create (or a recovered room list did). */
+  const resolved = (
+    request: Pending,
+    event: Extract<MobileServerEvent, { type: "room.opened" }>,
+  ): true | CreatedCcRoom => {
     settle();
-    if (event.type === "room.error") {
-      current.current.notice(event.message || t("mobile.notice.ccRoomCreateFailed"));
-      return true;
-    }
     if (event.status === "missing") {
       current.current.notice(t("mobile.notice.ccRoomCreateFailed"));
       return true;
@@ -134,6 +155,47 @@ export function useRemoteCcRoomCreate(options: {
       kind: request.kind,
       permissionMode: event.permissionMode ?? request.permissionMode,
     };
+  };
+
+  /** true: consumed; a CreatedCcRoom: consumed, bind it; false: not ours. */
+  const handle = useCallback((event: MobileServerEvent): boolean | CreatedCcRoom => {
+    if (event.type === "auth.ok" || event.type === "pair.ok") {
+      supportedRef.current = event.capabilities?.roomCreate === 1;
+      setSupported(supportedRef.current);
+      // The Host's answer went to the replaced socket. Its room list (and the
+      // room.opened broadcast of a create still running) tells what happened.
+      if (pending.current && supportedRef.current) {
+        pending.current.reconnected = true;
+        current.current.send({ type: "room.list" });
+      } else if (pending.current) {
+        settle();
+        current.current.notice(t("mobile.notice.ccRoomCreateTimeout"));
+      }
+      return false;
+    }
+    const request = pending.current;
+    if (request?.reconnected && event.type === "room.list.ok") {
+      const room = recoveredCcRoom(request, event.rooms);
+      if (!room) return false;
+      return resolved(request, {
+        type: "room.opened",
+        roomId: room.id,
+        status: room.observing ? "observing" : "running",
+        permissionMode: room.permissionMode,
+      });
+    }
+    if (
+      !request ||
+      (event.type !== "room.opened" && event.type !== "room.error") ||
+      event.requestId !== request.requestId
+    )
+      return false;
+    if (event.type === "room.error") {
+      settle();
+      current.current.notice(event.message || t("mobile.notice.ccRoomCreateFailed"));
+      return true;
+    }
+    return resolved(request, event);
   }, []);
 
   return { supported, creating, create, handle };

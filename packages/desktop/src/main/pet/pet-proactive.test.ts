@@ -62,6 +62,7 @@ async function setup(
   existing?: Harness,
   zone: () => string = () => "UTC",
   focus: Pick<PetProactiveDeps, "organizeFocus"> & { started?: boolean } = {},
+  extra: Partial<PetProactiveDeps> = {},
 ): Promise<Setup> {
   notifications = settings;
   h = existing ?? harness({ readSettings: () => ({ pet: { notifications } }) });
@@ -101,6 +102,7 @@ async function setup(
         ? { ...focusOrganizeFromSettings(undefined), unreadable: true }
         : focusOrganizeFromSettings({ pet: { focus: { organize } } }),
     ...(focus.organizeFocus ? { organizeFocus: focus.organizeFocus } : {}),
+    ...extra,
   });
   if (focus.started !== false) await proactive.start();
   return { h, proactive, calls, logs, answers };
@@ -213,6 +215,98 @@ describe("briefs", () => {
     expect(again.detail).toContain("已经发过");
     expect(f.h.ownerSends).toHaveLength(1);
     expect((await f.proactive.status()).briefs.morning).toEqual({ lastSentDay: "2023-11-15" });
+  });
+
+  test("morning: what was worked on, and the brief also lands in Mimi's chat", async () => {
+    env.clock = NINE;
+    const shown: Array<{ key: string; text: string }> = [];
+    const ranges: number[] = [];
+    const f = await setup(
+      { briefs: { morning: { enabled: true } } },
+      undefined,
+      () => "UTC",
+      {},
+      {
+        closureSummaries: async () => (id) => (id === "desk-1" ? "要不要再补测试" : undefined),
+        externalSessions: async (sinceDays) => {
+          ranges.push(sinceDays);
+          return [
+            {
+              source: "claude",
+              sessionId: "cc-1",
+              cwd: "/w",
+              title: "整理发布说明",
+              lastActiveAt: NINE - 3 * HOUR,
+              latest: { role: "assistant", text: "发布说明已经整理好。" },
+            },
+          ];
+        },
+        showInChat: async (input) => {
+          shown.push(input);
+        },
+      },
+    );
+    f.h.sessions.push({
+      agentSessionId: "desk-1",
+      title: "修复登录页",
+      runState: "terminal",
+      queueDepth: 0,
+      lastActivityAt: NINE - 2 * HOUR,
+      pendingDecisionCount: 0,
+      terminal: { status: "completed", at: NINE - 2 * HOUR },
+      freshness: { source: "disk", observedAt: NINE, workerState: "reclaimed" },
+    } as never);
+    const result = await f.proactive.fire(
+      rule(f, "system-brief-morning"),
+      due(f, "system-brief-morning", NINE),
+    );
+    await f.h.idle();
+    expect(result.detail).toContain("已发送早报（2 项");
+    // No earlier brief: since yesterday's start, 33 hours back → the 3-day list.
+    expect(ranges).toEqual([3]);
+    const [text] = f.h.ownerSends.map((send) => send.text);
+    expect(text).toBe(
+      [
+        "早上好，今天的情况：",
+        "- 【昨天做了】「修复登录页」：待跟进：要不要再补测试",
+        "- 【昨天做了】「整理发布说明」（Claude Code）：发布说明已经整理好。",
+      ].join("\n"),
+    );
+    expect(shown).toEqual([{ key: "brief:morning:19676", text: `【早报】\n${text}` }]);
+  });
+
+  test("a source that cannot be read is left out; the brief still goes", async () => {
+    env.clock = NINE;
+    const f = await setup(
+      { briefs: { morning: { enabled: true } } },
+      undefined,
+      () => "UTC",
+      {},
+      {
+        closureSummaries: async () => {
+          throw new Error("disk");
+        },
+        externalSessions: async () => {
+          throw new Error("worker gone");
+        },
+        showInChat: async () => {
+          throw new Error("no Mimi session");
+        },
+      },
+    );
+    f.h.tasks.push(longTask({ completedAt: NINE - HOUR, objective: "修复登录问题" }));
+    const result = await f.proactive.fire(
+      rule(f, "system-brief-morning"),
+      due(f, "system-brief-morning", NINE),
+    );
+    expect(result.detail).toContain("已发送早报（1 项");
+    expect(f.logs).toEqual(
+      expect.arrayContaining([
+        "pet.proactive.brief_summaries_failed",
+        "pet.proactive.brief_external_failed",
+        "pet.proactive.brief_chat_failed",
+      ]),
+    );
   });
 
   test("slept through: caught up later that day, never on the next", async () => {

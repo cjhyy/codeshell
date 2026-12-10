@@ -261,6 +261,8 @@ export class RoomModeAuthority {
     cwd: string;
     kind: RoomKind;
     mode: RoomPermissionMode;
+    /** View-only open: never starts or replaces a CLI process (see planSessionOpen). */
+    view?: boolean;
     requester: RoomModeRequester;
   }): Promise<RoomModeOpenResult> {
     const { requester } = input;
@@ -308,6 +310,7 @@ export class RoomModeAuthority {
         cwd,
         kind: input.kind,
         mode: input.mode,
+        ...(input.view ? { view: true } : {}),
       });
       const bypass = !plan.observing && plan.toMode === "bypassPermissions";
       // The grant table as this decision saw it; every later write is a CAS
