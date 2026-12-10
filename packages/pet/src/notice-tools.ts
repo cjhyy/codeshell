@@ -256,7 +256,11 @@ function hostError(error: unknown): string {
   return text.length > REASON_MAX ? `${text.slice(0, REASON_MAX - 1)}…` : text;
 }
 
-async function ask(
+/**
+ * One read loopback to the host for a Mimi tool: the host's reply object, or
+ * the error text the tool returns as its result. Also used by the Focus tool.
+ */
+export async function ask(
   tool: string,
   ctx: ToolContext | undefined,
   request: NoticeRuleHostRequester | undefined,

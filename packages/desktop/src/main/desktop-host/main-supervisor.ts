@@ -407,7 +407,9 @@ export class DesktopHostSupervisor {
       : method === "ccRoom/sessions" ||
           method === "ccRoom/history" ||
           method === "rooms/historyPage" ||
-          method === "rooms/messages"
+          method === "rooms/messages" ||
+          // Reads the end of every session touched in the last two weeks.
+          method === "focus/digests"
         ? 120_000
         : 15_000;
     const value = await this.request("host/business", { method, input }, timeout, signal);

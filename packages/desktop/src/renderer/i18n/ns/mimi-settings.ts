@@ -29,7 +29,7 @@ export const mimiSettings = {
         },
         memory: {
           title: "记忆",
-          description: "Mimi 长期记住的事和已归档的对话。",
+          description: "Mimi 长期记住的事、已归档的对话，以及 Focus 的整理。",
         },
         connections: {
           title: "消息连接",
@@ -69,6 +69,7 @@ export const mimiSettings = {
           morning: "晨报",
           evening: "收工小结",
           heartbeat: "心跳",
+          focusOrganize: "每天整理 Focus",
         },
         source: {
           owner: "自己设的",
@@ -108,6 +109,7 @@ export const mimiSettings = {
           chatDirect: "回到{channel}私聊",
           chatGroup: "回到{channel}群聊",
           notReady: "（未就绪）",
+          focus: "整理结果在 Focus 标签里，不发消息",
         },
         last: "上次 {time}：{outcome}",
         outcome: {
@@ -115,16 +117,20 @@ export const mimiSettings = {
           launched: "已续办",
           failed: "没发出",
           unknown: "结果待核实",
+          organized: "已整理",
+          notOrganized: "没整理成",
         },
         action: {
           pause: "暂停",
           resume: "恢复",
           cancel: "删除",
           openSession: "打开会话",
+          openMemory: "改时间和模型",
           pauseAria: "暂停“{title}”",
           resumeAria: "恢复“{title}”",
           cancelAria: "删除“{title}”",
           openSessionAria: "打开会话“{title}”",
+          openMemoryAria: "到“记忆”里改“{title}”的时间和模型",
         },
         confirmCancel: {
           title: "删除这条提醒？",
@@ -176,9 +182,27 @@ export const mimiSettings = {
         loadFailed: "记忆读取失败：{error}",
         saveFailed: "开关没有保存：{error}",
       },
+      focus: {
+        title: "Focus 与日报",
+        hint: "整理会读最近的会话，归进各个 Focus，并写每天的日报。随时可以在 Focus 标签里手动整理。",
+        dailyLabel: "每天自动整理",
+        dailyHint:
+          "每天这个时间整理一次，会调用下面的模型。电脑睡着或没开错过了，下次打开时补一次。默认关闭。",
+        timeAria: "每天自动整理的时间",
+        invalidTime: "时间没填完整，改好之前不会保存。",
+        modelLabel: "整理用的模型",
+        modelHint:
+          "手动整理、每天自动整理和周报都用它。选的模型用不了时会直接失败，不会换用其他模型。",
+        followMimi: "跟随 Mimi",
+        unavailable: "{model}（当前不可用）",
+        unavailableHint: "这个模型现在用不了，整理和周报会失败。请换一个，或改回跟随 Mimi。",
+        loadFailed: "Focus 设置读取失败：{error}",
+        saveFailed: "没有保存：{error}",
+      },
       entry: {
         label: "Mimi",
-        keywords: "Mimi 宠物 桌宠 角色 通知 提醒 免打扰 微信 飞书 Telegram 钉钉 消息连接 记忆",
+        keywords:
+          "Mimi 宠物 桌宠 角色 通知 提醒 免打扰 微信 飞书 Telegram 钉钉 消息连接 记忆 Focus 日报 整理",
         description: "Mimi 有自己的设置页：形象、对话、通知、提醒规则、记忆和消息连接都在那里。",
         open: "打开 Mimi 设置",
       },
@@ -214,7 +238,8 @@ export const mimiSettings = {
         },
         memory: {
           title: "Memory",
-          description: "What Mimi remembers long-term, and archived conversations.",
+          description:
+            "What Mimi remembers long-term, archived conversations, and organizing Focus.",
         },
         connections: {
           title: "Messaging connections",
@@ -256,6 +281,7 @@ export const mimiSettings = {
           morning: "Morning brief",
           evening: "Evening wrap-up",
           heartbeat: "Heartbeat",
+          focusOrganize: "Daily Focus organize",
         },
         source: {
           binding: "Linked conversation",
@@ -295,6 +321,7 @@ export const mimiSettings = {
           chatDirect: "Back to the {channel} direct chat",
           chatGroup: "Back to the {channel} group chat",
           notReady: " (not ready)",
+          focus: "Results appear in the Focus tab; nothing is sent",
         },
         last: "Last {time}: {outcome}",
         outcome: {
@@ -302,16 +329,20 @@ export const mimiSettings = {
           launched: "continued",
           failed: "not sent",
           unknown: "result unconfirmed",
+          organized: "organized",
+          notOrganized: "not organized",
         },
         action: {
           pause: "Pause",
           resume: "Resume",
           cancel: "Delete",
           openSession: "Open Session",
+          openMemory: "Time & model",
           pauseAria: "Pause \u201c{title}\u201d",
           resumeAria: "Resume \u201c{title}\u201d",
           cancelAria: "Delete \u201c{title}\u201d",
           openSessionAria: "Open the Session \u201c{title}\u201d",
+          openMemoryAria: "Change the time and model of \u201c{title}\u201d in Memory",
         },
         confirmCancel: {
           title: "Delete this reminder?",
@@ -366,10 +397,28 @@ export const mimiSettings = {
         loadFailed: "Could not read memory: {error}",
         saveFailed: "The switch was not saved: {error}",
       },
+      focus: {
+        title: "Focus & daily reports",
+        hint: "Organizing reads recent sessions, files them under Focuses and writes a report for each day. You can always organize by hand in the Focus tab.",
+        dailyLabel: "Organize every day",
+        dailyHint:
+          "Organizes once a day at this time, calling the model below. If the computer was asleep or off, it catches up once when CodeShell is next open. Off by default.",
+        timeAria: "Daily organize time",
+        invalidTime: "The time is incomplete; nothing is saved until it is fixed.",
+        modelLabel: "Organize model",
+        modelHint:
+          "Used by organizing by hand and every day, and by weekly reports. If the chosen model cannot be used, they fail instead of switching to another model.",
+        followMimi: "Follow Mimi",
+        unavailable: "{model} (unavailable)",
+        unavailableHint:
+          "This model cannot be used now, so organizing and weekly reports will fail. Choose another, or follow Mimi again.",
+        loadFailed: "Could not read the Focus settings: {error}",
+        saveFailed: "Not saved: {error}",
+      },
       entry: {
         label: "Mimi",
         keywords:
-          "Mimi pet companion character notifications reminders quiet hours WeChat Lark Telegram DingTalk messaging connections memory",
+          "Mimi pet companion character notifications reminders quiet hours WeChat Lark Telegram DingTalk messaging connections memory Focus daily report organize",
         description:
           "Mimi has its own settings page: look, conversation, notifications, reminder rules, memory and messaging connections.",
         open: "Open Mimi settings",

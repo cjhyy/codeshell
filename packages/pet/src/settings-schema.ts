@@ -12,6 +12,17 @@ const PET_BRIEF_SLOT = z
   .optional()
   .catch(undefined);
 
+/**
+ * A model key as the host stores one (the same contract as a Session's
+ * model selection): bounded, trimmed, no control characters. Opaque here;
+ * the host decides whether it still names a usable model.
+ */
+const PET_MODEL_KEY = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine((key) => key.trim() === key && !/[\u0000-\u001f\u007f]/u.test(key));
+
 const petPersonaFields = z
   .object({
     personality: z.string().max(2_000).optional().catch(undefined),
@@ -138,6 +149,27 @@ export const PetSettingsSchema = z
          * the rest waits for the digest. Past instants simply stop applying.
          */
         snoozeUntil: z.number().int().positive().optional().catch(undefined),
+      })
+      .optional()
+      .catch(undefined),
+    /**
+     * Mimi's workbench Focus. `organize` is the daily organize: off until the
+     * owner switches it on; then Mimi organizes at `time` (owner-local) the
+     * same way the 「整理」 button does. `modelKey` is the model every Focus
+     * organize asks, by hand or on schedule, and every week report; absent
+     * follows Mimi's model.
+     * Each field falls back on its own.
+     */
+    focus: z
+      .object({
+        organize: z
+          .object({
+            enabled: z.boolean().optional().catch(undefined),
+            time: z.string().regex(PET_HH_MM).optional().catch(undefined),
+            modelKey: PET_MODEL_KEY.optional().catch(undefined),
+          })
+          .optional()
+          .catch(undefined),
       })
       .optional()
       .catch(undefined),

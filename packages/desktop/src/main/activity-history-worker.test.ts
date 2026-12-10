@@ -96,6 +96,10 @@ test("a cold quit cancels unstarted dashboard reads without waiting for imports"
     history.mimiExternalActivity({}),
     history.view("activity/runs", {}),
     history.view("profiles/list", { target: null }),
+    history.focusDigests({
+      request: { now: 1, since: 0, seen: {}, ignored: [], limit: 1 },
+      native: [],
+    }),
   ].map((read) => read.catch((error) => error));
   const closing = history.close();
   await closing;

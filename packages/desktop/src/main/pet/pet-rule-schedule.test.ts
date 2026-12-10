@@ -463,4 +463,92 @@ describe("system schedule rules", () => {
     await settled(f.coordinator);
     expect(f.scheduler.list()).toEqual([]);
   });
+
+  describe("the daily Focus organize", () => {
+    /** 2023-11-14 22:30 UTC: the first 22:30 after NOW. */
+    const NIGHT = Date.UTC(2023, 10, 14, 22, 30);
+    const nightly: ScheduleWhen = {
+      kind: "schedule",
+      cron: "30 22 * * *",
+      label: "整理 Focus 每天 22:30",
+      timezone: "UTC",
+      missedPolicy: "fire-once",
+    };
+    const organized = async () => ({
+      status: "notified" as const,
+      detail: "已整理 1 个会话，记下 2 条记录。",
+    });
+
+    test("its occurrence is a job of its own, fired through the same claim", async () => {
+      const f = setup({ fire: organized });
+      await f.store.setSystemSchedule("system-focus-organize", { when: nightly, state: "active" });
+      await f.coordinator.start();
+      const key = ruleScheduleKey("system-focus-organize", 1, NIGHT);
+      expect(isPetRuleScheduleJob({ creationKey: key })).toBe(true);
+      expect(f.scheduler.byKey(key)).toMatchObject({ name: "Mimi 整理 Focus", runAt: NIGHT });
+      clock = NIGHT;
+      await f.coordinator.wake({ creationKey: key });
+      // A duplicate trigger of the same occurrence is a no-op.
+      await f.coordinator.wake({ creationKey: key });
+      expect(f.fired).toEqual([{ id: "system-focus-organize", occurrence: NIGHT, at: NIGHT }]);
+      expect(f.store.get("system-focus-organize")?.wake).toMatchObject({
+        occurrence: NIGHT + DAY,
+        status: "scheduled",
+        detail: "已整理 1 个会话，记下 2 条记录。",
+      });
+      f.coordinator.stop();
+    });
+
+    test("a night slept through is caught up once on wake, the next morning", async () => {
+      const f = setup({ fire: organized });
+      await f.store.setSystemSchedule("system-focus-organize", { when: nightly, state: "active" });
+      await f.coordinator.start();
+      clock = NIGHT + 9 * HOUR;
+      f.power.emit("resume");
+      await settled(f.coordinator);
+      f.power.emit("unlock-screen");
+      await settled(f.coordinator);
+      expect(f.fired).toEqual([
+        { id: "system-focus-organize", occurrence: NIGHT, at: NIGHT + 9 * HOUR },
+      ]);
+      expect(f.store.get("system-focus-organize")?.wake).toMatchObject({
+        occurrence: NIGHT + DAY,
+        status: "scheduled",
+      });
+      f.coordinator.stop();
+    });
+
+    test("asleep for days: one catch-up, then the next night", async () => {
+      const f = setup({ fire: organized });
+      await f.store.setSystemSchedule("system-focus-organize", { when: nightly, state: "active" });
+      await f.coordinator.start();
+      clock = NIGHT + 3 * DAY + 2 * HOUR;
+      f.power.emit("resume");
+      await settled(f.coordinator);
+      expect(f.fired).toHaveLength(1);
+      expect(f.store.get("system-focus-organize")?.wake).toMatchObject({
+        occurrence: NIGHT + 4 * DAY,
+        status: "scheduled",
+      });
+      expect(f.scheduler.list().map((job) => job.runAt)).toEqual([NIGHT + 4 * DAY]);
+      f.coordinator.stop();
+    });
+
+    test("missed past its catch-up window: said as an organize, not a reminder", async () => {
+      const f = setup({ fire: organized });
+      await f.store.setSystemSchedule("system-focus-organize", { when: nightly, state: "active" });
+      await f.coordinator.start();
+      clock = NIGHT + DAY - 30_000;
+      f.power.emit("resume");
+      await settled(f.coordinator);
+      expect(f.fired).toEqual([]);
+      expect(f.store.get("system-focus-organize")?.wake).toMatchObject({
+        occurrence: NIGHT + DAY,
+        status: "scheduled",
+        detail: "错过了一次（电脑睡眠或没在运行），之后按时整理。",
+        previous: { occurrence: NIGHT, status: "failed" },
+      });
+      f.coordinator.stop();
+    });
+  });
 });

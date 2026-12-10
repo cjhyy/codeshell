@@ -87,7 +87,9 @@ export type PetNoticeRuleKind =
   | "all-sessions"
   | "schedule"
   | "system-brief"
-  | "system-heartbeat";
+  | "system-heartbeat"
+  /** The daily Focus organize (`pet.focus.organize`): writes Focus, sends nothing. */
+  | "system-focus";
 
 /**
  * Who set the rule up (structured, from the rule's `createdBy`; never read
@@ -116,7 +118,9 @@ export type PetNoticeRuleTarget =
   /** An IM channel the owner named. */
   | { kind: "channel"; label: string; ready?: PetNoticeChannelReadiness }
   /** Back to the IM conversation that asked (a chat watching, an IM delegation). */
-  | { kind: "chat"; label: string; direct: boolean };
+  | { kind: "chat"; label: string; direct: boolean }
+  /** Nothing is sent: the result is in the Focus tab (the daily Focus organize). */
+  | { kind: "focus" };
 
 export interface PetNoticeRuleSchedule {
   /** One-shot instant (epoch ms). */
@@ -147,7 +151,7 @@ export interface PetNoticeRuleSummary {
   /** Follow-up: only remind, or continue the Session first. */
   followUp?: "remind" | "continue";
   brief?: "morning" | "evening";
-  /** Brief: its local "HH:MM", every day. */
+  /** Brief or the daily Focus organize: its local "HH:MM", every day. */
   dailyAt?: string;
   events?: PetNoticeEvent[];
   scope?: "turn" | "goal";
