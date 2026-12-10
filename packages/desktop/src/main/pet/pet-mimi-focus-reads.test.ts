@@ -136,7 +136,8 @@ describe("Mimi's Focus reads", () => {
     expect(out.now).toBe("2026-12-08T12:00:00+08:00");
     // The dates a question is about are counted for Mimi.
     expect(out.today).toBe("2026-12-08");
-    expect(out.thisWeek).toEqual({ from: "2026-12-07", to: "2026-12-13" });
+    // This week runs from its Monday to today: no day after today is in it yet.
+    expect(out.thisWeek).toEqual({ from: "2026-12-07", to: "2026-12-08" });
     expect(out.lastOrganizedAt).toMatch(/^2026-12-0\dT\d\d:\d\d:\d\d\+08:00$/u);
     expect(out.focuses.map((focus: { title: string }) => focus.title)).toEqual([
       "0.12 发版",
@@ -250,7 +251,7 @@ describe("Mimi's Focus reads", () => {
     );
     expect(await f.query({ action: "day" })).toEqual({
       today: "2026-12-08",
-      thisWeek: { from: "2026-12-07", to: "2026-12-13" },
+      thisWeek: { from: "2026-12-07", to: "2026-12-08" },
       from: "2026-12-08",
       to: "2026-12-08",
       days: [
@@ -362,7 +363,7 @@ describe("Mimi's Focus reads", () => {
       const f = fixture();
       expect(await f.query({ action: "day" })).toMatchObject({
         today: "2026-12-08",
-        thisWeek: { from: "2026-12-07", to: "2026-12-13" },
+        thisWeek: { from: "2026-12-07", to: "2026-12-08" },
         from: "2026-12-08",
         to: "2026-12-08",
       });
@@ -378,11 +379,11 @@ describe("Mimi's Focus reads", () => {
 
   test("week: this or last week's report by the dates counted here, whichever was written last", async () => {
     const f = fixture();
-    const dates = { today: "2026-12-08", thisWeek: { from: "2026-12-07", to: "2026-12-13" } };
-    // None written for it: its dates still say which week it is.
+    const dates = { today: "2026-12-08", thisWeek: { from: "2026-12-07", to: "2026-12-08" } };
+    // None written for it: its dates still say which week it is, this one up to today.
     expect(await f.query({ action: "week" })).toEqual({
       ...dates,
-      week: { from: "2026-12-07", to: "2026-12-13" },
+      week: { from: "2026-12-07", to: "2026-12-08" },
       report: null,
     });
     f.store.run(
@@ -396,9 +397,10 @@ describe("Mimi's Focus reads", () => {
     );
     expect(await f.query({ action: "week" })).toEqual({
       ...dates,
-      week: { from: "2026-12-07", to: "2026-12-13" },
+      week: { from: "2026-12-07", to: "2026-12-08" },
       report: { writtenAt: expect.stringMatching(/\+08:00$/u), text: "本周的周报" },
     });
+    // Last week is over: Monday to Sunday.
     expect(await f.query({ action: "week", week: "last" })).toEqual({
       ...dates,
       week: { from: "2026-11-30", to: "2026-12-06" },
@@ -423,8 +425,8 @@ describe("Mimi's Focus reads", () => {
       });
       expect(await reads.focusQuery({ action: "week" })).toMatchObject({
         today: "2026-12-07",
-        thisWeek: { from: "2026-12-07", to: "2026-12-13" },
-        week: { from: "2026-12-07", to: "2026-12-13" },
+        thisWeek: { from: "2026-12-07", to: "2026-12-07" },
+        week: { from: "2026-12-07", to: "2026-12-07" },
       });
     } finally {
       if (zone === undefined) delete process.env.TZ;
@@ -557,8 +559,8 @@ describe("Mimi's Focus reads through the notice tools' host gate", () => {
     tools.turnGate.begin(MIMI, true);
     expect(await tools.readNotice(MIMI, PET_FOCUS_QUERY_ACTION, { action: "week" })).toEqual({
       today: "2026-12-08",
-      thisWeek: { from: "2026-12-07", to: "2026-12-13" },
-      week: { from: "2026-12-07", to: "2026-12-13" },
+      thisWeek: { from: "2026-12-07", to: "2026-12-08" },
+      week: { from: "2026-12-07", to: "2026-12-08" },
       report: null,
     });
     tools.dispose();

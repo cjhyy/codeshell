@@ -52,13 +52,17 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
   const iso = (ms: number) => localIsoTime(ms, offset(ms));
   /** The owner's date now, by the same clock and offset as every time in an answer. */
   const today = () => iso(now()).slice(0, 10);
-  /** A week's dates, Monday to Sunday, counted as the Focus tab counts them. */
-  const weekOf = (choice: FocusWeekChoice) => {
-    const from = focusWeekStartOf(today(), choice);
-    return { from, to: focusShiftDay(from, 6) };
+  /**
+   * A week's dates from its Monday, counted as the Focus tab counts them: this
+   * week runs to `day` (today), since no later day is in it yet; last week runs
+   * to its Sunday.
+   */
+  const weekOf = (choice: FocusWeekChoice, day = today()) => {
+    const from = focusWeekStartOf(day, choice);
+    return { from, to: choice === "this" ? day : focusShiftDay(from, 6) };
   };
-  /** What "today" and "this week" are, for a question about them. */
-  const calendar = () => ({ today: today(), thisWeek: weekOf("this") });
+  /** What "today" and "this week" are, for a question about them, from one reading of the clock. */
+  const calendar = (day = today()) => ({ today: day, thisWeek: weekOf("this", day) });
 
   /** A record as Mimi reads it: what was done, when, and in which session. */
   const record = (row: FocusRecordView) => ({
@@ -183,13 +187,14 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
   }
 
   async function week(choice: FocusWeekChoice) {
-    const asked = weekOf(choice);
+    const day = today();
+    const asked = weekOf(choice, day);
     const { report } = await deps.read({
       type: "read",
       query: { view: "week", week: asked.from },
     });
     return {
-      ...calendar(),
+      ...calendar(day),
       week: asked,
       // None written for that week: its days are still there to read.
       report: report ? { writtenAt: iso(report.at), text: report.text } : null,
