@@ -174,7 +174,8 @@ describe("a week report", () => {
     expect(f.asked).toHaveLength(1);
     expect(f.asked[0]!.systemPrompt).toBe(WEEK_SYSTEM_PROMPT);
     expect(f.question()).toEqual({
-      week: { from: "2026-12-07", to: "2026-12-13" },
+      // Written on a Tuesday: the week runs to its last day with a record, not to Sunday.
+      week: { from: "2026-12-07", to: "2026-12-08" },
       days: [
         { day: "2026-12-07", text: "2026-12-07 的小结" },
         { day: "2026-12-08", text: "2026-12-08 的小结" },
@@ -210,6 +211,7 @@ describe("a week report", () => {
     f.records([item, "2026-11-30", "修导航"], [item, "2026-12-06", "修登录"]);
     f.records([item, "2026-12-07", "本周的事"]);
     expect(await f.weekly.start("last")).toEqual({ status: "done", at: T0, week: "2026-11-30" });
+    expect(f.question().week).toEqual({ from: "2026-11-30", to: "2026-12-06" });
     expect(f.question().focuses[0].records).toEqual([
       { day: "2026-11-30", text: "修导航" },
       { day: "2026-12-06", text: "修登录" },
