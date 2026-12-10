@@ -11,6 +11,7 @@ import {
   type FocusLogCall,
   type FocusRecord,
 } from "../../shared/focus-log.js";
+import { focusWeekdayName } from "../../shared/focus-week.js";
 import type { FocusLog } from "../focus/focus-ipc.js";
 import type { HostActionHandler } from "../host-action-dispatch.js";
 import {
@@ -25,6 +26,13 @@ import { wireMimiNoticeTools } from "./pet-mimi-notice-tools.js";
 
 /** Tuesday 2026-12-08, 12:00 at UTC+8. */
 const NOW = Date.UTC(2026, 11, 8, 4);
+/** This week up to NOW, each end with its weekday. */
+const THIS_WEEK = {
+  from: "2026-12-07",
+  fromWeekday: "Monday",
+  to: "2026-12-08",
+  toWeekday: "Tuesday",
+};
 const OFFSET = 480;
 const HOUR = 60 * 60_000;
 const MIMI = "s-mimi";
@@ -134,9 +142,11 @@ describe("Mimi's Focus reads", () => {
     );
     const out = await f.query({ action: "list" });
     expect(out.now).toBe("2026-12-08T12:00:00+08:00");
-    // The dates a question is about are counted for Mimi.
+    // The dates a question is about are counted for Mimi, and so is each one's weekday.
     expect(out.today).toBe("2026-12-08");
-    expect(out.thisWeek).toEqual({ from: "2026-12-07", to: "2026-12-13" });
+    expect(out.todayWeekday).toBe("Tuesday");
+    // This week runs from its Monday to today: no day after today is in it yet.
+    expect(out.thisWeek).toEqual(THIS_WEEK);
     expect(out.lastOrganizedAt).toMatch(/^2026-12-0\dT\d\d:\d\d:\d\d\+08:00$/u);
     expect(out.focuses.map((focus: { title: string }) => focus.title)).toEqual([
       "0.12 发版",
@@ -148,7 +158,7 @@ describe("Mimi's Focus reads", () => {
       title: "0.12 发版",
       lastActiveAt: "2026-12-08T11:00:00+08:00",
       sessions: 2,
-      latest: { day: "2026-12-08", text: "核对发版清单" },
+      latest: { day: "2026-12-08", weekday: "Tuesday", text: "核对发版清单" },
       note: expect.stringMatching(/^tag 等我点头。备+…$/u),
     });
     expect(out.focuses[0].note).toHaveLength(200);
@@ -209,8 +219,10 @@ describe("Mimi's Focus reads", () => {
     });
     expect(out.records).toHaveLength(MIMI_FOCUS_RECORDS_MAX);
     expect(out.more).toBe(true);
+    // Records stand alone here, so each gives its day's weekday.
     expect(out.records[0]).toEqual({
       day: "2026-12-08",
+      weekday: "Tuesday",
       at: "2026-12-08T11:30:00+08:00",
       text: "在 CodeShell 里核对",
       source: "codeshell",
@@ -222,6 +234,7 @@ describe("Mimi's Focus reads", () => {
     // Another app's session has no id Mimi could use.
     expect(out.records[2]).toEqual({
       day: "2026-12-07",
+      weekday: "Monday",
       at: "2026-12-08T04:00:00+08:00",
       text: "第 32 条",
       source: "claude",
@@ -250,12 +263,17 @@ describe("Mimi's Focus reads", () => {
     );
     expect(await f.query({ action: "day" })).toEqual({
       today: "2026-12-08",
-      thisWeek: { from: "2026-12-07", to: "2026-12-13" },
+      todayWeekday: "Tuesday",
+      thisWeek: THIS_WEEK,
       from: "2026-12-08",
+      fromWeekday: "Tuesday",
       to: "2026-12-08",
+      toWeekday: "Tuesday",
       days: [
         {
+          // Once a day; its records do not repeat it.
           day: "2026-12-08",
+          weekday: "Tuesday",
           summary: "主要在收尾 0.12 发版。",
           records: [
             {
@@ -281,7 +299,10 @@ describe("Mimi's Focus reads", () => {
     // Three days up to 12-07: only 12-06 has records; 12-01 is outside.
     const three = await f.query({ action: "day", day: "2026-12-07", days: 3 });
     expect(three.from).toBe("2026-12-05");
+    // The first day with records is no Monday: each day says which day it is.
+    expect(three).toMatchObject({ fromWeekday: "Saturday", toWeekday: "Monday" });
     expect(three.days.map((day: { day: string }) => day.day)).toEqual(["2026-12-06"]);
+    expect(three.days[0].weekday).toBe("Sunday");
     expect(three.days[0].summary).toBe("合了内核。");
     expect(f.calls.at(-2)).toEqual({
       type: "read",
@@ -332,6 +353,9 @@ describe("Mimi's Focus reads", () => {
       Array.from({ length: 7 }, (_, n) => ({ day: day(n * 10), text: fill(FOCUS_LIMITS.day) })),
     );
     const answer = await f.query({ action: "day", day: "2026-12-08", days: 7 });
+    // Measured with every weekday in it.
+    expect(answer.todayWeekday).toBe("Tuesday");
+    for (const entry of answer.days) expect(entry.weekday).toBe(focusWeekdayName(entry.day));
     expect(JSON.stringify(answer).length).toBeLessThanOrEqual(MIMI_FOCUS_DAY_JSON_MAX);
     expect(answer.more).toBe(true);
     // The newest records stay, in order, and every day keeps its summary.
@@ -360,11 +384,14 @@ describe("Mimi's Focus reads", () => {
     process.env.TZ = "America/New_York";
     try {
       const f = fixture();
+      // 12-08 is a Tuesday wherever the process is; New York's clock still says Monday.
       expect(await f.query({ action: "day" })).toMatchObject({
         today: "2026-12-08",
-        thisWeek: { from: "2026-12-07", to: "2026-12-13" },
+        todayWeekday: "Tuesday",
+        thisWeek: THIS_WEEK,
         from: "2026-12-08",
         to: "2026-12-08",
+        toWeekday: "Tuesday",
       });
       expect(f.calls[0]).toEqual({
         type: "read",
@@ -378,11 +405,11 @@ describe("Mimi's Focus reads", () => {
 
   test("week: this or last week's report by the dates counted here, whichever was written last", async () => {
     const f = fixture();
-    const dates = { today: "2026-12-08", thisWeek: { from: "2026-12-07", to: "2026-12-13" } };
-    // None written for it: its dates still say which week it is.
+    const dates = { today: "2026-12-08", todayWeekday: "Tuesday", thisWeek: THIS_WEEK };
+    // None written for it: its dates still say which week it is, this one up to today.
     expect(await f.query({ action: "week" })).toEqual({
       ...dates,
-      week: { from: "2026-12-07", to: "2026-12-13" },
+      week: THIS_WEEK,
       report: null,
     });
     f.store.run(
@@ -396,12 +423,13 @@ describe("Mimi's Focus reads", () => {
     );
     expect(await f.query({ action: "week" })).toEqual({
       ...dates,
-      week: { from: "2026-12-07", to: "2026-12-13" },
+      week: THIS_WEEK,
       report: { writtenAt: expect.stringMatching(/\+08:00$/u), text: "本周的周报" },
     });
+    // Last week is over: Monday to Sunday.
     expect(await f.query({ action: "week", week: "last" })).toEqual({
       ...dates,
-      week: { from: "2026-11-30", to: "2026-12-06" },
+      week: { from: "2026-11-30", fromWeekday: "Monday", to: "2026-12-06", toWeekday: "Sunday" },
       report: { writtenAt: expect.stringMatching(/\+08:00$/u), text: "上周重写的周报" },
     });
     expect(f.calls.at(-1)).toEqual({
@@ -421,10 +449,17 @@ describe("Mimi's Focus reads", () => {
         now: () => Date.UTC(2026, 11, 6, 16, 30),
         timezoneOffsetMin: () => OFFSET,
       });
+      const monday = {
+        from: "2026-12-07",
+        fromWeekday: "Monday",
+        to: "2026-12-07",
+        toWeekday: "Monday",
+      };
       expect(await reads.focusQuery({ action: "week" })).toMatchObject({
         today: "2026-12-07",
-        thisWeek: { from: "2026-12-07", to: "2026-12-13" },
-        week: { from: "2026-12-07", to: "2026-12-13" },
+        todayWeekday: "Monday",
+        thisWeek: monday,
+        week: monday,
       });
     } finally {
       if (zone === undefined) delete process.env.TZ;
@@ -476,6 +511,14 @@ describe("Mimi's Focus reads", () => {
       Array.from({ length: 70 }, (_, n) => full(items[n % 2]!, n)),
       Array.from({ length: 7 }, (_, n) => ({ day: day(n), text: long("结", FOCUS_LIMITS.day) })),
     );
+    // Every other Focus gets a newest record too, on a day before the seven read below.
+    f.records(
+      items.slice(2).map((item, n) => ({
+        ...full(item, 100 + n),
+        day: "2026-12-01",
+        at: NOW - 200 * HOUR - n * 60_000,
+      })),
+    );
     f.store.run(
       {
         type: "week",
@@ -495,6 +538,15 @@ describe("Mimi's Focus reads", () => {
     ).toBe(MIMI_FOCUS_DAY_RECORDS_MAX);
     expect(days.days).toHaveLength(7);
     expect(week.report.text).toHaveLength(FOCUS_LIMITS.week);
+    // Measured with their weekdays.
+    expect(
+      list.focuses.every(
+        (focus: { latest?: { text: string; weekday?: string } }) =>
+          focus.latest?.text.length === FOCUS_LIMITS.record && focus.latest.weekday,
+      ),
+    ).toBe(true);
+    expect(get.records.every((row: { weekday?: string }) => row.weekday)).toBe(true);
+    expect(days.days.every((entry: { weekday?: string }) => entry.weekday)).toBe(true);
     for (const answer of [list, get, days, week])
       expect(JSON.stringify(answer).length).toBeLessThan(TOOL_RESULT_MAX);
   });
@@ -557,8 +609,9 @@ describe("Mimi's Focus reads through the notice tools' host gate", () => {
     tools.turnGate.begin(MIMI, true);
     expect(await tools.readNotice(MIMI, PET_FOCUS_QUERY_ACTION, { action: "week" })).toEqual({
       today: "2026-12-08",
-      thisWeek: { from: "2026-12-07", to: "2026-12-13" },
-      week: { from: "2026-12-07", to: "2026-12-13" },
+      todayWeekday: "Tuesday",
+      thisWeek: THIS_WEEK,
+      week: THIS_WEEK,
       report: null,
     });
     tools.dispose();

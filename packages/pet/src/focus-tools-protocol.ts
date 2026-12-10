@@ -18,7 +18,10 @@ export type PetFocusAction = (typeof PET_FOCUS_ACTIONS)[number];
 /** One `day` read covers at most this many days. */
 export const PET_FOCUS_DAYS_MAX = 7;
 
-/** The week a `week` read is about: Monday to Sunday, by the owner's local calendar. */
+/**
+ * The week a `week` read is about, by the owner's local calendar: this week
+ * from Monday to today, last week from Monday to Sunday.
+ */
 export const PET_FOCUS_WEEKS = ["this", "last"] as const;
 export type PetFocusWeek = (typeof PET_FOCUS_WEEKS)[number];
 

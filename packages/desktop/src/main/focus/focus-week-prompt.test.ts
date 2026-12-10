@@ -80,32 +80,70 @@ describe("week question", () => {
   test("groups the week's records by Focus, newest Focus activity first, with the day summaries", () => {
     const built = question();
     expect(JSON.parse(built.user)).toEqual({
-      week: { from: "2026-12-07", to: "2026-12-13" },
+      // Up to the last day with a record or a summary, not the Sunday.
+      week: { from: "2026-12-07", fromWeekday: "Monday", to: "2026-12-08", toWeekday: "Tuesday" },
+      // Every date with its weekday, so the report never works one out.
       days: [
-        { day: "2026-12-07", text: "修了手机 App 的导航。" },
-        { day: "2026-12-08", text: "主要在收尾 0.12 发版。" },
+        { day: "2026-12-07", weekday: "Monday", text: "修了手机 App 的导航。" },
+        { day: "2026-12-08", weekday: "Tuesday", text: "主要在收尾 0.12 发版。" },
       ],
       focuses: [
         {
           ref: "F1",
           title: "0.12 发版",
           records: [
-            { day: "2026-12-07", text: "合了内核" },
-            { day: "2026-12-08", text: "核对发版清单" },
+            { day: "2026-12-07", weekday: "Monday", text: "合了内核" },
+            { day: "2026-12-08", weekday: "Tuesday", text: "核对发版清单" },
           ],
         },
         {
           ref: "F2",
           title: "手机 App",
           closed: true,
-          records: [{ day: "2026-12-07", text: "修导航" }],
+          records: [{ day: "2026-12-07", weekday: "Monday", text: "修导航" }],
         },
       ],
-      other: { records: [{ day: "2026-12-08", text: "看了 a025" }] },
+      other: { records: [{ day: "2026-12-08", weekday: "Tuesday", text: "看了 a025" }] },
     });
     // No note, session folder or session id goes to the model.
     expect(built.user).not.toContain("claude:");
     expect([...built.focuses.keys()]).toEqual(["F1", "F2"]);
+  });
+
+  test("a week ends on the last day it has a record or a summary from, never after its Sunday", () => {
+    const weekOf = (...rows: Parameters<typeof days>) =>
+      JSON.parse(buildWeekQuestion(MONDAY, days(...rows), ITEMS)!.user).week;
+    // Written on a Wednesday: the days after it are not in the week yet.
+    expect(
+      weekOf(
+        { day: "2026-12-07", records: [record(A, "2026-12-07", "合了内核")] },
+        { day: "2026-12-09", records: [record(null, "2026-12-09", "看了 a025")] },
+      ),
+    ).toEqual({
+      from: "2026-12-07",
+      fromWeekday: "Monday",
+      to: "2026-12-09",
+      toWeekday: "Wednesday",
+    });
+    // A day's summary counts as well as a record.
+    expect(
+      weekOf(
+        { day: "2026-12-07", records: [record(A, "2026-12-07", "合了内核")] },
+        { day: "2026-12-10", text: "收尾 0.12 发版。", records: [] },
+      ),
+    ).toEqual({
+      from: "2026-12-07",
+      fromWeekday: "Monday",
+      to: "2026-12-10",
+      toWeekday: "Thursday",
+    });
+    // The next Monday's records belong to the next week.
+    expect(
+      weekOf(
+        { day: "2026-12-13", records: [record(A, "2026-12-13", "周日补了一点")] },
+        { day: "2026-12-14", records: [record(A, "2026-12-14", "下周的事")] },
+      ),
+    ).toEqual({ from: "2026-12-07", fromWeekday: "Monday", to: "2026-12-13", toWeekday: "Sunday" });
   });
 
   test("a week without records asks nothing", () => {
@@ -124,7 +162,7 @@ describe("week question", () => {
     )!;
     expect(JSON.parse(built.user)).toMatchObject({
       focuses: [],
-      other: { records: [{ day: "2026-12-09", text: "删掉的 Focus 里的" }] },
+      other: { records: [{ day: "2026-12-09", weekday: "Wednesday", text: "删掉的 Focus 里的" }] },
     });
     expect(built.focuses.size).toBe(0);
   });
@@ -181,6 +219,23 @@ describe("week prompt", () => {
     expect(WEEK_SYSTEM_PROMPT).not.toContain("记录里看不出做完的，写成还在进行");
     // Read after the week is over, "this week" would name the wrong one.
     expect(WEEK_SYSTEM_PROMPT).toContain("不要写「本周」「这周」「上周」这类说法");
+    // Nothing the records do not say: no judgement of how it went, no detail they leave out.
+    expect(WEEK_SYSTEM_PROMPT).toContain(
+      "也不要加记录里没有的评价（比如「进展顺利」）或细节（比如合进了哪个分支）",
+    );
+    // A weekday is the one given beside its date, never one worked out.
+    expect(WEEK_SYSTEM_PROMPT).toContain(
+      "星期几只用输入里日期旁边给的（weekday、fromWeekday、toWeekday），不要自己从日期推算",
+    );
+  });
+
+  test("dates the week only as far as its records go, and tells each piece of work by its newest record", () => {
+    // Asked before Sunday, the week's last day is the last one with a record.
+    expect(WEEK_SYSTEM_PROMPT).toContain("要写日期范围，就写 week 的 from 到 to");
+    expect(WEEK_SYSTEM_PROMPT).toContain("不要写到 to 以后的日子");
+    // A state a later record overturned is gone.
+    expect(WEEK_SYSTEM_PROMPT).toContain("只按最新的那条写它现在的状态");
+    expect(WEEK_SYSTEM_PROMPT).toContain("被后面的记录推翻的旧状态不要再写");
   });
 });
 
