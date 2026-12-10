@@ -598,3 +598,94 @@ describe("RoomManager model handoff", () => {
     expect(f.manager.isOpen(room.roomId)).toBe(false);
   });
 });
+
+describe("RoomManager view-only session open", () => {
+  const view = (
+    f: ReturnType<typeof makeManager>,
+    mode: RoomPermissionMode,
+    extra: { modelKey?: string | null; roomId?: string } = {},
+  ) =>
+    f.manager.applySessionOpen(
+      f.manager.planSessionOpen({
+        sessionId: "thread-1",
+        cwd: f.project,
+        kind: "claude-code",
+        mode,
+        view: true,
+        ...extra,
+      }),
+    );
+
+  test("viewing a new session creates a dormant room; the first send starts the CLI", async () => {
+    const f = makeManager();
+    const opened = await view(f, "default");
+    expect(opened).toMatchObject({ status: "idle", mode: "default", changed: true });
+    expect(f.agents).toHaveLength(0);
+    expect(f.manager.isOpen(opened.roomId)).toBe(false);
+    expect(f.manager.getRoom(opened.roomId)).toMatchObject({
+      claudeSessionId: "thread-1",
+      permissionMode: "default",
+    });
+    expect(f.manager.send(opened.roomId, "hello")).toBe(true);
+    expect(f.log).toEqual(["start:default:thread-1"]);
+    expect(f.latest().sent).toEqual(["hello"]);
+  });
+
+  test("viewing a dormant room writes the requested mode without starting it", async () => {
+    const f = makeManager();
+    const first = await view(f, "acceptEdits");
+    const again = await view(f, "default");
+    expect(again).toMatchObject({
+      roomId: first.roomId,
+      status: "idle",
+      mode: "default",
+      changed: true,
+    });
+    expect(f.manager.getRoom(first.roomId)?.permissionMode).toBe("default");
+    const unchanged = await view(f, "default");
+    expect(unchanged).toMatchObject({ status: "idle", changed: false });
+    expect(f.agents).toHaveLength(0);
+  });
+
+  test("viewing never replaces a live process, even under another requested mode", async () => {
+    const f = makeManager();
+    const live = await f.open("acceptEdits");
+    expect(f.manager.send(live.roomId, "working")).toBe(true);
+    // Busy room + different mode would refuse a switch; a view just attaches.
+    const viewed = await view(f, "default");
+    expect(viewed).toMatchObject({
+      roomId: live.roomId,
+      status: "running",
+      mode: "acceptEdits",
+      changed: false,
+    });
+    expect(f.log).toEqual(["start:acceptEdits:thread-1"]);
+  });
+
+  test("a later explicit open (mode switch) starts the dormant room", async () => {
+    const f = makeManager();
+    const { roomId } = await view(f, "default");
+    await expect(f.open("acceptEdits")).resolves.toMatchObject({
+      roomId,
+      status: "running",
+      mode: "acceptEdits",
+    });
+    expect(f.log).toEqual(["start:acceptEdits:thread-1"]);
+  });
+
+  test("a view cannot carry a model change", async () => {
+    const f = makeManager();
+    const { roomId } = await view(f, "default");
+    expect(() =>
+      f.manager.planSessionOpen({
+        roomId,
+        sessionId: "thread-1",
+        cwd: f.project,
+        kind: "claude-code",
+        mode: "default",
+        modelKey: null,
+        view: true,
+      }),
+    ).toThrow("不能切换模型");
+  });
+});

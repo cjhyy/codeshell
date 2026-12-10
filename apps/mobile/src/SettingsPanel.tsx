@@ -27,6 +27,14 @@ import { PhoneLanguageSetting, usePhoneLanguage } from "./phone-language";
 import { AccountScreen } from "./AccountScreen";
 import { HostUsage } from "./HostUsage";
 import { SkillInstructions } from "./SkillInstructions";
+import {
+  computerSections,
+  parentSettingsSection,
+  projectSections,
+  readsConfiguration,
+  type SettingsSection,
+  type SettingsTarget,
+} from "./settings-sections";
 import { colors, ui } from "./theme";
 
 function Detail({ label, value }: { label: string; value: string }) {
@@ -75,33 +83,7 @@ function Line({
   );
 }
 
-export type SettingsTarget = { kind: "global" } | { kind: "project"; cwd?: string };
-export type SettingsSection =
-  | "workspace"
-  | "computer"
-  | "phone"
-  | "account"
-  | "plugins"
-  | "skills"
-  | "mcp"
-  | "models"
-  | "permissions"
-  | "usage";
-export function parentSettingsSection(
-  section: SettingsSection | null,
-  global: boolean,
-): SettingsSection | null {
-  if (section === "usage" || section === "permissions") return "computer";
-  if (section === "plugins" || section === "skills" || section === "models" || section === "mcp")
-    return global ? "computer" : "workspace";
-  return null;
-}
-const sections = [
-  { id: "plugins", title: "插件", icon: "package" },
-  { id: "skills", title: "Skill", icon: "book-open" },
-  { id: "mcp", title: "MCP 服务", icon: "server" },
-  { id: "models", title: "模型", icon: "cpu" },
-] as const;
+export { parentSettingsSection, type SettingsSection, type SettingsTarget };
 
 function ToggleRow({
   name,
@@ -159,6 +141,7 @@ export function SettingsPanel({
   api,
   target,
   onTarget,
+  projectCwd,
   deviceName,
   origin,
   relay,
@@ -174,6 +157,8 @@ export function SettingsPanel({
   api: WorkbenchApi;
   target: SettingsTarget;
   onTarget: (target: SettingsTarget) => void;
+  /** The project 项目设置 opens when the current scope is the computer's. */
+  projectCwd?: string;
   deviceName: string;
   origin: string;
   relay: boolean;
@@ -189,11 +174,7 @@ export function SettingsPanel({
   const online = app.status === "online";
   const global = target.kind === "global";
   const cwd = target.kind === "project" ? target.cwd : undefined;
-  const configSection =
-    section === "workspace" ||
-    section === "computer" ||
-    section === "permissions" ||
-    sections.some((item) => item.id === section);
+  const configSection = readsConfiguration(section);
   const config = useHostConfiguration(api, cwd, online && configSection, global);
   const [modelEditor, setModelEditor] = useState<{
     initial: HostConnection | null;
@@ -237,23 +218,30 @@ export function SettingsPanel({
       <ScrollView contentContainerStyle={styles.content}>
         <Section title="设置">
           <Line
-            icon="folder"
-            title="项目设置"
-            onPress={() => {
-              onTarget({ kind: "project", cwd });
-              onSection("workspace");
-            }}
+            icon="user"
+            title="账号设置"
+            value="登录与当前电脑"
+            onPress={() => onSection("account")}
           />
           <Line
             icon="monitor"
-            title="全局设置"
+            title="电脑设置"
+            value="模型、权限、Mimi、用量"
             onPress={() => {
               onTarget({ kind: "global" });
               onSection("computer");
             }}
           />
+          <Line
+            icon="folder"
+            title="项目设置"
+            value="插件、Skill、MCP"
+            onPress={() => {
+              onTarget({ kind: "project", cwd: cwd ?? projectCwd });
+              onSection("workspace");
+            }}
+          />
           <Line icon="smartphone" title="手机设置" onPress={() => onSection("phone")} />
-          <Line icon="user" title="账号设置" onPress={() => onSection("account")} />
         </Section>
       </ScrollView>
     );
@@ -265,6 +253,23 @@ export function SettingsPanel({
         onBack={back}
         beforeLogout={beforeAccountLogout}
         onSignedOut={onAccountLogout}
+        computer={
+          <>
+            <Section title="当前电脑">
+              <Line icon="monitor" title={deviceName} value={online ? "已连接" : "未连接"} />
+              <Line icon="link" title="连接方式" value={relay ? "账号中继" : "扫码 / 直连"} />
+              <Line icon="globe" title="地址" value={new URL(origin).host} />
+            </Section>
+            <Section title="电脑连接">
+              <Line
+                icon="log-out"
+                title={relay ? "结束本次授权" : "断开并忘记这台电脑"}
+                danger
+                onPress={onLogout}
+              />
+            </Section>
+          </>
+        }
       />
     );
   if (section === "usage") {
@@ -304,22 +309,20 @@ export function SettingsPanel({
       {section === "workspace" && (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="切换配置范围"
+          accessibilityLabel="切换项目"
           disabled={config.saving}
           onPress={() => setChoosing(true)}
           style={styles.scope}
         >
           <View style={{ flex: 1, gap: 4 }}>
-            <Text style={ui.muted}>配置范围</Text>
+            <Text style={ui.muted}>项目</Text>
             <Text style={ui.title}>
-              {global
-                ? "全局配置"
-                : app.projects.find((p) => p.path === workspace)?.name ||
-                  workspace?.split(/[\\/]/).filter(Boolean).pop() ||
-                  "当前工作区"}
+              {app.projects.find((p) => p.path === workspace)?.name ||
+                workspace?.split(/[\\/]/).filter(Boolean).pop() ||
+                "当前工作区"}
             </Text>
             <Text style={ui.muted} numberOfLines={2}>
-              {global ? "这台电脑上各项目的默认设置" : workspace}
+              {workspace}
             </Text>
           </View>
           <Feather name="chevron-down" color={colors.text} size={18} />
@@ -338,23 +341,12 @@ export function SettingsPanel({
       )}
       {choosing && (
         <WorkbenchSheet
-          title="选择配置范围"
+          title="选择项目"
           subtitle={deviceName}
           side="full"
           onClose={() => setChoosing(false)}
         >
           <ScrollView contentContainerStyle={styles.content}>
-            <Section title="电脑">
-              <Choice
-                title="全局设置"
-                detail="此电脑所有项目的默认设置"
-                selected={global}
-                onPress={() => {
-                  select({ kind: "global" });
-                  onSection("computer");
-                }}
-              />
-            </Section>
             <Section title="项目">
               {app.projects.map((project) => (
                 <Choice
@@ -373,41 +365,33 @@ export function SettingsPanel({
         </WorkbenchSheet>
       )}
       {(section === "workspace" || section === "computer") && (
-        <Section title={global ? "全局设置" : "项目设置"}>
-          {sections.map(({ id, title, icon }) => {
-            const entries =
-              id === "plugins"
-                ? value?.plugins
-                : id === "skills"
-                  ? value?.skills
-                  : id === "mcp"
-                    ? value?.mcpServers
-                    : undefined;
-            const summary = entries
-              ? entries.filter((item) => item.enabled).length + " / " + entries.length + " 已启用"
-              : id === "models" && value
-                ? describe(value.defaults.text)
-                : undefined;
-            return (
-              <Line
-                key={id}
-                icon={icon}
-                title={title}
-                value={summary}
-                onPress={() => onSection(id)}
-              />
-            );
-          })}
-        </Section>
-      )}
-      {section === "computer" && (
-        <Section title="本机用量">
-          <Line
-            icon="bar-chart-2"
-            title="用量"
-            value="订阅额度与使用记录"
-            onPress={() => onSection("usage")}
-          />
+        <Section title={section === "computer" ? "电脑设置" : "项目设置"}>
+          {(section === "computer" ? computerSections : projectSections).map(
+            ({ id, title, icon }) => {
+              const entries =
+                id === "plugins"
+                  ? value?.plugins
+                  : id === "skills"
+                    ? value?.skills
+                    : id === "mcp"
+                      ? value?.mcpServers
+                      : undefined;
+              const summary = entries
+                ? entries.filter((item) => item.enabled).length + " / " + entries.length + " 已启用"
+                : id === "models" && value
+                  ? describe(value.defaults.text)
+                  : undefined;
+              return (
+                <Line
+                  key={id}
+                  icon={icon}
+                  title={title}
+                  value={summary}
+                  onPress={() => onSection(id)}
+                />
+              );
+            },
+          )}
         </Section>
       )}
       {section === "permissions" && (
@@ -730,9 +714,6 @@ export function SettingsPanel({
         ))}
       {section === "computer" && (
         <>
-          <Section title="电脑偏好">
-            <Line icon="smile" title="Mimi 设置" value="全局" onPress={onMimiSettings} />
-          </Section>
           <Section title="会话设置">
             <Line
               icon="shield"
@@ -751,18 +732,15 @@ export function SettingsPanel({
               onPress={() => onSection("permissions")}
             />
           </Section>
-          <Section title="当前电脑">
-            <Line icon="monitor" title={deviceName} value={online ? "已连接" : "未连接"} />
-            <Line icon="link" title="连接方式" value={relay ? "账号中继" : "扫码 / 直连"} />
-            <Line icon="globe" title="地址" value={new URL(origin).host} />
+          <Section title="电脑偏好">
+            <Line icon="smile" title="Mimi 设置" value="全局" onPress={onMimiSettings} />
           </Section>
-
-          <Section title="电脑连接">
+          <Section title="本机用量">
             <Line
-              icon="log-out"
-              title={relay ? "结束本次授权" : "断开并忘记这台电脑"}
-              danger
-              onPress={onLogout}
+              icon="bar-chart-2"
+              title="用量"
+              value="订阅额度与使用记录"
+              onPress={() => onSection("usage")}
             />
           </Section>
         </>

@@ -368,3 +368,164 @@ test("independent Node writer can keep appending during long-file capture, pagin
     await closed;
   }
 }, 90000);
+
+function turns(kind: "claude-code" | "codex", from: number, count: number): string {
+  const json = (value: unknown) => JSON.stringify(value) + "\n";
+  let raw = "";
+  for (let id = from; id < from + count; id++)
+    raw +=
+      kind === "codex"
+        ? json({
+            type: "response_item",
+            payload: {
+              type: "message",
+              role: "user",
+              content: [{ type: "input_text", text: `u${id}` }],
+            },
+          }) +
+          json({
+            type: "response_item",
+            payload: {
+              type: "message",
+              role: "assistant",
+              content: [{ type: "output_text", text: `a${id}` }],
+            },
+          }) +
+          json({
+            type: "response_item",
+            payload: { type: "function_call", call_id: `c${id}`, name: "exec", arguments: "{}" },
+          }) +
+          json({ type: "metadata", padding: "p".repeat(512) })
+        : json({ type: "user", message: { content: `u${id}` } }) +
+          json({
+            type: "assistant",
+            message: {
+              content: [
+                { type: "text", text: `a${id}` },
+                { type: "tool_use", id: `c${id}`, name: "Bash", input: { command: `ls ${id}` } },
+              ],
+            },
+          }) +
+          json({
+            type: "user",
+            message: { content: [{ type: "tool_result", tool_use_id: `c${id}`, content: "ok" }] },
+          }) +
+          json({ type: "metadata", padding: "p".repeat(512) });
+  return raw;
+}
+function checkpointPath(f: ReturnType<typeof fixture>) {
+  return join(f.checkpoints, readdirSync(f.checkpoints).find((name) => name.endsWith(".json"))!);
+}
+
+for (const kind of ["claude-code", "codex"] as const)
+  test(`${kind} cold open reads only the tail yet keeps full-parse page indices`, async () => {
+    const { parseCodexRecentHistory, parseRecentHistory } =
+      await import("@cjhyy/code-shell-capability-coding/orchestration");
+    const parse = kind === "codex" ? parseCodexRecentHistory : parseRecentHistory;
+    const f = fixture();
+    const target = { ...f.target, kind, limit: 150 };
+    let raw = turns(kind, 0, 400);
+    writeFileSync(f.file, raw);
+    const first = f.open();
+    const initial = first.manager.subscribe(target);
+    expect(initial).toMatchObject(parse(raw, 150));
+    first.manager.closeAll();
+    // The first open persisted the message count at its newline checkpoint.
+    expect(f.checkpoint().historyCount).toBe(parse(raw, 1).totalCount);
+    const appended = turns(kind, 400, 3);
+    appendFileSync(f.file, appended);
+    raw += appended;
+    const cold = f.open();
+    const snapshot = cold.manager.subscribe(target);
+    const expected = parse(raw, 150);
+    expect({
+      messages: snapshot.messages,
+      totalCount: snapshot.totalCount,
+      hasMore: snapshot.hasMore,
+      startIndex: snapshot.startIndex,
+    }).toEqual(expected);
+    // Output appended while closed reached the Room exactly once.
+    expect(
+      cold.roomManager
+        .getHistoryPage(target.roomId)
+        .messages.filter((m) => m.type === "text" && m.from === "user")
+        .map((m) => m.text),
+    ).toEqual(["u400", "u401", "u402"]);
+    cold.manager.closeAll();
+    // Proof that the head was not parsed: a deliberately shifted stored count
+    // is carried as-is (the window alone cannot know the absolute index).
+    const saved = f.checkpoint();
+    writeFileSync(
+      checkpointPath(f),
+      JSON.stringify({ ...saved, historyCount: saved.historyCount + 7 }),
+    );
+    const shifted = f.open().manager.subscribe(target);
+    expect(shifted.totalCount).toBe(expected.totalCount + 7);
+    expect(shifted.messages).toEqual(expected.messages);
+    expect(f.failures).toEqual([]);
+  });
+
+test("an impossible stored count falls back to one full parse", () => {
+  const f = fixture();
+  const raw = turns("claude-code", 0, 50);
+  writeFileSync(f.file, raw);
+  f.open().manager.subscribe(f.target);
+  managers.splice(0).forEach((manager) => manager.closeAll());
+  writeFileSync(checkpointPath(f), JSON.stringify({ ...f.checkpoint(), historyCount: 3 }));
+  const snapshot = f.open().manager.subscribe(f.target);
+  expect(snapshot.totalCount).toBe(100);
+  expect(snapshot.startIndex).toBe(50);
+});
+
+test("legacy checkpoints without a count are upgraded on the next open", () => {
+  const f = fixture();
+  writeFileSync(f.file, turns("claude-code", 0, 20));
+  f.open().manager.subscribe(f.target);
+  managers.splice(0).forEach((manager) => manager.closeAll());
+  const { historyCount: _dropped, ...legacy } = f.checkpoint();
+  writeFileSync(checkpointPath(f), JSON.stringify(legacy));
+  expect(f.open().manager.subscribe(f.target).totalCount).toBe(40);
+  expect(f.checkpoint().historyCount).toBe(40);
+});
+
+test("reopening in the same Host reuses the stopped follower and reads only new bytes", () => {
+  const f = fixture();
+  writeFileSync(f.file, turns("claude-code", 0, 30));
+  const host = f.open();
+  const first = host.manager.subscribe(f.target);
+  host.manager.unsubscribe(f.target.subscriberId, f.target.roomId);
+  appendFileSync(f.file, line("while closed"));
+  const reopened = host.manager.subscribe(f.target);
+  expect(reopened.totalCount).toBe(first.totalCount + 1);
+  expect(reopened.messages.at(-1)?.text).toBe("while closed");
+  expect(
+    host.roomManager
+      .getHistoryPage(f.target.roomId)
+      .messages.filter((m) => m.text === "while closed"),
+  ).toHaveLength(1);
+  expect(f.checkpoint().offset).toBe(Buffer.byteLength(readFileSync(f.file)));
+  host.manager.unsubscribe(f.target.subscriberId, f.target.roomId);
+  // A rewrite of the consumed head while nobody followed still latches.
+  const bytes = readFileSync(f.file);
+  bytes.write("U", bytes.indexOf('"u0"') + 1);
+  writeFileSync(f.file, bytes);
+  expect(() => host.manager.subscribe(f.target)).toThrow("prefix was rewritten");
+  expect(f.failures).toHaveLength(1);
+  expect(f.checkpoint().status).toBe("failed");
+});
+
+test("live reads reject a rewrite just before the committed offset", () => {
+  const f = fixture();
+  writeFileSync(f.file, line("x".repeat(200 * 1024)) + line("before offset"));
+  const host = f.open();
+  host.manager.subscribe(f.target);
+  const bytes = readFileSync(f.file);
+  bytes.write("B", bytes.lastIndexOf("before offset"));
+  writeFileSync(f.file, Buffer.concat([bytes, Buffer.from(line("after"))]));
+  expect(() => host.manager.subscribe({ ...f.target, subscriberId: "mobile" })).toThrow(
+    "prefix was rewritten",
+  );
+  expect(
+    host.roomManager.getHistoryPage(f.target.roomId).messages.filter((m) => m.text === "after"),
+  ).toHaveLength(0);
+});

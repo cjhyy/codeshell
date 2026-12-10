@@ -5,7 +5,8 @@ import type { MobileProjectMeta, MobileSessionMeta } from "@cjhyy/code-shell-cor
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { projectForCwd } from "@codeshell/web/lib/format";
 import type { MimiRecentExternalSession } from "../../../packages/desktop/src/shared/mimi-recent-sessions";
-import { formatSessionActivity } from "./session-activity";
+import { formatSessionListTime } from "./session-activity";
+import { providerNames, SessionListRow, type SessionSource } from "./SessionListRow";
 import { useDrawerExternalSessions, type ProviderFilter } from "./use-drawer-external-sessions";
 import type { WorkbenchApi } from "./workbench-api";
 import { colors, ui } from "./theme";
@@ -15,7 +16,6 @@ export type DrawerOptions = {
   external: boolean;
   provider: ProviderFilter;
 };
-const providerNames = { codeshell: "CodeShell", codex: "Codex", claude: "Claude Code" };
 const previewSize = 5;
 interface SessionRow {
   kind: "session";
@@ -24,14 +24,17 @@ interface SessionRow {
   at?: number;
   projectKey: string;
   projectName: string;
-  source: keyof typeof providerNames;
+  /** Absent for sessions outside every known project. */
+  project?: MobileProjectMeta;
+  preview?: string;
+  source: SessionSource;
   session?: MobileSessionMeta;
   external?: MimiRecentExternalSession;
 }
 type Group = { key: string; project?: MobileProjectMeta; name: string; rows: SessionRow[] };
 type ListRow = SessionRow | { kind: "group" | "more" | "empty"; key: string; group: Group };
 const groupKey = (p?: MobileProjectMeta) => (p ? "project:" + (p.id ?? p.path) : "unassigned");
-function sourceOf(s: MobileSessionMeta): keyof typeof providerNames {
+function sourceOf(s: MobileSessionMeta): SessionSource {
   const provider = s.provider || s.model?.split("/")[0];
   return provider === "codex" ? "codex" : provider === "claude-code" ? "claude" : "codeshell";
 }
@@ -67,6 +70,7 @@ export function SessionDrawer({
     const location = (cwd: string) => {
       const project = projectForCwd(cwd, app.projects);
       return {
+        project,
         projectKey: groupKey(project),
         projectName: project?.name || project?.path || "无项目",
       };
@@ -77,6 +81,7 @@ export function SessionDrawer({
         key: "native:" + s.id,
         title: s.title || "未命名会话",
         at: s.lastActivityAt,
+        preview: s.preview,
         source: sourceOf(s),
         session: s,
         ...location(s.cwd),
@@ -88,6 +93,7 @@ export function SessionDrawer({
         key: s.source + ":" + s.sessionId,
         title: s.title || s.sessionId,
         at: s.lastActiveAt,
+        preview: s.latest?.text,
         source: s.source,
         external: s,
         ...location(s.cwd),
@@ -272,36 +278,31 @@ export function SessionDrawer({
           }
           if (item.kind !== "session") return null;
           const s = item.session;
+          const grouped = options.mode === "project";
+          const fallback = [
+            !grouped && item.projectName,
+            (item.external ? "外部 " : "") + providerNames[item.source],
+          ]
+            .filter(Boolean)
+            .join(" · ");
           return (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={item.title}
-              accessibilityState={{ selected: !!s && s.id === current }}
+            <SessionListRow
+              title={item.title}
+              project={grouped ? undefined : item.project && item.projectName}
+              avatarKey={
+                grouped ? undefined : item.projectKey === groupKey() ? item.key : item.projectKey
+              }
+              avatarName={item.project ? item.projectName : item.title}
+              preview={item.preview?.trim() || fallback}
+              time={formatSessionListTime(item.at)}
+              source={item.source}
+              unread={!!s && app.unreadSessionIds.has(s.id)}
+              awaitingApproval={!!s?.awaitingApproval}
+              selected={!!s && s.id === current}
               disabled={!online || (!!item.external && !!app.ccModeRequest)}
-              style={[
-                styles.entry,
-                options.mode === "project" && styles.nested,
-                !!s && s.id === current && styles.chosen,
-              ]}
+              nested={grouped}
               onPress={() => (item.external ? onExternal(item.external) : s && onOpen(s.id))}
-            >
-              <View style={styles.bar}>
-                <Text numberOfLines={1} style={[ui.text, { flex: 1 }]}>
-                  {s && app.unreadSessionIds.has(s.id) ? "● " : ""}
-                  {item.title}
-                </Text>
-                {s?.awaitingApproval && <Text style={{ color: colors.warn }}>待审批</Text>}
-              </View>
-              <Text numberOfLines={1} style={ui.muted}>
-                {[
-                  item.external ? "外部 " + providerNames[item.source] : providerNames[item.source],
-                  options.mode === "time" && item.projectName,
-                  formatSessionActivity(item.at),
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </Text>
-            </Pressable>
+            />
           );
         }}
         ListEmptyComponent={
@@ -362,7 +363,6 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   entry: { paddingHorizontal: 16, paddingVertical: 9, gap: 3 },
-  nested: { marginLeft: 22, borderLeftColor: colors.border, borderLeftWidth: 1 },
   indent: {
     marginLeft: 22,
     paddingVertical: 10,

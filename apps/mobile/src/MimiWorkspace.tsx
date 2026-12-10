@@ -5,7 +5,6 @@ import { randomUUID } from "expo-crypto";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  AppState,
   FlatList,
   Pressable,
   ScrollView,
@@ -16,334 +15,41 @@ import {
   View,
 } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
-import { basename, groupByProject, projectForCwd, relativeTime } from "@codeshell/web/lib/format";
-import type {
-  MimiRecentExternalSession,
-  MobileRecentActivitySnapshot,
-} from "../../../packages/desktop/src/shared/mimi-recent-sessions";
-import { CliSessionBrowser } from "./CliSessionBrowser";
-import { EdgeBack } from "./EdgeBack";
-import { ChatItemView, transcriptRows, type TranscriptRow } from "./ChatItemView";
+import type { ChatItem } from "@codeshell/web/lib/streamReducer";
+import { ChatItemView } from "./ChatItemView";
 import {
-  ACTIVITY_LIMIT,
-  recentActivity,
+  MIMI_REPLY_FAILED,
+  MIMI_REPLY_TIMEOUT,
+  mimiConversation,
+  mimiPendingAnswers,
+  repliedMimiInputs,
   unsettledMimiInputs,
-  type ActivityRow,
   type MimiPendingInput,
-} from "./mimi-activity";
+  type MimiReplyOutcome,
+} from "./mimi-conversation";
 import { MarkdownBody } from "./MarkdownBody";
 import { MimiByline } from "./MimiAvatar";
-import { mimiReplyTargets, pollMimiReplies } from "./mimi-reply-fallback";
+import {
+  MIMI_REPLY_WAIT_MS,
+  mimiReplyPollDelay,
+  mimiReplyTargets,
+  pollMimiReplies,
+} from "./mimi-reply-fallback";
 import { mimiTurnStarts, readMimiAppearance } from "./mimi-avatar";
 import { colors, ui } from "./theme";
 import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
 import { WorkbenchCapabilityMissing, type WorkbenchApi } from "./workbench-api";
 import { transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
 
-type WorkspaceProps = {
-  api: WorkbenchApi;
-  app: RemoteApp;
-  onOpen: (id: string) => void;
-  onBrowseHistory: (visible: boolean) => void;
-  visible: boolean;
-};
-
-function Toggle<T extends string>({
-  options,
-  value,
-  onChange,
-}: {
-  options: ReadonlyArray<readonly [T, string]>;
-  value: T;
-  onChange: (value: T) => void;
-}) {
-  return (
-    <View style={styles.toggle}>
-      {options.map(([key, label]) => (
-        <Pressable
-          key={key}
-          accessibilityRole="tab"
-          accessibilityState={{ selected: key === value }}
-          style={[styles.option, key === value && styles.selected]}
-          onPress={() => onChange(key)}
-        >
-          <Text style={[ui.ghostText, key !== value && { color: colors.muted }]}>{label}</Text>
-        </Pressable>
-      ))}
-    </View>
-  );
-}
-
-const EXTERNAL_STATUS: Record<string, string> = { running: "运行中", waiting: "等你回应" };
-
-/** Taking over resumes the CLI session under CodeShell, so its approvals reach this phone. */
-function openExternal(app: RemoteApp, session: MimiRecentExternalSession) {
-  app.openCcSession?.(
-    session.sessionId,
-    session.cwd,
-    "default",
-    session.source === "codex" ? "codex" : "claude-code",
-  );
-}
-
-function ActivityList({
-  api,
-  app,
-  visible,
-  onOpen,
-  onBrowseHistory,
-  inbox,
-}: WorkspaceProps & { inbox: boolean }) {
-  const [mode, setMode] = useState<"time" | "project">("time");
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
-  const [snapshot, setSnapshot] = useState<MobileRecentActivitySnapshot>();
-  const [error, setError] = useState("");
-  const [reading, setReading] = useState(false);
-  const [attempt, retry] = useState(0);
-  const [now, setNow] = useState(Date.now);
-  const online = app.status === "online";
-  const opening = !!app.ccModeRequest && !app.ccModeRequest.switching;
-  useEffect(() => {
-    if (!visible || !online) return;
-    let disposed = false;
-    let request: AbortController | undefined;
-    let deadline: ReturnType<typeof setTimeout>;
-    const refresh = () => {
-      if (request || AppState.currentState === "background" || AppState.currentState === "inactive")
-        return;
-      const controller = new AbortController();
-      request = controller;
-      setReading(true);
-      setError("");
-      setNow(Date.now());
-      deadline = setTimeout(() => {
-        controller.abort();
-        setReading(false);
-        setError("读取最近活动超时，请重试。");
-        request = undefined;
-      }, 12000);
-      void api
-        .read<MobileRecentActivitySnapshot>(
-          "/api/v1/mobile-workbench/recent-sessions",
-          undefined,
-          controller.signal,
-        )
-        .then((data) => {
-          if (!disposed && !controller.signal.aborted) {
-            setSnapshot(data);
-            setNow(data.refreshedAt);
-          }
-        })
-        .catch((cause) => {
-          if (!disposed && !controller.signal.aborted)
-            setError(cause instanceof Error ? cause.message : "无法读取最近活动。");
-        })
-        .finally(() => {
-          if (!disposed && request === controller) {
-            clearTimeout(deadline);
-            request = undefined;
-            setReading(false);
-          }
-        });
-    };
-    refresh();
-    // Refresh after returning to the app, as well as while reading the activity page.
-    const timer = setInterval(refresh, 60000);
-    const sub = AppState.addEventListener("change", (state) => {
-      if (state === "active") refresh();
-    });
-    return () => {
-      disposed = true;
-      clearTimeout(deadline);
-      request?.abort();
-      clearInterval(timer);
-      sub.remove();
-    };
-  }, [api, visible, online, attempt]);
-
-  const rows = recentActivity(
-    snapshot?.nativeSessions ?? app.sessions,
-    snapshot?.external?.sessions ?? [],
-    now,
-  );
-  const groups = mode === "project" ? groupByProject(rows, app.projects, "zh") : [];
-  const waiting = online && reading;
-  const issue = [
-    error,
-    ...(snapshot?.errors ?? []),
-    ...(["codex", "claude"] as const).flatMap((source) => {
-      const status = snapshot?.external?.sources[source];
-      const name = source === "codex" ? "Codex" : "Claude Code";
-      return status?.error ? [name + " 读取失败。"] : [];
-    }),
-  ]
-    .filter(Boolean)
-    .join(" ");
-  const disabledSources = (["codex", "claude"] as const)
-    .filter((source) => snapshot?.external?.sources[source]?.enabled === false)
-    .map((source) => (source === "codex" ? "Codex" : "Claude Code"));
-  const renderRow = (row: ActivityRow) => {
-    const project = projectForCwd(row.cwd, app.projects);
-    const external = row.external;
-    const status = external?.status && EXTERNAL_STATUS[external.status];
-    const disabled = !online || (!!external && (opening || !app.openCcSession));
-    return (
-      <View key={row.key} style={styles.activityRow}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ disabled }}
-          disabled={disabled}
-          onPress={() => (external ? openExternal(app, external) : onOpen(row.id))}
-          style={({ pressed }) => [styles.rowButton, pressed && { opacity: 0.6 }]}
-        >
-          <View style={{ flex: 1, gap: 4 }}>
-            <View style={[ui.row, { gap: 6 }]}>
-              <Text numberOfLines={2} style={[ui.text, { flex: 1 }]}>
-                {row.title || "未命名会话"}
-              </Text>
-              {status ? (
-                <Text style={[styles.badge, external?.status === "waiting" && styles.badgeHot]}>
-                  {status}
-                </Text>
-              ) : null}
-            </View>
-            {external?.latest?.text ? (
-              <Text numberOfLines={1} style={ui.muted}>
-                {external.latest.text}
-              </Text>
-            ) : null}
-            <Text numberOfLines={1} style={ui.muted}>
-              {[
-                row.source,
-                mode === "time" && (project?.name || basename(row.cwd) || "无项目"),
-                relativeTime(row.updatedAt, now, "zh"),
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </Text>
-          </View>
-          <Feather name="chevron-right" size={16} color={colors.muted} />
-        </Pressable>
-      </View>
-    );
-  };
-  const toggleGroup = (key: string) =>
-    setCollapsed((current) => {
-      const next = new Set(current);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
-  return (
-    <View style={styles.pane}>
-      <View style={styles.heading}>
-        <Text accessibilityRole="header" style={ui.title}>
-          最近 24 小时
-        </Text>
-        <Toggle
-          options={
-            [
-              ["time", "按时间"],
-              ["project", "按项目"],
-            ] as const
-          }
-          value={mode}
-          onChange={setMode}
-        />
-      </View>
-      <ScrollView
-        contentContainerStyle={styles.activityContent}
-        keyboardShouldPersistTaps="handled"
-      >
-        {inbox && <RoomApprovalInbox app={app} />}
-        {opening ? (
-          <View style={[ui.row, styles.opening]}>
-            <ActivityIndicator size="small" color={colors.muted} />
-            <Text accessibilityLiveRegion="polite" style={[ui.muted, { flex: 1 }]}>
-              正在接管外部会话…
-            </Text>
-            <Pressable accessibilityRole="button" hitSlop={8} onPress={app.leaveRoom}>
-              <Text style={ui.ghostText}>取消</Text>
-            </Pressable>
-          </View>
-        ) : null}
-        {!online ? (
-          <View style={styles.state}>
-            <Text style={ui.text}>
-              {rows.length ? "电脑已断开，显示上次读取的活动" : "连接电脑后查看最近活动"}
-            </Text>
-            <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={app.reconnectNow}>
-              <Text style={ui.ghostText}>重新连接</Text>
-            </Pressable>
-          </View>
-        ) : issue ? (
-          <View style={styles.state}>
-            <Text accessibilityLiveRegion="polite" style={ui.muted}>
-              {issue}
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              style={ui.ghostButton}
-              onPress={() => retry((n) => n + 1)}
-            >
-              <Text style={ui.ghostText}>重试</Text>
-            </Pressable>
-          </View>
-        ) : null}
-        {mode === "time"
-          ? rows.map(renderRow)
-          : groups.map((group) => {
-              const key = group.projectId || group.cwd;
-              const shut = collapsed.has(key);
-              return (
-                <View key={key}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityState={{ expanded: !shut }}
-                    onPress={() => toggleGroup(key)}
-                    style={[ui.row, styles.groupHead]}
-                  >
-                    <Feather
-                      name={shut ? "chevron-right" : "chevron-down"}
-                      size={16}
-                      color={colors.muted}
-                    />
-                    <Text style={[styles.groupName, { flex: 1 }]} numberOfLines={1}>
-                      {group.name}
-                    </Text>
-                    <Text style={ui.muted}>{group.items.length}</Text>
-                  </Pressable>
-                  {!shut && group.items.map(renderRow)}
-                </View>
-              );
-            })}
-        {online && !rows.length && !issue && (
-          <View style={styles.state}>
-            {waiting && <ActivityIndicator color={colors.muted} />}
-            <Text style={ui.muted}>
-              {waiting ? "正在读取最近活动…" : "最近 24 小时没有会话活动"}
-            </Text>
-          </View>
-        )}
-        {rows.length === ACTIVITY_LIMIT && (
-          <Text style={styles.foot}>显示最近 {ACTIVITY_LIMIT} 条会话</Text>
-        )}
-        {online && disabledSources.length > 0 && (
-          <Text style={styles.foot}>
-            可在电脑的 Mimi 设置中开启 {disabledSources.join("、")} 外部会话。
-          </Text>
-        )}
-        <CliSessionBrowser app={app} onBrowse={onBrowseHistory} />
-      </ScrollView>
-    </View>
-  );
-}
-
 type LocalLine = { role: "mimi" | "status"; text: string };
 
+/** Receipts are written just after her turn ends; read the Session once more after this. */
+const RECEIPT_REREAD_MS = 2500;
+
 /**
- * Mimi's page shows her own Session read-only (history plus live output, so
- * her intermediate text and tool progress appear) and sends through her
- * entrance. Desktops without that Session view keep the original exchange.
+ * Mimi's page shows her own Session read-only as a plain conversation (the
+ * owner's messages and her replies) and sends through her entrance. Desktops
+ * without that Session view keep the original exchange.
  */
 function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; visible: boolean }) {
   const online = app.status === "online";
@@ -356,7 +62,7 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
   // The desktop's selected character; unknown until read (default avatar).
   const [appearance, setAppearance] = useState<string>();
   const sending = useRef(false);
-  const list = useRef<FlatList<TranscriptRow>>(null);
+  const list = useRef<FlatList<ChatItem>>(null);
   const scroll = useInvertedChatScroll();
   const legacyScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const canSend = online && !busy && !!draft.trim();
@@ -391,60 +97,93 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
 
   const viewing = typeof mimiSession === "string" ? mimiSession : undefined;
   const { selectSession, activeSessionId, activeRoomId, reloadHistory } = app;
-  // An external CLI room opened from the activity list keeps the selection.
+  // While shown, this page owns the shared selection; selecting her Session
+  // also leaves an external CLI room opened elsewhere.
   useEffect(() => {
-    if (visible && online && viewing && !activeRoomId && activeSessionId !== viewing)
+    if (visible && online && viewing && (activeRoomId || activeSessionId !== viewing))
       selectSession(viewing);
   }, [visible, online, viewing, activeRoomId, activeSessionId, selectSession]);
 
-  const showing = !!viewing && activeSessionId === viewing;
+  const showing = !!viewing && activeSessionId === viewing && !activeRoomId;
   const items = showing ? app.chat.items : [];
-  const chronological = useMemo(() => transcriptRows(items), [items]);
-  const rows = useMemo(() => [...chronological].reverse(), [chronological]);
-  const turnStarts = useMemo(() => mimiTurnStarts(chronological), [chronological]);
-  const unsettled = useMemo(() => unsettledMimiInputs(pending, items), [pending, items]);
   const running = showing && (app.chat.run === "running" || app.chat.run === "waiting");
-  // Safety net: while this phone's view of her Session has failed, the answer
-  // to each delivered message is read from the desktop once its turn ends.
-  // The Session stays the display; a fallback answer is shown only until the
-  // Session shows that message, so a recovered view never duplicates it.
-  const historyFailed = showing && !!app.outputHistoryFailed;
-  const [fallback, setFallback] = useState<Record<string, string | null>>({});
-  const fallbackUnsupported = useRef(false);
-  const fallbackKey = historyFailed ? mimiReplyTargets(unsettled, fallback).join("\n") : "";
+  const unsettled = useMemo(() => unsettledMimiInputs(pending, items), [pending, items]);
+  const replied = useMemo(() => repliedMimiInputs(items), [items]);
+
+  // Her final text can reach the Session late (host receipts after the turn)
+  // or not at all on this phone, so every delivered message without a reply
+  // asks the desktop for its turn's outcome until it has one. The Session
+  // stays the display: an outcome is shown only where it has no reply.
+  const [outcomes, setOutcomes] = useState<Record<string, MimiReplyOutcome>>({});
+  const lookups = useRef(new Map<string, { attempt: number; since: number }>());
+  const lookupUnsupported = useRef(false);
+  const targetKey = viewing ? mimiReplyTargets(pending, outcomes, replied).join("\n") : "";
   useEffect(() => {
-    if (!visible || !online || !fallbackKey || fallbackUnsupported.current) return;
-    const ids = fallbackKey.split("\n");
+    if (!visible || !online || !targetKey || lookupUnsupported.current) return;
+    const ids = targetKey.split("\n");
+    const known = lookups.current;
+    for (const id of ids) if (!known.has(id)) known.set(id, { attempt: 0, since: Date.now() });
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      const attempt = Math.min(...ids.map((id) => known.get(id)!.attempt));
+      timer = setTimeout(round, mimiReplyPollDelay(attempt));
+    };
     const round = () =>
       void pollMimiReplies(ids, (path) => api.read(path)).then(
         (settled) => {
           if (!active) return;
-          if (Object.keys(settled).length) setFallback((known) => ({ ...known, ...settled }));
-          else timer = setTimeout(round, 3000);
+          const now = Date.now();
+          for (const id of ids) {
+            const lookup = known.get(id)!;
+            lookup.attempt += 1;
+            if (!(id in settled) && now - lookup.since > MIMI_REPLY_WAIT_MS)
+              settled[id] = { kind: "timeout" };
+          }
+          if (!Object.keys(settled).length) return schedule();
+          setOutcomes((previous) => ({ ...previous, ...settled }));
+          // Her turn ended and its receipts are written: show the Session's own copy.
+          if (Object.values(settled).some((outcome) => outcome.kind !== "timeout"))
+            reloadHistory?.();
         },
         (error) => {
           if (!active) return;
           // An older desktop has no lookup; anything else retries.
-          if (error instanceof WorkbenchCapabilityMissing) fallbackUnsupported.current = true;
-          else timer = setTimeout(round, 3000);
+          if (error instanceof WorkbenchCapabilityMissing) lookupUnsupported.current = true;
+          else schedule();
         },
       );
-    round();
+    schedule();
     return () => {
       active = false;
       if (timer) clearTimeout(timer);
     };
-  }, [api, visible, online, fallbackKey]);
+  }, [api, visible, online, targetKey, reloadHistory]);
+
+  const chronological = useMemo(() => mimiConversation(items, outcomes), [items, outcomes]);
+  const rows = useMemo(() => [...chronological].reverse(), [chronological]);
+  const turnStarts = useMemo(() => mimiTurnStarts(chronological), [chronological]);
+  const answers = useMemo(
+    () => mimiPendingAnswers(unsettled, outcomes, chronological),
+    [unsettled, outcomes, chronological],
+  );
+  const waitingReply = !!targetKey && !lookupUnsupported.current;
+
   // Her turns do not stream the owner's input or host receipts; re-read the
-  // Session once a turn ends while this phone still shows its own echo.
+  // Session when a turn ends while a message still waits, and once more
+  // shortly after for receipts written behind turn_complete.
   const wasRunning = useRef(false);
-  const awaitingEcho = unsettled.some((input) => input.state === "delivered");
+  const reread = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const awaiting = unsettled.some((input) => input.state === "delivered") || !!targetKey;
   useEffect(() => {
-    if (wasRunning.current && !running && awaitingEcho && showing) reloadHistory?.();
+    if (wasRunning.current && !running && awaiting && showing) {
+      reloadHistory?.();
+      clearTimeout(reread.current);
+      reread.current = setTimeout(() => reloadHistory?.(), RECEIPT_REREAD_MS);
+    }
     wasRunning.current = running;
-  }, [running, awaitingEcho, showing, reloadHistory]);
+  }, [running, awaiting, showing, reloadHistory]);
+  useEffect(() => () => clearTimeout(reread.current), []);
 
   async function send() {
     const message = draft.trim();
@@ -589,21 +328,27 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
           ListHeaderComponent={
             <View style={{ paddingHorizontal: 16, gap: 12 }}>
               {unsettled.map((input) => {
-                const answer = historyFailed ? fallback[input.clientMessageId] : null;
+                const outcome = answers[input.clientMessageId];
                 return (
                   <Fragment key={input.clientMessageId}>
                     {pendingBubble(input)}
-                    {answer ? (
+                    {outcome?.kind === "reply" ? (
                       <View style={styles.reply}>
                         <MimiByline appearance={appearance} />
-                        <MarkdownBody text={answer} done />
+                        <MarkdownBody text={outcome.text} done />
                       </View>
+                    ) : outcome?.kind === "failed" ? (
+                      <Text accessibilityRole="alert" style={styles.failed}>
+                        {MIMI_REPLY_FAILED}
+                      </Text>
+                    ) : outcome?.kind === "timeout" ? (
+                      <Text style={ui.muted}>{MIMI_REPLY_TIMEOUT}</Text>
                     ) : null}
                   </Fragment>
                 );
               })}
               {lines.map(lineView)}
-              {running && (
+              {(running || waitingReply) && (
                 <Text accessibilityLiveRegion="polite" style={ui.muted}>
                   Mimi 正在回复…
                 </Text>
@@ -656,142 +401,49 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
   );
 }
 
-/** Rooms waiting on this phone, plus native sessions holding an approval. */
-function attentionCount(app: RemoteApp) {
-  const rooms = (app.roomAttention ?? []).reduce((n, room) => n + room.approvalIds.length, 0);
-  return rooms + app.sessions.filter((session) => session.awaitingApproval).length;
-}
-
-export function MimiWorkspace(
-  props: WorkspaceProps & {
-    onSettings?: () => void;
-    tab: "activity" | "chat";
-    onTab: (tab: "activity" | "chat") => void;
-  },
-) {
-  const { tab, onTab, app } = props;
+export function MimiWorkspace({
+  api,
+  app,
+  visible,
+  onSettings,
+}: {
+  api: WorkbenchApi;
+  app: RemoteApp;
+  visible: boolean;
+  onSettings?: () => void;
+}) {
   const wide = useWindowDimensions().width >= 760;
-  const pending = attentionCount(app);
-  const gear = props.onSettings && (
-    <Pressable
-      style={styles.gear}
-      accessibilityRole="button"
-      accessibilityLabel="Mimi 设置"
-      onPress={props.onSettings}
-    >
-      <Feather name="settings" size={20} color={colors.text} />
-    </Pressable>
-  );
-  if (wide) {
-    return (
-      <View style={[styles.pane, { flexDirection: "row" }]}>
-        <View style={styles.sidebar}>
-          <ActivityList {...props} inbox visible={props.visible} />
-        </View>
-        <View style={styles.pane}>
-          <View style={[ui.row, styles.chatHead]}>
-            <Text accessibilityRole="header" style={[ui.title, { flex: 1 }]}>
-              Mimi
-            </Text>
-            {gear}
-          </View>
-          <MimiChat api={props.api} app={app} visible={props.visible} />
-        </View>
-      </View>
-    );
-  }
-  // Phone: Mimi Chat is the page; activity is a pushed page, left by an edge swipe.
   return (
     <View style={styles.pane}>
-      <View style={[styles.pane, tab !== "chat" && styles.hidden]}>
-        <View style={[ui.row, styles.chatHead]}>
+      <View style={[ui.row, styles.chatHead]}>
+        <Text accessibilityRole="header" style={[ui.title, { flex: 1 }]}>
+          Mimi
+        </Text>
+        {onSettings && (
           <Pressable
+            style={styles.gear}
             accessibilityRole="button"
-            accessibilityLabel={pending ? `最近活动，${pending} 项待处理` : "最近活动"}
-            onPress={() => onTab("activity")}
-            style={({ pressed }) => [ui.row, styles.activityEntry, pressed && { opacity: 0.6 }]}
+            accessibilityLabel="Mimi 设置"
+            onPress={onSettings}
           >
-            <Feather name="activity" size={16} color={colors.muted} />
-            <Text style={[ui.text, { flex: 1 }]}>最近活动</Text>
-            {pending ? (
-              <Text style={[styles.badge, styles.badgeHot]}>{pending} 项待处理</Text>
-            ) : null}
-            <Feather name="chevron-right" size={16} color={colors.muted} />
+            <Feather name="settings" size={20} color={colors.text} />
           </Pressable>
-          {gear}
-        </View>
-        <RoomApprovalInbox app={app} />
-        <MimiChat api={props.api} app={app} visible={props.visible && tab === "chat"} />
+        )}
       </View>
-      <View style={[styles.pane, tab !== "activity" && styles.hidden]}>
-        <ActivityList {...props} inbox={false} visible={props.visible && tab === "activity"} />
-        {tab === "activity" && <EdgeBack onBack={() => onTab("chat")} />}
+      <View style={wide ? styles.wide : styles.pane}>
+        <RoomApprovalInbox app={app} />
+        <MimiChat api={api} app={app} visible={visible} />
       </View>
     </View>
   );
 }
 const styles = StyleSheet.create({
   pane: { flex: 1, minHeight: 0, minWidth: 0 },
-  hidden: { display: "none" },
+  wide: { flex: 1, minHeight: 0, width: "100%", maxWidth: 760, alignSelf: "center" },
   gear: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
-  toggle: {
-    flexDirection: "row",
-    alignItems: "center",
-    borderRadius: 14,
-    padding: 3,
-    backgroundColor: colors.panel,
-  },
-  option: {
-    flexGrow: 1,
-    paddingHorizontal: 10,
-    minHeight: 38,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: 11,
-  },
-  selected: { backgroundColor: colors.panelAlt },
-  heading: {
-    paddingHorizontal: 16,
-    paddingTop: 16,
-    paddingBottom: 8,
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 8,
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  chatHead: { paddingHorizontal: 12, paddingTop: 8, gap: 4 },
-  activityEntry: {
-    flex: 1,
-    gap: 8,
-    minHeight: 44,
-    paddingHorizontal: 12,
-    borderRadius: 14,
-    backgroundColor: colors.panel,
-  },
-  badge: {
-    ...ui.muted,
-    fontSize: 12,
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: 6,
-    overflow: "hidden",
-    backgroundColor: colors.panelAlt,
-  },
-  badgeHot: { color: colors.accentText, backgroundColor: colors.accent },
-  opening: { gap: 8, paddingVertical: 10 },
-  groupHead: { gap: 6, paddingTop: 14, paddingBottom: 4 },
-  activityContent: { paddingHorizontal: 16, paddingBottom: 24 },
-  activityRow: { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
-  rowButton: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 12 },
-  groupName: {
-    color: colors.text,
-    fontWeight: "600",
-    fontSize: 14,
-  },
-  state: { paddingVertical: 24, gap: 12, alignItems: "center" },
-  foot: { ...ui.muted, marginVertical: 12 },
-  sidebar: { width: "43%", borderRightWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
+  chatHead: { paddingHorizontal: 16, paddingTop: 8, gap: 4, minHeight: 44 },
+  foot: { ...ui.muted, marginVertical: 12, paddingHorizontal: 16 },
+  failed: { color: colors.err, fontSize: 13 },
   transcript: { padding: 16, gap: 16, flexGrow: 1 },
   emptyChat: { justifyContent: "center", alignItems: "center", gap: 8 },
   userBubble: {

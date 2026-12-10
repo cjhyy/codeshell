@@ -17,7 +17,8 @@ import { app, BrowserWindow, ipcMain, powerMonitor } from "electron";
 import { SettingsManager, SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import { AgentBridge, resolveNoRepoCwd } from "../agent-bridge.js";
 import { nativeMimiFollowUps } from "../desktop-host/mimi-follow-ups-client.js";
-import { registerPetIpc } from "../pet/pet-ipc.js";
+import { broadcastPetChatTranscriptUpdated, registerPetIpc } from "../pet/pet-ipc.js";
+import { join } from "node:path";
 import { type PetHostActionReceiptRecorder } from "../pet/pet-host-action-completion.js";
 import { nativeMimiNoticeLedger } from "../desktop-host/mimi-notice-ledger-client.js";
 import { currentMimiRuleDocument } from "../desktop-host/mimi-rules-client.js";
@@ -367,6 +368,21 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       externalReplyModel: externalNoticeModel,
       tasks: async () => (await longTaskStore.getSnapshot()).tasks,
       projection: () => aggregator.getSnapshot(),
+      summariesFile: join(app.getPath("userData"), "pet", "summaries.json"),
+      recentExternal: (sinceDays) => desktopHost.callBusiness("mimi/recentSessions", { sinceDays }),
+      // A brief that went out by IM (or as a notification) also stays in Mimi's
+      // chat as a display-only message; the open Mimi windows reload it.
+      showInChat: async ({ key, text }) => {
+        const petSessionId = mimiSessionId ?? (await petMetadata.ensure()).petSessionId;
+        await hostActionReceiptService.record({
+          petSessionId,
+          clientMessageId: key,
+          executions: [],
+          authoritativeMessage: text,
+          replaceAssistant: false,
+        });
+        broadcastPetChatTranscriptUpdated(options.windows(), { taskId: key });
+      },
       log: (event, data) => dlog("main", event, data),
     });
     // Follow-ups are schedule rules; the old follow-ups.json is deleted, not migrated.

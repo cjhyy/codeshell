@@ -2,6 +2,11 @@ import type { MimiProactiveAccess } from "../../shared/mimi-proactive-state.js";
 import type { PetRuleAccess } from "../../shared/mimi-rules.js";
 import type { PetLongTask } from "@cjhyy/code-shell-pet";
 import type { PetProactiveStatus } from "../../shared/pet-notices.js";
+import {
+  MIMI_RECENT_RANGES,
+  type MimiRecentExternalSession,
+  type MimiRecentRange,
+} from "../../shared/mimi-recent-sessions.js";
 import { isFollowUpRule } from "./pet-follow-up-rules.js";
 import type { NoticeRecord } from "./pet-notice-ledger.js";
 import { hostTimezoneOffsetMin, isInQuietHours, type RouteDecision } from "./pet-notice-policy.js";
@@ -62,6 +67,18 @@ export interface PetProactiveDeps {
   wasSessionViewedSince(sessionId: string, ms: number): boolean;
   settings(): PetNotificationSettings;
   onSettingsChange(listener: () => void): () => void;
+  /**
+   * The workbench's closure lines of finished desktop Sessions (summaries.json),
+   * read for a morning brief. A failed read leaves them out.
+   */
+  closureSummaries?(): Promise<(sessionId: string) => string | undefined>;
+  /** Claude Code / Codex sessions active within the last `sinceDays` (the workbench's list). */
+  externalSessions?(sinceDays: MimiRecentRange): Promise<readonly MimiRecentExternalSession[]>;
+  /**
+   * Put a sent brief into Mimi's chat as a display-only message, so it is on
+   * the desktop whichever outlet (IM, notification, digest) carried it.
+   */
+  showInChat?(input: { key: string; text: string }): Promise<void>;
   /** The notice router (`PetNoticeWiring.submitNotice`). */
   submit(notice: NoticeSubmission): Promise<RouteDecision>;
   /** Snapshot the effective provider for each question; native selections use auxiliary → main. */
@@ -98,6 +115,23 @@ export function createPetProactive(deps: PetProactiveDeps): PetProactive {
 
   const followUps = async () => (await deps.rules.list()).filter(isFollowUpRule);
 
+  /** A source read that may fail: the brief is written without it. */
+  async function optional<T>(event: string, read: (() => Promise<T>) | undefined) {
+    if (!read) return undefined;
+    try {
+      return await read();
+    } catch (error) {
+      onError(event)(error);
+      return undefined;
+    }
+  }
+
+  /** The smallest workbench range that reaches back to `since`. */
+  function rangeFor(since: number, at: number): MimiRecentRange {
+    const days = (at - since) / (24 * 60 * MINUTE);
+    return MIMI_RECENT_RANGES.find((range) => range >= days) ?? 7;
+  }
+
   async function brief(kind: BriefKind, rule: SystemScheduleNoticeRule, due: RuleScheduleDue) {
     const name = briefName(kind);
     const settings = deps.settings();
@@ -112,10 +146,22 @@ export function createPetProactive(deps: PetProactiveDeps): PetProactive {
     if (mark?.day === today) return outcome(`今天的${name}已经发过，未重复发送。`);
     await deps.ledger.load();
     const todayStart = localDayStart(today, zone);
+    const since = mark?.sentAt ?? localDayStart(today - 1, zone);
+    // What was worked on is the morning's alone.
+    const [summaryOf, external] =
+      kind === "morning"
+        ? await Promise.all([
+            optional("pet.proactive.brief_summaries_failed", deps.closureSummaries),
+            optional(
+              "pet.proactive.brief_external_failed",
+              deps.externalSessions && (() => deps.externalSessions!(rangeFor(since, at))),
+            ),
+          ])
+        : [undefined, undefined];
     const facts = collectBrief(
       kind,
       {
-        since: mark?.sentAt ?? localDayStart(today - 1, zone),
+        since,
         now: at,
         todayStart,
         tomorrowStart: localDayStart(today + 1, zone),
@@ -127,6 +173,8 @@ export function createPetProactive(deps: PetProactiveDeps): PetProactive {
         pending: deps.pending(),
         followUps: await followUps(),
         items: await deps.ledger.actionRecords(),
+        ...(summaryOf ? { summaryOf } : {}),
+        ...(external ? { external } : {}),
       },
     );
     if (!facts) return outcome(`没有需要汇报的事，${name}未发送。`);
@@ -170,6 +218,12 @@ export function createPetProactive(deps: PetProactiveDeps): PetProactive {
       return outcome(`${name}未发出（${decision.reason}）。`, "failed");
     }
     await deps.state.change({ type: "markBrief", kind, at, day: today });
+    // Also in Mimi's chat: an IM-only brief would otherwise leave the desktop
+    // with nothing to show when the owner comes back. Display-only, no popup.
+    if (deps.showInChat)
+      await deps
+        .showInChat({ key: `brief:${kind}:${today}`, text: `【${name}】\n${written.text}` })
+        .catch(onError("pet.proactive.brief_chat_failed"));
     deps.log("pet.proactive.brief_sent", {
       kind,
       records: facts.records.length,

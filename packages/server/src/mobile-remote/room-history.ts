@@ -266,6 +266,41 @@ interface Cursor {
   afterSeq: number;
 }
 
+/**
+ * Sequence of the final complete record, read from the file tail only. Returns
+ * undefined (caller takes the strict full path) for an empty log, a torn final
+ * record, or anything that does not parse as a room message.
+ */
+function finalRecordSeq<T extends { seq: number }>(
+  path: string,
+  parse: (value: unknown) => T | undefined,
+): number | undefined {
+  let fd: number;
+  try {
+    fd = openRegular(path);
+  } catch {
+    return undefined;
+  }
+  try {
+    const before = fstatSync(fd);
+    if (!before.size || before.size > MAX_BYTES) return undefined;
+    const length = Math.min(before.size, MAX_LINE + 1);
+    const tail = readBlock(fd, before.size - length, length);
+    if (tail[tail.length - 1] !== 0x0a) return undefined;
+    const start = tail.lastIndexOf(0x0a, tail.length - 2) + 1;
+    if (start === 0 && length < before.size) return undefined;
+    const message = parse(JSON.parse(decoder.decode(tail.subarray(start, tail.length - 1))));
+    if (!message || !Number.isSafeInteger(message.seq) || message.seq < 1) return undefined;
+    if (stamp(before) !== stamp(fstatSync(fd)) || stamp(before) !== stamp(regular(path)))
+      return undefined;
+    return message.seq;
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Durable immutable copies keep a frozen page boundary valid across Host restarts. */
 export function readRoomHistoryPage<T extends { seq: number }>(
   roomDir: string,
@@ -281,6 +316,14 @@ export function readRoomHistoryPage<T extends { seq: number }>(
     (!Number.isSafeInteger(request.sinceSeq) || request.sinceSeq < 0)
   ) {
     throw new Error("invalid room sequence");
+  }
+  // A viewer reopening a room usually already holds every message. Answer that
+  // catch-up from the tail record instead of freezing/hashing the whole log;
+  // anything new (or an unreadable tail) still takes the strict frozen path.
+  if (request.cursor === undefined && request.sinceSeq !== undefined) {
+    const latest = finalRecordSeq(join(roomDir, "messages.jsonl"), parse);
+    if (latest !== undefined && request.sinceSeq >= latest)
+      return { snapshotId: randomUUID(), throughSeq: latest, messages: [], complete: true };
   }
   const directory = join(roomDir, "history-snapshots");
   mkdirSync(directory, { recursive: true, mode: 0o700 });
