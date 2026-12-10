@@ -297,7 +297,10 @@ bridge.ingestOwnedExternalEvent(sessionId, {
 });
 assert.ok(bridge.getSnapshot(sessionId).nextSeq > absentOwnerSeq);
 assert.equal(bridge.getSnapshot(sessionId).outputUnpaired, undefined);
-assert.equal(taps.length, tapsBeforeAbsentOwner);
+// No window shows the Session now, yet phones following it still get the frame.
+assert.equal(taps.length, tapsBeforeAbsentOwner + 1);
+assert.equal(taps.at(-1).ownerWebContentsId, undefined);
+assert.equal(taps.at(-1).event.agentId, "owner-closed-job");
 assert.equal(observed.at(-1).event.agentId, "owner-closed-job");
 assert.equal(envelopes.length, deliveriesBeforeAbsentOwner);
 assert.equal(foreign.length, 0);
