@@ -80,7 +80,7 @@ export function Lightbox({ src, alt, onClose, path, cwd, name, items, index }: L
   const { t } = useT();
   const localActions = useLocalRuntimeActions();
   const toast = useToast();
-  const closeRef = useRef<HTMLButtonElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
 
   // Resolve the gallery: either the explicit `items` array, or a singleton
@@ -151,7 +151,7 @@ export function Lightbox({ src, alt, onClose, path, cwd, name, items, index }: L
             openerRef.current =
               document.activeElement instanceof HTMLElement ? document.activeElement : null;
             event.preventDefault();
-            closeRef.current?.focus();
+            titleRef.current?.focus({ preventScroll: true });
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
@@ -168,9 +168,14 @@ export function Lightbox({ src, alt, onClose, path, cwd, name, items, index }: L
             }
           }}
         >
-          <div className="flex shrink-0 items-center gap-3 border-b border-border/70 bg-card/90 px-3 py-2">
+          <div
+            className="flex shrink-0 items-center gap-3 border-b border-border/70 bg-card/90 px-3 py-2"
+            style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+          >
             <Dialog.Title
-              className="min-w-0 flex-1 truncate text-sm font-medium"
+              ref={titleRef}
+              tabIndex={-1}
+              className="min-w-0 flex-1 truncate text-sm font-medium outline-none"
               title={active.path ?? imageLabel}
             >
               {imageLabel}
@@ -223,10 +228,10 @@ export function Lightbox({ src, alt, onClose, path, cwd, name, items, index }: L
               )}
               <Dialog.Close asChild>
                 <Button
-                  ref={closeRef}
                   type="button"
                   size="icon"
                   variant="ghost"
+                  className="cursor-pointer hover:bg-foreground/10"
                   aria-label={t("chat.lightbox.close")}
                   title={t("chat.lightbox.close")}
                 >
