@@ -262,13 +262,13 @@ async function chooseScope(panel, mode) {
     .click();
 }
 async function reviewOptions(panel) {
-  const toggle = panel.getByRole("button", { name: /^(准备 AI 代码审查|Prepare AI code review)$/ });
+  const toggle = panel.getByRole("button", { name: /^(AI 审查|AI review)$/ });
   if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
   const field = panel.getByRole("textbox", {
     name: /^(审查关注点（可选）|Review focus \(optional\))$/,
   });
   await field.fill(focus);
-  return panel.getByRole("button", { name: /^(添加审查草稿|Add review draft)$/ });
+  return panel.getByRole("button", { name: /^(写入对话草稿|Draft in chat)$/ });
 }
 async function controls() {
   const model = win.locator("button[data-active-model]:visible");
