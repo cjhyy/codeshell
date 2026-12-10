@@ -21,7 +21,7 @@ import {
   MIMI_REPLY_FAILED,
   MIMI_REPLY_TIMEOUT,
   mimiConversationRows,
-  readMimiChatNotes,
+  mimiNotices,
   type MimiChatNote,
   type MimiChannelMark,
   mimiPendingAnswers,
@@ -42,6 +42,7 @@ import { mimiTurnStarts, readMimiAppearance } from "./mimi-avatar";
 import { colors, ui } from "./theme";
 import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
 import { WorkbenchCapabilityMissing, type WorkbenchApi } from "./workbench-api";
+import { MimiNoticesPane, NoticesButton, useMimiNotes, useNoticesSeen } from "./MimiNotices";
 import { transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
 import { RecentTranscripts, transcriptPreview } from "./session-preview";
 
@@ -55,7 +56,17 @@ const RECEIPT_REREAD_MS = 2500;
  * owner's messages and her replies) and sends through her entrance. Desktops
  * without that Session view keep the original exchange.
  */
-function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; visible: boolean }) {
+function MimiChat({
+  api,
+  app,
+  visible,
+  notesOf,
+}: {
+  api: WorkbenchApi;
+  app: RemoteApp;
+  visible: boolean;
+  notesOf: { sessionId?: string; notes: readonly MimiChatNote[] };
+}) {
   const online = app.status === "online";
   const [draft, edit] = useState("");
   // undefined: not known yet; null: this desktop predates the Session view.
@@ -164,32 +175,11 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
     };
   }, [api, visible, online, targetKey, reloadHistory]);
 
-  // Briefs, notices and delivery receipts exist only in her transcript; read
-  // them whenever her Session changes and every minute for a brief sent while
-  // this page is open.
-  const [notes, setNotes] = useState<MimiChatNote[]>([]);
-  const notesUnsupported = useRef(false);
-  const itemCount = items.length;
-  useEffect(() => {
-    if (!visible || !online || !viewing || notesUnsupported.current) return;
-    let active = true;
-    const read = () =>
-      void api.read("/api/v1/mobile-workbench/mimi/notes").then(
-        (value) => {
-          const sessionId = (value as { sessionId?: unknown } | undefined)?.sessionId;
-          if (active && sessionId === viewing) setNotes(readMimiChatNotes(value));
-        },
-        (error) => {
-          if (error instanceof WorkbenchCapabilityMissing) notesUnsupported.current = true;
-        },
-      );
-    read();
-    const timer = setInterval(read, 60_000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [api, visible, online, viewing, itemCount, app.chat.run]);
+  // A delivery receipt from her transcript stands in for its turn's reply.
+  const notes = useMemo(
+    () => (notesOf.sessionId === viewing ? notesOf.notes : []),
+    [notesOf, viewing],
+  );
   const conversation = useMemo(
     () => mimiConversationRows(items, outcomes, notes),
     [items, outcomes, notes],
@@ -481,26 +471,42 @@ export function MimiWorkspace({
   onSettings?: () => void;
 }) {
   const wide = useWindowDimensions().width >= 760;
+  const notesOf = useMimiNotes(api, app, visible);
+  const notices = useMemo(() => mimiNotices(notesOf.notes), [notesOf.notes]);
+  const { unread, markSeen } = useNoticesSeen(notices);
+  const [showNotices, setShowNotices] = useState(false);
+  // Opening the page reads every notice up to now, including one arriving while it is open.
+  useEffect(() => {
+    if (showNotices && visible) markSeen();
+  }, [showNotices, visible, markSeen]);
   return (
     <View style={styles.pane}>
-      <View style={[ui.row, styles.chatHead]}>
-        <Text accessibilityRole="header" style={[ui.title, { flex: 1 }]}>
-          Mimi
-        </Text>
-        {onSettings && (
-          <Pressable
-            style={styles.gear}
-            accessibilityRole="button"
-            accessibilityLabel="Mimi 设置"
-            onPress={onSettings}
-          >
-            <Feather name="settings" size={20} color={colors.text} />
-          </Pressable>
-        )}
+      <View style={[styles.pane, !showNotices && styles.hidden]}>
+        <View style={wide ? styles.wide : styles.pane}>
+          <MimiNoticesPane notes={notesOf.notes} onBack={() => setShowNotices(false)} />
+        </View>
       </View>
-      <View style={wide ? styles.wide : styles.pane}>
-        <RoomApprovalInbox app={app} />
-        <MimiChat api={api} app={app} visible={visible} />
+      <View style={[styles.pane, showNotices && styles.hidden]}>
+        <View style={[ui.row, styles.chatHead]}>
+          <Text accessibilityRole="header" style={[ui.title, { flex: 1 }]}>
+            Mimi
+          </Text>
+          <NoticesButton unread={unread} onPress={() => setShowNotices(true)} />
+          {onSettings && (
+            <Pressable
+              style={styles.gear}
+              accessibilityRole="button"
+              accessibilityLabel="Mimi 设置"
+              onPress={onSettings}
+            >
+              <Feather name="settings" size={20} color={colors.text} />
+            </Pressable>
+          )}
+        </View>
+        <View style={wide ? styles.wide : styles.pane}>
+          <RoomApprovalInbox app={app} />
+          <MimiChat api={api} app={app} visible={visible && !showNotices} notesOf={notesOf} />
+        </View>
       </View>
     </View>
   );
@@ -509,6 +515,7 @@ const styles = StyleSheet.create({
   channelMark: { fontSize: 11, color: colors.muted, paddingHorizontal: 16, marginTop: -6 },
   channelMarkFrom: { alignSelf: "flex-end", paddingHorizontal: 18, marginTop: 4, marginBottom: -6 },
   pane: { flex: 1, minHeight: 0, minWidth: 0 },
+  hidden: { display: "none" },
   wide: { flex: 1, minHeight: 0, width: "100%", maxWidth: 760, alignSelf: "center" },
   gear: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   chatHead: { paddingHorizontal: 16, paddingTop: 8, gap: 4, minHeight: 44 },

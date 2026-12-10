@@ -6,6 +6,7 @@ import {
   mimiConversation,
   mimiConversationRows,
   readMimiChatNotes,
+  mimiNotices,
   mimiPendingAnswers,
   repliedMimiInputs,
   type MimiPendingInput,
@@ -151,7 +152,7 @@ test("a WeChat message is marked, and so is what Mimi sent back: her GatewayRepl
   });
 });
 
-test("briefs and receipts from her transcript sit where the Desktop chat shows them", () => {
+test("only a delivery receipt joins the conversation; briefs and notices go to their own page", () => {
   const items: ChatItem[] = [
     user("u1", "im:wechat:a"),
     said("a1", "模型原话"),
@@ -160,25 +161,26 @@ test("briefs and receipts from her transcript sit where the Desktop chat shows t
   ];
   const notes = readMimiChatNotes({
     notes: [
-      { id: "old-brief", text: "【早报】\n前天", after: "not-loaded" },
-      { id: "first", text: "最早的提醒" },
-      { id: "receipt", text: "实际发到微信的话", replaces: "im:wechat:a", channel: "wechat" },
-      { id: "brief", text: "【早报】\n昨天做了两件事", after: "mobile-b" },
+      { id: "first", text: "最早的提醒", at: 1 },
+      {
+        id: "receipt",
+        text: "实际发到微信的话",
+        replaces: "im:wechat:a",
+        channel: "wechat",
+        at: 2,
+      },
+      { id: "brief", text: "【早报】\n昨天做了两件事", after: "mobile-b", at: 3 },
       { id: "orphan", text: "不显示", replaces: "not-loaded" },
       { id: 3, text: "malformed" },
       null,
     ],
   });
   const { rows, marks } = mimiConversationRows(items, {}, notes);
-  expect(rows.map((row) => row.id)).toEqual([
-    "note:old-brief",
-    "note:first",
-    "u1",
-    "note:receipt",
-    "u2",
-    "a2",
-    "note:brief",
-  ]);
+  expect(rows.map((row) => row.id)).toEqual(["u1", "note:receipt", "u2", "a2"]);
   expect(marks.get("note:receipt")).toEqual({ channel: "微信", direction: "to" });
+  expect(mimiNotices(notes)).toEqual([
+    { id: "brief", title: "早报", body: "昨天做了两件事", at: 3 },
+    { id: "first", title: "提醒", body: "最早的提醒", at: 1 },
+  ]);
   expect(readMimiChatNotes(undefined)).toEqual([]);
 });

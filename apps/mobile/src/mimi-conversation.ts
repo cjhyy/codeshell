@@ -45,13 +45,14 @@ export function mimiChannelName(clientMessageId: string | undefined): string | u
 }
 
 /**
- * A line only Mimi's transcript holds (GET /mimi/notes): a brief, notice or
- * report, or the receipt of what a turn actually sent. `replaces` stands in
- * for that turn's reply; anything else follows the turn of `after`.
+ * A line only Mimi's transcript holds (GET /mimi/notes): the receipt of what a
+ * turn actually sent (`replaces`, shown in the conversation as that turn's
+ * reply), or a brief, notice or report (shown on their own page).
  */
 export type MimiChatNote = {
   id: string;
   text: string;
+  at?: number;
   after?: string;
   replaces?: string;
   channel?: string;
@@ -68,6 +69,7 @@ export function readMimiChatNotes(value: unknown): MimiChatNote[] {
     return [
       {
         id: note.id,
+        ...(typeof note.at === "number" && Number.isFinite(note.at) && { at: note.at as number }),
         text: note.text,
         ...optional("after"),
         ...optional("replaces"),
@@ -145,9 +147,8 @@ export function mimiConversation(
  * GatewayReply text when she used it (her own text after it is not what the
  * channel received), otherwise her last reply.
  *
- * Notes are placed as the Desktop chat places them: a receipt replaces its
- * turn's reply, a brief or notice follows the turn before it, and one whose
- * turn is older than what is loaded comes first.
+ * A receipt note replaces its turn's reply, as the Desktop chat does; other
+ * notes are not part of the conversation (see mimiNotices).
  */
 export function mimiConversationRows(
   items: readonly ChatItem[],
@@ -162,14 +163,8 @@ export function mimiConversationRows(
     ),
   );
   const replacing = new Map<string, MimiChatNote>();
-  const following = new Map<string, MimiChatNote[]>();
-  for (const note of notes) {
-    if (note.replaces) {
-      if (inputs.has(note.replaces)) replacing.set(note.replaces, note);
-    } else if (note.after && inputs.has(note.after))
-      following.set(note.after, [...(following.get(note.after) ?? []), note]);
-    else rows.push(noteRow(note));
-  }
+  for (const note of notes)
+    if (note.replaces && inputs.has(note.replaces)) replacing.set(note.replaces, note);
   let channel: string | undefined;
   let sent: { id: string; text: string } | undefined;
   const shown = new Set(items.flatMap((item) => (isReply(item) ? [item.text.trim()] : [])));
@@ -213,7 +208,6 @@ export function mimiConversationRows(
         rows.push({ kind: "system", id: "mimi-timeout:" + owner, text: MIMI_REPLY_TIMEOUT });
     }
     rows.push(...errors);
-    for (const note of owner ? (following.get(owner) ?? []) : []) rows.push(noteRow(note));
     reply = undefined;
     sent = undefined;
     errors = [];
@@ -260,4 +254,28 @@ export function mimiPendingAnswers(
     answers[input.clientMessageId] = outcome;
   }
   return answers;
+}
+
+/** A brief, notice or report for Mimi's notices page. */
+export type MimiNotice = { id: string; title: string; body: string; at?: number };
+
+/**
+ * The notes that are not a turn's receipt, newest first. A brief is recorded
+ * as `【name】` and its text on the next line; that name is its title.
+ */
+export function mimiNotices(notes: readonly MimiChatNote[]): MimiNotice[] {
+  return notes
+    .filter((note) => !note.replaces)
+    .map((note) => {
+      const text = note.text.trim();
+      const end = text.indexOf("】");
+      const titled = text.startsWith("【") && end > 1 && !text.slice(1, end).includes("\n");
+      return {
+        id: note.id,
+        title: titled ? text.slice(1, end) : "提醒",
+        body: titled ? text.slice(end + 1).trim() : text,
+        ...(note.at !== undefined && { at: note.at }),
+      };
+    })
+    .reverse();
 }
