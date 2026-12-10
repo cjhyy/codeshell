@@ -1,8 +1,9 @@
 import Feather from "@expo/vector-icons/Feather";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { FlatList, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { MobileProjectMeta, MobileTerminalInfo } from "@cjhyy/code-shell-core";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
+import { projectForCwd } from "@codeshell/web/lib/format";
 import { colors, ui } from "./theme";
 
 type Terminals = { enabled: boolean; terminals: MobileTerminalInfo[] };
@@ -74,12 +75,14 @@ export function HostHome({
   onOpenSession,
   onOpenProject,
   onProjects,
+  onCreate,
 }: {
   app: RemoteApp;
   lastSession?: { id: string; title?: string } | null;
   onOpenSession: (id?: string) => void;
   onOpenProject: (project: MobileProjectMeta) => void;
   onProjects: () => void;
+  onCreate: (project?: MobileProjectMeta) => void;
 }) {
   const online = app.status === "online";
   const remembered =
@@ -91,20 +94,43 @@ export function HostHome({
     (s) =>
       s.awaitingApproval && !approvals.some((a) => (a.sessionId ?? app.activeSessionId) === s.id),
   );
-  const recentProjects = [...app.projects]
-    .sort((a, b) => {
-      const updated = (p: MobileProjectMeta) =>
-        app.sessions.find(
-          (s) => s.cwd && (s.cwd === p.path || p.roots?.some((r) => r.path === s.cwd)),
-        )?.updatedAt ?? 0;
-      return updated(b) - updated(a);
-    })
-    .slice(0, 3);
+  const recentProjects = useMemo(() => {
+    const groups = new Map(
+      app.projects.map((project) => [project, { project, sessions: [] as typeof app.sessions }]),
+    );
+    for (const session of app.sessions) {
+      const project = projectForCwd(session.cwd, app.projects);
+      if (project) groups.get(project)?.sessions.push(session);
+    }
+    const activity = (session?: (typeof app.sessions)[number]) =>
+      session?.lastActivityAt ?? session?.createdAt ?? 0;
+    for (const { sessions } of groups.values()) sessions.sort((a, b) => activity(b) - activity(a));
+    return [...groups.values()]
+      .sort(
+        (a, b) =>
+          Number(!!b.project.pinned) - Number(!!a.project.pinned) ||
+          activity(b.sessions[0]) - activity(a.sessions[0]),
+      )
+      .slice(0, 4);
+  }, [app.projects, app.sessions]);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   return (
     <ScrollView contentContainerStyle={styles.content}>
-      <Text accessibilityRole="header" style={styles.headline}>
-        工作台
-      </Text>
+      <View style={styles.sectionHeading}>
+        <Text accessibilityRole="header" style={styles.headline}>
+          工作台
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="新建会话"
+          disabled={!online}
+          style={styles.newSession}
+          onPress={() => onCreate()}
+        >
+          <Feather name="edit-3" size={16} color={colors.chatAccent} />
+          <Text style={{ color: colors.chatAccent }}>新建</Text>
+        </Pressable>
+      </View>
       {online && approvals.length + waiting.length > 0 && (
         <View style={styles.group}>
           <Text style={[styles.label, { color: colors.warn }]}>待我处理</Text>
@@ -134,26 +160,21 @@ export function HostHome({
         </View>
       )}
       {recent && (
-        <View style={styles.feature}>
-          <Text style={styles.label}>{remembered ? "上次打开" : "最近会话"}</Text>
-          <Text style={styles.featureTitle} numberOfLines={2}>
-            {recent.title || "未命名会话"}
-          </Text>
-          {"cwd" in recent && typeof recent.cwd === "string" && recent.cwd ? (
-            <Text style={ui.muted} numberOfLines={1}>
-              {recent.cwd}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={"继续会话，" + (recent.title || "未命名会话")}
+          disabled={!online}
+          onPress={() => onOpenSession(recent.id)}
+          style={({ pressed }) => [styles.feature, pressed && styles.dim]}
+        >
+          <View style={{ flex: 1, gap: 5 }}>
+            <Text style={styles.label}>{remembered ? "上次打开" : "最近会话"}</Text>
+            <Text style={styles.featureTitle} numberOfLines={2}>
+              {recent.title || "未命名会话"}
             </Text>
-          ) : null}
-          <Pressable
-            accessibilityRole="button"
-            style={[ui.button, styles.resume, !online && styles.dim]}
-            disabled={!online}
-            onPress={() => onOpenSession(recent.id)}
-          >
-            <Text style={ui.buttonText}>继续会话</Text>
-            <Feather name="arrow-right" size={17} color={colors.accentText} />
-          </Pressable>
-        </View>
+          </View>
+          <Feather name="arrow-up-right" size={19} color={colors.chatAccent} />
+        </Pressable>
       )}
       <View style={styles.group}>
         <View style={styles.sectionHeading}>
@@ -162,15 +183,82 @@ export function HostHome({
             <Text style={ui.muted}>全部项目 ›</Text>
           </Pressable>
         </View>
-        {recentProjects.map((p) => (
-          <Row
-            key={p.id ?? p.path}
-            title={p.name || p.path}
-            icon="folder"
-            disabled={!online}
-            onPress={() => onOpenProject(p)}
-          />
-        ))}
+        {recentProjects.map(({ project, sessions }) => {
+          const key = project.id ?? project.path;
+          const name = project.name || project.path;
+          return (
+            <View key={key} style={styles.project}>
+              <View style={ui.row}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={name}
+                  disabled={!online}
+                  style={styles.folder}
+                  onPress={() => onOpenProject(project)}
+                >
+                  <Feather name="folder" size={18} color={colors.chatAccent} />
+                  <Text style={[ui.text, { flex: 1, fontWeight: "600" }]} numberOfLines={1}>
+                    {name}
+                  </Text>
+                  {project.pinned && (
+                    <Feather
+                      name="bookmark"
+                      accessibilityLabel="已置顶"
+                      size={14}
+                      color={colors.muted}
+                    />
+                  )}
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={"在" + name + "中新建会话"}
+                  disabled={!online}
+                  style={styles.icon}
+                  onPress={() => onCreate(project)}
+                >
+                  <Feather name="plus" size={18} color={colors.text} />
+                </Pressable>
+                {sessions.length > 0 && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={name + "的最近会话"}
+                    accessibilityState={{ expanded: !collapsed[key] }}
+                    style={styles.icon}
+                    onPress={() => setCollapsed((old) => ({ ...old, [key]: !old[key] }))}
+                  >
+                    <Feather
+                      name={collapsed[key] ? "chevron-down" : "chevron-up"}
+                      size={16}
+                      color={colors.muted}
+                    />
+                  </Pressable>
+                )}
+              </View>
+              {!collapsed[key] &&
+                sessions.slice(0, 3).map((session) => (
+                  <Pressable
+                    key={session.id}
+                    accessibilityRole="button"
+                    disabled={!online}
+                    style={styles.thread}
+                    onPress={() => onOpenSession(session.id)}
+                  >
+                    <Text style={[ui.text, { flex: 1 }]} numberOfLines={1}>
+                      {session.title || "未命名会话"}
+                    </Text>
+                    {online && session.awaitingApproval ? (
+                      <Text style={{ color: colors.warn }}>待审批</Text>
+                    ) : online &&
+                      !app.activeRoomId &&
+                      session.id === app.activeSessionId &&
+                      app.chat.run === "running" ? (
+                      <Text style={{ color: colors.chatAccent }}>运行中</Text>
+                    ) : null}
+                  </Pressable>
+                ))}
+            </View>
+          );
+        })}
         {!recentProjects.length && (
           <Text style={ui.muted}>{online ? "这台电脑还没有项目" : "连接后显示项目"}</Text>
         )}
@@ -227,10 +315,37 @@ const styles = StyleSheet.create({
   content: { padding: 16, paddingBottom: 40, gap: 12 },
   group: { gap: 8, marginBottom: 8 },
   label: { color: colors.muted, fontWeight: "600", fontSize: 14, marginVertical: 3 },
-  feature: { backgroundColor: colors.panelAlt, padding: 18, borderRadius: 14, gap: 8 },
-  featureTitle: { color: colors.text, fontWeight: "600", fontSize: 21 },
-  resume: { flexDirection: "row", gap: 8, alignSelf: "flex-start", marginTop: 6 },
-  dim: { opacity: 0.5 },
+  feature: {
+    ...ui.row,
+    gap: 12,
+    backgroundColor: colors.panel,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: 14,
+    borderLeftWidth: 2,
+    borderColor: colors.chatAccent,
+  },
+  featureTitle: { color: colors.text, fontWeight: "600", fontSize: 17 },
+  newSession: { ...ui.row, gap: 6, minHeight: 44, paddingHorizontal: 12 },
+  project: {
+    backgroundColor: colors.panel,
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingBottom: 3,
+  },
+  folder: { ...ui.row, flex: 1, paddingLeft: 4, gap: 10, minHeight: 48 },
+  icon: { width: 44, minHeight: 44, justifyContent: "center", alignItems: "center" },
+  thread: {
+    ...ui.row,
+    marginLeft: 13,
+    paddingLeft: 16,
+    paddingRight: 6,
+    gap: 8,
+    minHeight: 44,
+    borderLeftWidth: 1,
+    borderColor: colors.border,
+  },
+  dim: { opacity: 0.65 },
   row: {
     backgroundColor: colors.panel,
     paddingHorizontal: 16,

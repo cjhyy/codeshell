@@ -38,6 +38,45 @@ export function Section({
   );
 }
 
+export function SessionGoal({ app, sessionId }: { app: RemoteApp; sessionId: string }) {
+  const online = app.status === "online" && !app.loading.sessionHistory && !app.outputHistoryFailed;
+  if (!app.chat.goal)
+    return (
+      <Text style={ui.muted}>
+        {online
+          ? "当前会话没有目标。你可以从桌面端设置目标，然后在这里查看进展。"
+          : "会话同步后显示当前目标。"}
+      </Text>
+    );
+  return (
+    <Section title="目标">
+      <View style={styles.choice}>
+        <Text style={[ui.text, { flex: 1 }]} numberOfLines={4}>
+          {app.chat.goal}
+        </Text>
+      </View>
+      <View style={[styles.choice, { gap: 10 }]}>
+        <Pressable
+          accessibilityRole="button"
+          style={ui.ghostButton}
+          disabled={app.goalControlBusy || !online}
+          onPress={() => app.extendGoal(sessionId)}
+        >
+          <Text style={ui.ghostText}>继续追加轮次</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          style={ui.ghostButton}
+          disabled={app.goalControlBusy || !online}
+          onPress={() => app.clearGoal(sessionId)}
+        >
+          <Text style={[ui.ghostText, { color: colors.err }]}>结束目标</Text>
+        </Pressable>
+      </View>
+    </Section>
+  );
+}
+
 export function ChatSettings({
   app,
   api,
@@ -125,33 +164,7 @@ export function ChatSettings({
           : "选择的模型从下一条消息开始使用，仍在这个会话里继续。"}
       </Text>
 
-      {app.chat.goal && sessionId ? (
-        <Section title="目标">
-          <View style={styles.choice}>
-            <Text style={[ui.text, { flex: 1 }]} numberOfLines={4}>
-              {app.chat.goal}
-            </Text>
-          </View>
-          <View style={[styles.choice, { gap: 10 }]}>
-            <Pressable
-              accessibilityRole="button"
-              style={ui.ghostButton}
-              disabled={app.goalControlBusy || !online}
-              onPress={() => app.extendGoal(sessionId)}
-            >
-              <Text style={ui.ghostText}>继续追加轮次</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              style={ui.ghostButton}
-              disabled={app.goalControlBusy || !online}
-              onPress={() => app.clearGoal(sessionId)}
-            >
-              <Text style={[ui.ghostText, { color: colors.err }]}>结束目标</Text>
-            </Pressable>
-          </View>
-        </Section>
-      ) : null}
+      {app.chat.goal && sessionId ? <SessionGoal app={app} sessionId={sessionId} /> : null}
 
       {session ? (
         <Section title="会话">

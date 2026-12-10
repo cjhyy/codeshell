@@ -3,6 +3,7 @@ import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
+import { ChatItemView, type TranscriptRow } from "./ChatItemView";
 import { MarkdownBody } from "./MarkdownBody";
 import {
   mimiNotices,
@@ -72,26 +73,16 @@ export function useNoticesSeen(notices: readonly MimiNotice[]) {
 }
 
 /** The bell in Mimi's header, with a dot while a notice is unread. */
-export function NoticesButton({ unread, onPress }: { unread: boolean; onPress: () => void }) {
-  return (
-    <Pressable
-      style={styles.icon}
-      accessibilityRole="button"
-      accessibilityLabel={unread ? "晨报与提醒，有新内容" : "晨报与提醒"}
-      onPress={onPress}
-    >
-      <Feather name="bell" size={20} color={colors.text} />
-      {unread && <View style={styles.dot} />}
-    </Pressable>
-  );
-}
-
 /** Briefs, notices and reports, newest first, apart from the conversation. */
 export function MimiNoticesPane({
   notes,
+  steps,
+  load,
   onBack,
 }: {
   notes: readonly MimiChatNote[];
+  steps: TranscriptRow[];
+  load: RemoteApp["loadHistoryDetail"];
   onBack: () => void;
 }) {
   const notices = useMemo(() => mimiNotices(notes), [notes]);
@@ -107,13 +98,28 @@ export function MimiNoticesPane({
           <Feather name="chevron-left" size={22} color={colors.text} />
         </Pressable>
         <Text accessibilityRole="header" style={[ui.title, { flex: 1 }]}>
-          晨报与提醒
+          Mimi 最近活动
         </Text>
       </View>
       <FlatList
         data={notices}
         keyExtractor={(notice) => notice.id}
         contentContainerStyle={styles.list}
+        ListHeaderComponent={
+          <View style={{ gap: 10 }}>
+            {steps.length > 0 && (
+              <>
+                <Text style={ui.muted}>最近执行</Text>
+                {steps.map((item) => (
+                  <ChatItemView key={item.id} item={item} load={load} />
+                ))}
+              </>
+            )}
+            <Text accessibilityRole="header" style={ui.muted}>
+              晨报与提醒
+            </Text>
+          </View>
+        }
         ListEmptyComponent={<Text style={styles.empty}>还没有晨报或提醒</Text>}
         renderItem={({ item }) => (
           <View style={styles.card}>
@@ -133,15 +139,6 @@ const styles = StyleSheet.create({
   pane: { flex: 1, minHeight: 0 },
   head: { paddingHorizontal: 8, minHeight: 44 },
   icon: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
-  dot: {
-    position: "absolute",
-    top: 11,
-    right: 11,
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: colors.err,
-  },
   list: { padding: 16, gap: 12, flexGrow: 1 },
   card: {
     backgroundColor: colors.panel,

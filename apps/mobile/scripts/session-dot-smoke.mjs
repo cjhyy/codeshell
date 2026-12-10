@@ -123,6 +123,14 @@ try {
   const close = () => page.getByRole("button", { name: "关闭面板", exact: true }).click();
   await pairAsGuest(page, url);
   await text("最近项目").waitFor();
+  const projectThreads = page.getByRole("button", { name: "测试项目的最近会话", exact: true });
+  await page.getByRole("button", { name: "讨论方案", exact: true }).waitFor();
+  await projectThreads.click();
+  assert.equal(await page.getByRole("button", { name: "讨论方案", exact: true }).count(), 0);
+  await projectThreads.click();
+  await page.getByRole("button", { name: "在测试项目中新建会话" }).click();
+  await page.getByRole("button", { name: "新建 Codex 会话" }).waitFor();
+  await close();
   assert.equal(await dot.count(), 0);
   await text("测试项目").click();
   await text("2026-12-01 13:04").waitFor();

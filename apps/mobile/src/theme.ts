@@ -15,13 +15,15 @@ export const colors = {
   ok: "#3ecf8e",
   warn: "#f5a524",
   err: "#ff6b6b",
-  userBubble: "#262626",
+  chatAccent: "#9ddfc8",
+  userBubble: "#213831",
 };
 
 export const ui = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
   row: { flexDirection: "row", alignItems: "center" },
   text: { color: colors.text, fontSize: 15, lineHeight: 21 },
+  chatText: { color: colors.text, fontSize: 16, lineHeight: 25 },
   muted: { color: colors.muted, fontSize: 13 },
   title: { color: colors.text, fontSize: 17, fontWeight: "600" },
   button: {

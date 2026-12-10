@@ -1,3 +1,4 @@
+import Feather from "@expo/vector-icons/Feather";
 import { ActivityIndicator, Pressable, Text } from "react-native";
 import type { PhoneApp } from "./demo-app";
 import { usePhoneLanguage } from "./phone-language";
@@ -40,6 +41,23 @@ function HistoryRetry({ disabled, retry }: { disabled: boolean; retry: () => voi
       onPress={retry}
     >
       <Text style={ui.ghostText}>{t("retryEarlier")}</Text>
+    </Pressable>
+  );
+}
+
+export function LatestMessageButton({ onPress }: { onPress: () => void }) {
+  const { t } = usePhoneLanguage();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t("latestMessage")}
+      style={[
+        ui.ghostButton,
+        { alignSelf: "center", width: 44, height: 44, backgroundColor: colors.panel },
+      ]}
+      onPress={onPress}
+    >
+      <Feather name="arrow-down" size={18} color={colors.text} />
     </Pressable>
   );
 }

@@ -1,4 +1,4 @@
-import { historyPaging } from "./HistoryPaging";
+import { historyPaging, LatestMessageButton } from "./HistoryPaging";
 import { RoomApprovalInbox } from "./RoomApprovalInbox";
 import Feather from "@expo/vector-icons/Feather";
 import { randomUUID } from "expo-crypto";
@@ -16,7 +16,8 @@ import {
 } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import type { ChatItem } from "@codeshell/web/lib/streamReducer";
-import { ChatItemView } from "./ChatItemView";
+import { ChatImageScope } from "./ChatImage";
+import { ChatItemView, transcriptRows } from "./ChatItemView";
 import {
   MIMI_REPLY_FAILED,
   MIMI_REPLY_TIMEOUT,
@@ -31,7 +32,7 @@ import {
   type MimiReplyOutcome,
 } from "./mimi-conversation";
 import { MarkdownBody } from "./MarkdownBody";
-import { MimiByline } from "./MimiAvatar";
+import { MimiAvatar, MimiByline } from "./MimiAvatar";
 import {
   MIMI_REPLY_WAIT_MS,
   mimiReplyPollDelay,
@@ -42,11 +43,13 @@ import { mimiTurnStarts, readMimiAppearance } from "./mimi-avatar";
 import { colors, ui } from "./theme";
 import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
 import { WorkbenchCapabilityMissing, type WorkbenchApi } from "./workbench-api";
-import { MimiNoticesPane, NoticesButton, useMimiNotes, useNoticesSeen } from "./MimiNotices";
+import { MimiNoticesPane, useMimiNotes, useNoticesSeen } from "./MimiNotices";
 import { transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
 import { RecentTranscripts, transcriptPreview } from "./session-preview";
 
-type LocalLine = { role: "mimi" | "status"; text: string };
+const EMPTY_ITEMS: RemoteApp["chat"]["items"] = [];
+
+type LocalLine = { clientMessageId: string; role: "mimi" | "status"; text: string };
 
 /** Receipts are written just after her turn ends; read the Session once more after this. */
 const RECEIPT_REREAD_MS = 2500;
@@ -61,10 +64,16 @@ function MimiChat({
   app,
   visible,
   notesOf,
+  appearance,
+  setAppearance,
+  onSession,
 }: {
   api: WorkbenchApi;
   app: RemoteApp;
   visible: boolean;
+  appearance?: string;
+  setAppearance: (value: string | undefined) => void;
+  onSession: (id: string | undefined) => void;
   notesOf: { sessionId?: string; notes: readonly MimiChatNote[] };
 }) {
   const online = app.status === "online";
@@ -74,14 +83,16 @@ function MimiChat({
   const [pending, setPending] = useState<MimiPendingInput[]>([]);
   const [lines, setLines] = useState<LocalLine[]>([]);
   const [busy, setBusy] = useState(false);
-  // The desktop's selected character; unknown until read (default avatar).
-  const [appearance, setAppearance] = useState<string>();
   const sending = useRef(false);
   const list = useRef<FlatList<ChatItem>>(null);
   const scroll = useInvertedChatScroll();
   const legacyScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const canSend = online && !busy && !!draft.trim();
 
+  const repliesByInput = useMemo(
+    () => new Map(lines.map((line) => [line.clientMessageId, line])),
+    [lines],
+  );
   const legacyDesktop = mimiSession === null;
   useEffect(() => {
     if (!online) {
@@ -108,9 +119,10 @@ function MimiChat({
     return () => {
       active = false;
     };
-  }, [api, online, visible, legacyDesktop]);
+  }, [api, online, visible, legacyDesktop, setAppearance]);
 
   const viewing = typeof mimiSession === "string" ? mimiSession : undefined;
+  useEffect(() => onSession(viewing), [viewing, onSession]);
   const { selectSession, activeSessionId, activeRoomId, reloadHistory } = app;
   // While shown, this page owns the shared selection; selecting her Session
   // also leaves an external CLI room opened elsewhere.
@@ -120,7 +132,7 @@ function MimiChat({
   }, [visible, online, viewing, activeRoomId, activeSessionId, selectSession]);
 
   const showing = !!viewing && activeSessionId === viewing && !activeRoomId;
-  const items = showing ? app.chat.items : [];
+  const items = showing ? app.chat.items : EMPTY_ITEMS;
   const running = showing && (app.chat.run === "running" || app.chat.run === "waiting");
   const unsettled = useMemo(() => unsettledMimiInputs(pending, items), [pending, items]);
   const replied = useMemo(() => repliedMimiInputs(items), [items]);
@@ -241,15 +253,23 @@ function MimiChat({
       if (reply.accepted) {
         if (reply.sessionId && mimiSession === undefined) setMimiSession(reply.sessionId);
         settle("delivered");
-        if (reply.text) setLines((previous) => [...previous, { role: "mimi", text: reply.text }]);
+        if (reply.text)
+          setLines((previous) => [
+            ...previous,
+            { clientMessageId, role: "mimi", text: reply.text },
+          ]);
       } else {
         // Older desktop: the whole turn's reply arrives in this response.
         settle("delivered");
         setLines((previous) => [
           ...previous,
           reply.text
-            ? { role: "mimi", text: reply.text }
-            : { role: "status", text: reply.queued ? "消息已排队" : "本轮对话已结束" },
+            ? { clientMessageId, role: "mimi", text: reply.text }
+            : {
+                clientMessageId,
+                role: "status",
+                text: reply.queued ? "消息已排队" : "本轮对话已结束",
+              },
         ]);
       }
     } catch (cause) {
@@ -260,6 +280,28 @@ function MimiChat({
     }
   }
 
+  const input = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const welcome = (
+    <View style={styles.welcome}>
+      <Text style={ui.title}>和 Mimi 聊聊</Text>
+      <View style={styles.suggestions}>
+        {["最近的项目进展如何？", "哪些任务等我处理？"].map((prompt) => (
+          <Pressable
+            key={prompt}
+            style={styles.suggestion}
+            accessibilityRole="button"
+            disabled={!!draft.trim()}
+            onPress={() => {
+              edit(prompt);
+              input.current?.focus();
+            }}
+          >
+            <Text style={ui.ghostText}>{prompt}</Text>
+          </Pressable>
+        ))}
+      </View>
+    </View>
+  );
   const composer = (
     <>
       {!online && (pending.length > 0 || rows.length > 0) && (
@@ -267,12 +309,13 @@ function MimiChat({
       )}
       <View style={styles.composer}>
         <TextInput
+          ref={input}
           accessibilityLabel="给 Mimi 发消息"
           placeholder="给 Mimi 发消息…"
           placeholderTextColor={colors.muted}
           multiline
           maxLength={8000}
-          style={[ui.text, styles.input]}
+          style={[ui.text, styles.input, !draft && { height: 40 }]}
           value={draft}
           onChangeText={edit}
         />
@@ -291,7 +334,7 @@ function MimiChat({
   );
   const pendingBubble = (input: MimiPendingInput) => (
     <View key={input.clientMessageId} style={styles.userBubble}>
-      <Text selectable style={ui.text}>
+      <Text selectable style={ui.chatText}>
         {input.text}
       </Text>
       {input.state !== "delivered" || input.note ? (
@@ -301,8 +344,8 @@ function MimiChat({
       ) : null}
     </View>
   );
-  const lineView = (line: LocalLine, index: number) => (
-    <View key={"line-" + index} style={styles.reply}>
+  const lineView = (line: LocalLine) => (
+    <View key={"line-" + line.clientMessageId} style={styles.reply}>
       {line.role === "mimi" && <MimiByline appearance={appearance} />}
       {line.role === "mimi" ? (
         <MarkdownBody text={line.text} done />
@@ -357,7 +400,12 @@ function MimiChat({
               <MarkedItem item={item} mark={conversation.marks.get(item.id)} app={app} />
             )
           }
-          contentContainerStyle={{ paddingTop: 8, paddingBottom: 12 }}
+          contentContainerStyle={{
+            flexGrow: 1,
+            justifyContent: rows.length || unsettled.length ? "flex-end" : "center",
+            paddingTop: 8,
+            paddingBottom: 12,
+          }}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="interactive"
           ListHeaderComponent={
@@ -392,13 +440,21 @@ function MimiChat({
           }
           {...historyPaging(app, loading)}
           ListEmptyComponent={
-            loading || unsettled.length > 0 ? undefined : (
-              <Text style={[ui.muted, { textAlign: "center", padding: 24 }]}>
-                想了解哪个项目的进展？
-              </Text>
-            )
+            loading ||
+            running ||
+            waitingReply ||
+            unsettled.length > 0 ||
+            lines.length > 0 ||
+            app.outputHistoryFailed
+              ? undefined
+              : welcome
           }
         />
+        {scroll.scrolledUp && (
+          <LatestMessageButton
+            onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
+          />
+        )}
         {composer}
       </KeyboardAvoidingBox>
     );
@@ -414,17 +470,16 @@ function MimiChat({
         onContentSizeChange={() => legacyScroll.current?.scrollToEnd({ animated: false })}
         contentContainerStyle={[styles.transcript, empty && styles.emptyChat]}
       >
-        {empty && (
-          <>
-            <Feather name="message-circle" size={28} color={colors.muted} />
-            <Text style={ui.title}>和 Mimi 聊聊</Text>
-            <Text style={ui.muted}>
-              {online ? "想了解哪个项目的进展？" : "可以先写草稿，连接电脑后发送。"}
-            </Text>
-          </>
-        )}
-        {pending.map(pendingBubble)}
-        {lines.map(lineView)}
+        {empty && welcome}
+        {pending.map((item) => {
+          const reply = repliesByInput.get(item.clientMessageId);
+          return (
+            <Fragment key={item.clientMessageId}>
+              {pendingBubble(item)}
+              {reply && lineView(reply)}
+            </Fragment>
+          );
+        })}
         {busy && (
           <Text accessibilityLiveRegion="polite" style={ui.muted}>
             正在等待 Mimi 回复…
@@ -464,17 +519,43 @@ export function MimiWorkspace({
   app,
   visible,
   onSettings,
+  onPicker,
+  appearance,
+  setAppearance,
+  showNotices,
+  setShowNotices,
 }: {
   api: WorkbenchApi;
   app: RemoteApp;
   visible: boolean;
-  onSettings?: () => void;
+  onSettings: () => void;
+  onPicker: () => void;
+  appearance?: string;
+  setAppearance: (value: string | undefined) => void;
+  showNotices: boolean;
+  setShowNotices: (value: boolean) => void;
 }) {
   const wide = useWindowDimensions().width >= 760;
   const notesOf = useMimiNotes(api, app, visible);
   const notices = useMemo(() => mimiNotices(notesOf.notes), [notesOf.notes]);
   const { unread, markSeen } = useNoticesSeen(notices);
-  const [showNotices, setShowNotices] = useState(false);
+  const [session, setSession] = useState<string>();
+  const steps = useMemo(() => {
+    if (!visible || !showNotices || !session || app.activeSessionId !== session || app.activeRoomId)
+      return [];
+    return transcriptRows(app.chat.items, app.chat.run === "running" || app.chat.run === "waiting")
+      .filter((row) => row.kind === "process" || row.kind === "subagent")
+      .slice(-12)
+      .reverse();
+  }, [
+    visible,
+    showNotices,
+    session,
+    app.activeSessionId,
+    app.activeRoomId,
+    app.chat.items,
+    app.chat.run,
+  ]);
   // Opening the page reads every notice up to now, including one arriving while it is open.
   useEffect(() => {
     if (showNotices && visible) markSeen();
@@ -483,29 +564,69 @@ export function MimiWorkspace({
     <View style={styles.pane}>
       <View style={[styles.pane, !showNotices && styles.hidden]}>
         <View style={wide ? styles.wide : styles.pane}>
-          <MimiNoticesPane notes={notesOf.notes} onBack={() => setShowNotices(false)} />
+          <MimiNoticesPane
+            steps={steps}
+            load={app.loadHistoryDetail}
+            notes={notesOf.notes}
+            onBack={() => setShowNotices(false)}
+          />
         </View>
       </View>
       <View style={[styles.pane, showNotices && styles.hidden]}>
         <View style={[ui.row, styles.chatHead]}>
-          <Text accessibilityRole="header" style={[ui.title, { flex: 1 }]}>
-            Mimi
-          </Text>
-          <NoticesButton unread={unread} onPress={() => setShowNotices(true)} />
-          {onSettings && (
-            <Pressable
-              style={styles.gear}
-              accessibilityRole="button"
-              accessibilityLabel="Mimi 设置"
-              onPress={onSettings}
-            >
-              <Feather name="settings" size={20} color={colors.text} />
-            </Pressable>
-          )}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="会话与项目"
+            style={styles.gear}
+            onPress={onPicker}
+          >
+            <Feather name="sidebar" size={21} color={colors.text} />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={unread ? "Mimi 最近活动，有新内容" : "Mimi 最近活动"}
+            onPress={() => setShowNotices(true)}
+            style={styles.petButton}
+          >
+            <View>
+              <MimiAvatar appearance={appearance} size={44} />
+              {unread && <View style={styles.unreadDot} />}
+            </View>
+            <View style={[ui.row, { gap: 4 }]}>
+              <Text style={styles.petName}>Mimi</Text>
+              <Feather name="chevron-down" size={14} color={colors.muted} />
+            </View>
+          </Pressable>
+          <Pressable
+            style={styles.gear}
+            accessibilityRole="button"
+            accessibilityLabel="Mimi 设置"
+            onPress={onSettings}
+          >
+            <Feather name="settings" size={20} color={colors.text} />
+          </Pressable>
         </View>
         <View style={wide ? styles.wide : styles.pane}>
           <RoomApprovalInbox app={app} />
-          <MimiChat api={api} app={app} visible={visible && !showNotices} notesOf={notesOf} />
+          <ChatImageScope
+            api={api}
+            id={session ?? ""}
+            cwd={
+              visible && !showNotices && app.activeSessionId === session
+                ? (app.activeCwd ?? undefined)
+                : undefined
+            }
+          >
+            <MimiChat
+              appearance={appearance}
+              setAppearance={setAppearance}
+              onSession={setSession}
+              api={api}
+              app={app}
+              visible={visible && !showNotices}
+              notesOf={notesOf}
+            />
+          </ChatImageScope>
         </View>
       </View>
     </View>
@@ -518,10 +639,31 @@ const styles = StyleSheet.create({
   hidden: { display: "none" },
   wide: { flex: 1, minHeight: 0, width: "100%", maxWidth: 760, alignSelf: "center" },
   gear: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
-  chatHead: { paddingHorizontal: 16, paddingTop: 8, gap: 4, minHeight: 44 },
+  chatHead: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    justifyContent: "space-between",
+    alignItems: "flex-start",
+  },
+  petButton: { alignItems: "center", gap: 3, minWidth: 80 },
+  petName: { color: colors.text, fontSize: 14, fontWeight: "600" },
+  unreadDot: {
+    position: "absolute",
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    top: 0,
+    right: 0,
+    backgroundColor: colors.accent,
+    borderWidth: 2,
+    borderColor: colors.bg,
+  },
   foot: { ...ui.muted, marginVertical: 12, paddingHorizontal: 16 },
   failed: { color: colors.err, fontSize: 13 },
   transcript: { padding: 16, gap: 16, flexGrow: 1 },
+  welcome: { padding: 20, alignItems: "center", gap: 14 },
+  suggestions: { ...ui.row, gap: 8, flexWrap: "wrap", justifyContent: "center" },
+  suggestion: { ...ui.ghostButton, minHeight: 44, backgroundColor: colors.panel },
   emptyChat: { justifyContent: "center", alignItems: "center", gap: 8 },
   userBubble: {
     alignSelf: "flex-end",

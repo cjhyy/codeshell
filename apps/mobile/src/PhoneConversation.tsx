@@ -1,4 +1,4 @@
-import { historyPaging } from "./HistoryPaging";
+import { historyPaging, LatestMessageButton } from "./HistoryPaging";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import type { PhoneApp } from "./demo-app";
@@ -78,12 +78,16 @@ export function PhoneConversation({
     ({ item }: { item: TranscriptRow }) => (
       <ChatItemView
         item={item}
-        running={running}
+        previews={
+          item.kind === "user" && item.clientMessageId
+            ? composer.sentPreviews.get(item.clientMessageId)
+            : undefined
+        }
         load={app.loadHistoryDetail}
         observedQuestionHint={observedQuestionHint}
       />
     ),
-    [observedQuestionHint, running, app.loadHistoryDetail],
+    [observedQuestionHint, app.loadHistoryDetail, composer],
   );
 
   const send = () => {
@@ -119,6 +123,7 @@ export function PhoneConversation({
         maintainVisibleContentPosition={scroll.maintainVisibleContentPosition}
         style={{ flex: 1 }}
         data={rows}
+        contentContainerStyle={{ flexGrow: 1, justifyContent: "flex-end", paddingVertical: 8 }}
         keyExtractor={transcriptKey}
         renderItem={renderItem}
         keyboardShouldPersistTaps="handled"
@@ -132,6 +137,11 @@ export function PhoneConversation({
         }
         keyboardDismissMode="interactive"
       />
+      {scroll.scrolledUp && (
+        <LatestMessageButton
+          onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
+        />
+      )}
       {approvals.map((approval) => (
         <ApprovalCard
           key={approval.requestId}
