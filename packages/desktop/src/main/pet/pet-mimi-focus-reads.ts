@@ -6,7 +6,11 @@ import {
   type FocusLogResult,
   type FocusRecordView,
 } from "../../shared/focus-log.js";
-import { focusWeekStartOf, type FocusWeekChoice } from "../../shared/focus-week.js";
+import {
+  focusWeekdayName,
+  focusWeekStartOf,
+  type FocusWeekChoice,
+} from "../../shared/focus-week.js";
 import { hostTimezoneOffsetMin } from "./pet-notice-policy.js";
 import { localIsoTime } from "./pet-notice-reply-interpreter.js";
 
@@ -16,7 +20,7 @@ import { localIsoTime } from "./pet-notice-reply-interpreter.js";
  * report, read from the log on the Host's storage thread when she asks.
  * Every answer is bounded; no session folder ever leaves main. Times are
  * owner-local ISO, and the dates a question is about (today, this week) are
- * counted here, never left to the model.
+ * counted here, never left to the model; so is every date's weekday.
  */
 
 /** Open Focuses in one `list`. */
@@ -52,6 +56,13 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
   const iso = (ms: number) => localIsoTime(ms, offset(ms));
   /** The owner's date now, by the same clock and offset as every time in an answer. */
   const today = () => iso(now()).slice(0, 10);
+  /** Two dates, each with its weekday. */
+  const range = (from: string, to: string) => ({
+    from,
+    fromWeekday: focusWeekdayName(from),
+    to,
+    toWeekday: focusWeekdayName(to),
+  });
   /**
    * A week's dates from its Monday, counted as the Focus tab counts them: this
    * week runs to `day` (today), since no later day is in it yet; last week runs
@@ -59,14 +70,22 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
    */
   const weekOf = (choice: FocusWeekChoice, day = today()) => {
     const from = focusWeekStartOf(day, choice);
-    return { from, to: choice === "this" ? day : focusShiftDay(from, 6) };
+    return range(from, choice === "this" ? day : focusShiftDay(from, 6));
   };
   /** What "today" and "this week" are, for a question about them, from one reading of the clock. */
-  const calendar = (day = today()) => ({ today: day, thisWeek: weekOf("this", day) });
+  const calendar = (day = today()) => ({
+    today: day,
+    todayWeekday: focusWeekdayName(day),
+    thisWeek: weekOf("this", day),
+  });
 
-  /** A record as Mimi reads it: what was done, when, and in which session. */
-  const record = (row: FocusRecordView) => ({
+  /**
+   * A record as Mimi reads it: what was done, when, and in which session. One
+   * that stands alone gives its weekday; under a day, the day gives it.
+   */
+  const record = (row: FocusRecordView, alone = false) => ({
     day: row.day,
+    ...(alone ? { weekday: focusWeekdayName(row.day) } : {}),
     at: iso(row.at),
     text: row.text,
     source: row.source,
@@ -94,7 +113,15 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
           title: item.title,
           lastActiveAt: iso(item.lastAt),
           sessions: item.sessions,
-          ...(item.last ? { latest: { day: item.last.day, text: item.last.text } } : {}),
+          ...(item.last
+            ? {
+                latest: {
+                  day: item.last.day,
+                  weekday: focusWeekdayName(item.last.day),
+                  text: item.last.text,
+                },
+              }
+            : {}),
           ...(note ? { note } : {}),
         };
       }),
@@ -129,12 +156,15 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
         createdAt: iso(focus.createdAt),
         updatedAt: iso(focus.updatedAt),
       },
-      records: records.slice(0, MIMI_FOCUS_RECORDS_MAX).map(record),
+      records: records.slice(0, MIMI_FOCUS_RECORDS_MAX).map((row) => record(row, true)),
       ...(records.length > MIMI_FOCUS_RECORDS_MAX || view.more ? { more: true } : {}),
     };
   }
 
-  async function days(last: string, count: number) {
+  /** `count` days up to `asked`, today when absent. */
+  async function days(asked: string | undefined, count: number) {
+    const dates = calendar();
+    const last = asked ?? dates.today;
     const first = focusShiftDay(last, 1 - count);
     const [view, overview] = await Promise.all([
       deps.read({
@@ -155,6 +185,7 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
     const answer = () => {
       const listed = kept.map(({ day, shown }) => ({
         day: day.day,
+        weekday: focusWeekdayName(day.day),
         ...(day.text ? { summary: day.text } : {}),
         records: shown.map((row) => ({
           focus: row.item === null ? null : (titles.get(row.item) ?? null),
@@ -165,9 +196,8 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
           : {}),
       }));
       return {
-        ...calendar(),
-        from: first,
-        to: last,
+        ...dates,
+        ...range(first, last),
         days: listed,
         // Some records were left out: fewer days show more of each.
         ...(listed.some((day) => day.moreRecords) ? { more: true } : {}),
@@ -208,7 +238,7 @@ export function createMimiFocusReads(deps: MimiFocusReadsDeps) {
       if (!query) throw new Error("invalid Focus query");
       if (query.action === "list") return list();
       if (query.action === "get") return get(query.item);
-      if (query.action === "day") return days(query.day ?? today(), query.days);
+      if (query.action === "day") return days(query.day, query.days);
       return week(query.week);
     },
   };

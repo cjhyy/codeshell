@@ -175,22 +175,22 @@ describe("a week report", () => {
     expect(f.asked[0]!.systemPrompt).toBe(WEEK_SYSTEM_PROMPT);
     expect(f.question()).toEqual({
       // Written on a Tuesday: the week runs to its last day with a record, not to Sunday.
-      week: { from: "2026-12-07", to: "2026-12-08" },
+      week: { from: "2026-12-07", fromWeekday: "Monday", to: "2026-12-08", toWeekday: "Tuesday" },
       days: [
-        { day: "2026-12-07", text: "2026-12-07 的小结" },
-        { day: "2026-12-08", text: "2026-12-08 的小结" },
+        { day: "2026-12-07", weekday: "Monday", text: "2026-12-07 的小结" },
+        { day: "2026-12-08", weekday: "Tuesday", text: "2026-12-08 的小结" },
       ],
       focuses: [
         {
           ref: "F1",
           title: "0.12 发版",
           records: [
-            { day: "2026-12-07", text: "合了内核" },
-            { day: "2026-12-08", text: "核对发版清单" },
+            { day: "2026-12-07", weekday: "Monday", text: "合了内核" },
+            { day: "2026-12-08", weekday: "Tuesday", text: "核对发版清单" },
           ],
         },
       ],
-      other: { records: [{ day: "2026-12-08", text: "看了 a025" }] },
+      other: { records: [{ day: "2026-12-08", weekday: "Tuesday", text: "看了 a025" }] },
     });
     // The owner's note is not part of the question.
     expect(f.asked[0]!.user).not.toContain("tag 等我点头");
@@ -211,10 +211,15 @@ describe("a week report", () => {
     f.records([item, "2026-11-30", "修导航"], [item, "2026-12-06", "修登录"]);
     f.records([item, "2026-12-07", "本周的事"]);
     expect(await f.weekly.start("last")).toEqual({ status: "done", at: T0, week: "2026-11-30" });
-    expect(f.question().week).toEqual({ from: "2026-11-30", to: "2026-12-06" });
+    expect(f.question().week).toEqual({
+      from: "2026-11-30",
+      fromWeekday: "Monday",
+      to: "2026-12-06",
+      toWeekday: "Sunday",
+    });
     expect(f.question().focuses[0].records).toEqual([
-      { day: "2026-11-30", text: "修导航" },
-      { day: "2026-12-06", text: "修登录" },
+      { day: "2026-11-30", weekday: "Monday", text: "修导航" },
+      { day: "2026-12-06", weekday: "Sunday", text: "修登录" },
     ]);
     expect(f.report()).toMatchObject({ week: "2026-11-30", by: "external" });
   });

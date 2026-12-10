@@ -7,6 +7,7 @@ import {
   type FocusRecordView,
 } from "../../shared/focus-log.js";
 import { focusMarkdownHeading, focusMarkdownParagraph } from "../../shared/focus-markdown.js";
+import { focusWeekdayName } from "../../shared/focus-week.js";
 import { parseJsonObject } from "../pet/pet-proactive-models.js";
 
 /** Focuses with a section of their own; records of the others go with the ones in no Focus. */
@@ -33,7 +34,7 @@ export const WEEK_SYSTEM_PROMPT = `你在帮主人写一份周报。输入是一
 - focuses 里的每个 ref 写一段，说这一周完成了什么、还在进行什么、什么还没开始。界面会把 Focus 的标题放在段落上面，所以段落直接从内容写起，不要在开头重复这个 Focus 的标题。每段不超过 150 个字，不换行。
 - 只写记录里有的，不要编造结果。记录写明做完的，写成完成；动了手、没做完的，写成还在进行；只是计划、打算、还没动手的，写成还没开始，不要写成进行中。看不出状态的，照记录说做了什么，不要替它下结论。
 - 同一件事有好几条记录时，只按最新的那条写它现在的状态，被后面的记录推翻的旧状态不要再写。
-- 不要写「本周」「这周」「上周」这类说法：周报可能过了这一周才被读到。要说时间，就写日期或者星期几。
+- 不要写「本周」「这周」「上周」这类说法：周报可能过了这一周才被读到。要说时间，就写日期或者星期几；星期几只用输入里日期旁边给的（weekday、fromWeekday、toWeekday），不要自己从日期推算。
 - 要写日期范围，就写 week 的 from 到 to。to 是记录覆盖到的最后一天，不要写到 to 以后的日子。
 - 每个 ref 只写一次，不要写输入里没有的 ref。
 - 带 closed 的 Focus 已经结束；带 more 的组还有这么多条更早的记录没有列出。
@@ -54,12 +55,16 @@ function newerFirst(a: WeekRecord, b: WeekRecord): number {
   return b.at - a.at;
 }
 
-/** Newest first, then the kept ones oldest first, as a week reads. */
+/** Newest first, then the kept ones oldest first, as a week reads; each with its day's weekday. */
 function rows(records: readonly WeekRecord[], max: number) {
   const newest = [...records].sort(newerFirst).slice(0, max);
   return {
     newest,
-    records: [...newest].reverse().map((record) => ({ day: record.day, text: record.text })),
+    records: [...newest].reverse().map((record) => ({
+      day: record.day,
+      weekday: focusWeekdayName(record.day),
+      text: record.text,
+    })),
     ...(records.length > max ? { more: records.length - max } : {}),
   };
 }
@@ -69,7 +74,8 @@ function rows(records: readonly WeekRecord[], max: number) {
  * and the Focus list as the log has them. Undefined when the week has no
  * record: then no model is asked. The week it gives runs to the last day the
  * question has a record or a summary from, so a week asked about before its
- * Sunday is not dated past what was done.
+ * Sunday is not dated past what was done. Every date comes with its weekday,
+ * so the model never works one out.
  */
 export function buildWeekQuestion(
   monday: string,
@@ -125,9 +131,16 @@ export function buildWeekQuestion(
     monday,
   );
   const user = {
-    week: { from: monday, to },
+    week: {
+      from: monday,
+      fromWeekday: focusWeekdayName(monday),
+      to,
+      toWeekday: focusWeekdayName(to),
+    },
     days: week
-      .flatMap((day) => (day.text ? [{ day: day.day, text: day.text }] : []))
+      .flatMap((day) =>
+        day.text ? [{ day: day.day, weekday: focusWeekdayName(day.day), text: day.text }] : [],
+      )
       .sort((a, b) => (a.day < b.day ? -1 : 1)),
     focuses: listed,
     ...(rest.length

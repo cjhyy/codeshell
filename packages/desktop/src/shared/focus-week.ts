@@ -27,6 +27,26 @@ export function focusWeekStart(now: number, choice: FocusWeekChoice = "this"): s
   return focusWeekStartOf(focusDay(now), choice);
 }
 
+/** In `focusWeekday`'s order: Sunday first. */
+const WEEKDAY_NAMES = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+] as const;
+
+/**
+ * A calendar day's weekday in English ("Saturday"), from the date alone: no
+ * clock or time zone takes part, so it is never a day off. Given beside a
+ * date so a model never has to work one out.
+ */
+export function focusWeekdayName(day: string): (typeof WEEKDAY_NAMES)[number] {
+  return WEEKDAY_NAMES[focusWeekday(day)]!;
+}
+
 /** Why a week report was not written: the same reasons an organize run gives. */
 export type FocusWeekFailure = Extract<
   FocusOrganizeFailure,

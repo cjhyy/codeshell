@@ -174,6 +174,9 @@ describe("Focus tool registration", () => {
     );
     // "This week" is counted from Monday, and a report for another week is not this week's.
     expect(section).toContain("this week's Monday through today");
+    // A weekday is the one an answer gives beside its date, never one worked out.
+    expect(section).toContain("name a weekday only as given there, never work one out from a date");
+    expect(focusToolDef.description).toContain("each day's weekday beside its date");
     expect(section).toContain('Read week with week "this" for this week and "last" for last week');
     expect(section).toContain(
       "when its dates are not the week asked about, or there is none, answer from day",

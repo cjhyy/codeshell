@@ -8,7 +8,12 @@ import {
   focusWeekBody,
   focusWeekday,
 } from "./focus-log.js";
-import { focusWeekRequest, focusWeekStart, focusWeekStartOf } from "./focus-week.js";
+import {
+  focusWeekdayName,
+  focusWeekRequest,
+  focusWeekStart,
+  focusWeekStartOf,
+} from "./focus-week.js";
 
 /** The seven days of the week that starts on `monday`. */
 const weekDays = (monday: string) =>
@@ -26,6 +31,26 @@ function local(year: number, month: number, day: number, hour: number, minute = 
 }
 
 describe("Focus week window", () => {
+  test("a day's weekday is named from its date alone, in English, whatever the clock's zone", () => {
+    // Read through a local clock, a date would fall on the day before west of UTC.
+    for (const zone of ["Pacific/Kiritimati", "America/Los_Angeles", "Asia/Shanghai"]) {
+      process.env.TZ = zone;
+      expect(weekDays("2026-12-07").map(focusWeekdayName)).toEqual([
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+      ]);
+      expect(focusWeekdayName("2026-12-05")).toBe("Saturday");
+      // Across a year.
+      expect(focusWeekdayName("2026-12-31")).toBe("Thursday");
+      expect(focusWeekdayName("2027-01-01")).toBe("Friday");
+    }
+  });
+
   test("a week runs from Monday to Sunday by the owner's calendar", () => {
     process.env.TZ = "Asia/Shanghai";
     // Tuesday 2026-12-08.
