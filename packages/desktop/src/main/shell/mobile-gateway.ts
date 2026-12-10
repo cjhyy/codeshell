@@ -106,9 +106,9 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
   });
   // Phone notifications go through the signed-in CodeShell account, whose
   // token stays in the host. That account is built further down.
-  let pushAccount: Pick<NativeCloudAccount, "push"> | undefined;
+  const pushAccount: { current?: Pick<NativeCloudAccount, "push"> } = {};
   const mobilePush = new MobilePushGateway(mobileDevices, async (path, body) =>
-    pushAccount?.push(path, body),
+    pushAccount.current?.push(path, body),
   );
   const mobileRemote = new RemoteHostManager({
     pushGateway: mobilePush,
@@ -236,7 +236,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     cloudWindows: { open: openManagedCloudWorkbench, close: closeManagedCloudWorkbench },
     openLegacyCloud: openCloudWorkbench,
   });
-  pushAccount = cloudAccountManager;
+  pushAccount.current = cloudAccountManager;
   function publishGatewayControlEventBestEffort(event: GatewayControlEventInput): void {
     void desktopHost.im.publish(event).catch((error) =>
       dlog("main", "im_gateway.notification_publish.failed", {
