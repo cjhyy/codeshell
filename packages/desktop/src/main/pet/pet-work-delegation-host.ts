@@ -200,7 +200,9 @@ export class PetWorkDelegationHost {
         acceptance = await injectMobileRunAndAwaitAcceptance(
           this.options.bridge,
           { id: runId, params },
-          { origin: "host", producer: "pet-work-delegation" },
+          // The Work Session has no owning window. Mirror its output so the
+          // workbench that shows it running also receives its completion.
+          { origin: "host", producer: "pet-work-delegation", mirrorMobileChat: true },
         );
       }
       if (!acceptance.ok) {

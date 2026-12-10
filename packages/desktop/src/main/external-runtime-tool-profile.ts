@@ -64,6 +64,11 @@ export interface ExternalRuntimeToolProfile {
    * manager can answer with what it already found instead of ending silently.
    */
   finalReplyToolNames?: readonly string[];
+  /**
+   * Read when each provider turn starts: true when that turn answers in normal
+   * assistant text (desktop, the phone app) rather than through a reply tool.
+   */
+  replyAsText?: () => boolean;
 }
 
 /** External sessions discover the browser from a capability bit. The bridges stay in Main. */

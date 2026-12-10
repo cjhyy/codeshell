@@ -692,6 +692,28 @@ test("CLI model changes require an exact room and correlation id with a bounded 
     expect(parseMobileClientEvent({ ...event, ...patch })).toBeUndefined();
 });
 
+test("a CLI view open may subscribe in the same round trip but never change the model", () => {
+  const event = {
+    type: "ccRoom.openSession",
+    sessionId: "thread",
+    cwd: "/fixture",
+    mode: "default",
+    requestId: "open-1",
+    view: true,
+    transcriptLimit: 150,
+  };
+  expect(parseMobileClientEvent(event)).toEqual(event);
+  for (const patch of [
+    { view: false },
+    { view: "yes" },
+    { transcriptLimit: 0 },
+    { transcriptLimit: 1.5 },
+    { transcriptLimit: 1_000_000 },
+    { roomId: "room_fixture_1", modelKey: "codex/fixture" },
+  ])
+    expect(parseMobileClientEvent({ ...event, ...patch })).toBeUndefined();
+});
+
 describe("terminal events", () => {
   const id = "term:project-1::s-1:terminal-2@4242";
 

@@ -1,10 +1,12 @@
 import type {
-  FocusCommand,
-  FocusReply,
-  FocusSummaryReply,
+  FocusEditInput,
+  FocusEditReply,
+  FocusLogResult,
+  FocusOrganizeStatus,
   FocusTaskInboxRequest,
-  FocusUsage,
-} from "../shared/focus-items.js";
+  FocusViewQuery,
+} from "../shared/focus-log.js";
+import type { FocusWeekRequest, FocusWeekStatus } from "../shared/focus-week.js";
 import type { IpcRenderer, IpcRendererEvent } from "electron";
 import type {
   TaskInboxRecordV1,
@@ -30,13 +32,17 @@ export type {
 } from "../main/task-inbox/task-inbox-types";
 
 export interface TaskInboxApi {
-  focusView?(id:string,visible:boolean):Promise<void>;
-  focusSummary?(id:string,automatic:boolean):Promise<FocusSummaryReply|null>;
-  focusUsage?(days:7|30|90): Promise<FocusUsage>;
+  /** Stored Focus data changed: a run started, a batch landed, a run ended or an edit was saved. */
   onFocusChanged?(listener: () => void): () => void;
-  focusSource?(key: string): Promise<TaskInboxRecordV1 | null>;
-  focusSources?(query?: TaskInboxQuery): Promise<TaskInboxListResult>;
-  focus?(input: FocusCommand): Promise<FocusReply>;
+  /** The Mimi workbench's Focus: one view of the log. */
+  focusRead?<Q extends FocusViewQuery>(
+    query: Q,
+  ): Promise<FocusLogResult<{ type: "read"; query: Q }>>;
+  focusEdit?(edit: FocusEditInput): Promise<FocusEditReply>;
+  /** "start" begins a run or joins the one in flight; both answer with the current status. */
+  focusOrganize?(action: "start" | "status"): Promise<FocusOrganizeStatus>;
+  /** Start this or last week's report (or join the one running), or ask how it is going. */
+  focusWeek?(request: FocusWeekRequest): Promise<FocusWeekStatus>;
   list(query?: TaskInboxQuery): Promise<TaskInboxListResult>;
   get(taskKey: string): Promise<TaskInboxRecordV1 | null>;
   act(input: {
@@ -66,17 +72,15 @@ export function createTaskInboxApi(
     sendIntent({ type: "focus", operation, input });
   const { list, get } = reads;
   return {
-    focusView: (id, visible) => focus("view", { id, visible }),
-    focusSummary: (id, automatic) => focus("summary", { id, automatic }),
-    focusUsage: (days) => focus("usage", days),
     onFocusChanged: (listener) => {
       const changed = () => listener();
       ipc.on("taskInbox:focusChanged", changed);
       return () => ipc.removeListener("taskInbox:focusChanged", changed);
     },
-    focusSource: (key) => focus("source", key),
-    focusSources: (query) => focus("sources", query),
-    focus: (input) => focus("items", input),
+    focusRead: (query) => focus("read", query),
+    focusEdit: (edit) => focus("edit", edit),
+    focusOrganize: (action) => focus("organize", action),
+    focusWeek: (request) => focus("week", request),
     list: list ? (query) => list(query, listIpc) : listIpc,
     get: get ? (key) => get(key, getIpc) : getIpc,
     intent: sendIntent,

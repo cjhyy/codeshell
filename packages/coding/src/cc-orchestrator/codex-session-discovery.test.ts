@@ -5,11 +5,13 @@ import {
   mkdirSync,
   writeFileSync,
   utimesSync,
+  statSync,
   symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { discoverCodexSessions, listCodexSessionsForCwds } from "./codex-session-discovery.js";
+import { DISCOVERED_TITLE_MAX } from "./session-discovery.js";
 import { readCodexRecentHistory } from "./codex-session-history.js";
 
 /** Build one codex rollout JSONL file under <home>/sessions/YYYY/MM/DD/. */
@@ -355,6 +357,28 @@ describe("discoverRecentCodexSessions", () => {
       home,
     );
     expect(sessions.map((s) => [s.sessionId, s.originator])).toEqual([["mine", "Codex Desktop"]]);
+  });
+
+  it("gives the filter each rollout's modification time and cuts titles at the published bound", () => {
+    const home = mkdtempSync(join(tmpdir(), "codex-home-"));
+    writeRollout(home, "2026/07/20", "rollout-t.jsonl", [
+      metaLine("thread-t", "/tmp/proj", "2026-07-20T10:00:00Z"),
+      userItem("y".repeat(DISCOVERED_TITLE_MAX + 50)),
+    ]);
+    const file = join(home, "sessions", "2026", "07", "20", "rollout-t.jsonl");
+    utimesSync(file, new Date(5_000), new Date(5_000));
+    const told: (number | undefined)[] = [];
+    const sessions = discoverRecentCodexSessions(
+      {
+        include: (session) => {
+          told.push(session.mtimeMs);
+          return true;
+        },
+      },
+      home,
+    );
+    expect(told).toEqual([statSync(file).mtimeMs]);
+    expect(sessions[0]!.firstMessage).toBe("y".repeat(DISCOVERED_TITLE_MAX));
   });
 
   it("returns recent sessions across all cwds with file path, newest first", () => {

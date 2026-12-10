@@ -198,6 +198,37 @@ test("image-only drafts retain files after rejection and release them on accepta
   expect(disposed).toBe(1);
 });
 
+test("confirmed history recovery preserves the phone draft with a fresh delivery identity", async () => {
+  const draft = new MobileMessageDraft();
+  const attachment = {
+    clientId: "picture",
+    file: new File(["content"], "picture.png", { type: "image/png" }),
+  };
+  draft.edit("look");
+  draft.addAttachments([attachment]);
+  await draft.send(
+    async (input) => {
+      input.onUncertain?.("old-intent");
+      return false;
+    },
+    "A",
+    refresh,
+  );
+  expect(draft.deliveryUncertain).toBe(true);
+  draft.retireDeliveryIdentity();
+  expect(draft.deliveryUncertain).toBe(false);
+  expect(draft.text).toBe("look");
+  expect(draft.attachments).toEqual([attachment]);
+  await draft.send(
+    async (input) => {
+      expect(input.clientMessageId).toBeUndefined();
+      return true;
+    },
+    "A",
+    refresh,
+  );
+});
+
 test("a CLI draft identifies its bound room on the shared send path", async () => {
   const draft = new MobileMessageDraft();
   draft.edit("continue the external transcript");

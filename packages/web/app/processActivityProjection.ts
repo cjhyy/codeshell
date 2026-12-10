@@ -1,5 +1,5 @@
 import type { ChatItem } from "../src/lib/streamReducer.js";
-import { browserActivitySummary, isBrowserActivityTool } from "../src/lib/browser-activity.js";
+import { isBrowserActivityTool } from "../src/lib/browser-activity.js";
 import { isInvisibleAssistant } from "./toolDisplayRecords.js";
 
 export type ProcessItem = Extract<ChatItem, { kind: "assistant" | "tool" }>;
@@ -24,8 +24,20 @@ export interface AnswerActivityGroup {
 export interface BrowserActivityGroup {
   kind: "browser-activity";
   id: string;
-  items: Extract<ChatItem, { kind: "tool" }>[];
-  summary?: string;
+  /** Browser tools of one task, with the same agent's progress narration
+   *  between them. Always starts with a tool. */
+  items: ProcessItem[];
+}
+
+type ToolItem = Extract<ChatItem, { kind: "tool" }>;
+
+function isBrowserHandoff(item: ChatItem): boolean {
+  return (
+    item.kind === "tool" &&
+    (!!item.browserTakeover ||
+      !!item.result?.startsWith("Browser handoff: ") ||
+      item.args?.action === "request_takeover")
+  );
 }
 
 export type ProcessActivityRow =
@@ -46,7 +58,17 @@ function hasAnswer(item: AnswerItem): boolean {
  */
 export function projectProcessActivity(
   items: readonly ChatItem[],
-  { running = false, partial = false }: { running?: boolean; partial?: boolean } = {},
+  {
+    running = false,
+    partial = false,
+    standalone,
+    groupToolErrors = false,
+  }: {
+    running?: boolean;
+    partial?: boolean;
+    standalone?: (item: ChatItem) => boolean;
+    groupToolErrors?: boolean;
+  } = {},
 ): ProcessActivityRow[] {
   const rows: ProcessActivityRow[] = [];
   const counts = new Map<string, number>();
@@ -99,26 +121,60 @@ export function projectProcessActivity(
     pending = [];
   };
   let browser: BrowserActivityGroup | undefined;
+  const browserStep = (item: ChatItem | undefined): boolean =>
+    item?.kind === "tool" && isBrowserActivityTool(item.name) && counts.get(item.id) === 1;
+  /** Narration joins only when that agent's next record is another browser
+   *  step of the same task (no second handoff); anything else ends the task. */
+  const continuesBrowserTask = (group: BrowserActivityGroup, from: number): boolean => {
+    const agentId = group.items[0].agentId;
+    for (let next = from; next < items.length; next++) {
+      const candidate = items[next];
+      if (standalone?.(candidate)) return false;
+      if (candidate.kind === "assistant" && candidate.agentId === agentId) continue;
+      return (
+        browserStep(candidate) &&
+        (candidate as ToolItem).agentId === agentId &&
+        !(isBrowserHandoff(candidate) && group.items.some(isBrowserHandoff))
+      );
+    }
+    return false;
+  };
   items.forEach((item, index) => {
-    if (item.kind === "tool" && isBrowserActivityTool(item.name) && counts.get(item.id) === 1) {
+    if (standalone?.(item)) {
       flush();
-      if (!browser || browser.items[0].agentId !== item.agentId) {
+      browser = undefined;
+      rows.push(item);
+      return;
+    }
+    if (browserStep(item)) {
+      const step = item as ToolItem;
+      flush();
+      if (
+        !browser ||
+        browser.items[0].agentId !== step.agentId ||
+        (isBrowserHandoff(step) && browser.items.some(isBrowserHandoff))
+      ) {
         browser = { kind: "browser-activity", id: "browser:" + item.id, items: [] };
         rows.push(browser);
       }
-      browser.items.push(item);
+      browser.items.push(step);
       return;
     }
+    // The reply after an activity renders once as its own answer; the activity
+    // row does not copy its first sentence.
     if (browser && item.kind === "assistant" && item.agentId === browser.items[0].agentId) {
       if (isInvisibleAssistant(item)) return;
       if (!item.text && !item.done) return;
-      browser.summary = browserActivitySummary(item.text);
+      if (item.text && counts.get(item.id) === 1 && continuesBrowserTask(browser, index + 1)) {
+        browser.items.push(item);
+        return;
+      }
     }
     browser = undefined;
     const eligible =
       (item.kind === "assistant" ||
         (item.kind === "tool" &&
-          !item.error &&
+          (groupToolErrors || !item.error) &&
           !item.browserTakeover &&
           !(item.name === "browser_observe" && item.result?.startsWith("Browser handoff: ")) &&
           !(item.name === "browser_act" && item.args?.action === "request_takeover"))) &&

@@ -6,11 +6,21 @@ import type { CcRoomReads } from "./cc-room-reads.js";
 import type { MemoryReads } from "./memory-contracts.js";
 import type { WorkspaceReadContracts } from "./workspace-read-contracts.js";
 import type { ConfigurationReadContracts } from "./configuration-read-contracts.js";
+import type { ApprovalLogReads } from "./approval-log.js";
 
 /** The workbench port advertises each supported read separately. Add a fixed
  * business method here and register its parser/implementation in the Host. */
 export interface DesktopBusinessReads
-  extends WorkbenchRoomReads, MarketplaceReads, ProfileLibraryReads, ActivityReads, CcRoomReads, MemoryReads, ConfigurationReadContracts, WorkspaceReadContracts {
+  extends
+    WorkbenchRoomReads,
+    MarketplaceReads,
+    ProfileLibraryReads,
+    ActivityReads,
+    CcRoomReads,
+    MemoryReads,
+    ConfigurationReadContracts,
+    WorkspaceReadContracts,
+    ApprovalLogReads {
   "external/available": {
     params: Record<string, never>;
     result: import("./shell-business-contracts.js").ShellBusinessOperations["external-runtime/available"]["result"];
@@ -25,11 +35,6 @@ export interface DesktopBusinessReads
   "mimi/recentSessions": {
     params: { sinceDays: import("./mimi-recent-sessions.js").MimiRecentRange };
     result: import("./mimi-recent-sessions.js").MimiRecentSessionsSnapshot;
-  };
-  /** `generate: true` makes one background-model call; only the workbench button sends it. */
-  "mimi/recentSummary": {
-    params: import("./mimi-recent-sessions.js").MimiRecentSummaryParams;
-    result: import("./mimi-recent-sessions.js").MimiRecentSummary | null;
   };
   "mimi/segmentMessages": { params:{start:number;end:number};result: import("../preload/pet-api.js").PetSegmentMessage[] };
   "mimi/workMemory": {

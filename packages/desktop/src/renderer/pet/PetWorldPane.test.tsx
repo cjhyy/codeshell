@@ -3,7 +3,8 @@ import type { PetProjectionSnapshot, PetWorkInboxSnapshot } from "../../preload/
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
+import { installFocusFake } from "../test-utils/focusFake";
+import { ensureMiniDom, flushMicrotasks, waitForRender } from "../test-utils/renderHook";
 import { DialogProvider } from "../ui/DialogProvider";
 import type { PetLongTask } from "../../preload/types";
 import { INERT_PET_CONTEXT, PetStateContext } from "./PetStateProvider";
@@ -170,7 +171,6 @@ describe("PetWorldPane", () => {
         getDismissedWorkItemIds: async () => ({ revision: 1, dismissedIds: [] }),
         updateDismissedWorkItemIds: async () => ({ revision: 1, dismissedIds: [] }),
         onDismissedWorkItemIdsChanged: () => () => undefined,
-        getRecentSummary: async () => null,
         getRecentSessions: async (params: unknown) => {
           reads.push(params);
           return {
@@ -620,5 +620,191 @@ describe("PetWorldPane", () => {
     await act(async () => root.unmount());
     if (originalCodeshell === undefined) delete testWindow.codeshell;
     else testWindow.codeshell = originalCodeshell;
+  });
+
+  test("the Focus tab reads nothing until it is chosen", async () => {
+    const { fake, restore } = installFocusFake({
+      pet: {
+        getDismissedWorkItemIds: async () => ({ revision: 1, dismissedIds: [] }),
+        updateDismissedWorkItemIds: async () => ({ revision: 1, dismissedIds: [] }),
+        onDismissedWorkItemIdsChanged: () => () => undefined,
+      },
+    });
+    const container = document.createElement("div") as unknown as HTMLElement;
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <DialogProvider>
+            <PetWorldPane projection={reclaimed} status="ready" now={2_000} />
+          </DialogProvider>,
+        );
+        await flushMicrotasks();
+      });
+      expect(textOf(findElementByProp(container, "data-pet-rail-view", "focus"))).toBe("Focus");
+      expect(fake.reads).toEqual([]);
+      await act(async () => {
+        reactPropsOf(findElementByProp(container, "data-pet-rail-view", "focus")).onClick();
+        await flushMicrotasks();
+      });
+      await waitForRender("the Focus tab", () => textOf(container).includes("还没有整理过"));
+      expect(fake.reads).toEqual([{ view: "overview" }]);
+    } finally {
+      await act(async () => root.unmount());
+      restore();
+    }
+  });
+
+  test("a Focus record opens its session through the workbench's navigation", async () => {
+    const focusId = "11111111-1111-4111-8111-111111111111";
+    const { fake, restore } = installFocusFake({
+      pet: {
+        getDismissedWorkItemIds: async () => ({ revision: 1, dismissedIds: [] }),
+        updateDismissedWorkItemIds: async () => ({ revision: 1, dismissedIds: [] }),
+        onDismissedWorkItemIdsChanged: () => () => undefined,
+      },
+    });
+    fake.read = async (query) =>
+      query.view === "overview"
+        ? {
+            items: [
+              {
+                id: focusId,
+                title: "0.12 发版",
+                note: "",
+                closed: false,
+                revision: 1,
+                createdAt: 1,
+                updatedAt: 1,
+                lastAt: 1_500,
+                sessions: 1,
+              },
+            ],
+            other: { lastAt: 0, sessions: 0 },
+            ignored: [],
+            status: { lastRunAt: 1_500, left: 0, skipped: 0, bytes: 0, full: false },
+          }
+        : {
+            item: null,
+            days: [
+              {
+                day: "2026-12-08",
+                records: [
+                  {
+                    session: "codeshell:s-1",
+                    day: "2026-12-08",
+                    item: focusId,
+                    text: "修提醒回执重复发送",
+                    title: "提醒回执",
+                    source: "codeshell",
+                    at: 1_500,
+                  },
+                ],
+              },
+            ],
+            more: false,
+          };
+    const requests: unknown[] = [];
+    const container = document.createElement("div") as unknown as HTMLElement;
+    const root = createRoot(container);
+    const click = (prop: string, value: string) =>
+      act(async () => {
+        reactPropsOf(findElementByProp(container, prop, value)).onClick();
+        await flushMicrotasks();
+      });
+    try {
+      await act(async () => {
+        root.render(
+          <DialogProvider>
+            <PetWorldPane
+              projection={reclaimed}
+              status="ready"
+              now={2_000}
+              onNavigate={(request) => requests.push(request)}
+            />
+          </DialogProvider>,
+        );
+        await flushMicrotasks();
+      });
+      await click("data-pet-rail-view", "focus");
+      await waitForRender("the Focus list", () =>
+        Boolean(findElementByProp(container, "data-focus-item", focusId)),
+      );
+      await click("data-focus-item", focusId);
+      await waitForRender("the record", () => textOf(container).includes("修提醒回执重复发送"));
+      await click("data-focus-record-open", "codeshell:s-1|2026-12-08");
+      expect(requests).toEqual([{ agentSessionId: "s-1", snapshotVersion: 1, generation: 0 }]);
+    } finally {
+      await act(async () => root.unmount());
+      restore();
+    }
+  });
+
+  test("去看 after 整理 in recent sessions opens the Focus tab", async () => {
+    const { fake, restore } = installFocusFake({
+      getSettings: async () => ({ pet: {} }),
+      pet: {
+        getDismissedWorkItemIds: async () => ({ revision: 1, dismissedIds: [] }),
+        updateDismissedWorkItemIds: async () => ({ revision: 1, dismissedIds: [] }),
+        onDismissedWorkItemIdsChanged: () => () => undefined,
+        getRecentSessions: async () => ({
+          refreshedAt: 1_900,
+          sinceDays: 1,
+          sources: { claude: { enabled: false }, codex: { enabled: false } },
+          sessions: [],
+        }),
+      },
+    });
+    fake.read = async (query) =>
+      query.view === "days"
+        ? { days: [], more: false }
+        : {
+            items: [],
+            other: { lastAt: 0, sessions: 0 },
+            ignored: [],
+            status: { lastRunAt: 1_900, left: 0, skipped: 0, bytes: 0, full: false },
+          };
+    fake.organize = async () => ({
+      state: "idle",
+      last: {
+        status: "done",
+        at: 1_900,
+        trigger: "manual",
+        sessions: 2,
+        records: 2,
+        newItems: 1,
+        items: 1,
+        left: 0,
+      },
+    });
+    const container = document.createElement("div") as unknown as HTMLElement;
+    const root = createRoot(container);
+    const click = (prop: string, value?: string) =>
+      act(async () => {
+        reactPropsOf(findElementByProp(container, prop, value)).onClick();
+        await flushMicrotasks();
+      });
+    try {
+      await act(async () => {
+        root.render(
+          <DialogProvider>
+            <PetWorldPane projection={reclaimed} status="ready" now={2_000} />
+          </DialogProvider>,
+        );
+        await flushMicrotasks();
+      });
+      await click("data-pet-rail-view", "recent");
+      await waitForRender("the run's line", () =>
+        textOf(container).includes("已整理 2 个会话，归入 1 个 Focus"),
+      );
+      await click("data-pet-recent-show-focus");
+      expect(
+        reactPropsOf(findElementByProp(container, "data-pet-rail-view", "focus"))["aria-pressed"],
+      ).toBe(true);
+      expect(findElementByProp(container, "data-focus-pane")).toBeDefined();
+    } finally {
+      await act(async () => root.unmount());
+      restore();
+    }
   });
 });

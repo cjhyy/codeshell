@@ -201,6 +201,30 @@ test("fresh UI ownership can be assigned once; navigation before the first recei
   await expect(Promise.resolve(f.ledger("next").prepare(f.plan))).rejects.toThrow();
 });
 
+function sharedUnownedRun() {
+  // Mimi's Session and hosted automations publish to a shared view and have no
+  // owning window. Spectators get output only; the Run's executor keeps custody.
+  const f = fixture();
+  f.server.setOwner(f.sid, null);
+  f.server.setStreamView(f.sid, true);
+  f.start();
+  return { f, ledger: f.ledger() };
+}
+
+test("a shared stream view does not revoke the unowned Session's own Run", async () => {
+  const { f, ledger } = sharedUnownedRun();
+  expect((await ledger.prepare(f.plan)).state).toBe("planned");
+  expect(await ledger.sealForFinalization(f.sid)).toBe(false);
+});
+
+test("deleting a shared, unowned Session still fences its Run", async () => {
+  const { f, ledger } = sharedUnownedRun();
+  expect(await ledger.hasUnverifiedWrites(f.sid)).toBe(false);
+  f.server.setDeleting(f.sid, true);
+  f.server.setDeleting(f.sid, false);
+  await expect(Promise.resolve(ledger.prepare(f.plan))).rejects.toThrow();
+});
+
 test("a process-local Run uses the protected ledger without adopting a durable identity", async () => {
   const f = fixture();
   const ephemeralId = "qchat-fixture";

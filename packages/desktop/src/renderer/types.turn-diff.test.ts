@@ -333,7 +333,7 @@ describe("execution snapshots and DriveAgent completions", () => {
         added: 0,
         removed: 0,
         count: 1,
-        origin: { kind: "external-agent", sourceId: "drive:/repo" },
+        origin: { kind: "external-agent", sourceId: "drive:/repo", taskCwd: "/repo" },
       },
     ]);
     expect(cards(state)[0].sessionDiffs).toEqual([]);
@@ -357,7 +357,7 @@ describe("execution snapshots and DriveAgent completions", () => {
         added: 1,
         removed: 1,
         count: 2,
-        origin: { kind: "external-agent", sourceId: "drive:/repo" },
+        origin: { kind: "external-agent", sourceId: "drive:/repo", taskCwd: "/repo" },
       },
     ]);
     expect(diffs.join("\n")).toContain("+B");
@@ -413,7 +413,7 @@ describe("execution snapshots and DriveAgent completions", () => {
         added: 0,
         removed: 0,
         count: 1,
-        origin: { kind: "external-agent", sourceId: "drive:/repo" },
+        origin: { kind: "external-agent", sourceId: "drive:/repo", taskCwd: "/repo" },
       },
     ]);
     expect(cards(state)[0].sessionDiffs).toEqual([]);
@@ -433,7 +433,7 @@ describe("execution snapshots and DriveAgent completions", () => {
         added: 1,
         removed: 1,
         count: 2,
-        origin: { kind: "external-agent", sourceId: "drive:/repo" },
+        origin: { kind: "external-agent", sourceId: "drive:/repo", taskCwd: "/repo" },
       },
     ]);
     expect(cards(state)[0].sessionDiffs![0].path).toBe("/repo/src/a.ts");
@@ -481,7 +481,7 @@ describe("execution snapshots and DriveAgent completions", () => {
         added: 0,
         removed: 0,
         count: 1,
-        origin: { kind: "external-agent", sourceId: "drive:/owned path" },
+        origin: { kind: "external-agent", sourceId: "drive:/owned path", taskCwd: "/owned path" },
       },
     ]);
     expect(state.messages.some((message) => message.kind === "system" && message.turnDiff)).toBe(

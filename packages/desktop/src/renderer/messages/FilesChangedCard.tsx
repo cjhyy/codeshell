@@ -286,7 +286,9 @@ function FilesChangedCardImpl({ message, cwd, sessionId, isLatest }: Props) {
                           .replace(/\\/g, "/")
                           .startsWith(cwd.replace(/\\/g, "/").replace(/\/$/, "") + "/") &&
                         /^(?:\/|[A-Za-z]:)/.test(f.path.replace(/\\/g, "/"))
-                          ? t("externalFiles.outside")
+                          ? f.origin.taskCwd
+                            ? t("externalFiles.outsideWithTask", { cwd: f.origin.taskCwd })
+                            : t("externalFiles.outside")
                           : null,
                         f.origin.observedAt === undefined ? t("externalFiles.legacy") : null,
                       ]

@@ -1,4 +1,3 @@
-import React from "react";
 import type {
   DesktopPreferenceAction,
   DesktopPreferenceApi,
@@ -9,7 +8,6 @@ import { setAccountUILanguage } from "../uiLanguage.js";
 
 const empty: DesktopPreferenceView = { sequence: -1, loading: false, saving: false };
 let view = empty;
-const listeners = new Set<() => void>();
 let api: DesktopPreferenceApi | undefined;
 function receive(next: DesktopPreferenceView) {
   if (next.sequence <= view.sequence) return;
@@ -17,20 +15,6 @@ function receive(next: DesktopPreferenceView) {
   const data = next.module?.status === "ready" ? next.module.data : undefined;
   setDesktopAccountTheme(data?.themeMode);
   setAccountUILanguage(data?.uiLanguage);
-  for (const notify of listeners) notify();
-}
-function subscribe(notify: () => void) {
-  listeners.add(notify);
-  return () => {
-    listeners.delete(notify);
-  };
-}
-export function useDesktopPreferenceView() {
-  return React.useSyncExternalStore(
-    subscribe,
-    () => view,
-    () => empty,
-  );
 }
 export async function desktopPreferenceRequest(action: DesktopPreferenceAction) {
   const owner = api;
@@ -56,7 +40,6 @@ export function startDesktopPreferences(owner?: DesktopPreferenceApi) {
     view = empty;
     setDesktopAccountTheme(undefined);
     setAccountUILanguage(undefined);
-    for (const notify of listeners) notify();
   };
   window.addEventListener("pagehide", dispose, { once: true });
   return dispose;

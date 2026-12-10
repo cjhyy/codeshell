@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
-import { archivePetSessionsBySelector, type PetArchivableSession } from "./pet-session-archive";
+import type { PetLongTask } from "@cjhyy/code-shell-pet";
+import {
+  archivePetSessionsBySelector,
+  closePetTasksForArchivedSession,
+  type PetArchivableSession,
+} from "./pet-session-archive";
 
 const desktop = (id: string, archivedAt?: number): PetArchivableSession => ({
   engineSessionId: id,
@@ -78,5 +83,46 @@ describe("archivePetSessionsBySelector", () => {
       }),
     ).rejects.toThrow("已归档 1 个 Session，但工作列表刷新失败：refresh unavailable");
     expect(writes).toEqual(["one"]);
+  });
+});
+
+describe("closePetTasksForArchivedSession", () => {
+  const task = (id: string, sessionId: string, status: PetLongTask["status"]) =>
+    ({ id, sessionId, status }) as PetLongTask;
+
+  test("cancels and clears ended work on the archived Session, leaving live work alone", async () => {
+    const calls: string[] = [];
+    const closed = await closePetTasksForArchivedSession(
+      {
+        getSnapshot: async () => ({
+          revision: 1,
+          observedAt: 1,
+          tasks: [
+            task("failed", "archived", "failed"),
+            task("stopped", "archived", "interrupted"),
+            task("running", "archived", "running"),
+            task("cannot-cancel", "archived", "paused"),
+            task("elsewhere", "other", "failed"),
+          ],
+        }),
+        control: async ({ taskId }) => {
+          calls.push(`cancel:${taskId}`);
+          return taskId === "cannot-cancel"
+            ? { ok: false, code: "worker-error", message: "busy" }
+            : { ok: true, task: task(taskId, "archived", "cancelled") };
+        },
+        clearTerminalTask: async (taskId) => void calls.push(`clear:${taskId}`),
+      },
+      "archived",
+      (taskId) => calls.push(`error:${taskId}`),
+    );
+    expect(closed).toEqual(["failed", "stopped"]);
+    expect(calls).toEqual([
+      "clear:failed",
+      "cancel:stopped",
+      "clear:stopped",
+      "cancel:cannot-cancel",
+      "error:cannot-cancel",
+    ]);
   });
 });

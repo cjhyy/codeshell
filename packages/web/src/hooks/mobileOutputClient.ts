@@ -407,10 +407,16 @@ export class MobileOutputClient {
       const reply = await this.request(selection, "session.historyView", before ? { before } : {});
       if (!this.current(selection) || selection.failed) throw new Error("Recovery cancelled");
       const result = reply.result;
+      // An "ok" view is bounded (1 MiB) by validateMobileHistoryView, which every
+      // caller runs; serializing the whole reply again here only doubled the
+      // phone's work. The envelope and non-view statuses keep their own bound.
       if (
         !result ||
         typeof result !== "object" ||
-        new TextEncoder().encode(JSON.stringify(reply)).length > 1024 * 1024 + 16 * 1024
+        new TextEncoder().encode(
+          JSON.stringify({ ...reply, result: result.status === "ok" ? null : result }),
+        ).length >
+          16 * 1024
       )
         throw new Error("Invalid history view reply");
       if (

@@ -65,6 +65,18 @@ function sessionState(
 }
 
 const ENDED_QUIETLY = new Set<PetLongTask["status"]>(["completed", "cancelled"]);
+/** Record states that mean the work ended without success. */
+const ENDED_UNSUCCESSFULLY = new Set<PetLongTask["status"]>(["failed", "interrupted"]);
+
+/** When a record's work last ended (or was last heard of). */
+function endedAt(task: PetLongTask): number {
+  return task.completedAt ?? task.updatedAt;
+}
+
+/** The record once opened its session: a run was bound or the worker started it. */
+function openedSession(task: PetLongTask): boolean {
+  return task.runId !== undefined || task.startedAt !== undefined;
+}
 
 function basename(path: string): string {
   const parts = path.split(/[\\/]+/).filter(Boolean);
@@ -141,6 +153,19 @@ export function buildPetProgress(
     list.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
 
+  /** Request (root) → its records, so a later success anywhere in it is visible. */
+  const byRequest = new Map<string, PetLongTask[]>();
+  for (const task of tasks) {
+    const id = root(task.id);
+    byRequest.set(id, [...(byRequest.get(id) ?? []), task]);
+  }
+  /** Whether the same session or request completed after `since`. */
+  const succeededSince = (sessionId: string, roots: Iterable<string>, since: number) => {
+    const related = [...(bySession.get(sessionId) ?? [])];
+    for (const id of roots) related.push(...(byRequest.get(id) ?? []));
+    return related.some((task) => task.status === "completed" && endedAt(task) > since);
+  };
+
   const sessionById = new Map(sessions.map((s) => [s.agentSessionId, s]));
   const rows: ProgressRow[] = [];
   /** Request (root) → session id → that session's row ids. */
@@ -194,6 +219,20 @@ export function buildPetProgress(
         ? taskProgressState(mimi.current)
         : (state ?? (mimi ? taskProgressState(mimi.current) : undefined));
     if (!resolved) return;
+    // A failure is settled once the same session or request later succeeded.
+    if (resolved === "next" && found) {
+      const failure =
+        mimi && !mimi.stale && !live && ENDED_UNSUCCESSFULLY.has(mimi.current.status)
+          ? endedAt(mimi.current)
+          : item.state === "failed"
+            ? item.lastActivityAt
+            : undefined;
+      if (
+        failure !== undefined &&
+        succeededSince(item.navigation.agentSessionId, found.roots, failure)
+      )
+        return;
+    }
     rows.push({
       id: item.id,
       title: item.title,
@@ -221,6 +260,12 @@ export function buildPetProgress(
     const found = delegationFor(sid, undefined)!;
     // Ended work whose session is not listed is treated like any other unlisted session.
     if (found.mimi.stale || ENDED_QUIETLY.has(found.mimi.current.status)) continue;
+    // The full catalog lists every session that still exists unarchived, so a
+    // session that was opened but is gone has been archived, deleted or hidden:
+    // nothing is left to take up. Unfinished work and a launch that never opened
+    // its session still stand in for it.
+    if (openedSession(found.mimi.current) && taskProgressState(found.mimi.current) === "next")
+      continue;
     add(itemFromTask(found.mimi.current), undefined, found);
   }
   for (const members of requests.values()) {

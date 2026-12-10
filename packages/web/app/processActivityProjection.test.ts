@@ -209,7 +209,6 @@ test("parallel agents keep pending work live without reviving an older user's un
   ]);
 });
 
-
 test("browser activity preserves its first key and takes only the following model sentence", () => {
   const browser = (id: string, done = true): ChatItem => ({
     kind: "tool",
@@ -226,9 +225,9 @@ test("browser activity preserves its first key and takes only the following mode
   expect(projected[0]).toMatchObject({
     kind: "browser-activity",
     id: active.id,
-    summary: "Checked the page.",
     items: [{ id: "one" }, { id: "two" }],
   });
+  expect(JSON.stringify(projected[0])).not.toContain("Checked the page");
   expect(projected[1].kind).toBe("answer");
   const separated = projectProcessActivity([browser("one"), tool("middle"), browser("two")]);
   expect(separated.map((item) => item.kind)).toEqual([
@@ -246,7 +245,48 @@ test("browser activity summary drops inline Markdown markers from the model's se
   expect(browserActivitySummary("Opened `config.json` in __the__ editor. Next.")).toBe(
     "Opened config.json in the editor.",
   );
-  expect(browserActivitySummary("See [the docs](https://example.com/a.b). More.")).toBe("See the docs.");
+  expect(browserActivitySummary("See [the docs](https://example.com/a.b). More.")).toBe(
+    "See the docs.",
+  );
   expect(browserActivitySummary("## Done here. Rest")).toBe("Done here.");
   expect(browserActivitySummary("17*23 = 391. ok")).toBe("17*23 = 391.");
+});
+
+test("one browser task joins across the same agent's narration, and only that", () => {
+  const step = (id: string, extra: Partial<ChatItem> = {}): ChatItem =>
+    ({ kind: "tool", id, name: "browser_observe", done: true, ...extra }) as ChatItem;
+  const handoff = (id: string) =>
+    step(id, { name: "browser_act", args: { action: "request_takeover" } } as any);
+  const say = (id: string, text: string, agentId?: string): ChatItem =>
+    ({ ...assistant(id, text), agentId }) as ChatItem;
+  const ids = (rows: unknown[]) =>
+    rows.flatMap((row: any) => (row.items ? row.items.map((item: any) => item.id) : [row.id]));
+
+  const items = [
+    step("nav"),
+    say("note", "Opened, checking."),
+    step("look"),
+    handoff("hand"),
+    say("final", "Please finish."),
+  ];
+  const rows = projectProcessActivity(items);
+  expect(rows.map((row) => row.kind)).toEqual(["browser-activity", "answer"]);
+  expect((rows[0] as any).id).toBe("browser:nav");
+  expect(ids(rows)).toEqual(items.map((item) => item.id));
+
+  // Another tool, another agent or a second handoff ends the task.
+  for (const between of [
+    { kind: "tool", id: "bash", name: "Bash", done: true } as ChatItem,
+    say("other", "Child note.", "child"),
+  ]) {
+    const separated = projectProcessActivity([step("a"), say("n", "Note."), between, step("b")]);
+    expect(separated.filter((row) => row.kind === "browser-activity")).toHaveLength(2);
+  }
+  const twoHandoffs = projectProcessActivity([handoff("h1"), say("n", "Again."), handoff("h2")]);
+  expect(twoHandoffs.map((row) => row.kind)).toEqual([
+    "browser-activity",
+    "answer",
+    "browser-activity",
+  ]);
+  expect(ids(twoHandoffs)).toEqual(["h1", "n", "h2"]);
 });

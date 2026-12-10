@@ -2379,4 +2379,88 @@ describe("one interpretation for the long task and the notice rules", () => {
       ],
     ]);
   });
+  test("a user run that replaces the task's unfinished run interrupts it instead of adopting it", async () => {
+    const h = await harness();
+    const launch = await h.coordinator.startDelegation({
+      clientMessageId: "runtime-swap",
+      task: "Fix image sending",
+      workspacePath: "/work/app",
+    });
+    const original = h.identity(launch.sessionId);
+    h.tick(2_000);
+    // Switching the Session to another runtime replays the last message as a
+    // user run; the provider does not echo the submit id, only the trigger.
+    await observeSessionEvent(h.coordinator, launch.sessionId, {
+      type: "session_started",
+      sessionId: launch.sessionId,
+      promptTokens: 0,
+      runId: "claude-run",
+      previousRunId: original.runId,
+      trigger: "user",
+    });
+    expect(h.store.get(launch.taskId)).toMatchObject({
+      status: "interrupted",
+      runId: original.runId,
+    });
+    // Approvals in later runs of the Session do not revive the task.
+    h.projection.emit({
+      kind: "pending-upsert",
+      version: 2,
+      generation: 1,
+      observedAt: 2_100,
+      pending: {
+        agentSessionId: launch.sessionId,
+        requestId: "later-approval",
+        workerGeneration: 1,
+        kind: "tool_approval",
+        title: "Approve Bash",
+        createdAt: 2_100,
+        status: "pending",
+      },
+    });
+    await Bun.sleep(10);
+    expect(h.store.get(launch.taskId)?.status).toBe("interrupted");
+  });
+
+  test("a background wake still continues the task's run", async () => {
+    const h = await harness();
+    const launch = await h.coordinator.startDelegation({
+      clientMessageId: "background-wake",
+      task: "Wait for the build",
+      workspacePath: "/work/app",
+    });
+    await observeSessionEvent(h.coordinator, launch.sessionId, {
+      type: "session_started",
+      sessionId: launch.sessionId,
+      promptTokens: 0,
+      runId: "wake-run",
+      previousRunId: h.identity(launch.sessionId).runId,
+      trigger: "background_wake",
+    });
+    expect(h.store.get(launch.taskId)).toMatchObject({ status: "running", runId: "wake-run" });
+  });
+
+  test("restore closes a task whose Session already finished a later run", async () => {
+    const h = await harness();
+    const launch = await h.coordinator.startDelegation({
+      clientMessageId: "stuck-running",
+      task: "Fix image sending",
+      workspacePath: "/work/app",
+    });
+    expect(h.store.get(launch.taskId)?.status).toBe("running");
+    const session = {
+      agentSessionId: launch.sessionId,
+      runId: "later-run",
+      runState: "terminal" as const,
+      queueDepth: 0,
+      lastActivityAt: 5_000,
+      pendingDecisionCount: 0,
+      terminal: { status: "completed" as const, at: 5_000, runId: "later-run" },
+      freshness: { source: "disk" as const, observedAt: 5_100, workerState: "active" as const },
+    };
+    h.projection.setSnapshot({ ...emptySnapshot(), sessions: [session], observedAt: 5_100 });
+    h.projection.emit({ kind: "reset", version: 2, generation: 1, observedAt: 5_100 });
+    await waitForTaskStatus(h.store, launch.taskId, "interrupted");
+    expect(h.store.get(launch.taskId)?.runId).toBe(h.identity(launch.sessionId).runId);
+  });
 });

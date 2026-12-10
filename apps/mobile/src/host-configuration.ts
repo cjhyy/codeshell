@@ -46,7 +46,11 @@ export interface HostModelPreset {
 
 export interface HostConfiguration {
   workspace: { path: string; settingsScope?: "local" | "user"; skillDirectories: string[] };
-  defaults: { text?: string; auxText?: string };
+  defaults: {
+    text?: string;
+    auxText?: string;
+    permissionMode?: "default" | "acceptEdits" | "bypassPermissions" | "plan";
+  };
   connections: HostConnection[];
   catalog: Array<{
     id: string;
@@ -71,6 +75,31 @@ export interface HostConfiguration {
 }
 
 const PATH = "/api/v1/configuration";
+
+/**
+ * The last snapshot read per computer and workspace, so returning to Settings
+ * shows it at once while a fresh read runs. Keyed by the computer's API object:
+ * another computer never sees this one's settings.
+ */
+const snapshots = new WeakMap<WorkbenchApi, Map<string, HostConfiguration>>();
+const snapshotKey = (path: string, cwd: string | undefined) => JSON.stringify([path, cwd ?? null]);
+export function cachedHostConfiguration(
+  api: WorkbenchApi,
+  path: string,
+  cwd: string | undefined,
+): HostConfiguration | null {
+  return snapshots.get(api)?.get(snapshotKey(path, cwd)) ?? null;
+}
+export function rememberHostConfiguration(
+  api: WorkbenchApi,
+  path: string,
+  cwd: string | undefined,
+  value: HostConfiguration,
+): void {
+  let entries = snapshots.get(api);
+  if (!entries) snapshots.set(api, (entries = new Map()));
+  entries.set(snapshotKey(path, cwd), value);
+}
 
 function valid(value: HostConfiguration, global: boolean): HostConfiguration {
   if (
@@ -111,7 +140,9 @@ export function useHostConfiguration(
   global = false,
 ) {
   const path = global ? PATH + "/global" : PATH;
-  const [value, setValue] = useState<HostConfiguration | null>(null);
+  const [value, setValue] = useState<HostConfiguration | null>(() =>
+    enabled ? cachedHostConfiguration(api, path, cwd) : null,
+  );
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -126,6 +157,7 @@ export function useHostConfiguration(
     try {
       const next = valid(await api.read<HostConfiguration>(path, cwd), global);
       if (id === request.current) {
+        rememberHostConfiguration(api, path, cwd, next);
         setValue(next);
         return next;
       }
@@ -138,7 +170,7 @@ export function useHostConfiguration(
   }, [api, cwd, enabled, path, global]);
 
   useEffect(() => {
-    setValue(null);
+    setValue(enabled ? cachedHostConfiguration(api, path, cwd) : null);
     setSaving(false);
     setLoading(false);
     writing.current = false;
@@ -146,12 +178,16 @@ export function useHostConfiguration(
     return () => {
       request.current++;
     };
-  }, [enabled, refresh]);
+  }, [api, path, cwd, enabled, refresh]);
 
   const write = useCallback(
     async (
       change:
         | ({ resource: "connections" } & ConnectionEdit)
+        | {
+            resource: "permissions";
+            mode: NonNullable<HostConfiguration["defaults"]["permissionMode"]>;
+          }
         | { resource: "defaults"; text?: string; auxText?: string | null }
         | { resource: "skills" | "plugins" | "mcp"; name: string; enabled: boolean },
     ) => {
@@ -193,6 +229,7 @@ export function useHostConfiguration(
         }
         if (id !== request.current) return false;
         if (next.workspace.path !== workspace) throw new Error("项目已切换，请刷新设置。");
+        rememberHostConfiguration(api, path, cwd, next);
         setValue(next);
         return true;
       } catch (cause) {
@@ -205,7 +242,7 @@ export function useHostConfiguration(
         }
       }
     },
-    [api, enabled, value, global, path],
+    [api, enabled, value, global, path, cwd],
   );
 
   return { value, error, loading, saving, refresh, write };

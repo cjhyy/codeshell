@@ -13,6 +13,7 @@ import {
   rawApprovalResolvedRoute,
   approvalMatchesRoute,
   selectSessionReplayEntries,
+  mergeSessionListPage,
 } from "./remoteAppSync";
 import {
   MAX_ROOMS_WITH_APPROVALS,
@@ -222,5 +223,66 @@ describe("remote terminal channel", () => {
     expect(ctrlSequence("[")).toBe("\x1b");
     expect(ctrlSequence("1")).toBe("1");
     expect(ctrlSequence("ab")).toBe("ab");
+  });
+});
+
+describe("mergeSessionListPage", () => {
+  const row = (id: string, awaitingApproval?: boolean) => ({
+    id,
+    title: id,
+    cwd: "/p",
+    updatedAt: 1,
+    origin: "desktop" as const,
+    ...(awaitingApproval ? { awaitingApproval } : {}),
+  });
+  const badges = (rows: ReturnType<typeof row>[]) =>
+    rows.map((session) => [session.id, Boolean(session.awaitingApproval)]);
+
+  test("a refreshed first page replaces the catalog unless older rows are kept", () => {
+    const previous = [row("a"), row("old")];
+    const replace = { append: false, retain: false };
+    const keep = { append: false, retain: true };
+    expect(mergeSessionListPage(previous, { sessions: [row("b")] }, replace)).toEqual([row("b")]);
+    expect(
+      mergeSessionListPage(previous, { sessions: [row("a"), row("b")] }, keep).map((s) => s.id),
+    ).toEqual(["a", "b", "old"]);
+  });
+
+  test("kept rows take their approval badge from the host's complete waiting set", () => {
+    const previous = [row("a"), row("stale", true), row("old")];
+    const merged = mergeSessionListPage(
+      previous,
+      { sessions: [row("a")], awaitingApprovalSessionIds: ["old"] },
+      { append: false, retain: true },
+    );
+    expect(badges(merged)).toEqual([
+      ["a", false],
+      ["stale", false],
+      ["old", true],
+    ]);
+  });
+
+  test("an older host without the waiting set leaves kept rows as they were", () => {
+    const previous = [row("stale", true)];
+    const merged = mergeSessionListPage(
+      previous,
+      { sessions: [row("a")] },
+      { append: false, retain: true },
+    );
+    expect(merged[1]).toBe(previous[0]);
+  });
+
+  test("an appended page refreshes the badges of rows loaded before it", () => {
+    const previous = [row("a", true), row("b")];
+    const merged = mergeSessionListPage(
+      previous,
+      { sessions: [row("c", true)], awaitingApprovalSessionIds: ["b", "c"] },
+      { append: true, retain: false },
+    );
+    expect(badges(merged)).toEqual([
+      ["a", false],
+      ["b", true],
+      ["c", true],
+    ]);
   });
 });

@@ -24,6 +24,8 @@ export function ruleTitle(rule: PetNoticeRuleSummary, t: TFunction): string {
       return t(`mimiSettings.rules.title.${rule.brief ?? "morning"}`);
     case "system-heartbeat":
       return t("mimiSettings.rules.title.heartbeat");
+    case "system-focus":
+      return t("mimiSettings.rules.title.focusOrganize");
     case "schedule":
       return rule.title ?? rule.sessionTitle ?? t("mimiSettings.rules.untitledSession");
     default:
@@ -66,6 +68,7 @@ export function ruleWhen(rule: PetNoticeRuleSummary, t: TFunction, lang: string)
     case "all-sessions":
       return t("mimiSettings.rules.when.allSessions", { events: eventsText(rule, t) });
     case "system-brief":
+    case "system-focus":
       return t("mimiSettings.rules.when.daily", { time: rule.dailyAt ?? "" });
     case "system-heartbeat":
       return t("mimiSettings.rules.when.heartbeat", {
@@ -130,6 +133,8 @@ export function ruleTarget(rule: PetNoticeRuleSummary, t: TFunction): string {
           : "mimiSettings.rules.target.chatGroup",
         { channel: target.label },
       );
+    case "focus":
+      return t("mimiSettings.rules.target.focus");
   }
 }
 
@@ -139,9 +144,14 @@ export function ruleLast(
   lang: string,
 ): string | undefined {
   if (rule.lastFiredAt === undefined) return undefined;
+  const outcome = rule.lastOutcome ?? "notified";
   return t("mimiSettings.rules.last", {
     time: ruleTime(rule.lastFiredAt, lang),
-    outcome: t(`mimiSettings.rules.outcome.${rule.lastOutcome ?? "notified"}`),
+    // The daily Focus organize tells no one: it organized, or it did not.
+    outcome:
+      rule.kind === "system-focus" && (outcome === "notified" || outcome === "failed")
+        ? t(`mimiSettings.rules.outcome.${outcome === "notified" ? "organized" : "notOrganized"}`)
+        : t(`mimiSettings.rules.outcome.${outcome}`),
   });
 }
 

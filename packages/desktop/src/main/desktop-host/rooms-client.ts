@@ -140,7 +140,20 @@ export class NativeRooms {
     }
     if (event.type === "ccRoom.unsubscribeTranscript")
       this.observers.remove("mobile:" + viewerId, event.roomId);
-    await this.sendPhone(event, deviceId, viewerId);
+    const value = await this.sendPhone(event, deviceId, viewerId);
+    const roomId = (value as { transcriptRoomId?: unknown } | undefined)?.transcriptRoomId;
+    if (event.type === "ccRoom.openSession" && typeof roomId === "string") {
+      const { sessionId, cwd, kind, transcriptLimit: limit = 150 } = event;
+      const resubscribe = { type: "ccRoom.subscribeTranscript" as const, roomId, sessionId, cwd };
+      this.observers.adopt("mobile:" + viewerId, roomId, (_resume, active) =>
+        this.sendPhone(
+          { ...resubscribe, limit, kind, deviceId, viewerId },
+          deviceId,
+          viewerId,
+          active,
+        ),
+      );
+    }
   }
   private async sendPhone(
     event: AuthenticatedMobileClientEvent,

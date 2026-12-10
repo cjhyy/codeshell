@@ -491,9 +491,15 @@ describe("agent/run model", () => {
       getSessionManager: undefined,
 
       isHeadless: () => true,
-      async run(task: string, options: { displayText?: string }): Promise<EngineResult> {
+      async run(task, options): Promise<EngineResult> {
         receivedTask = task;
-        receivedDisplayText = options.displayText;
+        receivedDisplayText = options?.displayText;
+        options?.onStream?.({
+          type: "session_started",
+          sessionId: "panel-session",
+          runId: "fixture-run",
+          clientMessageId: options.clientMessageId,
+        });
         return {
           text: "design updated",
           reason: "completed",

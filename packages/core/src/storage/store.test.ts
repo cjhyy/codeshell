@@ -51,6 +51,7 @@ test("WAL shares committed batches between hosts, isolates sibling roots, and ro
     { version: 4 },
     { version: 5 },
     { version: 6 },
+    { version: 7 },
   ]);
   await a.close();
   expect(await sql(peer, "SELECT id FROM sessions")).toEqual([{ id: "committed" }]);
@@ -87,6 +88,7 @@ test("quarantines corruption and unknown schemas with their sidecars, keeps a ne
     { version: 4 },
     { version: 5 },
     { version: 6 },
+    { version: 7 },
   ]);
   expect(await quarantines()).toHaveLength(2);
   expect(await readFile(facts, "utf8")).toBe('{"title":"preserved"}');
@@ -94,7 +96,7 @@ test("quarantines corruption and unknown schemas with their sidecars, keeps a ne
   // A later release's next migration is valid data this version cannot read:
   // fall back to scanning sources and leave the index where it is.
   const newer = sqliteDriver()!(file);
-  newer.run("INSERT INTO schema_migrations VALUES (?,?)", [7, 0]);
+  newer.run("INSERT INTO schema_migrations VALUES (?,?)", [8, 0]);
   newer.close();
   const older = await open(root);
   expect(older.mode).toBe("json");
@@ -109,6 +111,7 @@ test("quarantines corruption and unknown schemas with their sidecars, keeps a ne
     { version: 5 },
     { version: 6 },
     { version: 7 },
+    { version: 8 },
   ]);
   kept.close();
 });
@@ -150,6 +153,7 @@ test("an incompatible live peer falls back without renaming another process's op
     { version: 4 },
     { version: 5 },
     { version: 6 },
+    { version: 7 },
     { version: 99 },
   ]);
   await owner.close();
@@ -281,4 +285,59 @@ test("a write-only lane has SQL without a read thread", async () => {
   expect(await lane.write([{ sql: "INSERT INTO sessions(id) VALUES ('lane')" }])).toBe(true);
   const peer = await open(join(dir, "sessions"));
   expect(await sql(peer, "SELECT id FROM sessions")).toEqual([{ id: "lane" }]);
+});
+
+test("the sub-agent re-index migration only invalidates sub-agent rows' state fingerprint", async () => {
+  const dir = await fixture();
+  const root = join(dir, "sessions");
+  const first = await open(root);
+  const file = (await sql<{ file: string }>(first, "PRAGMA database_list"))![0]!.file;
+  await first.close();
+  // Rewind to the previous schema version with rows indexed by the old projection.
+  const old = sqliteDriver()!(file);
+  old.run("DELETE FROM schema_migrations WHERE version = 7");
+  const row = (id: string, origin: string, parent: string | null) =>
+    old.run(
+      "INSERT INTO sessions (id,origin,parent_session_id,state_mtime_ns,state_size,dir_mtime,metadata_json) VALUES (?,?,?,?,?,?,?)",
+      [id, origin, parent, "123", 100, 5, `{"id":"${id}"}`],
+    );
+  row("child", "subagent", "parent");
+  row("orphan-child", "desktop", "gone-parent");
+  row("chat", "desktop", null);
+  old.close();
+  const store = await open(root);
+  expect(await sql(store, "SELECT version FROM schema_migrations WHERE version >= 6")).toEqual([
+    { version: 6 },
+    { version: 7 },
+  ]);
+  expect(
+    await sql(
+      store,
+      "SELECT id,state_size,state_mtime_ns,dir_mtime,metadata_json FROM sessions ORDER BY id",
+    ),
+  ).toEqual(
+    [
+      {
+        id: "child",
+        state_size: -1,
+        state_mtime_ns: "123",
+        dir_mtime: 5,
+        metadata_json: '{"id":"child"}',
+      },
+      {
+        id: "chat",
+        state_size: 100,
+        state_mtime_ns: "123",
+        dir_mtime: 5,
+        metadata_json: '{"id":"chat"}',
+      },
+      {
+        id: "orphan-child",
+        state_size: -1,
+        state_mtime_ns: "123",
+        dir_mtime: 5,
+        metadata_json: '{"id":"orphan-child"}',
+      },
+    ].sort((a, b) => a.id.localeCompare(b.id)),
+  );
 });

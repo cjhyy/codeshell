@@ -124,7 +124,6 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
       approvalQueue: [],
       setApprovalQueue: noop,
       setApproval: noop,
-      setApprovalHistory: noop,
       approvalBucketsRef: { current: new Map() },
     },
   };

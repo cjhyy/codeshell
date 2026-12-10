@@ -141,7 +141,25 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
       const { deviceId, viewerId } = event;
       if (!deviceId || !viewerId || !isRoomPhoneEvent(event))
         throw Error("Unauthenticated room command");
-      await effects.authorize(deviceId, viewerId);
+      try {
+        await effects.authorize(deviceId, viewerId);
+      } catch (error) {
+        // A create / CLI open waits on its correlation id; a bare throw reaches
+        // the phone only as an uncorrelated "Client event failed".
+        const requestId =
+          event.type === "room.create" ||
+          event.type === "ccRoom.openSession" ||
+          event.type === "ccRoom.takeOver"
+            ? event.requestId
+            : undefined;
+        if (!requestId || signal.aborted || lifetime.signal.aborted) throw error;
+        remote.sendToViewer(viewerId, {
+          type: "room.error",
+          requestId,
+          message: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
       signal.throwIfAborted();
       lifetime.signal.throwIfAborted();
       viewers.set(viewerId, deviceId);
@@ -183,6 +201,7 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
       }
       if (event.type.startsWith("ccRoom.")) {
         let subscribed = false;
+        let watched: string | undefined;
         await handleCcRoomEvent(
           {
             ...ctx,
@@ -191,6 +210,8 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
               ...remote,
               sendToViewer: (v, e) => {
                 if (v === viewerId && e.type === "ccRoom.transcriptSubscribed") subscribed = true;
+                if (v === viewerId && e.type === "ccRoom.opened" && e.transcript)
+                  watched = e.roomId;
                 remote.sendToViewer(v, e);
               },
               hasAuthenticatedViewer: (v, d) =>
@@ -200,6 +221,8 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
           event,
         );
         if (event.type === "ccRoom.subscribeTranscript") return subscribed;
+        // Native re-subscribes this view after a Host restart, like a subscribe.
+        if (event.type === "ccRoom.openSession" && watched) return { transcriptRoomId: watched };
       } else
         await handleRoomEvent(
           { ...ctx, beforePhysicalSubmit: current, authorizeSubmit: authorize },

@@ -41,8 +41,7 @@ export async function run(origin: string, root: string, port: number) {
   assert.ok(Buffer.byteLength(expected) > 8 * 1024 * 1024);
   let modelRequests = 0,
     pageRequests = 0,
-    maximumPageBytes = 0,
-    completedPages = 0;
+    maximumPageBytes = 0;
   let snapshots = new SessionSnapshotStore({
     coverage: new SessionOutputCoverageStore(sessionsRoot),
   });
@@ -108,7 +107,6 @@ export async function run(origin: string, root: string, port: number) {
     snapshot: (sessionId) => snapshots.get(sessionId),
     reply: (viewer, event) => {
       if (event.type === "session.outputJournal") {
-        if (event.page.complete) completedPages++;
         maximumPageBytes = Math.max(
           maximumPageBytes,
           Buffer.byteLength(JSON.stringify(event.page)),
@@ -177,7 +175,8 @@ export async function run(origin: string, root: string, port: number) {
     };
     engine.getHookRegistry().clear();
     let frames = 0,
-      withheldPrestateInputs = 0;
+      withheldPrestateInputs = 0,
+      publishedSubmitEchoes = 0;
     let deliver!: (request: unknown) => void;
     let activeRequestId = 77;
     let resolveRun!: (result: { reason: string; text: string }) => void;
@@ -212,9 +211,9 @@ export async function run(origin: string, root: string, port: number) {
             try {
               entry = snapshots.append(message.params.sessionId, message.params.event);
             } catch (cause) {
-              // The actual AgentServer echoes input before creating its first
-              // Session. Like Main's forwardLine, do not publish a rejected
-              // frame; prove that only this specific pre-state input was held.
+              // AgentServer echoes identified input only once its run owns the
+              // Session. Like Main's forwardLine, never publish a rejected frame;
+              // any pre-state rejection here is a regression to early echo.
               assert.equal(
                 (cause as Error).message,
                 "Session output coverage is unavailable before publication",
@@ -229,6 +228,12 @@ export async function run(origin: string, root: string, port: number) {
               return;
             }
             frames++;
+            const published = message.params.event as { type: string; clientMessageId?: string };
+            if (
+              published.type === "session_user_message" &&
+              published.clientMessageId === "stable-native-submit"
+            )
+              publishedSubmitEchoes++;
             remote.broadcast({
               type: "session.stream",
               sessionId: message.params.sessionId,
@@ -261,7 +266,8 @@ export async function run(origin: string, root: string, port: number) {
     assert.equal(result.reason, "completed");
     assert.equal(hash(result.text), hash(expected));
     assert.ok(frames > 2000);
-    assert.equal(withheldPrestateInputs, 1);
+    assert.equal(withheldPrestateInputs, 0);
+    assert.equal(publishedSubmitEchoes, 1);
     assert.equal(snapshots.get("native-mobile").outputInputIds, undefined);
     assert.equal(snapshots.get("native-mobile").outputUnpaired, undefined);
     const retained = snapshots.get("native-mobile");
@@ -398,8 +404,7 @@ export async function run(origin: string, root: string, port: number) {
       1,
     );
     const beforeRetryRequests = modelRequests,
-      beforeRetryFrames = frames,
-      beforeRetryPages = completedPages;
+      beforeRetryFrames = frames;
     activeRequestId = 79;
     const retryResult = new Promise<{ reason: string; text: string }>((resolve, reject) => {
       resolveRun = resolve;
@@ -424,12 +429,8 @@ export async function run(origin: string, root: string, port: number) {
       assert.equal(hash(replayed.text), hash(expected));
     });
     assert.equal(modelRequests, beforeRetryRequests, "Idempotent retry must not call the model");
-    assert.equal(
-      frames,
-      beforeRetryFrames + 1,
-      "Retry only produces its preliminary input, no new start",
-    );
-    await until(() => completedPages > beforeRetryPages);
+    // The input is echoed only when a run starts; a deduplicated retry starts none.
+    assert.equal(frames, beforeRetryFrames, "Idempotent retry publishes no new frames");
     await act(async () => {
       await sleep(20);
       await flushMicrotasks();
@@ -500,8 +501,10 @@ export async function run(origin: string, root: string, port: number) {
     publish({ type: "text_delta", text: "unrecoverable-prefix" }, false);
     publish({ type: "text_delta", text: "unrecoverable-suffix" }, true);
     truncateSync(join(sessionsRoot(), "native-mobile", "output-journal.jsonl"), 0);
-    // Corruption cannot release a replacement candidate or forge a completion.
-    await until(() => Boolean(hook.result.current.notice));
+    // Corruption cannot release a replacement candidate or forge a completion; the
+    // failure stays with this conversation instead of becoming a global notice.
+    await until(() => Boolean(hook.result.current.outputHistoryFailed));
+    assert.equal(hook.result.current.notice, undefined);
     assert.equal(hash(text()), visibleHash);
     assert.notEqual(hook.result.current.chat.run, "completed");
     await getProjectStore().remove(project.id);

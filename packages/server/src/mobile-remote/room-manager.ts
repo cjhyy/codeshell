@@ -403,12 +403,17 @@ export interface RoomSessionOpenPlan {
   /** True when a process is live now (an unchanged open will reuse it). */
   live: boolean;
   observing: boolean;
+  /** Open for viewing only: never starts or replaces a process. A live
+   * process is reused untouched; otherwise only metadata is written and the
+   * CLI starts lazily on the first send / mode or model switch / takeover. */
+  view: boolean;
   revision: number;
 }
 
 export interface RoomSessionOpenResult {
   roomId: string;
-  status: RoomOpenStatus;
+  /** "idle": the room exists but no process runs (a view-only open). */
+  status: RoomOpenStatus | "idle";
   mode: RoomPermissionMode;
   modelKey?: string;
   changed: boolean;
@@ -1221,9 +1226,13 @@ export class RoomManager extends RoomHistoryReader {
     cwd: string;
     kind: RoomKind;
     mode: RoomPermissionMode;
+    /** See RoomSessionOpenPlan.view. Not combinable with a model change. */
+    view?: boolean;
   }): RoomSessionOpenPlan {
     const { sessionId, kind } = input;
+    const view = input.view === true;
     let mode = input.mode;
+    if (view && input.modelKey !== undefined) throw new Error("查看 CLI 会话时不能切换模型。");
     if (
       input.modelKey !== undefined &&
       input.modelKey !== null &&
@@ -1250,6 +1259,7 @@ export class RoomManager extends RoomHistoryReader {
         change: true,
         live: false,
         observing: false,
+        view,
         revision: 0,
       };
     }
@@ -1263,10 +1273,13 @@ export class RoomManager extends RoomHistoryReader {
       if (observing) throw new Error("此 CLI 会话仅供查看，无法切换模型。");
       mode = liveMode ?? existing.permissionMode;
     }
+    // Viewing never replaces a running process: it adopts the live mode.
+    if (view && liveMode !== undefined) mode = liveMode;
     const toModelKey =
       input.modelKey === undefined ? existing.modelKey : (input.modelKey ?? undefined);
     const change =
       !observing &&
+      !(view && liveMode !== undefined) &&
       (existing.permissionMode !== mode ||
         (liveMode !== undefined && liveMode !== mode) ||
         existing.modelKey !== toModelKey);
@@ -1290,6 +1303,7 @@ export class RoomManager extends RoomHistoryReader {
       change,
       live: liveMode !== undefined,
       observing,
+      view,
       revision: this.roomRevision(existing.id),
     };
   }
@@ -1320,6 +1334,14 @@ export class RoomManager extends RoomHistoryReader {
         claudeSessionId: plan.sessionId,
       });
       this.bumpRevision(plan.roomId);
+      if (plan.view)
+        return {
+          roomId: plan.roomId,
+          status: "idle",
+          mode: plan.toMode,
+          modelKey: plan.toModelKey,
+          changed: true,
+        };
       try {
         const status = await this.startAgent(plan.roomId);
         return {
@@ -1362,6 +1384,22 @@ export class RoomManager extends RoomHistoryReader {
         changed: false,
       };
     }
+    if (plan.view && (!plan.change || !this.agents.has(plan.roomId))) {
+      if (this.transitions.has(plan.roomId)) throw new RoomBusyError("switching");
+      authorize();
+      if (plan.change) {
+        // Dormant room, new mode: metadata only. The next start uses it.
+        this.writeRoomMeta(plan.roomId, { ...meta, permissionMode: plan.toMode });
+        this.bumpRevision(plan.roomId);
+      }
+      return {
+        roomId: plan.roomId,
+        status: this.agents.has(plan.roomId) ? "running" : "idle",
+        mode: plan.toMode,
+        modelKey: meta.modelKey,
+        changed: plan.change,
+      };
+    }
     if (!plan.change) {
       if (this.transitions.has(plan.roomId)) throw new RoomBusyError("switching");
       authorize();
@@ -1402,7 +1440,11 @@ export class RoomManager extends RoomHistoryReader {
     cwd: string,
     mode: RoomPermissionMode,
     kind: RoomKind = "claude-code",
-  ): Promise<{ roomId: string; status: RoomOpenStatus; mode: RoomPermissionMode }> {
+  ): Promise<{
+    roomId: string;
+    status: RoomSessionOpenResult["status"];
+    mode: RoomPermissionMode;
+  }> {
     // Inline (not settleSessionRoom) so an unfenced room adds no await gap.
     const existing = this.findSessionRoom(claudeSessionId, kind);
     if (existing && this.retiring.has(existing.id) && !this.transitions.has(existing.id))

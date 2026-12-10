@@ -27,6 +27,14 @@ export class RoomObservers {
       throw error;
     }
   }
+  /** Record a watch the Host already confirmed (a subscribe-on-open), so a
+   * replacement Host re-proves it with `read(true)` like any other. */
+  adopt(key: string, room: string, read: ResumeRead) {
+    this.remove(key, room);
+    const watches = this.views.get(key) ?? new Map<string, Watch>();
+    this.views.set(key, watches);
+    watches.set(room, { key, room, read, active: new AbortController(), confirmed: true });
+  }
   remove(key: string, room?: string) {
     const watches = this.views.get(key);
     if (!watches) return;

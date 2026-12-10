@@ -152,6 +152,7 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
       break;
     case "session.create":
       valid =
+        (event.inheritDesktopPermission === undefined || event.inheritDesktopPermission === true) &&
         optionalMember(event.permissionMode, PERMISSION_MODES) &&
         optionalBoundedString(event.clientRequestId, MAX_ID_LENGTH) &&
         (event.cwd === undefined || event.cwd === null || boundedPath(event.cwd)) &&
@@ -336,7 +337,10 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
             (event.modelKey === null ||
               (boundedString(event.modelKey, MAX_ID_LENGTH) &&
                 /^(codex|claude-code)\/[^\r\n\0]+$/.test(event.modelKey))))) &&
-        optionalBoundedString(event.requestId, MAX_ID_LENGTH);
+        optionalBoundedString(event.requestId, MAX_ID_LENGTH) &&
+        // A view never changes the model; subscribe-on-open is bounded like a subscribe.
+        (event.view === undefined || (event.view === true && event.modelKey === undefined)) &&
+        (event.transcriptLimit === undefined || isBoundedHistoryLimit(event.transcriptLimit));
       break;
     case "ccRoom.subscribeTranscript":
       valid =

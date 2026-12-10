@@ -1,5 +1,5 @@
 {
-  "baselineCommit": "b4836a1ba405957b7dbe4b0b0d3375283ea0ab28",
+  "baselineCommit": "65e03782b50d5e0ae7d83f0e096479fae72a6214",
   "snapshot": {
     "version": 1,
     "modules": [
@@ -817,6 +817,15 @@
       },
       {
         "name": "NotificationSettings",
+        "moduleId": "pet",
+        "exposure": "preset-tags",
+        "presetTags": [
+          "harness-min",
+          "general"
+        ]
+      },
+      {
+        "name": "Focus",
         "moduleId": "pet",
         "exposure": "preset-tags",
         "presetTags": [

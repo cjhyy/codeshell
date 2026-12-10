@@ -12,6 +12,7 @@ import {
 import { createOwnerReplyHandling } from "../pet/pet-notice-action-controls.js";
 import { createPetExternalReplyModel } from "../pet/pet-external-reply-model.js";
 import { dlog } from "../desktop-logger.js";
+import { approvalLogSink, type ApprovalLogCall } from "../../shared/approval-log.js";
 import type { MimiShellOptions, NativeMimiHost, MimiBoundTasks } from "./mimi-shell-types.js";
 export function startMimiDecisions({
   lastUserMessage,
@@ -22,8 +23,11 @@ export function startMimiDecisions({
   aggregator,
   longTaskCoordinator,
   currentSession,
+  callBusiness,
 }: {
   lastUserMessage(sessionId: string): Promise<string | undefined>;
+  /** The Host's private append: an owner's IM answer is kept in its approval log. */
+  callBusiness: ApprovalLogCall<"approvalLog/append">;
   options: Pick<
     MimiShellOptions,
     "pendingMobileApprovals" | "mobileOrchestrator" | "externalRuntime" | "revealSessionWindow"
@@ -58,6 +62,9 @@ export function startMimiDecisions({
           (method, params, timeoutMs, options) =>
             bridge.requestWorker(method, params, timeoutMs, options),
           (params) => mobileOrchestrator.broadcastApprovalResolved(params),
+          approvalLogSink(callBusiness, (error) =>
+            dlog("main", "pet.im-decision.log_failed", { error: String(error) }),
+          ),
         ),
       },
       (source, error) =>

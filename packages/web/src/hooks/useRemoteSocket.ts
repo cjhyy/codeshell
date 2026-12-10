@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { MobileClientEvent, MobileServerEvent } from "@cjhyy/code-shell-core";
 import { deviceStore } from "../lib/storage.js";
 import { generateSecret } from "../lib/deviceCredential.js";
-import { hostWebSocketUrl, remotePlatform } from "../lib/platform.js";
+import { hostWebSocketUrl, remotePlatform, type AccountRelayRecovery } from "../lib/platform.js";
 import { ConnectionLiveness, connectionPageHidden } from "../lib/connectionLiveness.js";
 import {
   AccountRelaySessionExpired,
@@ -65,6 +65,16 @@ const RENEW_LEAD_MS = 60_000;
 const BACKGROUND_RECONNECT_MS = 5_000;
 /** Mobile networks stall briefly; tolerate one slow probe before giving up. */
 const LIVENESS = { probeTimeoutMs: 15_000, maxMissedProbes: 2 };
+/** Silent re-authorization attempts that end transiently (computer restarting,
+ *  relay not yet aware of its passcode, network) before asking the user. With
+ *  the reconnect backoff this spans roughly a minute of foreground time. */
+const MAX_TRANSIENT_RECOVERIES = 12;
+
+function normalizeRecovery(value: boolean | AccountRelayRecovery): AccountRelayRecovery {
+  if (value === true) return { outcome: "recovered" };
+  if (value === false) return { outcome: "rejected", reason: "declined" };
+  return value;
+}
 
 export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
   const [status, setStatus] = useState<ConnStatus>("connecting");
@@ -152,7 +162,9 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
     let handoffHealth: ConnectionLiveness | undefined;
     let hiddenAt = 0;
     // One silent re-authorization per ended grant; reset once a socket is online.
+    // Transient failures (computer restarting, network) do not use it up.
     let relayRecovered = false;
+    let transientRecoveries = 0;
 
     const log = (event: string, detail?: Record<string, unknown>): void => {
       try {
@@ -257,18 +269,31 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
         const recover = remotePlatform().recoverAccountRelay;
         if (!(error instanceof AccountRelaySessionExpired) || !recover || relayRecovered)
           throw error;
-        log("account.recover_start");
-        let recovered: boolean;
+        const attempt = transientRecoveries + 1;
+        log("account.recover_start", { attempt });
+        let result: AccountRelayRecovery;
         try {
-          recovered = await recover(signal);
-        } catch {
-          recovered = false;
+          result = normalizeRecovery(await recover(signal));
+        } catch (cause) {
+          result = {
+            outcome: "transient",
+            reason: cause instanceof Error && cause.name ? cause.name : "error",
+          };
         }
         // An interrupted attempt (background, unmount) may recover again later.
         signal.throwIfAborted();
+        if (result.outcome === "transient") {
+          transientRecoveries = attempt;
+          if (attempt < MAX_TRANSIENT_RECOVERIES) {
+            log("account.recover_result", { ...result, attempt });
+            // Not an ended authorization: the connect loop retries with backoff.
+            throw new Error("电脑暂时无法连接，正在恢复连接。", { cause: error });
+          }
+          result = { outcome: "rejected", reason: `transient_exhausted:${result.reason}` };
+        }
         relayRecovered = true;
-        log("account.recover_result", { recovered });
-        if (!recovered) throw error;
+        log("account.recover_result", { ...result, attempt });
+        if (result.outcome !== "recovered") throw error;
         return await loadAccountRelayCredential(signal, { expectedAccount: true });
       }
     };
@@ -435,6 +460,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
             reason = "handoff";
           }
           relayRecovered = false;
+          transientRecoveries = 0;
           const host = (msg as Extract<MobileServerEvent, { type: "auth.ok" }>).host;
           setHostIdentity(
             host &&

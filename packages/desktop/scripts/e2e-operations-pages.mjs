@@ -2,6 +2,8 @@
  * Real Electron regression for conversation management, execution traces, approvals, and diagnostic logs.
  * All metadata and mutations are synthetic in an isolated profile. Approval
  * responses are intercepted before the worker; no model or tool is invoked.
+ * The approval log is the real Host's: the page imports synthetic former
+ * localStorage history into it and reads it back.
  * CODESHELL_OPERATIONS_SCREENSHOT_DIR enables optional local preview images.
  */
 /* global document, getComputedStyle, window */
@@ -513,7 +515,68 @@ async function checkTraces() {
 }
 
 async function checkApprovals() {
+  // The window's former localStorage history, written as the previous version wrote it.
+  const legacyKey = "codeshell.approvalHistory.v1";
+  const legacyCommand = "整理旧版本的发布记录";
+  const legacyPath = "/workspace/legacy-release-notes.md";
+  const legacyReason = "旧版本里拒绝的写入";
+  await win.evaluate(
+    ({ key, command, path, reason }) => {
+      const now = Date.now();
+      window.localStorage.setItem(
+        key,
+        JSON.stringify([
+          {
+            decision: "approve",
+            at: now - 7_200_000,
+            envelope: {
+              sessionId: "ui-history-daily",
+              requestId: "ui-legacy-allow",
+              request: { toolName: "Bash", args: { command }, riskLevel: "medium" },
+            },
+          },
+          {
+            decision: "deny",
+            at: now - 3_600_000,
+            reason,
+            envelope: {
+              sessionId: "ui-legacy-gone-session",
+              requestId: "ui-legacy-deny",
+              request: { toolName: "Write", args: { file_path: path }, riskLevel: "medium" },
+            },
+          },
+        ]),
+      );
+    },
+    { key: legacyKey, command: legacyCommand, path: legacyPath, reason: legacyReason },
+  );
   await navigate("审批记录", "审批记录");
+  const history = win.getByRole("region", { name: "历史", exact: true });
+  const records = history.locator("[data-approval-record]");
+  await records.nth(1).waitFor();
+  assert((await records.count()) === 2, "The page shows exactly the imported former history");
+  const allowed = await records.filter({ hasText: legacyCommand }).innerText();
+  const denied = await records.filter({ hasText: legacyReason }).innerText();
+  for (const [text, expected] of [
+    // checkSessions renamed this session; the page names it as the catalog does now.
+    [allowed, ["已批准", "本机", "旧记录", "Bash", "已整理的工作进度", "打开会话"]],
+    [denied, ["已拒绝", "本机", "旧记录", "Write", legacyPath, "会话已删除或不在本机"]],
+  ])
+    for (const part of expected)
+      assert(text.includes(part), `An imported record shows ${part}: ${JSON.stringify(text)}`);
+  assert(
+    (await win.evaluate((key) => window.localStorage.getItem(key), legacyKey)) === null,
+    "The imported history is removed from localStorage once the Host has it",
+  );
+  const resultFilter = history.getByRole("combobox", { name: "筛选审批结果", exact: true });
+  await resultFilter.selectOption("denied");
+  // A filter change reads the first page again from the Host.
+  await records.filter({ hasText: legacyCommand }).waitFor({ state: "detached" });
+  await records.filter({ hasText: legacyReason }).waitFor();
+  assert((await records.count()) === 1, "Filtering by denial leaves only the denied record");
+  await resultFilter.selectOption("all");
+  await records.nth(1).waitFor();
+
   const approveCommand = "读取项目发布记录";
   const denyCommand = "synthetic-preview/".repeat(30) + "REQUEST-TAIL";
   await app.evaluate(
@@ -539,16 +602,12 @@ async function checkApprovals() {
   const pending = win.getByRole("region", { name: /^待批准/ });
   const pendingItems = pending.getByRole("listitem");
   await pendingItems.nth(2).waitFor();
-  await pendingItems
-    .filter({ has: win.getByText(approveCommand, { exact: true }) })
-    .getByRole("button", { name: "仅本次批准", exact: true })
-    .click();
-  await win.locator("span").getByText("已批准", { exact: true }).waitFor();
-  await pendingItems
-    .filter({ has: win.getByText(denyCommand, { exact: true }) })
-    .getByRole("button", { name: "拒绝", exact: true })
-    .click();
-  await win.locator("span").getByText("已拒绝", { exact: true }).waitFor();
+  const allowItem = pendingItems.filter({ has: win.getByText(approveCommand, { exact: true }) });
+  await allowItem.getByRole("button", { name: "仅本次批准", exact: true }).click();
+  await allowItem.waitFor({ state: "detached" });
+  const denyItem = pendingItems.filter({ has: win.getByText(denyCommand, { exact: true }) });
+  await denyItem.getByRole("button", { name: "拒绝", exact: true }).click();
+  await denyItem.waitFor({ state: "detached" });
   const decisions = await app.evaluate(() => globalThis.__operationsFixture.approvals);
   assert(
     decisions.length === 2 &&
@@ -566,11 +625,12 @@ async function checkApprovals() {
     (await pending.getByRole("listitem").count()) === 1,
     "Each decision removes only its matching request",
   );
+  // The page reads the log again after each decision and once more a moment later.
+  // These decisions stopped at the intercepted transport, so the Host recorded nothing.
+  await win.waitForTimeout(1_500);
   assert(
-    (await win.getByLabel("请求内容", { exact: true }).first().innerText()).endsWith(
-      "REQUEST-TAIL",
-    ),
-    "Approval history retains the full long request",
+    (await records.count()) === 2,
+    "Decisions the Host never received leave no record on the page",
   );
   const rawToggle = pending.getByRole("button", { name: /^(展开|收起)原始参数$/ });
   await rawToggle.focus();
@@ -597,7 +657,9 @@ async function checkApprovals() {
     "Inspecting raw arguments never sends an approval decision",
   );
   await checkLayouts("approvals", "审批记录");
-  console.log("PASS: pending approvals, isolated decisions, full history content, and ordering");
+  console.log(
+    "PASS: pending approvals, isolated decisions, the imported former history, and Host-side filters",
+  );
 }
 
 async function checkLogs() {
@@ -787,7 +849,7 @@ try {
           traceDetailRetryFocus,
           rendererErrors: errors,
           coverage:
-            "Native Electron React+preload; trace IPC shim delegates to compiled real ModelTraceHistory/ModelTraceStore and injects independent read failures; sessions/log metadata and approval responses are synthetic; no provider requests",
+            "Native Electron React+preload; trace IPC shim delegates to compiled real ModelTraceHistory/ModelTraceStore and injects independent read failures; sessions/log metadata and approval responses are synthetic; the approval log is the real Host's, holding only the imported synthetic history; no provider requests",
         },
         null,
         2,

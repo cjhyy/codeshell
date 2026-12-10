@@ -11,6 +11,16 @@ function shortLived(expiry: unknown): boolean {
   );
 }
 
+/** A relay claim failed; `status` is the HTTP status, absent for an invalid answer. */
+export class RelayClaimError extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message);
+  }
+}
+
 /** Claim the selected computer using only host-only HttpOnly cookies. */
 export async function claimNativeRelay(
   host: WebsiteComputer,
@@ -26,7 +36,7 @@ export async function claimNativeRelay(
     ticket.href !== host.publicOrigin + "/__relay/claim" + ticket.hash ||
     !opaque(ticket.hash.slice(1))
   )
-    throw new Error("电脑授权链接无效。");
+    throw new RelayClaimError("电脑授权链接无效。");
   const post = async (path: string, body: object) => {
     const response = await request(path, {
       method: "POST",
@@ -36,12 +46,13 @@ export async function claimNativeRelay(
       headers: { "Content-Type": "application/json", Origin: host.publicOrigin },
       body: JSON.stringify(body),
     });
-    if (!response.ok) throw new Error("这台电脑的授权已失效，请重新验证。");
+    if (!response.ok)
+      throw new RelayClaimError("这台电脑的授权已失效，请重新验证。", response.status);
     return response.json();
   };
   const claim = await post("/__relay/claim", { ticket: ticket.hash.slice(1), delivery: "cookie" });
   if (!opaque(claim?.handoff) || !shortLived(claim.expiresAt))
-    throw new Error("电脑授权交接无效。");
+    throw new RelayClaimError("电脑授权交接无效。");
   const grant = await post("/api/v1/relay/session", { handoff: claim.handoff });
   if (
     grant?.hostId !== host.hostId ||
@@ -51,7 +62,7 @@ export async function claimNativeRelay(
     !grant.deviceId ||
     !shortLived(grant.expiresAt)
   )
-    throw new Error("返回的授权与所选电脑不匹配。");
+    throw new RelayClaimError("返回的授权与所选电脑不匹配。");
   return {
     origin: host.publicOrigin,
     relay: { name: host.name, environmentId: host.environmentId },

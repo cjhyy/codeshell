@@ -258,7 +258,7 @@ export class DesktopHostServer {
   captureWorkerOperation(sessionId: string) {
     const capture = () => {
       const owner = this.sessions.owner(sessionId);
-      if (owner === null) return this.sessions.captureHistoryRead(sessionId, 0, false);
+      if (owner === null) return this.sessions.captureUnownedRun(sessionId);
       const frame = this.windows.get(owner);
       if (!frame) throw new HostRevokedError();
       return frame.authority.captureHistoryRead(sessionId, "operation");
@@ -380,10 +380,6 @@ export class DesktopHostServer {
       guard.release?.();
       connection.compatibilityReads.delete(request);
     }
-  }
-
-  sessionOwner(sessionId: string): number | null {
-    return this.sessions.owner(sessionId);
   }
 
   setOwner(sessionId: string, owner: number | null, externalRelease = false): void {

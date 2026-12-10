@@ -10,6 +10,7 @@ import type { MobileRemoteGatewayStatus } from "../../main/im-gateway-control-se
 import { validRegistration } from "../../main/device-relay-store.js";
 import type {
   DesktopRelayEnrollment,
+  DesktopRelayStatus,
   DesktopTrustedPhonesRequest,
 } from "../../shared/device-relay.js";
 import type { PrivateHostPeer } from "../native-peer.js";
@@ -133,8 +134,21 @@ export class HostedMobile {
         },
         validRegistration,
       ),
-      changed: (status) => peer().notify("mobile/status", status),
+      changed: (status) => this.statusChanged(status),
     });
+  }
+  /** Mirror the passcode phones may use onto the open gateway, then publish the status. */
+  statusChanged(status: DesktopRelayStatus) {
+    const active = this.active;
+    if (active) {
+      const version = this.controller.computerPasscodeVersion() ?? null;
+      // Sent before the status on the same ordered channel, so the gateway never
+      // reports a passcode as enabled while still refusing its handoffs.
+      void this.peer()
+        .call("mobile/passcode", { input: { id: active.id, version } })
+        .catch(() => {});
+    }
+    this.peer().notify("mobile/status", status);
   }
   targetEnded(id?: string) {
     if (!id || this.active?.id !== id) return;

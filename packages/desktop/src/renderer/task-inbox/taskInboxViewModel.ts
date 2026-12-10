@@ -31,6 +31,7 @@ export function groupTaskInboxRecords(
     waiting: [],
     running: [],
     failed: [],
+    interrupted: [],
     done: [],
   };
   const search = filters.search.trim().toLocaleLowerCase();

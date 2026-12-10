@@ -7,6 +7,7 @@ import {
   splitAttachmentReferences,
 } from "./attachment-references.js";
 import { compareNativeOutputHistory } from "./output-history-native-comparison.js";
+import { compareOutputHistory } from "./output-history-comparison.js";
 
 const sid = "owned-session",
   cwd = "/owned";
@@ -95,6 +96,76 @@ describe("known native and external history projection proof", () => {
       ok: true,
       comparison: { turns: 2, userInputs: 1, toolCalls: 0, toolResults: 0 },
     });
+  });
+  test("observation-only records (job file provenance, tool settlement, checkpoints) are not compared", () => {
+    const f = fixture();
+    f.user("question");
+    f.emit({ type: "tool_use_start", toolCall: { id: "read-1", toolName: "Read", args: {} } });
+    f.tool("read-1", { path: "a" });
+    f.emit({
+      type: "tool_execution_settled",
+      toolCallId: "read-1",
+      batchId: "batch",
+      outcome: "completed",
+      settledAt: 1,
+      elapsedMs: 1,
+    } as StreamEvent);
+    f.emit({ type: "tool_use_args_delta", toolCallId: "read-1", args: { path: "a" } });
+    f.result("read-1");
+    f.emit({ type: "output_checkpoint", outputCursor: "cursor" } as StreamEvent);
+    f.emit({
+      type: "runtime_background_tasks",
+      tasks: [{ id: "shell", kind: "shell" }],
+      waiting: false,
+      hasMore: false,
+    } as StreamEvent);
+    const provenance = f.record("external_file_changes", {
+      jobId: "cc-job",
+      description: "delegated fix",
+      cwd: "/owned/worktree",
+      status: "completed",
+      changedFiles: ["src/a.ts"],
+    });
+    f.text("done");
+    f.boundary();
+    f.done();
+    expect(f.compare()).toEqual({
+      ok: true,
+      comparison: { turns: 1, userInputs: 1, toolCalls: 1, toolResults: 1 },
+    });
+    // A provenance record that is not well formed stays unsupported, never skipped.
+    provenance.data = { ...provenance.data, changedFiles: "src/a.ts" };
+    expect(f.compare()).toEqual({ ok: false, reason: "unsupported_history" });
+  });
+  test("the external recorder proof also skips provenance and tool settlement observations", () => {
+    const f = fixture();
+    f.user("question");
+    f.emit({ type: "tool_use_start", toolCall: { id: "read-1", toolName: "Read", args: {} } });
+    f.tool("read-1", {});
+    f.emit({
+      type: "tool_execution_settled",
+      toolCallId: "read-1",
+      batchId: "batch",
+      outcome: "completed",
+      settledAt: 1,
+      elapsedMs: 1,
+    } as StreamEvent);
+    f.result("read-1");
+    const provenance = f.record("external_file_changes", {
+      jobId: "cc-job",
+      cwd: "/owned/worktree",
+      changedFiles: ["src/a.ts"],
+    });
+    f.text("done");
+    f.boundary();
+    f.done();
+    const compare = () => compareOutputHistory(f.transcript, f.events, sid, cwd);
+    expect(compare()).toEqual({
+      ok: true,
+      comparison: { turns: 1, userInputs: 1, toolCalls: 1, toolResults: 1 },
+    });
+    provenance.data = { ...provenance.data, changedFiles: undefined };
+    expect(compare()).toEqual({ ok: false, reason: "unsupported_history" });
   });
   test("Goal provider boundaries with suppressed terminals remain separate input scopes", () => {
     const f = fixture();
