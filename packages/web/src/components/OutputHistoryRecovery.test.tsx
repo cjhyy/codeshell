@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { act } from "react";
+import React, { act } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import type {
   OutputHistoryRecoveryPlan,
   OutputHistoryRecoveryResult,
 } from "@cjhyy/code-shell-core";
-import { renderHook } from "../test-utils/renderHook.js";
+import { ensureMiniDom, renderHook } from "../test-utils/renderHook.js";
 import {
+  OutputHistoryRecovery,
   useOutputHistoryRecovery,
   type OutputHistoryRecoveryProps,
 } from "./OutputHistoryRecovery.js";
@@ -37,6 +39,45 @@ function props(overrides: Partial<OutputHistoryRecoveryProps> = {}): OutputHisto
   };
 }
 describe("explicit output history recovery review", () => {
+  test("dismissal survives reconnects in one conversation and never hides a current failure", () => {
+    ensureMiniDom();
+    const original = Object.getOwnPropertyDescriptor(window, "localStorage");
+    let dismissedKey: string | undefined;
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      value: {
+        getItem(key: string) {
+          dismissedKey ??= key;
+          return dismissedKey === key ? "1" : null;
+        },
+      },
+    });
+    const render = (overrides: Partial<OutputHistoryRecoveryProps> = {}) =>
+      renderToStaticMarkup(
+        <OutputHistoryRecovery
+          {...props({
+            failed: false,
+            historicalGap: true,
+            noticeScope: "host/workspace",
+            ...overrides,
+          })}
+          t={(key) => key}
+        />,
+      );
+    try {
+      expect(render()).toBe("");
+      expect(render({ identity: "new-connection" })).toBe("");
+      expect(render({ sessionId: "session-2" })).toContain("mobile.historyRecovery.dismissGap");
+      expect(render({ noticeScope: "another-host/workspace" })).toContain(
+        "mobile.historyRecovery.dismissGap",
+      );
+      expect(render({ failed: true })).toContain("mobile.historyRecovery.check");
+    } finally {
+      if (original) Object.defineProperty(window, "localStorage", original);
+      else Reflect.deleteProperty(window, "localStorage");
+    }
+  });
+
   test("not-needed history offers one normal reload without accepting a gap or clearing the fence", async () => {
     const loaded = deferred<void>();
     let reloads = 0;
