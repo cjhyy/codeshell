@@ -1,3 +1,5 @@
+import { ChatImage } from "./ChatImage";
+import type { PhoneMessageKey } from "./phone-messages";
 import { usePhoneLanguage } from "./phone-language";
 import { memo, useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
@@ -8,7 +10,6 @@ import { colors, ui } from "./theme";
 import { MarkdownBody } from "./MarkdownBody";
 import {
   projectProcessActivity,
-  currentProcessItems,
   type ProcessActivityGroup,
 } from "@codeshell/account-ui/processActivityProjection";
 
@@ -297,22 +298,21 @@ function CollapsedText({
   reference,
   load,
   reasoning = false,
-  initiallyOpen = false,
   markdown,
 }: {
   text: string;
   reference?: string;
   load?: Loader;
   reasoning?: boolean;
-  initiallyOpen?: boolean;
   markdown?: boolean;
 }) {
-  const [open, setOpen] = useState(initiallyOpen);
+  const [open, setOpen] = useState(false);
+  const { t } = usePhoneLanguage();
   const body =
     markdown !== undefined ? (
       <MarkdownBody text={text} done={markdown} />
     ) : (
-      <Text style={ui.text} selectable>
+      <Text style={ui.chatText} selectable>
         {text}
       </Text>
     );
@@ -326,13 +326,15 @@ function CollapsedText({
         onPress={() => setOpen((v) => !v)}
       >
         <Text style={styles.action} numberOfLines={1}>
-          {open
-            ? reasoning
-              ? "收起思考过程"
-              : "收起"
-            : reasoning
-              ? "查看思考过程"
-              : "查看完整消息"}
+          {t(
+            reasoning
+              ? open
+                ? "hideThinking"
+                : "showThinking"
+              : open
+                ? "collapseMessage"
+                : "showMessage",
+          )}
         </Text>
       </Pressable>
       {open && (
@@ -348,27 +350,92 @@ function CollapsedText({
 
 function ProcessDetails({ group, load }: { group: ProcessActivityGroup; load?: Loader }) {
   const [expanded, setExpanded] = useState(false);
-  const visible = expanded
-    ? group.items
-    : group.running
-      ? currentProcessItems(group.items).filter((item) => item.kind !== "tool" || !item.error)
-      : [];
+  const { t } = usePhoneLanguage();
+  const failed = group.items.some((item) => item.kind === "tool" && item.error);
+  const counts = new Map<PhoneMessageKey, number>();
+  for (const item of group.items) {
+    if (item.kind !== "tool") continue;
+    const name = item.name.toLowerCase();
+    const category = ["read", "read_file"].includes(name)
+      ? "reads"
+      : ["grep", "glob", "search", "websearch", "list_files"].includes(name)
+        ? "searches"
+        : ["bash", "shell", "exec_command", "shell_command"].includes(name)
+          ? "commands"
+          : ["edit", "write", "apply_patch", "write_file"].includes(name)
+            ? "edits"
+            : "otherTools";
+    counts.set(category, (counts.get(category) ?? 0) + 1);
+  }
+  const label = [...counts].map(([category, count]) => t(category, { count })).join(" · ");
   return (
-    <View style={styles.block}>
+    <View style={styles.process}>
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
         style={[ui.row, styles.group]}
-        onPress={() => setExpanded(!expanded)}
+        onPress={() => setExpanded((value) => !value)}
       >
-        <Text style={[ui.muted, { flex: 1 }]}>
-          {expanded ? "收起运行过程" : group.running ? "正在运行 · 查看过程" : "查看运行过程"}
+        {group.running ? (
+          <ActivityIndicator size="small" color={colors.chatAccent} />
+        ) : (
+          <Feather
+            name={failed ? "alert-circle" : "activity"}
+            size={15}
+            color={failed ? colors.warn : colors.muted}
+          />
+        )}
+        <Text numberOfLines={1} style={[ui.muted, { flexShrink: 1 }]}>
+          {[
+            group.running ? t("running") : "",
+            label || t("processDetails"),
+            failed ? t("failed") : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </Text>
-        <Feather name={expanded ? "chevron-up" : "chevron-down"} size={15} color={colors.muted} />
+        <Feather name={expanded ? "chevron-up" : "chevron-down"} size={14} color={colors.muted} />
       </Pressable>
-      {visible.map((item) => (
-        <ChatItemView key={transcriptKey(item)} item={item} load={load} running={group.running} />
-      ))}
+      {expanded && (
+        <View style={styles.steps}>
+          {group.items.map((item) => (
+            <ChatItemView key={transcriptKey(item)} item={item} load={load} />
+          ))}
+        </View>
+      )}
+    </View>
+  );
+}
+
+export const writerConflict = /thread-store conflict[^\n]*already has an active writer/i;
+
+export function TranscriptError({ text }: { text: string }) {
+  const { t } = usePhoneLanguage();
+  const [open, setOpen] = useState(false);
+  const inUse = writerConflict.test(text);
+  const hasDetails = inUse || text.length > 160 || text.includes("\n");
+  return (
+    <View style={styles.error}>
+      <View style={[ui.row, { gap: 8 }]}>
+        <Feather name="alert-circle" size={16} color={colors.warn} />
+        <Text accessibilityRole="alert" selectable style={[ui.text, { flex: 1 }]}>
+          {inUse ? t("sessionInUse") : hasDetails ? t("runInterrupted") : text}
+        </Text>
+      </View>
+      {inUse && <Text style={ui.muted}>{t("sessionInUseHint")}</Text>}
+      {hasDetails && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: open }}
+          accessibilityLabel={t(open ? "hideErrorDetails" : "errorDetails")}
+          style={styles.errorToggle}
+          onPress={() => setOpen((value) => !value)}
+        >
+          <Text style={ui.muted}>{t(open ? "hideErrorDetails" : "errorDetails")}</Text>
+          <Feather name={open ? "chevron-up" : "chevron-down"} size={14} color={colors.muted} />
+        </Pressable>
+      )}
+      {open && <LongText text={text} code />}
     </View>
   );
 }
@@ -377,17 +444,17 @@ export const ChatItemView = memo(function ChatItemView({
   item,
   load,
   observedQuestionHint,
-  running = false,
+  previews,
 }: {
   item: TranscriptRow;
-  running?: boolean;
   load?: Loader;
   observedQuestionHint?: ObservedQuestionHint;
+  previews?: { name: string; uri?: string; fullImage?: () => Promise<string> }[];
 }) {
   const { t } = usePhoneLanguage();
   switch (item.kind) {
     case "process":
-      return <ProcessDetails key={item.running ? "live" : "history"} group={item} load={load} />;
+      return <ProcessDetails group={item} load={load} />;
     case "user":
       return (
         <View style={styles.userWrap}>
@@ -395,14 +462,33 @@ export const ChatItemView = memo(function ChatItemView({
             {item.text || item.textDetailRef ? (
               <CollapsedText text={item.text} reference={item.textDetailRef} load={load} />
             ) : null}
-            {item.attachments?.map((attachment, index) => (
-              <View key={index} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <Feather name="paperclip" size={14} color={colors.muted} />
-                <Text style={[ui.muted, { flexShrink: 1 }]} numberOfLines={2}>
-                  {attachment.name}
-                </Text>
+            {!!item.attachments?.length && (
+              <View style={styles.attachments}>
+                {item.attachments.map((attachment, index) => {
+                  const preview = previews?.[index];
+                  const local = preview?.name === attachment.name ? preview : undefined;
+                  const path = attachment.path ?? attachment.absPath;
+                  return local?.uri ||
+                    /^image\/(png|jpeg|webp|gif)$/.test(attachment.mime ?? "") ||
+                    /\.(png|jpe?g|gif|webp)$/i.test(attachment.name) ? (
+                    <ChatImage
+                      key={JSON.stringify([index, attachment.name, path])}
+                      name={attachment.name}
+                      preview={local?.uri}
+                      fullImage={local?.fullImage}
+                      path={path}
+                    />
+                  ) : (
+                    <View key={index} style={styles.attachmentFile}>
+                      <Feather name="paperclip" size={14} color={colors.muted} />
+                      <Text style={[ui.muted, { flexShrink: 1 }]} numberOfLines={2}>
+                        {attachment.name}
+                      </Text>
+                    </View>
+                  );
+                })}
               </View>
-            ))}
+            )}
           </View>
         </View>
       );
@@ -416,8 +502,6 @@ export const ChatItemView = memo(function ChatItemView({
           {item.reasoning || item.reasoningDetailRef ? (
             <CollapsedText
               reasoning
-              key={running && !item.done ? "live" : "history"}
-              initiallyOpen={running && !item.done}
               text={item.reasoning}
               reference={item.reasoningDetailRef}
               load={load}
@@ -455,7 +539,7 @@ export const ChatItemView = memo(function ChatItemView({
     case "system":
       return <Text style={[ui.muted, styles.system]}>{item.text}</Text>;
     case "system_error":
-      return <Text style={[styles.system, { color: colors.err }]}>{item.text}</Text>;
+      return <TranscriptError text={item.text} />;
     default:
       return null;
   }
@@ -464,6 +548,8 @@ export const ChatItemView = memo(function ChatItemView({
 const styles = StyleSheet.create({
   action: { color: colors.link, fontSize: 13, paddingVertical: 8 },
   block: { paddingHorizontal: 16, paddingVertical: 8 },
+  attachments: { ...ui.row, flexWrap: "wrap", gap: 4 },
+  attachmentFile: { ...ui.row, maxWidth: "100%", gap: 5 },
   userWrap: { alignItems: "flex-end", paddingHorizontal: 14, paddingVertical: 8 },
   userBubble: {
     backgroundColor: colors.userBubble,
@@ -471,6 +557,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 10,
     maxWidth: "85%",
+    gap: 6,
   },
   // Tool calls read as quiet activity lines, not cards, so the answer text
   // stays the visual focus; the raw arguments and output open on demand.
@@ -479,7 +566,18 @@ const styles = StyleSheet.create({
     marginVertical: 1,
     gap: 4,
   },
-  group: { minHeight: 44, marginHorizontal: 16, gap: 8 },
+  process: { marginHorizontal: 16 },
+  group: { minHeight: 44, gap: 8 },
+  steps: { borderLeftWidth: 2, borderLeftColor: colors.border, marginLeft: 7, marginBottom: 8 },
+  error: {
+    marginHorizontal: 16,
+    marginVertical: 6,
+    padding: 12,
+    gap: 5,
+    borderRadius: 12,
+    backgroundColor: colors.panel,
+  },
+  errorToggle: { ...ui.row, gap: 6, minHeight: 44, alignSelf: "flex-start" },
   toolIcon: { width: 16 },
   question: { gap: 8, paddingVertical: 8 },
   questionHeader: { color: colors.muted, fontSize: 12 },
@@ -504,7 +602,6 @@ const styles = StyleSheet.create({
     lineHeight: 17,
     marginTop: 6,
   },
-  reasoning: { marginBottom: 4 },
   agentTag: { color: colors.link, fontSize: 12, marginBottom: 2 },
   system: { textAlign: "center", paddingHorizontal: 16, paddingVertical: 6, fontSize: 12 },
 });

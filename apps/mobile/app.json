@@ -9,14 +9,14 @@
     "locales": {
       "en": {
         "ios": {
-          "NSCameraUsageDescription": "Scan the pairing QR code on your computer",
+          "NSCameraUsageDescription": "Scan a pairing QR code or take a photo to attach to a conversation",
           "NSLocalNetworkUsageDescription": "Connect to CodeShell on a computer on your local network",
           "NSPhotoLibraryUsageDescription": "Choose a photo to send to the current conversation"
         }
       },
       "zh": {
         "ios": {
-          "NSCameraUsageDescription": "扫描电脑上的配对二维码",
+          "NSCameraUsageDescription": "扫描配对二维码，或拍照发给当前会话",
           "NSLocalNetworkUsageDescription": "连接同一局域网内电脑上的 CodeShell",
           "NSPhotoLibraryUsageDescription": "选择要发给当前对话的图片"
         }
@@ -27,7 +27,7 @@
       "buildNumber": "3",
       "bundleIdentifier": "com.cjhyy.codeshell.mobile",
       "infoPlist": {
-        "NSCameraUsageDescription": "扫描电脑上的配对二维码",
+        "NSCameraUsageDescription": "扫描配对二维码，或拍照发给当前会话",
         "NSAppTransportSecurity": {
           "NSAllowsLocalNetworking": true
         },
@@ -61,7 +61,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "扫描电脑上的配对二维码",
+          "cameraPermission": "扫描配对二维码，或拍照发给当前会话",
           "microphonePermission": false,
           "recordAudioAndroid": false
         }
@@ -80,7 +80,7 @@
         "expo-image-picker",
         {
           "photosPermission": "允许 CodeShell 读取你选择的照片，把它们作为图片发给电脑上的会话。",
-          "cameraPermission": "扫描电脑上的配对二维码",
+          "cameraPermission": "扫描配对二维码，或拍照发给当前会话",
           "microphonePermission": false
         }
       ]

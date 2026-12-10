@@ -1,7 +1,16 @@
+import { ChatImage } from "./ChatImage";
 import { usePhoneLanguage } from "./phone-language";
 import { useEffect, useRef, useState } from "react";
 import Feather from "@expo/vector-icons/Feather";
-import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import {
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
 import { MOBILE_MAX_ATTACHMENTS } from "@codeshell/web/lib/mobileAttachments";
 import { pickPhoneAttachments } from "./attachment-picker";
 import type { MobileMessageDraft } from "./message-draft";
@@ -16,6 +25,8 @@ export function PhoneComposer({
   onSend,
   onStop,
   canStop,
+  onGoal,
+  onPlugins,
   editable = true,
   attachments = true,
   placeholder,
@@ -27,6 +38,8 @@ export function PhoneComposer({
   onSend: () => void;
   onStop: () => void;
   canStop: boolean;
+  onGoal?: () => void;
+  onPlugins?: () => void;
   editable?: boolean;
   attachments?: boolean;
   placeholder: string;
@@ -48,9 +61,10 @@ export function PhoneComposer({
 
   const limit = MOBILE_MAX_ATTACHMENTS - draft.attachments.length;
   const locked = draft.sending || draft.deliveryUncertain;
-  const disabled = !online || locked || picking || limit === 0;
-  const pick = async (kind: "photos" | "files") => {
-    if (disabled || busy.current) return;
+  const disabled = !online || !editable || locked || picking;
+  const mediaDisabled = disabled || limit === 0;
+  const pick = async (kind: "camera" | "photos" | "files") => {
+    if (mediaDisabled || busy.current) return;
     setSources(false);
     busy.current = true;
     setPicking(true);
@@ -71,7 +85,6 @@ export function PhoneComposer({
     }
   };
 
-  const stop = canStop && draft.empty;
   const sendDisabled = !online || !editable || draft.empty || draft.sending;
   return (
     <View
@@ -80,49 +93,100 @@ export function PhoneComposer({
         { paddingBottom: composerBottomPadding(bottomInset, keyboardVisible) },
       ]}
     >
-      {draft.attachments.map((attachment) => (
-        <View key={attachment.clientId} style={styles.image}>
-          <Feather
-            name={attachment.kind === "file" ? "file" : "image"}
-            size={16}
-            color={colors.muted}
-          />
-          <Text style={[ui.text, styles.name]} numberOfLines={1}>
-            {attachment.file.name}
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("removeAttachment", { name: attachment.file.name })}
-            style={styles.remove}
-            disabled={locked}
-            onPress={() => {
-              draft.removeAttachment(attachment.clientId);
-              onChange();
-            }}
-          >
-            <Feather name="x" size={15} color={colors.text} />
-          </Pressable>
-        </View>
-      ))}
+      {!!draft.attachments.length && (
+        <ScrollView
+          horizontal
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={styles.previews}
+        >
+          {draft.attachments.map((attachment) => (
+            <View key={attachment.clientId} style={styles.image}>
+              {attachment.previewUri ? (
+                <ChatImage
+                  compact
+                  name={attachment.file.name}
+                  preview={attachment.previewUri}
+                  fullImage={attachment.fullImage}
+                />
+              ) : (
+                <>
+                  <Feather
+                    name={attachment.kind === "file" ? "file" : "image"}
+                    size={16}
+                    color={colors.muted}
+                  />
+                  <Text style={[ui.muted, styles.name]} numberOfLines={1}>
+                    {attachment.file.name}
+                  </Text>
+                </>
+              )}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("removeAttachment", { name: attachment.file.name })}
+                style={styles.remove}
+                disabled={locked}
+                onPress={() => {
+                  draft.removeAttachment(attachment.clientId);
+                  onChange();
+                }}
+              >
+                <Feather name="x" size={15} color={colors.text} />
+              </Pressable>
+            </View>
+          ))}
+        </ScrollView>
+      )}
       {attachments && sources && (
         <View style={styles.menu}>
-          {(["photos", "files"] as const).map((kind) => (
+          {(["camera", "photos", "files"] as const).map((kind) => (
             <Pressable
               key={kind}
               accessibilityRole="button"
-              disabled={disabled}
-              accessibilityLabel={t(kind === "photos" ? "choosePhoto" : "chooseFile")}
+              disabled={mediaDisabled}
+              accessibilityLabel={t(
+                kind === "camera" ? "takePhoto" : kind === "photos" ? "choosePhoto" : "chooseFile",
+              )}
               onPress={() => void pick(kind)}
-              style={styles.source}
+              style={[styles.source, mediaDisabled && styles.dim]}
             >
               <Feather
-                name={kind === "photos" ? "image" : "folder"}
-                size={16}
-                color={colors.text}
+                name={kind === "camera" ? "camera" : kind === "photos" ? "image" : "paperclip"}
+                size={17}
+                color={colors.chatAccent}
               />
-              <Text style={ui.ghostText}>{t(kind === "photos" ? "photos" : "files")}</Text>
+              <Text style={ui.ghostText}>{t(kind === "camera" ? "takePhoto" : kind)}</Text>
             </Pressable>
           ))}
+          {onPlugins && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("conversationPlugins")}
+              disabled={disabled}
+              style={styles.source}
+              onPress={() => {
+                setSources(false);
+                onPlugins();
+              }}
+            >
+              <Feather name="package" size={17} color={colors.chatAccent} />
+              <Text style={ui.ghostText}>{t("conversationPlugins")}</Text>
+            </Pressable>
+          )}
+          {onGoal && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("currentGoal")}
+              disabled={disabled}
+              style={styles.source}
+              onPress={() => {
+                setSources(false);
+                onGoal();
+              }}
+            >
+              <Feather name="target" size={17} color={colors.chatAccent} />
+              <Text style={ui.ghostText}>{t("currentGoal")}</Text>
+            </Pressable>
+          )}
         </View>
       )}
       {error && (
@@ -159,8 +223,9 @@ export function PhoneComposer({
           accessibilityLabel={t("messageInput")}
           editable={editable}
           multiline
-          style={[styles.input, !attachments && { marginLeft: 10 }]}
-          placeholder={placeholder}
+          style={[styles.input, !draft.text && { height: 40 }, !attachments && { marginLeft: 10 }]}
+          onFocus={() => setSources(false)}
+          placeholder={canStop ? t("followUp") : placeholder}
           placeholderTextColor={colors.muted}
           value={draft.text}
           onChangeText={(text) => {
@@ -168,25 +233,35 @@ export function PhoneComposer({
             onChange();
           }}
         />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t(stop ? "stop" : "send")}
-          disabled={!stop && sendDisabled}
-          onPress={stop ? onStop : onSend}
-          style={[styles.send, !stop && sendDisabled && { backgroundColor: colors.panelAlt }]}
-        >
-          {stop ? (
+        {(!canStop || !draft.empty) && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("send")}
+            disabled={sendDisabled}
+            onPress={onSend}
+            style={[styles.send, sendDisabled && { backgroundColor: colors.panelAlt }]}
+          >
+            {draft.sending ? (
+              <ActivityIndicator size="small" color={colors.muted} />
+            ) : (
+              <Feather
+                name="arrow-up"
+                size={19}
+                color={sendDisabled ? colors.muted : colors.accentText}
+              />
+            )}
+          </Pressable>
+        )}
+        {canStop && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("stop")}
+            onPress={onStop}
+            style={[styles.send, { backgroundColor: colors.chatAccent }]}
+          >
             <View style={styles.square} />
-          ) : draft.sending ? (
-            <ActivityIndicator size="small" color={colors.muted} />
-          ) : (
-            <Feather
-              name="arrow-up"
-              size={19}
-              color={sendDisabled ? colors.muted : colors.accentText}
-            />
-          )}
-        </Pressable>
+          </Pressable>
+        )}
       </View>
     </View>
   );
@@ -225,12 +300,24 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accent,
   },
   square: { width: 12, height: 12, borderRadius: 2, backgroundColor: colors.bg },
-  menu: { ...ui.row, gap: 8 },
+  menu: {
+    ...ui.row,
+    alignItems: "stretch",
+    flexWrap: "wrap",
+    gap: 6,
+    padding: 8,
+    backgroundColor: colors.panel,
+    borderRadius: 16,
+  },
+  previews: { gap: 6 },
+  dim: { opacity: 0.5 },
   source: {
     ...ui.row,
     gap: 6,
     minHeight: 44,
-    paddingHorizontal: 12,
+    flexBasis: "30%",
+    flexGrow: 1,
+    paddingHorizontal: 8,
     borderRadius: 12,
     backgroundColor: colors.panelAlt,
   },
@@ -243,6 +330,6 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   remove: { width: 34, height: 34, alignItems: "center", justifyContent: "center" },
-  name: { flexShrink: 1, minWidth: 0 },
+  name: { flexShrink: 1, minWidth: 0, maxWidth: 140 },
   error: { color: colors.err },
 });

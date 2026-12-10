@@ -1,5 +1,5 @@
 import { HistoryRecovery } from "./HistoryRecovery";
-import { historyPaging } from "./HistoryPaging";
+import { historyPaging, LatestMessageButton } from "./HistoryPaging";
 import { MobilePushSettings, useNotificationOpen } from "./MobilePushSettings";
 import Feather from "@expo/vector-icons/Feather";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -36,13 +36,22 @@ import { SessionDrawer, type DrawerOptions } from "./SessionDrawer";
 import { EdgeBack } from "./EdgeBack";
 import { MimiSettings } from "./MimiSettings";
 import { WorkbenchSheet } from "./WorkbenchSheet";
+import { MimiAvatar } from "./MimiAvatar";
 import { MimiWorkspace } from "./MimiWorkspace";
 import { workbenchApi } from "./workbench-api";
 import { PanelsTool } from "./PanelsTool";
 import { NativeTerminal } from "./NativeTerminal";
-import { ChatItemView, transcriptKey, transcriptRows, type TranscriptRow } from "./ChatItemView";
+import { ChatImageScope } from "./ChatImage";
+import {
+  ChatItemView,
+  TranscriptError,
+  writerConflict,
+  transcriptKey,
+  transcriptRows,
+  type TranscriptRow,
+} from "./ChatItemView";
 import { AccountScreen } from "./AccountScreen";
-import { ChatSettings, modelRoute, NATIVE_PREFIX } from "./ChatSettings";
+import { ChatSettings, SessionGoal, modelRoute, NATIVE_PREFIX } from "./ChatSettings";
 import {
   SettingsPanel,
   parentSettingsSection,
@@ -87,7 +96,7 @@ type Sheet =
   | "create"
   | "sessions"
   | "chat-settings"
-  | { page: DotPage; sessionId: string };
+  | { page: DotPage | "goal"; sessionId: string };
 
 type Page = { kind: "home" | "sessions" | "projects" } | { kind: "project"; key?: string };
 
@@ -156,6 +165,8 @@ export function RemoteScreen({
     setTab(next);
   };
   const [settingsTarget, setSettingsTarget] = useState<SettingsTarget | null>(null);
+  const [mimiAppearance, setMimiAppearance] = useState<string>();
+  const [showMimiActivity, setShowMimiActivity] = useState(false);
   const [mimiSettings, setMimiSettings] = useState(false);
   // A Mimi notification opens her conversation; others just resume the connection.
   useNotificationOpen(app.reauthenticate ?? app.reconnectNow, (kind) => {
@@ -292,6 +303,10 @@ export function RemoteScreen({
       setSettingsSection(parentSettingsSection(settingsSection, settingsTarget?.kind === "global"));
       return true;
     }
+    if (tab === "mimi" && showMimiActivity) {
+      setShowMimiActivity(false);
+      return true;
+    }
     if (tab !== "chat") {
       setTab(tabHistory.current.pop() ?? "chat");
       return true;
@@ -318,6 +333,7 @@ export function RemoteScreen({
     setPlace,
     tab,
     settingsSection,
+    showMimiActivity,
     settingsTarget,
     selection,
     page.kind,
@@ -436,6 +452,11 @@ export function RemoteScreen({
     app.refreshSessions([]);
     setSheet("sessions");
   };
+  const chooseSessionKind = (scope?: MobileProjectMeta | null) => {
+    createFromDrawer.current = picker;
+    setCreateProjectPath(scope === null ? null : (scope?.path ?? currentProject?.path));
+    setSheet("choose-kind");
+  };
   const startCreation = (kind: SessionKind, scope?: MobileProjectMeta | null) => {
     // Offline: the CLI form says why it cannot start yet; CodeShell waits in openSession.
     // A pending CLI open is superseded by the new session, not a reason to ignore the tap.
@@ -543,33 +564,38 @@ export function RemoteScreen({
 
   return (
     <View style={[ui.screen, { paddingTop: insets.top }]}>
-      <View style={{ flex: 1, width: "100%", maxWidth: 1100, alignSelf: "center" }}>
+      <View
+        aria-hidden={!!sheet || undefined}
+        style={{ flex: 1, width: "100%", maxWidth: 1100, alignSelf: "center" }}
+      >
         {disconnectError ? (
           <Text accessibilityRole="alert" style={styles.notice}>
             {disconnectError}
           </Text>
         ) : null}
-        <Header
-          app={app}
-          deviceName={deviceName}
-          title={
-            tab === "mimi"
-              ? "Mimi"
-              : tab === "settings"
-                ? "设置"
-                : view === "chat"
-                  ? selectedTitle || "新会话"
-                  : view === "project"
-                    ? project?.name || "无项目"
-                    : view === "projects"
-                      ? "项目"
-                      : "会话"
-          }
-          place={place}
-          onSwitch={chooseComputer}
-          onPicker={openPicker}
-          onDot={place === "computer" && panelSessionId ? () => openDotPage("dot") : undefined}
-        />
+        {(place !== "computer" || tab !== "mimi") && (
+          <Header
+            app={app}
+            deviceName={deviceName}
+            title={
+              tab === "mimi"
+                ? "Mimi"
+                : tab === "settings"
+                  ? "设置"
+                  : view === "chat"
+                    ? selectedTitle || "新会话"
+                    : view === "project"
+                      ? project?.name || "无项目"
+                      : view === "projects"
+                        ? "项目"
+                        : "会话"
+            }
+            place={place}
+            onSwitch={chooseComputer}
+            onPicker={openPicker}
+            onDot={place === "computer" && panelSessionId ? () => openDotPage("dot") : undefined}
+          />
+        )}
         <MobilePushSettings
           push={app.mobilePush}
           online={app.status === "online"}
@@ -596,10 +622,15 @@ export function RemoteScreen({
               {t("startingCli", { name: cliKindNames[app.ccRoomCreating.kind] })}
             </Text>
           )}
-          {app.notice ? <Text style={styles.notice}>{app.notice}</Text> : null}
+          {app.notice ? <WorkbenchNotice text={app.notice} /> : null}
           <ConnectWaitNotice state={whenOnline.state} />
           <View style={{ flex: 1, display: tab === "mimi" ? "flex" : "none" }}>
             <MimiWorkspace
+              onPicker={openPicker}
+              appearance={mimiAppearance}
+              setAppearance={setMimiAppearance}
+              showNotices={showMimiActivity}
+              setShowNotices={setShowMimiActivity}
               onSettings={() => setMimiSettings(true)}
               api={api}
               visible={mimiVisible}
@@ -655,6 +686,7 @@ export function RemoteScreen({
             <HostHome
               app={app}
               lastSession={lastSession}
+              onCreate={chooseSessionKind}
               onOpenSession={openSession}
               onOpenProject={openProject}
               onProjects={() => setPage({ kind: "projects" })}
@@ -713,25 +745,35 @@ export function RemoteScreen({
               online={app.status === "online"}
             />
           ) : sessionId && sessionId === app.activeSessionId && draft ? (
-            <ChatView
-              list={chatList}
-              recent={recentTranscripts}
-              key={sessionId}
-              app={app}
-              sessionId={sessionId}
-              composer={draft}
-              refreshDraft={refreshDraft}
-              bottomInset={0}
-              onNewNativeSession={(model) => {
-                pendingModel.current = {
-                  choice: model ? NATIVE_PREFIX + model.id : "",
-                  label: model?.label ?? "",
-                  text: draft.text,
-                };
-                openSession(undefined, currentProject ?? null);
-              }}
-              onSettings={() => setSheet("chat-settings")}
-            />
+            <ChatImageScope api={api} cwd={panelCwd} id={sessionId}>
+              <ChatView
+                list={chatList}
+                recent={recentTranscripts}
+                key={sessionId}
+                app={app}
+                sessionId={sessionId}
+                composer={draft}
+                refreshDraft={refreshDraft}
+                bottomInset={0}
+                onNewNativeSession={(model) => {
+                  pendingModel.current = {
+                    choice: model ? NATIVE_PREFIX + model.id : "",
+                    label: model?.label ?? "",
+                    text: draft.text,
+                  };
+                  openSession(undefined, currentProject ?? null);
+                }}
+                onSettings={() => setSheet("chat-settings")}
+                onGoal={() => setSheet({ page: "goal", sessionId })}
+                onPlugins={() => {
+                  setSettingsTarget(
+                    panelCwd ? { kind: "project", cwd: panelCwd } : { kind: "global" },
+                  );
+                  selectTab("settings");
+                  setSettingsSection("plugins");
+                }}
+              />
+            </ChatImageScope>
           ) : (
             <ActivityIndicator accessibilityLabel="正在打开会话" color={colors.muted} />
           )}
@@ -741,36 +783,49 @@ export function RemoteScreen({
       {(roomRoute || tab === "mimi") && roomId && roomDraft && (
         <Modal visible onRequestClose={closeRoom} animationType="slide">
           <View style={[ui.screen, { paddingTop: insets.top }]}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("backToSessions")}
-              style={ui.ghostButton}
-              onPress={closeRoom}
-            >
-              <Text style={ui.ghostText}>{t("sessionsBack")}</Text>
-            </Pressable>
-            {app.notice && (
-              <Text accessibilityRole="alert" style={styles.notice}>
-                {app.notice}
-              </Text>
-            )}
-            <PhoneConversation
-              key={roomId}
-              app={app}
-              sessionId={roomId}
-              roomId={roomId}
-              composer={roomDraft}
-              refreshDraft={refreshDraft}
-              bottomInset={insets.bottom}
-              rememberScope
-            />
+            <View style={styles.roomHeader}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("backToSessions")}
+                style={styles.headerIcon}
+                onPress={closeRoom}
+              >
+                <Feather name="chevron-left" color={colors.text} size={22} />
+              </Pressable>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={ui.title} numberOfLines={1}>
+                  {app.activeRoom?.name || t("sessionsBack")}
+                </Text>
+                <Text style={ui.muted} numberOfLines={1}>
+                  {[app.activeRoom && cliKindNames[app.activeRoom.kind], deviceName]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </Text>
+              </View>
+            </View>
+            {app.notice && <WorkbenchNotice text={app.notice} />}
+            <ChatImageScope api={api} cwd={app.activeRoom?.cwd} id={roomId}>
+              <PhoneConversation
+                key={roomId}
+                app={app}
+                sessionId={roomId}
+                roomId={roomId}
+                composer={roomDraft}
+                refreshDraft={refreshDraft}
+                bottomInset={insets.bottom}
+                rememberScope
+              />
+            </ChatImageScope>
             <EdgeBack onBack={closeRoom} />
           </View>
         </Modal>
       )}
       {/* The tab bar would sit between the composer and the keyboard; drop it while typing. */}
       {!keyboardVisible && (
-        <View style={[styles.tabs, { paddingBottom: Math.max(6, insets.bottom) }]}>
+        <View
+          aria-hidden={!!sheet || undefined}
+          style={[styles.tabs, { paddingBottom: Math.max(6, insets.bottom) }]}
+        >
           {(
             [
               { kind: "chat", label: "会话", icon: "message-square" },
@@ -788,16 +843,31 @@ export function RemoteScreen({
                 // Tapping the tab already shown returns it to its first page.
                 if (place === "computer" && tab === item.kind && item.kind === "chat")
                   returnToChatRoot();
+                if (tab === "mimi" && item.kind === "mimi") setShowMimiActivity(false);
                 setPlace("computer");
                 selectTab(item.kind);
                 if (item.kind === "settings") setSettingsSection(null);
               }}
             >
-              <Feather
-                name={item.icon}
-                size={21}
-                color={place === "computer" && tab === item.kind ? colors.accent : colors.muted}
-              />
+              <View
+                style={[
+                  styles.tabMark,
+                  place === "computer" &&
+                    tab === item.kind && { backgroundColor: colors.userBubble },
+                ]}
+              >
+                {item.kind === "mimi" ? (
+                  <MimiAvatar appearance={mimiAppearance} size={24} />
+                ) : (
+                  <Feather
+                    name={item.icon}
+                    size={21}
+                    color={
+                      place === "computer" && tab === item.kind ? colors.chatAccent : colors.muted
+                    }
+                  />
+                )}
+              </View>
               <Text
                 style={{
                   fontSize: 11,
@@ -820,15 +890,17 @@ export function RemoteScreen({
                 ? "新建会话"
                 : sheet === "create"
                   ? t("newProviderSession", { name: "CodeShell" })
-                  : sheet === "chat-settings"
-                    ? "对话设置"
-                    : picker
-                      ? "会话与项目"
-                      : sheet === "dot"
-                        ? "Dot"
-                        : sheet === "panels"
-                          ? "面板"
-                          : "终端"
+                  : sheet === "goal"
+                    ? t("currentGoal")
+                    : sheet === "chat-settings"
+                      ? "对话设置"
+                      : picker
+                        ? "会话与项目"
+                        : sheet === "dot"
+                          ? "Dot"
+                          : sheet === "panels"
+                            ? "面板"
+                            : "终端"
           }
           subtitle={[
             deviceName,
@@ -887,11 +959,7 @@ export function RemoteScreen({
                 </Pressable>
               ))}
               {!app.projects.length && <Text style={ui.muted}>{t("noProjects")}</Text>}
-              {app.notice && (
-                <Text accessibilityRole="alert" style={styles.notice}>
-                  {app.notice}
-                </Text>
-              )}
+              {app.notice && <WorkbenchNotice text={app.notice} />}
               <CliCreateForm
                 kind={creatingCli}
                 mode={createMode}
@@ -925,6 +993,10 @@ export function RemoteScreen({
               onUnassigned={() => openSession(undefined, null)}
               onOpen={(item) => openSession(undefined, item)}
             />
+          ) : sheet === "goal" && panelSessionId ? (
+            <ScrollView contentContainerStyle={{ padding: 16 }}>
+              <SessionGoal sessionId={panelSessionId} app={app} />
+            </ScrollView>
           ) : sheet === "chat-settings" ? (
             <ChatSettings
               app={app}
@@ -942,11 +1014,7 @@ export function RemoteScreen({
             />
           ) : picker ? (
             <>
-              {app.notice && (
-                <Text accessibilityRole="alert" style={styles.notice}>
-                  {app.notice}
-                </Text>
-              )}
+              {app.notice && <WorkbenchNotice text={app.notice} />}
               <ConnectWaitNotice state={whenOnline.state} />
               <SessionDrawer
                 app={app}
@@ -954,13 +1022,7 @@ export function RemoteScreen({
                 options={drawer}
                 onChange={setDrawer}
                 current={panelSessionId}
-                onCreate={(project) => {
-                  createFromDrawer.current = true;
-                  setCreateProjectPath(
-                    project === null ? null : (project?.path ?? currentProject?.path),
-                  );
-                  setSheet("choose-kind");
-                }}
+                onCreate={chooseSessionKind}
                 onOpen={(id) => {
                   app.subagents?.close();
                   setPage({ kind: "sessions" });
@@ -1063,6 +1125,15 @@ export function RemoteScreen({
   );
 }
 
+function WorkbenchNotice({ text }: { text: string }) {
+  return writerConflict.test(text) ? (
+    <TranscriptError text={text} />
+  ) : (
+    <Text accessibilityRole="alert" style={styles.notice}>
+      {text}
+    </Text>
+  );
+}
 function Header({
   app,
   deviceName,
@@ -1107,7 +1178,6 @@ function Header({
               {title}
             </Text>
             <Text style={ui.muted} numberOfLines={1}>
-              {" · "}
               {online ? deviceName : STATUS_LABEL[app.status]}
             </Text>
           </Pressable>
@@ -1117,7 +1187,7 @@ function Header({
               云端工作区
             </Text>
             <Text style={ui.muted} numberOfLines={1}>
-              {" · 账号"}
+              账号
             </Text>
           </View>
         )}
@@ -1268,6 +1338,8 @@ function ChatView({
   bottomInset,
   onNewNativeSession,
   onSettings,
+  onPlugins,
+  onGoal,
 }: {
   app: RemoteApp;
   sessionId: string;
@@ -1276,6 +1348,8 @@ function ChatView({
   bottomInset: number;
   onNewNativeSession: (model?: PhoneModelChoice) => void;
   onSettings: () => void;
+  onPlugins: () => void;
+  onGoal: () => void;
   list: React.RefObject<FlatList<TranscriptRow> | null>;
   recent: RecentTranscripts<TranscriptRow>;
 }) {
@@ -1310,11 +1384,15 @@ function ChatView({
     ({ item }: { item: TranscriptRow }) => (
       <ChatItemView
         item={item}
-        running={running && !preview.stale}
+        previews={
+          item.kind === "user" && item.clientMessageId
+            ? composer.sentPreviews.get(item.clientMessageId)
+            : undefined
+        }
         load={preview.stale ? undefined : app.loadHistoryDetail}
       />
     ),
-    [app.loadHistoryDetail, running, preview.stale],
+    [app.loadHistoryDetail, preview.stale, composer],
   );
 
   const send = () => {
@@ -1369,7 +1447,12 @@ function ChatView({
         data={rows}
         keyExtractor={transcriptKey}
         renderItem={renderItem}
-        contentContainerStyle={{ paddingTop: 8, paddingBottom: 12 }}
+        contentContainerStyle={{
+          flexGrow: 1,
+          justifyContent: "flex-end",
+          paddingTop: 8,
+          paddingBottom: 12,
+        }}
         {...historyPaging(app, loadingHistory)}
         onScroll={scroll.onScroll}
         scrollEventThrottle={64}
@@ -1381,19 +1464,11 @@ function ChatView({
         keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
       />
-      {scroll.scrolledUp ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="回到最新消息"
-          style={styles.jump}
-          onPress={() => {
-            list.current?.scrollToOffset({ offset: 0, animated: true });
-          }}
-        >
-          <Feather name="arrow-down" size={15} color={colors.text} />
-          <Text style={ui.ghostText}>回到最新</Text>
-        </Pressable>
-      ) : null}
+      {scroll.scrolledUp && (
+        <LatestMessageButton
+          onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
+        />
+      )}
       {approvals.map((approval) => (
         <ApprovalCard
           key={approval.requestId}
@@ -1439,6 +1514,8 @@ function ChatView({
       />
       <PhoneComposer
         draft={composer}
+        onGoal={onGoal}
+        onPlugins={onPlugins}
         online={online}
         onChange={refreshDraft}
         bottomInset={bottomInset}
@@ -1460,9 +1537,17 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
+  tabMark: {
+    minWidth: 48,
+    height: 27,
+    borderRadius: 12,
+    justifyContent: "center",
+    alignItems: "center",
+  },
   tab: { flex: 1, alignItems: "center", justifyContent: "center", gap: 2, minHeight: 44 },
   center: { alignItems: "center", justifyContent: "center", paddingHorizontal: 28 },
   centerText: { textAlign: "center", marginVertical: 20, lineHeight: 20 },
+  roomHeader: { ...ui.row, gap: 8, paddingHorizontal: 10, paddingBottom: 6 },
   header: {
     paddingHorizontal: 8,
     paddingTop: 4,
@@ -1472,14 +1557,14 @@ const styles = StyleSheet.create({
   },
   headerBar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   headerCaption: {
-    flexDirection: "row",
+    gap: 2,
     alignItems: "center",
     justifyContent: "center",
     flex: 1,
     minWidth: 0,
     paddingHorizontal: 4,
   },
-  headerTitle: { color: colors.text, fontSize: 13, fontWeight: "600", flexShrink: 1 },
+  headerTitle: { color: colors.text, fontSize: 16, fontWeight: "600", flexShrink: 1 },
   headerIcon: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   dotButton: {
     flexDirection: "row",
@@ -1537,19 +1622,4 @@ const styles = StyleSheet.create({
     backgroundColor: colors.panel,
   },
   searchInput: { flex: 1, color: colors.text, fontSize: 15, paddingVertical: 0 },
-  jump: {
-    position: "absolute",
-    alignSelf: "center",
-    bottom: 110,
-    flexDirection: "row",
-    gap: 6,
-    paddingHorizontal: 14,
-    height: 38,
-    borderRadius: 19,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.panelAlt,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
 });

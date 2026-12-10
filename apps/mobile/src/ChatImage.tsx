@@ -1,0 +1,175 @@
+import Feather from "@expo/vector-icons/Feather";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { ActivityIndicator, Image, Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import type { WorkbenchApi } from "./workbench-api";
+import { chatAttachmentPath } from "./chat-image-source";
+import { usePhoneLanguage } from "./phone-language";
+import { colors, ui } from "./theme";
+
+type Scope = { api: WorkbenchApi; cwd?: string; id: string };
+const ImageContext = createContext<Scope | undefined>(undefined);
+export function ChatImageScope({ api, cwd, id, children }: Scope & { children: ReactNode }) {
+  const scope = useMemo(() => ({ api, cwd, id }), [api, cwd, id]);
+  return <ImageContext.Provider value={scope}>{children}</ImageContext.Provider>;
+}
+
+export function ChatImage({
+  name,
+  preview,
+  fullImage,
+  path,
+  remoteUrl,
+  compact = false,
+  markdown = false,
+}: {
+  name: string;
+  preview?: string;
+  fullImage?: () => Promise<string>;
+  path?: string;
+  remoteUrl?: string;
+  compact?: boolean;
+  markdown?: boolean;
+}) {
+  const { t } = usePhoneLanguage();
+  const scope = useContext(ImageContext);
+  const relative = scope && chatAttachmentPath(path, scope.cwd, scope.id);
+  const [requested, setRequested] = useState(false);
+  const workspace = scope?.cwd?.replace(/\\/g, "/").replace(/\/$/, "");
+  const normalized = path?.replace(/\\/g, "/");
+  const markdownPath =
+    normalized && workspace && normalized.startsWith(workspace + "/")
+      ? normalized.slice(workspace.length + 1)
+      : normalized?.replace(/^\.\//, "");
+  const projectImage =
+    markdown &&
+    markdownPath &&
+    !markdownPath.startsWith("/") &&
+    !/[\\:\u0000-\u001f]/.test(markdownPath) &&
+    !markdownPath.split("/").some((part) => !part || part.startsWith(".")) &&
+    /\.(png|jpe?g|gif|webp)$/i.test(markdownPath)
+      ? markdownPath
+      : undefined;
+  const sourcePath = relative ?? (requested ? projectImage : undefined);
+  const [attempt, retry] = useState(0);
+  const [loaded, setLoaded] = useState<string>();
+  const [failed, setFailed] = useState(false);
+  const [open, setOpen] = useState(false);
+  const insets = useSafeAreaInsets();
+  const getOriginal = open && !!fullImage;
+  const getHostImage = !!sourcePath && (!preview || open);
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    setLoaded(undefined);
+    setFailed(false);
+    const request = getOriginal
+      ? fullImage?.()
+      : getHostImage && sourcePath && scope?.cwd
+        ? scope.api.readChatImage(sourcePath, scope.cwd, controller.signal)
+        : undefined;
+    if (request)
+      void request.then(
+        (uri) => {
+          if (active) setLoaded(uri);
+        },
+        () => {
+          if (active) setFailed(true);
+        },
+      );
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [scope, sourcePath, fullImage, getOriginal, getHostImage, attempt]);
+  const uri = loaded ?? preview ?? (requested ? remoteUrl : undefined);
+  const unavailable = failed && !preview;
+  const thumbnail = compact ? styles.compact : styles.image;
+  const close = () => setOpen(false);
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("viewImage", { name })}
+        style={[thumbnail, styles.tile]}
+        onPress={() => {
+          if (unavailable) retry((n) => n + 1);
+          setRequested(true);
+          setOpen(true);
+        }}
+      >
+        {uri && !unavailable ? (
+          <Image
+            source={{ uri }}
+            style={StyleSheet.absoluteFill}
+            resizeMode="cover"
+            accessible
+            accessibilityLabel={name}
+            onError={() => setFailed(true)}
+          />
+        ) : (
+          <>
+            <Feather name="image" size={19} color={colors.muted} />
+            <Text style={ui.muted} numberOfLines={2}>
+              {name}
+            </Text>
+          </>
+        )}
+      </Pressable>
+      {open && (
+        <Modal visible animationType="fade" onRequestClose={close} presentationStyle="fullScreen">
+          <View
+            accessibilityViewIsModal
+            style={[
+              styles.viewer,
+              { paddingTop: Math.max(insets.top, 8), paddingBottom: Math.max(insets.bottom, 8) },
+            ]}
+          >
+            <View style={styles.bar}>
+              <Text style={[ui.text, { flex: 1 }]} numberOfLines={2}>
+                {name}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("closeImage")}
+                onPress={close}
+                style={styles.close}
+              >
+                <Feather name="x" size={22} color={colors.text} />
+              </Pressable>
+            </View>
+            {uri && !unavailable ? (
+              <Image
+                accessibilityLabel={name}
+                accessible
+                source={{ uri }}
+                resizeMode="contain"
+                style={{ flex: 1, width: "100%" }}
+                onError={() => setFailed(true)}
+              />
+            ) : unavailable || (!(scope?.cwd && sourcePath) && !remoteUrl && !fullImage) ? (
+              <Text style={styles.status}>{t("imageUnavailable")}</Text>
+            ) : (
+              <ActivityIndicator style={{ flex: 1 }} color={colors.chatAccent} />
+            )}
+          </View>
+        </Modal>
+      )}
+    </>
+  );
+}
+const styles = StyleSheet.create({
+  compact: { width: 60, height: 60, borderRadius: 8 },
+  image: { width: 106, height: 128, borderRadius: 10 },
+  tile: {
+    overflow: "hidden",
+    backgroundColor: colors.panelAlt,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 5,
+  },
+  viewer: { flex: 1, backgroundColor: colors.bg },
+  bar: { ...ui.row, gap: 12, paddingHorizontal: 16 },
+  close: { alignItems: "center", justifyContent: "center", height: 44, width: 44 },
+  status: { ...ui.muted, textAlign: "center", margin: "auto" },
+});

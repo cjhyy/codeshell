@@ -1,3 +1,5 @@
+import { imageDataUri } from "./chat-image-source";
+import { MOBILE_MAX_IMAGE_BYTES } from "@codeshell/web/lib/mobileAttachments";
 import { fetch as nativeFetch } from "expo/fetch";
 import { remotePlatform } from "@codeshell/web/lib/platform";
 import { remoteDeviceCredential } from "@codeshell/web/lib/accountRelaySession";
@@ -41,6 +43,7 @@ export function workbenchApi(origin: string) {
     cwd?: string,
     signal?: AbortSignal,
     method?: "PUT" | "POST",
+    image = false,
   ) => {
     const nativeRelay = !!platform.nativeAccountRelay;
     const relay = nativeRelay || platform.requireAccountRelay;
@@ -52,6 +55,7 @@ export function workbenchApi(origin: string) {
       signal,
       headers: {
         Origin: origin,
+        ...(image ? { Range: "bytes=0-" + (MOBILE_MAX_IMAGE_BYTES - 1) } : {}),
         ...(nativeRelay && desktopSession ? { "x-codeshell-desktop-session": desktopSession } : {}),
         ...(body ? { "Content-Type": "application/json" } : {}),
         ...(cwd ? { "X-CodeShell-Workspace": encodeURIComponent(cwd) } : {}),
@@ -77,6 +81,19 @@ export function workbenchApi(origin: string) {
       if (response.status === 404)
         throw new WorkbenchCapabilityMissing("这台电脑尚未提供此能力，请更新桌面端。");
       throw new Error(`电脑请求失败（${response.status}）`);
+    }
+    if (image) {
+      const length = Number(response.headers.get("content-length"));
+      const range = response.headers.get("content-range");
+      const total = range ? Number(range.split("/")[1]) : length;
+      const mime = response.headers.get("content-type")?.split(";")[0]?.toLowerCase() ?? "";
+      if (
+        !/^image\/(png|jpeg|gif|webp)$/.test(mime) ||
+        length > MOBILE_MAX_IMAGE_BYTES ||
+        total > MOBILE_MAX_IMAGE_BYTES
+      )
+        throw new Error("图片无法预览");
+      return imageDataUri(await response.arrayBuffer(), mime);
     }
     return response.json();
   };
@@ -105,24 +122,31 @@ export function workbenchApi(origin: string) {
     );
     await auth;
   }
+  async function read(path: string, cwd?: string, signal?: AbortSignal, image = false) {
+    await ready();
+    const retrieve = () =>
+      withDeadline(
+        20000,
+        "读取电脑数据超时，请刷新重试。",
+        (s) => request(path, undefined, cwd, s, undefined, image),
+        signal,
+      );
+    try {
+      return await retrieve();
+    } catch (error) {
+      if (!(error instanceof SessionExpired) || signal?.aborted) throw error;
+      await ready();
+      return retrieve();
+    }
+  }
   return {
     ready,
-    async read<T>(path: string, cwd?: string, signal?: AbortSignal): Promise<T> {
-      await ready();
-      const read = () =>
-        withDeadline(
-          20000,
-          "读取电脑数据超时，请刷新重试。",
-          (s) => request(path, undefined, cwd, s),
-          signal,
-        );
-      try {
-        return await read();
-      } catch (error) {
-        if (!(error instanceof SessionExpired) || signal?.aborted) throw error;
-        await ready();
-        return read();
-      }
+    read<T>(path: string, cwd?: string, signal?: AbortSignal): Promise<T> {
+      return read(path, cwd, signal);
+    },
+    readChatImage(path: string, cwd: string, signal: AbortSignal): Promise<string> {
+      const query = new URLSearchParams({ path, workspace: cwd, inline: "true" });
+      return read("/api/v1/files/content?" + query, cwd, signal, true);
     },
     /** Writes a configuration resource; the Host answers with the new snapshot. */
     async put<T>(path: string, body: object, cwd?: string): Promise<T> {

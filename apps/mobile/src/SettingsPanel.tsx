@@ -216,33 +216,34 @@ export function SettingsPanel({
   if (!section)
     return (
       <ScrollView contentContainerStyle={styles.content}>
-        <Section title="设置">
-          <Line
-            icon="user"
-            title="账号设置"
-            value="登录与当前电脑"
-            onPress={() => onSection("account")}
-          />
-          <Line
-            icon="monitor"
-            title="电脑设置"
-            value="模型、权限、Mimi、用量"
-            onPress={() => {
-              onTarget({ kind: "global" });
-              onSection("computer");
-            }}
-          />
-          <Line
-            icon="folder"
-            title="项目设置"
-            value="插件、Skill、MCP"
-            onPress={() => {
-              onTarget({ kind: "project", cwd: cwd ?? projectCwd });
-              onSection("workspace");
-            }}
-          />
-          <Line icon="smartphone" title="手机设置" onPress={() => onSection("phone")} />
-        </Section>
+        <View style={styles.tiles}>
+          {(
+            [
+              { id: "workspace", title: "项目设置", icon: "folder", tint: "#a4d5bc" },
+              { id: "computer", title: "电脑设置", icon: "monitor", tint: "#a4c7e3" },
+              { id: "phone", title: "手机设置", icon: "smartphone", tint: "#d7bf98" },
+              { id: "account", title: "账号设置", icon: "user", tint: "#c2b5dc" },
+            ] as const
+          ).map((entry) => (
+            <Pressable
+              key={entry.id}
+              accessibilityRole="button"
+              accessibilityLabel={entry.title}
+              style={({ pressed }) => [
+                styles.tile,
+                pressed && { backgroundColor: colors.panelAlt },
+              ]}
+              onPress={() => {
+                if (entry.id === "workspace") onTarget({ kind: "project", cwd: cwd ?? projectCwd });
+                if (entry.id === "computer") onTarget({ kind: "global" });
+                onSection(entry.id);
+              }}
+            >
+              <Feather name={entry.icon} size={21} color={entry.tint} />
+              <Text style={[ui.text, { fontWeight: "600" }]}>{entry.title}</Text>
+            </Pressable>
+          ))}
+        </View>
       </ScrollView>
     );
   if (section === "account")
@@ -750,6 +751,17 @@ export function SettingsPanel({
 }
 
 const styles = StyleSheet.create({
+  tiles: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  tile: {
+    flexGrow: 1,
+    flexBasis: "45%",
+    minHeight: 100,
+    gap: 15,
+    justifyContent: "center",
+    padding: 16,
+    borderRadius: 16,
+    backgroundColor: colors.panel,
+  },
   content: { padding: 16, paddingBottom: 48, gap: 18 },
   line: {
     flexDirection: "row",
