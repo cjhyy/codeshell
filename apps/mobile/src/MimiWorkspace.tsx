@@ -40,6 +40,7 @@ import { colors, ui } from "./theme";
 import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
 import { WorkbenchCapabilityMissing, type WorkbenchApi } from "./workbench-api";
 import { transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
+import { RecentTranscripts, transcriptPreview } from "./session-preview";
 
 type LocalLine = { role: "mimi" | "status"; text: string };
 
@@ -161,7 +162,17 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
   }, [api, visible, online, targetKey, reloadHistory]);
 
   const chronological = useMemo(() => mimiConversation(items, outcomes), [items, outcomes]);
-  const rows = useMemo(() => [...chronological].reverse(), [chronological]);
+  const fresh = useMemo(() => [...chronological].reverse(), [chronological]);
+  // Returning to Mimi shows what this page last showed while her history
+  // reloads, instead of an empty page each visit. Display only.
+  const recent = useRef(new RecentTranscripts<ChatItem>(1)).current;
+  const loading = !showing || app.loading.sessionHistory;
+  const settled = !loading && !app.outputHistoryFailed;
+  useEffect(() => {
+    if (settled && viewing) recent.remember(viewing, fresh);
+  }, [recent, settled, viewing, fresh]);
+  const preview = transcriptPreview(loading, fresh, viewing ? recent.recall(viewing) : undefined);
+  const rows = preview.rows;
   const turnStarts = useMemo(() => mimiTurnStarts(chronological), [chronological]);
   const answers = useMemo(
     () => mimiPendingAnswers(unsettled, outcomes, chronological),
@@ -281,13 +292,14 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
   );
 
   if (viewing) {
-    const loading = !showing || app.loading.sessionHistory;
     return (
       <KeyboardAvoidingBox style={styles.pane}>
         {loading && (
           <View style={[ui.row, { gap: 8, padding: 12 }]}>
             <ActivityIndicator color={colors.muted} />
-            <Text style={ui.muted}>正在载入 Mimi 的对话…</Text>
+            <Text style={ui.muted}>
+              {preview.stale ? "正在同步最新消息…" : "正在载入 Mimi 的对话…"}
+            </Text>
           </View>
         )}
         {showing && app.outputHistoryFailed && !app.loading.sessionHistory && (

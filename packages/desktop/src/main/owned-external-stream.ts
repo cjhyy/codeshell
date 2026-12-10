@@ -3,7 +3,8 @@ import type { SessionSnapshotStore, SnapshotEntry } from "./SessionSnapshotStore
 export interface OwnedExternalStreamEntry extends SnapshotEntry {
   sessionId: string;
   epoch: string;
-  ownerWebContentsId: number;
+  /** The Desktop window showing the Session, if any. */
+  ownerWebContentsId?: number;
 }
 
 /** Committed external-runtime events, with or without an owner window (AgentBridge). */
