@@ -163,7 +163,6 @@ export function RemoteScreen({
     setMimiSettings(false);
     setPlace("computer");
     selectTab("mimi");
-    setMimiTab("chat");
   });
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
   // Where tasks run. Switching only changes the visible surface: the computer
