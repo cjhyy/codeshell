@@ -598,6 +598,7 @@ export function RemoteScreen({
               onOpen={openSession}
               visible={mimiVisible}
               app={app}
+              recent={recentTranscripts}
             />
           </View>
           {tab === "chat" && view === "chat" && (

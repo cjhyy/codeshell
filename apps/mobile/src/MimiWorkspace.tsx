@@ -38,6 +38,7 @@ import { mimiTurnStarts, readMimiAppearance } from "./mimi-avatar";
 import { colors, ui } from "./theme";
 import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
 import { WorkbenchCapabilityMissing, type WorkbenchApi } from "./workbench-api";
+import { transcriptPreview, type RecentTranscripts } from "./session-preview";
 import { transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
 
 type WorkspaceProps = {
@@ -46,6 +47,8 @@ type WorkspaceProps = {
   onOpen: (id: string) => void;
   onBrowseHistory: (visible: boolean) => void;
   visible: boolean;
+  /** What each Session last showed, drawn while a revisit reloads it. */
+  recent?: RecentTranscripts<TranscriptRow>;
 };
 
 function Toggle<T extends string>({
@@ -345,7 +348,12 @@ type LocalLine = { role: "mimi" | "status"; text: string };
  * her intermediate text and tool progress appear) and sends through her
  * entrance. Desktops without that Session view keep the original exchange.
  */
-function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; visible: boolean }) {
+function MimiChat({
+  api,
+  app,
+  visible,
+  recent,
+}: Pick<WorkspaceProps, "api" | "app" | "visible" | "recent">) {
   const online = app.status === "online";
   const [draft, edit] = useState("");
   // undefined: not known yet; null: this desktop predates the Session view.
@@ -400,7 +408,16 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
   const showing = !!viewing && activeSessionId === viewing;
   const items = showing ? app.chat.items : [];
   const chronological = useMemo(() => transcriptRows(items), [items]);
-  const rows = useMemo(() => [...chronological].reverse(), [chronological]);
+  const fresh = useMemo(() => [...chronological].reverse(), [chronological]);
+  const loading = !showing || app.loading.sessionHistory;
+  // Returning to Mimi shows what this page last showed while her history
+  // reloads, instead of an empty page each visit.
+  const settled = !loading && !app.outputHistoryFailed;
+  useEffect(() => {
+    if (settled && viewing) recent?.remember(viewing, fresh);
+  }, [recent, settled, viewing, fresh]);
+  const preview = transcriptPreview(loading, fresh, viewing ? recent?.recall(viewing) : undefined);
+  const rows = preview.rows;
   const turnStarts = useMemo(() => mimiTurnStarts(chronological), [chronological]);
   const unsettled = useMemo(() => unsettledMimiInputs(pending, items), [pending, items]);
   const running = showing && (app.chat.run === "running" || app.chat.run === "waiting");
@@ -542,13 +559,14 @@ function MimiChat({ api, app, visible }: { api: WorkbenchApi; app: RemoteApp; vi
   );
 
   if (viewing) {
-    const loading = !showing || app.loading.sessionHistory;
     return (
       <KeyboardAvoidingBox style={styles.pane}>
         {loading && (
           <View style={[ui.row, { gap: 8, padding: 12 }]}>
             <ActivityIndicator color={colors.muted} />
-            <Text style={ui.muted}>正在载入 Mimi 的对话…</Text>
+            <Text style={ui.muted}>
+              {preview.stale ? "正在同步最新消息…" : "正在载入 Mimi 的对话…"}
+            </Text>
           </View>
         )}
         {showing && app.outputHistoryFailed && !app.loading.sessionHistory && (
@@ -695,7 +713,7 @@ export function MimiWorkspace(
             </Text>
             {gear}
           </View>
-          <MimiChat api={props.api} app={app} visible={props.visible} />
+          <MimiChat api={props.api} app={app} visible={props.visible} recent={props.recent} />
         </View>
       </View>
     );
@@ -721,7 +739,12 @@ export function MimiWorkspace(
           {gear}
         </View>
         <RoomApprovalInbox app={app} />
-        <MimiChat api={props.api} app={app} visible={props.visible && tab === "chat"} />
+        <MimiChat
+          api={props.api}
+          app={app}
+          visible={props.visible && tab === "chat"}
+          recent={props.recent}
+        />
       </View>
       <View style={[styles.pane, tab !== "activity" && styles.hidden]}>
         <ActivityList {...props} inbox={false} visible={props.visible && tab === "activity"} />

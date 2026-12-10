@@ -650,7 +650,6 @@ parent.on("message", ({ data, ports }) => {
     !worker
   ) {
     worker = bindHostWorker(ports[0], data, {
-      sessionOwner: (id) => server?.sessionOwner(id) ?? null,
       observeMobileRun: (requestId, id, input) => server!.observeMobileRun(requestId, id, input),
       historyFence,
       runOperations,
