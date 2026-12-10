@@ -87,3 +87,22 @@ export function resolveExternalDiscoveryScopes(
   };
   return { codex: scopeFor("codex"), claude: scopeFor("claude") };
 }
+
+/**
+ * Report the registered projects to the external-session readers. A project
+ * list that could not be read is not an empty one: sending [] would drop every
+ * project's own switch and fall back to the global one, so nothing is sent and
+ * the readers keep the last list they had.
+ */
+export async function sendExternalSessionProjects(
+  projectList: () => Promise<readonly { path: string }[]>,
+  send: (projectCwds: string[]) => Promise<unknown>,
+): Promise<void> {
+  let projects: readonly { path: string }[];
+  try {
+    projects = await projectList();
+  } catch {
+    return;
+  }
+  await send(projects.map((project) => project.path));
+}

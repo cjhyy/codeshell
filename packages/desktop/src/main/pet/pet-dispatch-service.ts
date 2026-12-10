@@ -1019,6 +1019,11 @@ export class PetDispatchService {
     };
   }
 
+  /** See PetManagerTurnScheduler.takeAbsorbingTurn. */
+  takeAbsorbingTurn(clientMessageId: string): Promise<PetDispatchResult> | undefined {
+    return this.turns.takeAbsorbingTurn(clientMessageId);
+  }
+
   async dispatch(command: PetDispatchCommand): Promise<PetDispatchResult> {
     if (command?.type === "stop_chat") return this.turns.stopChat(command.clientMessageId);
     return command?.type === "chat" ? this.turns.dispatchChat(command) : this.dispatchNow(command);

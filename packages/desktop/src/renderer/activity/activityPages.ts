@@ -1,28 +1,12 @@
-import {
-  Target,
-  Gauge,
-  ListTodo,
-  MessageSquare,
-  ScrollText,
-  ShieldCheck,
-  Workflow,
-} from "lucide-react";
+import { Gauge, ListTodo, MessageSquare, ScrollText, ShieldCheck, Workflow } from "lucide-react";
 import type { TranslationKey } from "../i18n/dict";
 
-export type ActivityPage =
-  | "usage"
-  | "traces"
-  | "task_inbox"
-  | "focus"
-  | "sessions"
-  | "approvals"
-  | "logs";
+export type ActivityPage = "usage" | "traces" | "task_inbox" | "sessions" | "approvals" | "logs";
 
 /** One catalog for the activity tabs, settings menu and command palette. */
 export const ACTIVITY_PAGES = [
   { page: "usage", label: "usagePage.title", Icon: Gauge },
   { page: "traces", label: "observability.title", Icon: Workflow },
-  { page: "focus", label: "activity.focus", Icon: Target },
   { page: "task_inbox", label: "activity.backgroundWork", Icon: ListTodo },
   { page: "sessions", label: "activity.conversations", Icon: MessageSquare },
   { page: "approvals", label: "auto.approvals.title", Icon: ShieldCheck },

@@ -34,6 +34,7 @@ export interface MimiShellOptions
       | "onSessionArchived"
       | "taskInboxService"
       | "markSessionTaskDirty"
+      | "focusOrganizer"
     > {
   appearance(): string;
   externalRuntime: ReturnType<typeof createExternalRuntimeModule>;

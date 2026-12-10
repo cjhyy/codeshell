@@ -542,7 +542,9 @@ describe("architecture growth budgets", () => {
       // One host-only verified runtime package descriptor and review digest for Server.
       // +1 the worker's preset tool resolver, so Desktop settings list exactly the
       // built-in tools the worker composes (FE-5/D20). Read-only; no execution authority.
-      "packages/core/src/index.internal.ts": 141,
+      // +1 the transcript last-message reader, so the phone session list shows the
+      // same tail preview Core's own list reads, without opening whole transcripts.
+      "packages/core/src/index.internal.ts": 142,
       "packages/coding/src/index.ts": 12,
       // +1 for conversation-session.ts, which re-exports the four modules
       // behind entering a Work Session from a chat (route record, IM list,

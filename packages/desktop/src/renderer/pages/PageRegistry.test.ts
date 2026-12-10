@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { ReactElement } from "react";
+import { isActivityPage } from "../activity/activityPages";
 import {
   PAGE_REGISTRY,
   PageRegistry,
@@ -152,6 +153,11 @@ describe("migrated builtin pages", () => {
 
   it("removes the obsolete runs page", () => {
     expect(PAGE_REGISTRY.has("runs")).toBe(false);
+  });
+
+  it("has no Focus page: Focus lives in the Mimi workbench", () => {
+    expect(PAGE_REGISTRY.has("focus")).toBe(false);
+    expect(isActivityPage("focus")).toBe(false);
   });
 
   it("passes session mutation notifications through the history route", () => {

@@ -155,6 +155,8 @@ export const mobile = {
         fileAttachmentsUnsupported: "请更新电脑端 CodeShell 后再发送文件。附件已保留在草稿中。",
         attachmentSendFailed: "附件发送失败：{error}",
         createOffline: "连接已断开，重新连接后才能新建任务。",
+        createInterrupted: "连接中断，新建会话未完成，请重试。",
+        ccModeRequestTimeout: "电脑没有回应打开或切换 CLI 会话的请求，请重试。",
         approvalSendFailed: "审批未送达，请检查连接后重试",
       },
       permissionMode: {
@@ -401,6 +403,9 @@ export const mobile = {
           "Update CodeShell on your computer to send files. Your attachments are saved in the draft.",
         attachmentSendFailed: "Could not send attachments: {error}",
         createOffline: "Disconnected. Reconnect before starting a new task.",
+        createInterrupted: "The connection dropped before the new session started. Try again.",
+        ccModeRequestTimeout:
+          "Your computer did not answer the request to open or change the CLI session. Try again.",
         approvalSendFailed: "The approval was not delivered. Check the connection and try again.",
       },
       permissionMode: {

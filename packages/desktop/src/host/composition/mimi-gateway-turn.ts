@@ -18,7 +18,8 @@ import {
 export async function runMimiGatewayTurn(
   input: MimiGatewayInput,
   deps: {
-    manager: Pick<PetDispatchService, "getSessionId" | "dispatch">;
+    manager: Pick<PetDispatchService, "getSessionId" | "dispatch"> &
+      Partial<Pick<PetDispatchService, "takeAbsorbingTurn">>;
     pending?: PetPendingNoticeSource;
     admitTyping?(id: string, origin: NonNullable<MimiGatewayInput["origin"]>): void;
     native: {
@@ -191,7 +192,12 @@ async function runMobileAppTurn(
   if (!result.ok) throw Error(result.message ?? result.code);
   await deps.native.dispatched();
   if (result.type !== "chat") throw Error("Mimi Pet 返回了非聊天结果");
-  if (result.suppressReply)
+  if (result.suppressReply) {
+    // Merged into a running turn: that turn's final reply answers this
+    // message too. Its own caller records receipts; the phone only needs the
+    // text for its reply lookup.
+    const absorbed = await absorbingReply(deps, clientMessageId);
+    if (absorbed) return { text: absorbed, petSessionId: result.petSessionId, reason: "steered" };
     return {
       text: "",
       petSessionId: result.petSessionId,
@@ -201,6 +207,7 @@ async function runMobileAppTurn(
           : "steered",
       suppressReply: true,
     };
+  }
   // Same durable receipt as a desktop Mimi turn (see pet-ipc).
   if (result.authoritativeReply || result.hostActions?.length) {
     try {
@@ -233,4 +240,20 @@ async function runMobileAppTurn(
     petSessionId: result.petSessionId,
     ...(typeof worker?.reason === "string" && { reason: worker.reason }),
   };
+}
+
+async function absorbingReply(
+  deps: Parameters<typeof runMimiGatewayTurn>[1],
+  clientMessageId: string,
+): Promise<string | undefined> {
+  const turn = deps.manager.takeAbsorbingTurn?.(clientMessageId);
+  const leader = turn && (await turn.catch(() => undefined));
+  if (!leader?.ok || leader.type !== "chat" || leader.suppressReply) return undefined;
+  const worker = leader.result as { text?: unknown } | undefined;
+  const { text } = await deps.render({
+    baseText: leader.authoritativeReply ?? (typeof worker?.text === "string" ? worker.text : ""),
+    executions: leader.hostActions,
+    options: { authoritativeBaseText: !!leader.authoritativeReply, attachmentKinds: [] },
+  });
+  return text.trim() ? text : undefined;
 }

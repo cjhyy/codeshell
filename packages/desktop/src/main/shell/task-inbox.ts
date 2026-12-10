@@ -1,4 +1,3 @@
-import { getSessionWorkspaceAuthorityForUi } from "../session-workspace-service.js";
 import { app, ipcMain, type BrowserWindow } from "electron";
 import { resolve } from "node:path";
 import {
@@ -21,6 +20,8 @@ import {
 import { createTaskInboxService } from "../task-inbox/task-inbox-service.js";
 import { createTaskInboxBackgroundHost } from "../task-inbox/task-inbox-background-host.js";
 import { registerTaskInboxIpc } from "../task-inbox/task-inbox-ipc.js";
+import { createDesktopFocus } from "../focus/focus-wiring.js";
+import { focusLeaseOwner } from "../focus/focus-organize.js";
 
 /** Connect live native executors and the document-scoped UI to the durable Host projection. */
 export function createDesktopTaskInbox({
@@ -33,6 +34,8 @@ export function createDesktopTaskInbox({
   taskInboxAutomationSessions,
   taskInboxDisposers,
   appRendererNavigation,
+  mimiSessionId,
+  reportProjects,
 }: {
   desktopHost: Pick<
     ReturnType<typeof createDesktopHost>,
@@ -52,6 +55,10 @@ export function createDesktopTaskInbox({
   taskInboxAutomationSessions: Map<string, string>;
   taskInboxDisposers: Array<() => void>;
   appRendererNavigation: Pick<AppRendererNavigation, "assertSender">;
+  /** Mimi's own Session, once known: Focus charges its API-model calls there. */
+  mimiSessionId(): string | undefined;
+  /** Reports the registered projects to the Host so its external-session readers can start. */
+  reportProjects(): Promise<void>;
 }) {
   const { listDiskSessions, automation: cron } = desktopHost;
   async function listAllDiskSessions(
@@ -172,6 +179,14 @@ export function createDesktopTaskInbox({
     enabled: taskInboxEnabled,
     onError: (error) => dlog("main", "task-inbox.projection.failed", { error: String(error) }),
   });
+  const focus = createDesktopFocus({
+    callBusiness: desktopHost.callBusiness,
+    externalControl: () => externalRuntime.control,
+    windows: () => [...mainWindows],
+    mimiSessionId,
+    reportProjects,
+    leaseOwner: focusLeaseOwner(app.getPath("userData")),
+  });
   taskInboxDisposers.push(
     registerTaskInboxIpc(
       ipcMain,
@@ -180,19 +195,7 @@ export function createDesktopTaskInbox({
       taskInboxEnabled,
       (event) => appRendererNavigation.assertSender(event),
       desktopHost.withDocumentCaller,
-      {
-        call: (input) => desktopHost.callBusiness("focus/items", input),
-        usage: (input) => desktopHost.callBusiness("focus/usage", input),
-        summarize: (input,signal) => desktopHost.callBusiness("focus/summary",input,signal),
-        authorize: async (record) => {
-          if (!record.sessionId) return true;
-          try {
-            return (await getSessionWorkspaceAuthorityForUi(record.sessionId)).rootStatus === "ok";
-          } catch {
-            return false;
-          }
-        },
-      },
+      { actions: focus.actions },
     ),
   );
 
@@ -216,5 +219,7 @@ export function createDesktopTaskInbox({
     markSessionTaskDirty,
     userContinuedTask,
     observeWorkerTasks,
+    // Mimi's daily organize runs this same organizer (a run in flight is joined).
+    focusOrganizer: focus.organizer,
   };
 }

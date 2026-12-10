@@ -21,6 +21,7 @@ const MANAGER_NAMES = [
   "CurrentTime",
   "DelegateWork",
   "DelegatedTasks",
+  "Focus",
   "FollowUps",
   "Gateway",
   "GatewayReply",
@@ -113,7 +114,7 @@ describe("reviewed external Mimi manager catalog", () => {
       // Notice readers bind a different transport for the native worker and
       // for an external manager. Exercise those executors at the Host below.
       if (
-        !["Notices", "DelegatedTasks", "Triggers", "NotificationSettings"].includes(
+        !["Notices", "DelegatedTasks", "Triggers", "NotificationSettings", "Focus"].includes(
           tool.definition.name,
         )
       )

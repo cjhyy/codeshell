@@ -425,7 +425,11 @@ test("CLI history pages backwards from a previous startIndex", async () => {
   });
   // The phone's paged request is echoed so a late reply cannot land elsewhere.
   const f = harness();
-  const ctx = {...f.ctx, readCcRoom: async (_method:string,input:{before?:number}) => parseRecentHistory(lines,3,input.before)} as OrchestratorCtx;
+  const ctx = {
+    ...f.ctx,
+    readCcRoom: async (_method: string, input: { before?: number }) =>
+      parseRecentHistory(lines, 3, input.before),
+  } as OrchestratorCtx;
   await handleCcRoomEvent(ctx, {
     type: "ccRoom.readHistory",
     cwd: "/repo/fixture-transcript",
@@ -440,6 +444,113 @@ test("CLI history pages backwards from a previous startIndex", async () => {
     startIndex: 1,
     before: 4,
     hasMore: true,
-    messages: [{text:"m1"}, {text:"m2"}, {text:"m3"}],
+    messages: [{ text: "m1" }, { text: "m2" }, { text: "m3" }],
   });
+});
+
+test("a phone view open stays dormant and carries the transcript snapshot in the same reply", async () => {
+  const f = harness();
+  const subscribed: Array<Record<string, unknown>> = [];
+  f.ctx.transcriptSubscriptions.subscribe = (request: Record<string, unknown>) => {
+    subscribed.push(request);
+    return {
+      active: true,
+      messages: [{ role: "user", text: "earlier" }],
+      hasMore: true,
+      totalCount: 9,
+      startIndex: 8,
+      roomCursor: 4,
+    };
+  };
+  f.setOpenResult(async () => ({
+    roomId: "room-a",
+    status: "idle",
+    mode: "default",
+    changed: true,
+  }));
+  await handleCcRoomEvent(f.ctx, {
+    type: "ccRoom.openSession",
+    sessionId: "thread-a",
+    cwd: "/repo",
+    mode: "default",
+    requestId: "open-v",
+    view: true,
+    transcriptLimit: 150,
+    deviceId: "device",
+    viewerId: "tab-1",
+  });
+  expect(f.opens[0]).toMatchObject({ sessionId: "thread-a", view: true });
+  expect(subscribed).toEqual([
+    {
+      subscriberId: "mobile:tab-1",
+      roomId: "room-a",
+      cwd: "/repo",
+      sessionId: "thread-a",
+      kind: "claude-code",
+      limit: 150,
+    },
+  ]);
+  expect(f.viewers).toEqual([
+    [
+      "tab-1",
+      {
+        type: "ccRoom.opened",
+        roomId: "room-a",
+        sessionId: "thread-a",
+        status: "idle",
+        permissionMode: "default",
+        modelKey: null,
+        changed: true,
+        requestId: "open-v",
+        transcript: {
+          active: true,
+          messages: [{ role: "user", text: "earlier" }],
+          hasMore: true,
+          totalCount: 9,
+          startIndex: 8,
+          roomCursor: 4,
+        },
+      },
+    ],
+  ]);
+});
+
+test("a failed subscribe-on-open still answers the open, without a snapshot", async () => {
+  const f = harness();
+  f.ctx.transcriptSubscriptions.subscribe = () => {
+    throw new Error("transcript unavailable");
+  };
+  await handleCcRoomEvent(f.ctx, {
+    type: "ccRoom.openSession",
+    sessionId: "thread-a",
+    cwd: "/repo",
+    mode: "default",
+    requestId: "open-w",
+    view: true,
+    transcriptLimit: 150,
+    deviceId: "device",
+    viewerId: "tab-1",
+  });
+  expect(f.viewers).toHaveLength(1);
+  expect(f.viewers[0]![1]).toMatchObject({ type: "ccRoom.opened", requestId: "open-w" });
+  expect(f.viewers[0]![1]).not.toHaveProperty("transcript");
+});
+
+test("an open without transcriptLimit (desktop-style / mode switch) does not subscribe", async () => {
+  const f = harness();
+  let subscribes = 0;
+  f.ctx.transcriptSubscriptions.subscribe = () => {
+    subscribes++;
+    throw new Error("unexpected");
+  };
+  await handleCcRoomEvent(f.ctx, {
+    type: "ccRoom.openSession",
+    sessionId: "thread-a",
+    cwd: "/repo",
+    mode: "default",
+    deviceId: "device",
+    viewerId: "tab-1",
+  });
+  expect(subscribes).toBe(0);
+  expect(f.opens[0]).not.toHaveProperty("view");
 });

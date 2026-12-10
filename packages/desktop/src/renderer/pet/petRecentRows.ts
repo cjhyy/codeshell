@@ -1,12 +1,12 @@
 import type {
   MimiRecentExternalSession,
   MimiRecentSessionsSnapshot,
-  MimiRecentSummarySource,
+  MimiRecentSource,
 } from "../../shared/mimi-recent-sessions";
 import { recentRangeStart } from "../../shared/mimi-recent-sessions";
 import type { PetWorkItem } from "./petWorkMap";
 
-export type RecentSource = MimiRecentSummarySource;
+export type RecentSource = "codeshell" | MimiRecentSource;
 export const RECENT_SOURCES: readonly RecentSource[] = ["codeshell", "claude", "codex"];
 export type RecentGrouping = "time" | "project";
 

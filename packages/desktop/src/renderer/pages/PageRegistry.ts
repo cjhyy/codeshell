@@ -116,9 +116,6 @@ const ExtensionsPage: LazyExoticComponent<
   })),
 );
 
-const FocusPage = lazy(() =>
-  import("../task-inbox/FocusPage").then((module) => ({ default: module.FocusPage })),
-);
 const TaskInboxPage: LazyExoticComponent<ComponentType<TaskInboxPageProps>> = lazy(() =>
   import("../task-inbox/TaskInboxPage").then((module) => ({ default: module.TaskInboxPage })),
 );
@@ -167,12 +164,6 @@ const BUILTIN_PAGE_ENTRIES: PageEntry[] = [
     icon: UsersRound,
     nav: { order: 0, target: "digital_humans", isActive: (mode) => mode === "digital_humans" },
     render: null,
-  }),
-  builtin({
-    key: "focus",
-    title: { kind: "i18n", key: "activity.focus" },
-    icon: ListTodo,
-    render: ({ onOpenTaskInboxRecord }) => createElement(FocusPage, { onOpenTaskInboxRecord }),
   }),
   builtin({
     key: "task_inbox",

@@ -44,6 +44,7 @@ import {
 import type { mobileNewSessionAuthority } from "./output-recovery-authority.js";
 import type { MobileOutputRecovery } from "./output-recovery.js";
 import { handleRoomEvent } from "./handle-room-event.js";
+import { readSessionListPreviews } from "./session-list-preview.js";
 import {
   handleOutputHistoryRecoveryCommand,
   type MobileOutputHistoryService,
@@ -1129,6 +1130,11 @@ export async function handleClientEvent(
     const awaitingApprovalSessionIds = await ctx.pendingApprovals?.pendingSessions?.();
     const awaitingApproval = new Set(awaitingApprovalSessionIds);
     for (const s of sessions) ctx.mobileSessionCwds.set(s.id, s.cwd || null);
+    const visible = sessions.filter(
+      (s): s is typeof s & { origin: "desktop" | "automation" } =>
+        !s.parentSessionId && s.origin !== "subagent",
+    );
+    const previews = await readSessionListPreviews(visible.map((s) => s.id));
     const activeSessionId = st.selectedSessionId ?? implicitSessionId;
     const replyPage = (page: MobileServerEvent) =>
       event.viewerId ? ctx.remote.sendToViewer(event.viewerId, page) : reply(page);
@@ -1136,24 +1142,19 @@ export async function handleClientEvent(
       type: "session.list.ok",
       ...(event.requestId ? { requestId: event.requestId } : {}),
       nextCursor,
-      sessions: sessions.flatMap((s) =>
-        s.parentSessionId || s.origin === "subagent"
-          ? []
-          : [
-              {
-                id: s.id,
-                title: s.title,
-                cwd: s.cwd,
-                updatedAt: s.updatedAt,
-                lastActivityAt: s.updatedAt,
-                createdAt: s.createdAt,
-                origin: s.origin,
-                ...(awaitingApproval.has(s.id) ? { awaitingApproval: true } : {}),
-                ...(s.model ? { model: s.model } : {}),
-                ...(s.provider ? { provider: s.provider } : {}),
-              },
-            ],
-      ),
+      sessions: visible.map((s) => ({
+        id: s.id,
+        title: s.title,
+        cwd: s.cwd,
+        updatedAt: s.updatedAt,
+        lastActivityAt: s.updatedAt,
+        createdAt: s.createdAt,
+        origin: s.origin,
+        ...(awaitingApproval.has(s.id) ? { awaitingApproval: true } : {}),
+        ...(s.model ? { model: s.model } : {}),
+        ...(s.provider ? { provider: s.provider } : {}),
+        ...(previews.has(s.id) ? { preview: previews.get(s.id) } : {}),
+      })),
       activeSessionId,
       ...(awaitingApprovalSessionIds ? { awaitingApprovalSessionIds } : {}),
     });

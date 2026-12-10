@@ -318,6 +318,11 @@ describe("masking time", () => {
   const size = 1_000_000;
   const fill = (unit: string, start = "") =>
     start + unit.repeat(Math.ceil((size - start.length) / unit.length));
+  // A list that never ends does the most work per character: one pass takes
+  // about 40 ms on a laptop but has taken up to about 600 ms on a busy CI
+  // runner, so it gets more room. A pass that reread the list from each item
+  // would still take minutes.
+  const limitMs: Readonly<Record<string, number>> = { "a list that never ends": 2_000 };
   for (const [name, make] of [
     ["an unclosed quote full of key words", () => fill("value", '"')],
     ["a single-quoted run of key words", () => fill("password", "'")],
@@ -344,6 +349,6 @@ describe("masking time", () => {
       const text = make();
       const started = performance.now();
       redactSecrets({ text });
-      expect(performance.now() - started).toBeLessThan(500);
+      expect(performance.now() - started).toBeLessThan(limitMs[name] ?? 500);
     });
 });

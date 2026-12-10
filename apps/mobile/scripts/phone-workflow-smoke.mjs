@@ -129,9 +129,16 @@ try {
   await choosePairingImage(page, url.origin + "/mobile?pairing=" + "A".repeat(43));
   await text("工作台").waitFor();
   await page.getByRole("tab", { name: "设置", exact: true }).click();
-  await button("项目设置").click();
-  await button("切换配置范围").click();
-  await page.getByRole("radio", { name: /全局设置/ }).click();
+  const entry = (name) => page.getByRole("button", { name: new RegExp("^" + name + "(，|$)") });
+  // A project's settings only switch between projects; computer-wide defaults
+  // live under 电脑设置.
+  await entry("项目设置").click();
+  await button("切换项目").click();
+  await page.getByRole("radio", { name: /写作笔记/ }).waitFor();
+  assert.equal(await page.getByRole("radio", { name: /全局设置|电脑设置/ }).count(), 0);
+  await button("关闭面板").last().click();
+  await button("返回上一级设置").click();
+  await entry("电脑设置").click();
   assert.equal(await button("切换电脑").count(), 0);
   await page.getByRole("button", { name: /新会话默认权限/ }).click();
   await page.getByRole("radio", { name: "自动接受编辑" }).click();

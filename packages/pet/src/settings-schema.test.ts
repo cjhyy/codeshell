@@ -176,6 +176,30 @@ describe("pet settings (Mimi global-view external-session visibility)", () => {
     ).toBeUndefined();
   });
 
+  it("keeps the Focus organize switch, time and model, dropping bad parts one by one", () => {
+    const organize = { enabled: true, time: "22:30", modelKey: "codex/gpt-6.1-sol" };
+    expect(SettingsSchema.parse({ pet: { focus: { organize } } }).pet?.focus).toEqual({
+      organize,
+    });
+    // Absent stays absent: off at 22:30, following Mimi, is the host's default.
+    expect(SettingsSchema.parse({}).pet?.focus).toBeUndefined();
+    const parsed = SettingsSchema.parse({
+      pet: {
+        memoryAutoExtract: false,
+        focus: { organize: { enabled: "yes", time: "7:30", modelKey: " main" } },
+      },
+    }).pet;
+    expect(parsed?.memoryAutoExtract).toBe(false);
+    expect(parsed?.focus).toEqual({ organize: {} });
+    for (const modelKey of ["", "x".repeat(513), "main\n", 42]) {
+      expect(
+        SettingsSchema.parse({ pet: { focus: { organize: { enabled: true, modelKey } } } }).pet
+          ?.focus?.organize,
+      ).toEqual({ enabled: true });
+    }
+    expect(SettingsSchema.parse({ pet: { focus: "daily" } }).pet?.focus).toBeUndefined();
+  });
+
   it("keeps a snooze end instant and drops a malformed one alone", () => {
     const until = Date.UTC(2026, 10, 12, 7, 0);
     expect(
