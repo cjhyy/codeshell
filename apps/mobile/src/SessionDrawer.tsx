@@ -7,14 +7,15 @@ import { projectForCwd } from "@codeshell/web/lib/format";
 import type { MimiRecentExternalSession } from "../../../packages/desktop/src/shared/mimi-recent-sessions";
 import { formatSessionListTime } from "./session-activity";
 import { providerNames, SessionListRow, type SessionSource } from "./SessionListRow";
-import { useDrawerExternalSessions, type ProviderFilter } from "./use-drawer-external-sessions";
+import { useDrawerExternalSessions } from "./use-drawer-external-sessions";
 import type { WorkbenchApi } from "./workbench-api";
 import { colors, ui } from "./theme";
 
 export type DrawerOptions = {
   mode: "time" | "project";
   external: boolean;
-  provider: ProviderFilter;
+  /** CodeShell's own sessions, or external ones from one CLI. */
+  provider: "all" | SessionSource;
 };
 const previewSize = 5;
 interface SessionRow {
@@ -34,10 +35,6 @@ interface SessionRow {
 type Group = { key: string; project?: MobileProjectMeta; name: string; rows: SessionRow[] };
 type ListRow = SessionRow | { kind: "group" | "more" | "empty"; key: string; group: Group };
 const groupKey = (p?: MobileProjectMeta) => (p ? "project:" + (p.id ?? p.path) : "unassigned");
-function sourceOf(s: MobileSessionMeta): SessionSource {
-  const provider = s.provider || s.model?.split("/")[0];
-  return provider === "codex" ? "codex" : provider === "claude-code" ? "claude" : "codeshell";
-}
 
 export function SessionDrawer({
   app,
@@ -65,7 +62,13 @@ export function SessionDrawer({
   });
   const [limits, setLimits] = useState<Record<string, number>>({});
   const online = app.status === "online";
-  const external = useDrawerExternalSessions(api, online && options.external, options.provider);
+  // A Session of CodeShell's is CodeShell's whatever runs it (a Claude Code or
+  // Codex CLI included); only sessions started outside it are external.
+  const external = useDrawerExternalSessions(
+    api,
+    online && options.external && options.provider !== "codeshell",
+    options.provider === "codeshell" ? "all" : options.provider,
+  );
   const rows = useMemo(() => {
     const location = (cwd: string) => {
       const project = projectForCwd(cwd, app.projects);
@@ -82,7 +85,7 @@ export function SessionDrawer({
         title: s.title || "未命名会话",
         at: s.lastActivityAt,
         preview: s.preview,
-        source: sourceOf(s),
+        source: "codeshell",
         session: s,
         ...location(s.cwd),
       }),
@@ -203,13 +206,20 @@ export function SessionDrawer({
           />
         </View>
         <View style={styles.filters}>
-          {(["all", "codex", "claude"] as const).map((value) => (
+          {(["all", "codeshell", "claude", "codex"] as const).map((value) => (
             <Pressable
               key={value}
               accessibilityRole="radio"
               accessibilityState={{ checked: value === options.provider }}
               style={[styles.filter, options.provider === value && styles.chosen]}
-              onPress={() => onChange({ ...options, provider: value })}
+              // External sessions are off by default; asking for one CLI's turns them on.
+              onPress={() =>
+                onChange({
+                  ...options,
+                  provider: value,
+                  external: options.external || value === "claude" || value === "codex",
+                })
+              }
             >
               <Text style={options.provider === value ? ui.text : ui.muted}>
                 {value === "all" ? "全部" : providerNames[value]}
@@ -279,16 +289,13 @@ export function SessionDrawer({
           if (item.kind !== "session") return null;
           const s = item.session;
           const grouped = options.mode === "project";
-          const fallback = [
-            !grouped && item.projectName,
-            (item.external ? "外部 " : "") + providerNames[item.source],
-          ]
-            .filter(Boolean)
-            .join(" · ");
+          const fallback =
+            [!grouped && item.projectName, item.external && "外部 " + providerNames[item.source]]
+              .filter(Boolean)
+              .join(" · ") || "还没有消息";
           return (
             <SessionListRow
               title={item.title}
-              project={grouped ? undefined : item.project && item.projectName}
               avatarKey={
                 grouped ? undefined : item.projectKey === groupKey() ? item.key : item.projectKey
               }
