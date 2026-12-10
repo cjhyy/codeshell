@@ -219,6 +219,10 @@ describe("week prompt", () => {
     expect(WEEK_SYSTEM_PROMPT).not.toContain("记录里看不出做完的，写成还在进行");
     // Read after the week is over, "this week" would name the wrong one.
     expect(WEEK_SYSTEM_PROMPT).toContain("不要写「本周」「这周」「上周」这类说法");
+    // Nothing the records do not say: no judgement of how it went, no detail they leave out.
+    expect(WEEK_SYSTEM_PROMPT).toContain(
+      "也不要加记录里没有的评价（比如「进展顺利」）或细节（比如合进了哪个分支）",
+    );
     // A weekday is the one given beside its date, never one worked out.
     expect(WEEK_SYSTEM_PROMPT).toContain(
       "星期几只用输入里日期旁边给的（weekday、fromWeekday、toWeekday），不要自己从日期推算",

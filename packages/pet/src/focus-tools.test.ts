@@ -196,4 +196,19 @@ describe("Focus tool registration", () => {
     expect(external.definition).toEqual(native.definition);
     expect(external.exposure.external).toEqual(native.exposure.external);
   });
+
+  test("its description says what list leaves out, that day has all of a day's work, and to read again", () => {
+    const { description } = focusToolDef;
+    // list is not all the work: ended Focuses and work in no Focus are only counted.
+    expect(description).toContain("action=list: only the open Focuses");
+    expect(description).toContain("ended Focuses and work in no Focus are only counted there");
+    // day is: every record of those days, whichever Focus it is in, or none.
+    expect(description).toContain("action=day: all the work recorded on day");
+    expect(description).toContain("including work in no Focus");
+    // An earlier read is not the current state.
+    expect(description).toContain(
+      "The records change as work is organized: read it again for every question",
+    );
+    expect(description).toContain("even if you read it earlier");
+  });
 });
