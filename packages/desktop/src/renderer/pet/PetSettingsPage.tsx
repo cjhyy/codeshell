@@ -95,10 +95,13 @@ export function PetSettingsPage({
           {section === "rules" && (
             <RulesSection
               onOpenNotifications={() => jumpTo("notifications")}
+              onOpenMemory={() => jumpTo("memory")}
               onOpenSession={onOpenSession}
             />
           )}
-          {section === "memory" && <MemorySection onOpenMemoryCenter={onOpenMemoryCenter} />}
+          {section === "memory" && (
+            <MemorySection onOpenMemoryCenter={onOpenMemoryCenter} modelOptions={modelOptions} />
+          )}
           {section === "connections" && <ChatGatewayPanel />}
         </>
       )}

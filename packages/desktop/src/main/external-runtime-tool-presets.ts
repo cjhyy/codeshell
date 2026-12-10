@@ -11,14 +11,15 @@ import type { ExternalRuntimeToolProfile } from "./external-runtime-tool-profile
  * results they report live where the runtime runs, not in the caller.
  */
 export type ExternalRuntimeToolPreset =
-  /** Hidden, tool-free interpreter for a notice reply. */
-  | { preset: "pet-notice-reply"; instructions: string }
+  /** Hidden, tool-free one-question Session: a notice reply, or one Focus organize batch. */
+  | { preset: "pet-notice-reply" | "focus-organize"; instructions: string }
   /** Mimi's chat manager with the Pet profile; `tools` narrows its catalog. */
   | { preset: "pet-manager"; tools?: string[]; profileParams?: Record<string, unknown> };
 
 /** Stable identity: what only a restart can change. Per-run params are not part of it. */
 export function externalToolPresetId(preset: ExternalRuntimeToolPreset): string {
-  if (preset.preset === "pet-notice-reply") return "pet-notice-reply-interpreter";
+  if (preset.preset !== "pet-manager")
+    return preset.preset === "pet-notice-reply" ? "pet-notice-reply-interpreter" : "focus-organize";
   const voice = preset.profileParams?.stableContext;
   const voiceId =
     typeof voice === "string" && voice
@@ -92,7 +93,7 @@ export class ExternalRuntimeToolPresets {
   ): ExternalRuntimeToolProfile | undefined {
     if (!preset) return undefined;
     const id = externalToolPresetId(preset);
-    if (preset.preset === "pet-notice-reply") {
+    if (preset.preset !== "pet-manager") {
       return {
         id,
         catalog: [],
@@ -128,6 +129,12 @@ export class ExternalRuntimeToolPresets {
       sessionKind: "pet",
       maxToolCalls: PET_BEHAVIOR_PROFILE.maxTurns ?? 6,
       finalReplyToolNames: [GATEWAY_REPLY_TOOL_NAME],
+      // Only an IM Gateway turn is granted the reply tool; every other source
+      // (desktop, the phone app, host wakes) answers in assistant text.
+      replyAsText: () => {
+        const hostActions = this.runs.get(sessionId)?.params.hostActions;
+        return !(Array.isArray(hostActions) && hostActions.includes("gatewayReply"));
+      },
     };
   }
 }

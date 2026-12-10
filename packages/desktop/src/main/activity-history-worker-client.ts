@@ -32,7 +32,9 @@ export interface ActivityHistoryWorkerRequest {
     | "mimiSegmentWindow"
     | "mimiSegmentMessages"
     | "mimiExternalActivity"
+    | "externalSessionPage"
     | "mimiRecentSessions"
+    | "focusDigests"
     | "flush"
     | keyof WorkerViews
     | "files/turnHistory"
@@ -113,11 +115,23 @@ export class ActivityHistoryWorker {
   }): Promise<import("./pet/pet-state-aggregator.js").DesktopPetSession[]> {
     return this.request("mimiExternalActivity", input);
   }
+  externalSessionPage(input: {
+    request: import("../shared/mimi-recent-sessions.js").ExternalSessionPageRequest;
+    roots: string[];
+  }): Promise<import("../shared/mimi-recent-sessions.js").ExternalSessionPage> {
+    return this.request("externalSessionPage", input);
+  }
   /** On-demand Claude Code / Codex session read for the Mimi workbench. */
   mimiRecentSessions(input: {
     sinceDays: import("../shared/mimi-recent-sessions.js").MimiRecentRange;
   }): Promise<import("../shared/mimi-recent-sessions.js").MimiRecentSessionsSnapshot> {
     return this.request("mimiRecentSessions", input);
+  }
+  /** On-demand session excerpts for one Focus organize run. */
+  focusDigests(
+    input: import("../host/composition/mimi-external-activity.js").FocusDigestWork,
+  ): Promise<import("../shared/focus-log.js").FocusDigests> {
+    return this.request("focusDigests", input);
   }
 
   roomHistory<K extends keyof import("../shared/room-history.js").RoomHistoryOperations>(
@@ -175,6 +189,7 @@ export class ActivityHistoryWorker {
       ({ method }) =>
         method === "mimiExternalActivity" ||
         method === "mimiRecentSessions" ||
+        method === "focusDigests" ||
         method === "externalMemoryIndex" ||
         method === "activity/runs" ||
         method === "profiles/list",

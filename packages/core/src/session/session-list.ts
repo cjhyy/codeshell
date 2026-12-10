@@ -17,8 +17,11 @@ import {
   readSync,
   readdirSync,
 } from "node:fs";
+import { lstat, open, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import type { SessionState } from "../types.js";
+import { splitAttachmentReferences } from "./attachment-references.js";
+import { isContextEvent } from "./context-messages.js";
 import { isEphemeralSessionState, normalizedSessionKind } from "./session-state-shape.js";
 
 export type SessionListEntry = SessionState & {
@@ -119,7 +122,8 @@ export function listSessionEntries(
   candidates.sort((a, b) => b.lastActiveAt - a.lastActiveAt || a.dir.localeCompare(b.dir));
   const sessions: SessionListEntry[] = [];
   for (const c of candidates) {
-    if (sessions.length >= limit || (opts?.since !== undefined && c.lastActiveAt < opts.since)) break;
+    if (sessions.length >= limit || (opts?.since !== undefined && c.lastActiveAt < opts.since))
+      break;
     try {
       // The cursor uses candidate metadata only. Older pages must not reopen
       // every preceding state file before reaching their first eligible row.
@@ -267,10 +271,7 @@ function readLastUserMessage(transcriptFile: string): string | undefined {
 
   try {
     let position = fileSize;
-    // `leftover` holds bytes from the previous (later) chunk that we
-    // couldn't yet split on a newline — they're the partial start of a
-    // line whose end lives in the older chunk we just read.
-    let leftover = "";
+    const tail = new TailLines();
     const buf = Buffer.alloc(TAIL_CHUNK_SIZE);
 
     const minimumPosition = Math.max(0, fileSize - MAX_PREVIEW_SCAN_BYTES);
@@ -279,16 +280,8 @@ function readLastUserMessage(transcriptFile: string): string | undefined {
       position -= readLen;
       const got = readSync(fd, buf, 0, readLen, position);
       if (got <= 0) break;
-      const text = buf.toString("utf8", 0, got) + leftover;
-      const lines = text.split("\n");
-      // If we haven't reached the beginning of the file, the first
-      // element of `lines` may be a partial line; defer it to the next
-      // (older) chunk. Once position==0 we know the first element is a
-      // real complete line and we should process it too.
-      const start = position === 0 ? 0 : 1;
-      if (position > 0) leftover = lines[0] ?? "";
-      for (let i = lines.length - 1; i >= start; i--) {
-        const preview = parseUserPreview(lines[i]);
+      for (const line of tail.push(buf.toString("utf8", 0, got), position)) {
+        const preview = parseUserPreview(line);
         if (preview !== undefined) return preview;
       }
     }
@@ -302,6 +295,127 @@ function readLastUserMessage(transcriptFile: string): string | undefined {
       /* already closed */
     }
   }
+}
+
+/**
+ * Splits backward-read chunks into complete lines, newest first. `leftover`
+ * holds the partial start of a line whose beginning lives in the older chunk
+ * not read yet; once the chunk starts at offset 0 its first line is complete.
+ */
+class TailLines {
+  private leftover = "";
+  *push(chunk: string, position: number): Generator<string> {
+    const lines = (chunk + this.leftover).split("\n");
+    const start = position === 0 ? 0 : 1;
+    if (position > 0) this.leftover = lines[0] ?? "";
+    for (let i = lines.length - 1; i >= start; i--) yield lines[i]!;
+  }
+}
+
+export interface TranscriptLastMessage {
+  role: "user" | "assistant";
+  /** Display text, whitespace collapsed and capped at `maxChars`. */
+  text: string;
+}
+
+/**
+ * The newest user or assistant message with visible text, read from the end
+ * of a transcript.jsonl without loading the whole file and without blocking
+ * the caller's thread. Engine context, injected turns and tool-only assistant
+ * steps are skipped. Any IO or parse failure yields undefined: callers treat
+ * the preview as optional.
+ */
+export async function readTranscriptLastMessage(
+  transcriptFile: string,
+  opts: {
+    maxScanBytes?: number;
+    maxChars?: number;
+    /** The Host's user-message display projection (attachment wrappers etc.). */
+    userText?: (data: Record<string, unknown>) => string;
+  } = {},
+): Promise<TranscriptLastMessage | undefined> {
+  const maxScanBytes = opts.maxScanBytes ?? 256 * 1024;
+  const maxChars = opts.maxChars ?? 120;
+  let handle: FileHandle | undefined;
+  try {
+    const parent = await lstat(dirname(transcriptFile));
+    if (!parent.isDirectory() || parent.isSymbolicLink()) return undefined;
+    handle = await open(
+      transcriptFile,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
+    const stat = await handle.stat();
+    if (!stat.isFile()) return undefined;
+    const tail = new TailLines();
+    const buf = Buffer.alloc(TAIL_CHUNK_SIZE);
+    const minimumPosition = Math.max(0, stat.size - maxScanBytes);
+    let position = stat.size;
+    while (position > minimumPosition) {
+      const readLen = Math.min(TAIL_CHUNK_SIZE, position - minimumPosition);
+      position -= readLen;
+      const { bytesRead } = await handle.read(buf, 0, readLen, position);
+      if (bytesRead <= 0) break;
+      for (const line of tail.push(buf.toString("utf8", 0, bytesRead), position)) {
+        const message = parseLastMessage(line, maxChars, opts.userText);
+        if (message) return message;
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
+function parseLastMessage(
+  line: string,
+  maxChars: number,
+  userText: ((data: Record<string, unknown>) => string) | undefined,
+): TranscriptLastMessage | undefined {
+  if (!line.includes('"message"')) return undefined;
+  let event: {
+    type?: string;
+    data?: { role?: unknown; content?: unknown; injected?: unknown; displayText?: unknown };
+  };
+  try {
+    event = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  const data = event?.data;
+  if (event?.type !== "message" || !data || isContextEvent(event)) return undefined;
+  if (data.role !== "user" && data.role !== "assistant") return undefined;
+  if (data.role === "user" && data.injected === true) return undefined;
+  const content = data.content;
+  const raw =
+    data.role === "user" && userText
+      ? userText(data)
+      : data.role === "user" && typeof data.displayText === "string" && data.displayText.trim()
+        ? data.displayText
+        : typeof content === "string"
+          ? content
+          : Array.isArray(content)
+            ? content
+                .filter((b: { type?: unknown; text?: unknown }) => b?.type === "text")
+                .map((b: { text?: unknown }) => (typeof b.text === "string" ? b.text : ""))
+                .join(" ")
+            : "";
+  const visible = data.role === "user" ? splitAttachmentReferences(raw).text : raw;
+  const text = visible.replace(/\s+/gu, " ").trim();
+  if (!text) return undefined;
+  // Code points, so a cut never splits a surrogate pair.
+  const points = Array.from(text);
+  return {
+    role: data.role,
+    text:
+      points.length > maxChars
+        ? points
+            .slice(0, maxChars - 1)
+            .join("")
+            .trimEnd() + "…"
+        : text,
+  };
 }
 
 /**

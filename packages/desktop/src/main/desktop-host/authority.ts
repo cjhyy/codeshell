@@ -130,6 +130,20 @@ export class HostSessionAuthority {
     }
     const current = this.sessions.get(sessionId);
     if (current) return { historical: false, assertCurrent: this.grant(sessionId, webContentsId) };
+    return this.historicalLease(sessionId);
+  }
+
+  /**
+   * Custody for an unowned Session's own Run executor, which is not a window.
+   * A shared stream view admits spectator windows to output only and never
+   * decides this custody; ownership, deletion and view changes still end it.
+   */
+  captureUnownedRun(sessionId: string) {
+    if (this.sessions.has(sessionId)) throw new HostRevokedError();
+    return this.historicalLease(sessionId);
+  }
+
+  private historicalLease(sessionId: string) {
     let lease = this.historicalReads.get(sessionId);
     if (!lease) this.historicalReads.set(sessionId, (lease = { readers: 0 }));
     lease.readers++;

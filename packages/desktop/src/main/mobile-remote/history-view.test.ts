@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
+  AgentServer,
+  ChatSessionManager,
+  Engine,
   SessionManager,
+  createInProcessTransport,
   type MobileClientEvent,
   type MobileHistoryView,
   type MobileHistoryItem,
@@ -12,10 +16,15 @@ import {
   type MobileServerEvent,
   type StreamEvent,
 } from "@cjhyy/code-shell-core";
-import { SessionOutputJournal, SessionOutputCoverageStore } from "@cjhyy/code-shell-core/internal";
+import {
+  readOutputJournal,
+  SessionOutputJournal,
+  SessionOutputCoverageStore,
+} from "@cjhyy/code-shell-core/internal";
 import { initialChatState, reduceStream, transcriptToStreamEvents } from "@cjhyy/code-shell-web";
 import { SessionSnapshotStore } from "../SessionSnapshotStore.js";
 import { MobileOutputRecovery } from "./output-recovery.js";
+import { MobileHistoryViewStore } from "./history-view-store.js";
 import {
   CONTEXT_CANARY,
   PUBLIC_PROMPT,
@@ -409,11 +418,165 @@ for (const mutation of [
   });
 }
 
-test("unpaired coverage cannot become unsupported fallback", async () => {
+test("delegated input and queued follow-up are anchored before their live echoes", async () => {
+  const f = fixture(simple());
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<void>();
+  const engine = new Engine({
+    cwd: f.root,
+    sessionStorageDir: f.root,
+    settingsScope: "isolated",
+    headless: true,
+    enabledBuiltinTools: [],
+    maxTurns: 2,
+    llm: {
+      provider: "openai",
+      model: "fixture",
+      baseUrl: "http://fixture.invalid/v1",
+      apiKey: "fixture",
+    },
+    clientDefaults: {
+      retryMaxAttempts: 1,
+      fetch: async (url) => {
+        expect(String(url)).toBe("http://fixture.invalid/v1/chat/completions");
+        entered.resolve();
+        await release.promise;
+        return new Response(
+          'data: {"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    },
+  });
+  const manager = new ChatSessionManager({ runtime: {} as never, engineFactory: () => engine });
+  const [server, client] = createInProcessTransport();
+  new AgentServer({ chatManager: manager, transport: server });
+  const echoes: Array<{ id: string; anchored: boolean }> = [];
+  const queued = Promise.withResolvers<unknown>();
+  client.onMessage((frame) => {
+    if ("method" in frame && frame.method === "agent/streamEvent") {
+      const event = frame.params!.event as StreamEvent;
+      f.snapshots.append("history", event);
+      if (event.type === "session_user_message" && event.clientMessageId) {
+        const anchored = readOutputJournal(f.root, "history").frames.some(
+          ({ event: saved }) =>
+            saved?.type === "session_user_message" &&
+            saved.clientMessageId === event.clientMessageId,
+        );
+        echoes.push({ id: event.clientMessageId, anchored });
+      }
+      if (event.type === "turn_complete" && event.clientMessageId === "follow-up") done.resolve();
+    } else if ("id" in frame && frame.id === "append" && "result" in frame) {
+      queued.resolve(frame.result);
+    } else if ("id" in frame && frame.id === "first" && "error" in frame) {
+      entered.reject(new Error(frame.error?.message));
+    }
+  });
+  try {
+    client.send({
+      jsonrpc: "2.0",
+      method: "agent/run",
+      id: "first",
+      params: {
+        sessionId: "history",
+        task: "internal brief and first step",
+        displayText: "first step",
+        clientMessageId: "active",
+        cwd: f.root,
+      },
+    });
+    await entered.promise;
+    await f.select();
+    client.send({
+      jsonrpc: "2.0",
+      method: "agent/queueFollowUp",
+      id: "append",
+      params: {
+        sessionId: "history",
+        expectedClientMessageId: "active",
+        clientMessageId: "follow-up",
+        text: "another step",
+      },
+    });
+    expect(await queued.promise).toMatchObject({ accepted: true });
+    expect(ok(await f.view()).verifiedInputIds).toEqual(["stable-user", "active"]);
+    release.resolve();
+    await done.promise;
+    expect(ok(await f.view()).verifiedInputIds).toEqual(["stable-user", "active", "follow-up"]);
+    expect(echoes).toEqual([
+      { id: "active", anchored: true },
+      { id: "follow-up", anchored: true },
+    ]);
+  } finally {
+    release.resolve();
+    await manager.closeAllAsync();
+    client.close();
+    server.close();
+  }
+});
+
+test("a published input without its journal anchor still blocks history", async () => {
+  const f = fixture(simple());
+  await f.select();
+  f.snapshots.append("history", input("missing-input"));
+  expect((await f.view()).status).toBe("incomplete");
+});
+
+test("unpaired coverage serves the read-only view with a declared gap, not a fallback", async () => {
   const f = fixture(simple());
   await f.select();
   f.snapshots.append("history", { type: "error", error: "unpaired" });
-  expect((await f.view()).status).toBe("incomplete");
+  const view = ok(await f.view());
+  expect(view.snapshot).toMatchObject({ unpaired: false, historicalGap: true });
+  expect(view.items.some((item) => item.kind === "tool")).toBe(true);
+  // The uncursored event is not fabricated into the verified projection.
+  expect(view.items.some((item) => item.kind === "system_error")).toBe(false);
+});
+
+test("a persisted unpaired flag (incomplete identity migration) keeps history and live suffix readable", async () => {
+  const f = fixture(simple());
+  // Sticky on-disk flag, as left by an identity migration that could not pair old output.
+  new SessionOutputCoverageStore(() => f.root).record("history", {
+    unpaired: true,
+    inputIds: [],
+  });
+  const files = ["state.json", "output-journal.jsonl", "transcript.jsonl"];
+  const before = files.map((name) => readFileSync(join(f.root, "history", name)));
+  expect(f.snapshots.get("history").outputUnpaired).toBe(true);
+  await f.select();
+  const view = ok(await f.view());
+  expect(view.snapshot).toMatchObject({ unpaired: false, historicalGap: true });
+  expect(view.through).toBe(f.outputCursor);
+  expect(view.items.some((item) => item.kind === "user" && item.text === "stable-user")).toBe(true);
+  const ref = view.items.find((item) => item.kind === "tool")!.detailRef!;
+  expect((await f.detail(ref)).status).toBe("ok");
+  // Reading never repairs or rewrites the strict on-disk proof or its sources.
+  files.forEach((name, index) =>
+    expect(readFileSync(join(f.root, "history", name))).toEqual(before[index]),
+  );
+  // Live output after the view still joins through the frozen suffix read.
+  const answer: StreamEvent = {
+    type: "assistant_message",
+    message: { role: "assistant", content: [{ type: "text", text: "final answer" }] },
+  } as StreamEvent;
+  const cursor = f.writer.append(answer);
+  f.snapshots.append("history", { ...answer, outputCursor: cursor });
+  const suffix = await f.send({
+    type: "session.outputJournal",
+    sessionId: "history",
+    recoveryId: "recovery",
+    requestId: "suffix",
+    after: view.through,
+    frozenSnapshot: true,
+  });
+  expect(suffix).toMatchObject({
+    type: "session.outputJournal",
+    page: { status: "ok", complete: true, through: cursor },
+    snapshot: { unpaired: false, historicalGap: true, outputCursor: cursor },
+  });
+  expect(readFileSync(join(f.root, "history", "state.json"))).toEqual(before[0]);
+  expect(f.snapshots.get("history").outputUnpaired).toBe(true);
 });
 
 test("active assistant, unfinished tool outside tail and orphan body require full verified fallback", () => {
@@ -587,6 +750,80 @@ test("LRU eviction retires old opaque references and a new view restores details
   expect((await f.detail(currentRef, undefined, "recovery", "v0")).status).toBe("ok");
 });
 
+function countBuilds() {
+  const store = MobileHistoryViewStore.prototype as unknown as {
+    build: (...args: unknown[]) => Promise<unknown>;
+  };
+  const original = store.build;
+  const counter = { builds: 0 };
+  store.build = function (this: unknown, ...args: unknown[]) {
+    counter.builds++;
+    return original.apply(this, args);
+  };
+  cleanups.push(() => {
+    store.build = original;
+  });
+  return counter;
+}
+
+test("reopening an unchanged Session reuses its projection with fresh opaque references", async () => {
+  const counter = countBuilds();
+  const f = fixture(simple());
+  await f.select();
+  const first = ok(await f.view());
+  const firstRef = first.items.find((item) => item.kind === "tool")!.detailRef!;
+  await f.select("recovery-again");
+  const again = ok(await f.view(undefined, "recovery-again"));
+  expect(counter.builds).toBe(1);
+  expect(again.items.map(withoutRefs)).toEqual(first.items.map(withoutRefs));
+  expect({ ...again, items: [], viewId: "" }).toEqual({ ...first, items: [], viewId: "" });
+  expect(again.viewId).not.toBe(first.viewId);
+  const ref = again.items.find((item) => item.kind === "tool")!.detailRef!;
+  expect(ref).not.toBe(firstRef);
+  expect(await f.detail(ref, undefined, "recovery-again")).toMatchObject({
+    status: "ok",
+    complete: true,
+  });
+  // A failed detail retires the view, so the retired reference is checked last.
+  expect((await f.detail(firstRef, undefined, "recovery-again")).status).toBe("incomplete");
+});
+
+for (const change of ["appended", "epoch", "owner", "checkpoint", "rewrite"] as const) {
+  test(`a reused projection is rebuilt after a ${change} change`, async () => {
+    const counter = countBuilds();
+    const f = fixture(simple());
+    await f.select();
+    ok(await f.view());
+    let cursor = f.outputCursor;
+    if (change === "appended") {
+      cursor = f.writer.append(input("new-live-input"));
+      f.snapshots.append("history", { ...input("new-live-input"), outputCursor: cursor });
+    }
+    if (change === "epoch") f.state.epoch = "new-snapshot-epoch";
+    if (change === "owner") f.state.revision++;
+    if (change === "checkpoint") f.service.revokeSession("history");
+    if (change === "rewrite") {
+      const path = join(f.root, "history", "output-journal.jsonl");
+      writeFileSync(path, readFileSync(path, "utf8").replace("owned result", "wrong result"));
+    }
+    await f.select("recovery-again");
+    const reply = await f.view(undefined, "recovery-again");
+    if (change === "rewrite") {
+      // The raw prefix check still runs for a reused projection.
+      expect(reply.status).toBe("incomplete");
+      expect(counter.builds).toBe(1);
+      await f.select("recovery-third");
+      expect((await f.view(undefined, "recovery-third")).status).not.toBe("ok");
+      expect(counter.builds).toBe(2);
+      return;
+    }
+    const view = ok(reply);
+    expect(counter.builds).toBe(2);
+    expect(view.through).toBe(cursor);
+    if (change === "appended") expect(view.verifiedInputIds).toContain("new-live-input");
+  });
+}
+
 test("ambiguous item IDs and serialized views over the 32 MiB budget are unsupported", () => {
   const item = { kind: "system" as const, id: "same", text: "owned" };
   expect(() =>
@@ -611,11 +848,13 @@ test("ambiguous item IDs and serialized views over the 32 MiB budget are unsuppo
   ).toThrow(UnsupportedHistoryView);
 });
 
-test("missing visible input receipt cannot pass the full snapshot coverage join", async () => {
+test("missing visible input receipt is only served as a declared gap", async () => {
   const f = fixture(simple());
   await f.select();
   f.snapshots.append("history", { ...input("not-in-journal"), outputCursor: f.outputCursor });
-  expect((await f.view()).status).toBe("incomplete");
+  const view = ok(await f.view());
+  expect(view.snapshot).toMatchObject({ unpaired: false, historicalGap: true });
+  expect(view.verifiedInputIds).not.toContain("not-in-journal");
 });
 
 test("actual Main dispatcher awaits read-only lazy history routes without launching work", async () => {
@@ -895,4 +1134,32 @@ test("mobile history views exclude local checkpoint and hook context", async () 
   expect(wire).toContain(PUBLIC_PROMPT);
   expect(wire).toContain(PUBLIC_ANSWER);
   expect(JSON.stringify(f.session.transcript.toMessages())).toContain(`${CONTEXT_CANARY}:rewrite`);
+});
+
+test("a short GatewayReply keeps its text inline so the phone can show what a channel received", () => {
+  const tool = (id: string, name: string, text: string) => ({
+    kind: "tool" as const,
+    id,
+    name,
+    args: { text },
+    result: "ok",
+    done: true,
+  });
+  const view = projectHistoryView(
+    {
+      ...initialChatState(),
+      items: [
+        tool("reply", "GatewayReply", "发到微信的话"),
+        tool("long", "GatewayReply", "长".repeat(4000)),
+        tool("read", "Read", "/tmp/a"),
+      ],
+    },
+    new Map(),
+  );
+  expect(view.items[0]).toMatchObject({
+    args: { text: "发到微信的话" },
+    detailRef: expect.any(String),
+  });
+  expect(view.items[1]).not.toHaveProperty("args");
+  expect(view.items[2]).not.toHaveProperty("args");
 });

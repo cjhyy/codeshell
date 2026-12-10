@@ -37,6 +37,7 @@ export interface ExternalRuntimePortBinding {
     | "cancelApprovals"
     | "mimiTools"
     | "userTurnStarted"
+    | "assertRunAdmissible"
   >;
 }
 
@@ -134,6 +135,8 @@ export function serveExternalRuntimeAuthority(
       }
       if (!claimed) throw Error("External runtime session is not registered");
       if (method === "user/started" && input === null) return services.userTurnStarted?.(sessionId);
+      if (method === "run/admit" && input === null)
+        return services.assertRunAdmissible?.(sessionId);
       if (method === "turn/begin" && input === null) {
         if (turn) throw Error("External runtime turn is already active");
         return beginTurn().id;

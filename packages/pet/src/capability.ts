@@ -107,6 +107,7 @@ import {
   triggersTool,
   triggersToolDef,
 } from "./notice-tools.js";
+import { focusTool, focusToolDef } from "./focus-tools.js";
 import { validatePetRunParams } from "./run-params.js";
 import { mimiWorldLedgerProviders } from "./world-ledger.js";
 import { mimiSourceLedgerProvider } from "./world-source.js";
@@ -146,6 +147,8 @@ const PET_MANAGER_EXTERNAL_REASONS: Readonly<Record<string, string>> = {
     "Records a bounded notice rule change in the current Pet profile. The Host checks owner authority and exact rule ids when applying the deferred change.",
   NotificationSettings:
     "Reads settings through Mimi's owner-turn reader or records a bounded change. The Host validates owner authority before releasing a read or applying a change.",
+  Focus:
+    "Reads bounded Focus records (open Focuses, one Focus's note and records, day and week reports) through the current Mimi turn's Host reader. Main checks the Mimi Session and live owner authorization before and after reading. It cannot edit a note, create a Focus or start organizing.",
   CurrentTime:
     "Returns the Host's local clock and timezone without input or side effects. The external declaration still requires explicit Mimi host opt-in and Pet profile visibility, so it adds no general manager execution surface.",
   SendMessage:
@@ -635,6 +638,8 @@ function buildPetParts(
         (args, ctx) => notificationSettingsTool(args, ctx, noticeReader(ctx)),
         notificationSettingsAvailability,
       ),
+      // The owner's Focus records, read on demand through the same owner-turn reader.
+      noticeTool(focusToolDef, true, (args, ctx) => focusTool(args, ctx, noticeReader(ctx))),
     ]),
   };
 }

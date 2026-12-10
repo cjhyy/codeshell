@@ -1522,6 +1522,8 @@ export class ExternalRuntimeLifecycle {
         acceptedGeneration !== entry.lifecycle.interruptGeneration ||
         stopGeneration !== entry.lifecycle.delegatedStopGeneration;
       this.deps.captureHistoryWrite(sessionId);
+      // One live run per Session: Main refuses while the native worker still runs it.
+      if (this.deps.assertRunAdmissible) await this.deps.assertRunAdmissible(sessionId);
       if (this.sessions.get(sessionId) !== entry) {
         // Replaced in place under the same authority: an accepted turn is not dropped.
         await this.lifecycleTails.get(sessionId);
@@ -1532,9 +1534,7 @@ export class ExternalRuntimeLifecycle {
           `external runtime session was replaced before its queued turn: ${sessionId}`,
         );
       }
-      if (interrupted()) {
-        return { ok: false, reason: "aborted_streaming", streamed: true };
-      }
+      if (interrupted()) return { ok: false, reason: "aborted_streaming", streamed: true };
       const resolved = resolveInput();
       if (!resolved) return { ok: true, reason: "completed", streamed: true };
       turnInput = resolved;

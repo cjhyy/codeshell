@@ -216,6 +216,7 @@ export type MobileClientEvent =
     }
   | {
       type: "session.create";
+      inheritDesktopPermission?: true;
       /** Explicit fresh-session intent, including the initial default. */
       permissionMode?: PermissionMode;
       /** Optional browser request correlation; echoed with the creation acknowledgement. */
@@ -366,6 +367,12 @@ export type MobileClientEvent =
       /** Client correlation id, echoed on ccRoom.opened / room.error and on a
        * Host mode-approval card for this open. Never an authorization input. */
       requestId?: string;
+      /** Open for viewing: never starts or restarts the CLI. A dormant room
+       * stays "idle" until the first send / mode or model switch / takeover. */
+      view?: boolean;
+      /** Subscribe this viewer to the transcript in the same round trip:
+       * ccRoom.opened then carries `transcript` (no ccRoom.subscribeTranscript). */
+      transcriptLimit?: number;
     }
   | {
       type: "ccRoom.subscribeTranscript";
@@ -476,6 +483,17 @@ export interface MobileTurnQueueState {
   /** stopped: the user stopped the current turn. failed/uncertain: the head did not run. */
   paused?: "stopped" | "failed" | "uncertain";
   entries: MobileTurnQueueEntry[];
+}
+
+/** Atomic transcript backlog + live subscription of one CLI room view. */
+export interface CcTranscriptSnapshot {
+  active: boolean;
+  messages: CcHistoryMessage[];
+  hasMore: boolean;
+  totalCount: number;
+  /** Transcript index of messages[0] (pages back via ccRoom.readHistory.before). */
+  startIndex?: number;
+  roomCursor: number;
 }
 
 export type MobileServerEvent =
@@ -665,6 +683,12 @@ export type MobileServerEvent =
       activeSessionId?: string;
       requestId?: string;
       nextCursor?: string | null;
+      /**
+       * Every session still waiting for a person, on or off this page, so a
+       * client can also clear the badge on rows it loaded earlier. Older hosts
+       * omit it.
+       */
+      awaitingApprovalSessionIds?: string[];
     }
   | { type: "session.history.ok"; sessionId: string; events: unknown[] }
   | {
@@ -752,6 +776,7 @@ export type MobileServerEvent =
       type: "room.opened";
       roomId: string;
       status: "running" | "missing" | "observing";
+      permissionMode?: "default" | "acceptEdits" | "bypassPermissions";
       /** The room.create requestId this room answers (roomCreate capability). */
       requestId?: string;
     }
@@ -805,7 +830,8 @@ export type MobileServerEvent =
       type: "ccRoom.opened";
       roomId: string;
       sessionId: string;
-      status: "running" | "missing" | "observing";
+      /** "idle": a view-only open of a room with no CLI process (yet). */
+      status: "running" | "missing" | "observing" | "idle";
       /** Mode the room's CLI runs in (a spawn-time argument); omitted by older hosts. */
       permissionMode?: "default" | "acceptEdits" | "bypassPermissions";
       /** Host-applied selection; null means CLI default, absent on older hosts. */
@@ -814,19 +840,15 @@ export type MobileServerEvent =
       requestId?: string;
       /** True when the process was (re)started under a new mode. */
       changed?: boolean;
+      /** The ccRoom.transcriptSubscribed snapshot, when the open asked for
+       * `transcriptLimit` and the subscription succeeded. */
+      transcript?: CcTranscriptSnapshot;
     }
-  | {
+  | ({
       type: "ccRoom.transcriptSubscribed";
       roomId: string;
       sessionId: string;
-      active: boolean;
-      messages: CcHistoryMessage[];
-      hasMore: boolean;
-      totalCount: number;
-      /** Transcript index of messages[0] (pages back via ccRoom.readHistory.before). */
-      startIndex?: number;
-      roomCursor: number;
-    }
+    } & CcTranscriptSnapshot)
   | {
       type: "ccRoom.readHistory.ok";
       sessionId: string;
@@ -951,4 +973,6 @@ export interface MobileSessionMeta {
   origin: "desktop" | "automation";
   model?: string;
   provider?: string;
+  /** One-line text of the newest user/assistant message. Omitted by older Hosts and on read failure. */
+  preview?: string;
 }

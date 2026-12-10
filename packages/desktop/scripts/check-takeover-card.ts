@@ -120,11 +120,16 @@ export async function checkTakeoverCard(home: string) {
         await read(
           `window.dispatchEvent(new CustomEvent("fixture:card",{detail:${JSON.stringify(receipt)}}))`,
         );
-        for (let i = 0; i < 80 && !(await read("!!document.querySelector('#card img')")); i++)
+        for (
+          let i = 0;
+          i < 80 &&
+          !(await read("!!document.querySelector('[data-browser-handoff=waiting] button')"));
+          i++
+        )
           await delay(30);
-        assert.ok(
-          await read("!!document.querySelector('#card img[src^=\"data:image/jpeg;base64,\"]')"),
-        );
+        // The handed-over page is usually a form: the card never shows a picture of it.
+        await delay(300);
+        assert.equal(await read("document.querySelectorAll('#card img').length"), 0);
         if (mode === "closed") {
           BrowserWindow.fromWebContents(target)!.close();
           for (
@@ -171,6 +176,11 @@ export async function checkTakeoverCard(home: string) {
           );
           assert.ok(
             await read("/已交还|Returned/.test(document.querySelector('#card').textContent)"),
+          );
+          // Settled in place as one line: no buttons, no repeated title or address.
+          assert.equal(await read("document.querySelectorAll('#card button').length"), 0);
+          assert.ok(
+            !(await read("document.querySelector('#card').textContent.includes('127.0.0.1')")),
           );
           assert.equal((await bridge.click(old.ref)).ok, false, "old refs survived the handback");
           const after = await bridge.snapshot();

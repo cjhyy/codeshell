@@ -318,7 +318,11 @@ for (const type of [
     expect(f.snapshots().get(f.id).events).toHaveLength(1);
     await expect(f.desktop()).rejects.toThrow("unpaired");
     await f.mobileSelect();
-    await expect(f.mobileRecover()).rejects.toThrow("unpaired");
+    // The phone view is read-only: unpaired output is served as a known gap.
+    expect((await f.mobileRecover())?.snapshot).toMatchObject({
+      unpaired: false,
+      historicalGap: true,
+    });
     const page = readOutputJournal(f.root, f.id),
       base = readOutputJournalLegacyBase(f.root, f.id, page.legacyBaseThroughEventId);
     const hubRecover = (replay: InstanceType<typeof HubRunReplay>) =>
@@ -337,7 +341,11 @@ for (const type of [
     await expect(hubRecover(hub)).rejects.toThrow("unpaired");
     f.restart();
     await expect(f.desktop()).rejects.toThrow("unpaired");
-    await expect(f.mobileRecover()).rejects.toThrow("unpaired");
+    // The phone view is read-only: unpaired output is served as a known gap.
+    expect((await f.mobileRecover())?.snapshot).toMatchObject({
+      unpaired: false,
+      historicalGap: true,
+    });
     const restartedHub = new HubRunReplay(undefined, new SessionOutputCoverageStore(() => f.root));
     await expect(hubRecover(restartedHub)).rejects.toThrow("unpaired");
     const state = f.manager.readSessionState(f.id)!;
@@ -453,7 +461,8 @@ test("whole-state save preserves coverage; a missing required field cannot becom
   f.restart();
   await expect(f.desktop()).rejects.toThrow("unpaired");
   await f.mobileSelect();
-  await expect(f.mobileRecover()).rejects.toThrow("unpaired");
+  // The phone serves unpaired output as a gap, but a missing proof still fails closed.
+  await expect(f.mobileRecover()).rejects.toThrow("incarnation");
 });
 
 test("authority revocation and deletion/reuse during final join never publish a stale candidate or resurrect Session", async () => {
@@ -778,8 +787,12 @@ test("journal-unavailable fallback retains legacy sessions but rejects published
           async () => replay.outputCoverage(id),
         ),
     ];
-    for (const consume of consumers) {
+    for (const [index, consume] of consumers.entries()) {
       if (kind === "legacy") expect(await consume()).toBeNull();
+      else if (kind === "background" && index === 1)
+        // The phone view is read-only: with no journal it falls back to the
+        // legacy transcript instead of refusing an unpaired Session.
+        expect(await consume()).toBeNull();
       else
         await expect(consume()).rejects.toThrow(
           kind === "background" ? "unpaired" : "recorded anchor",

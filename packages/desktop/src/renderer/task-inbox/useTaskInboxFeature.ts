@@ -55,9 +55,7 @@ export function useTaskInboxFeature({
   useEffect(() => {
     if (!taskInboxEnabled)
       setView((current) =>
-        current.viewMode === "task_inbox" || current.viewMode === "focus"
-          ? { ...current, viewMode: "chat" }
-          : current,
+        current.viewMode === "task_inbox" ? { ...current, viewMode: "chat" } : current,
       );
   }, [setView, taskInboxEnabled]);
 

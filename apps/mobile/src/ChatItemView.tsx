@@ -6,14 +6,42 @@ import type { MobileHistoryDetail } from "@cjhyy/code-shell-core";
 import type { ChatItem } from "@codeshell/web/lib/streamReducer";
 import { colors, ui } from "./theme";
 import { MarkdownBody } from "./MarkdownBody";
-import { groupToolActivity } from "@codeshell/account-ui/toolActivityGroups";
-import { foldToolDisplayRecords } from "@codeshell/account-ui/toolDisplayRecords";
+import {
+  projectProcessActivity,
+  currentProcessItems,
+  type ProcessActivityGroup,
+} from "@codeshell/account-ui/processActivityProjection";
+
 import { readAskQuestions, type AskQuestionView } from "./ask-question";
 
-export function transcriptRows(items: ChatItem[]) {
-  return foldToolDisplayRecords(groupToolActivity(items));
+export type TranscriptRow = ChatItem | ProcessActivityGroup;
+export function transcriptRows(items: ChatItem[], running = false): TranscriptRow[] {
+  const rows: TranscriptRow[] = [];
+  for (const row of projectProcessActivity(items, {
+    running,
+    groupToolErrors: true,
+    standalone: (item) =>
+      item.kind === "tool" &&
+      !item.error &&
+      (item.name === "AskUserQuestion" || !!item.browserTakeover),
+  })) {
+    if (row.kind === "answer") rows.push(...row.items);
+    else if (row.kind === "browser-activity")
+      rows.push({
+        kind: "process",
+        id: row.id,
+        items: row.items,
+        running: running && row.items.some((item) => !item.done),
+      });
+    else rows.push(row);
+  }
+  return rows;
 }
-export type TranscriptRow = ReturnType<typeof transcriptRows>[number];
+export function transcriptKey(item: TranscriptRow) {
+  return item.kind === "tool" && (item.sourceRunId || item.agentId)
+    ? JSON.stringify([item.sourceRunId, item.agentId, item.id])
+    : item.id;
+}
 
 type Loader = (reference: string) => Promise<MobileHistoryDetail>;
 /** Set when the transcript is a read-only view of a CLI running elsewhere, so
@@ -269,15 +297,17 @@ function CollapsedText({
   reference,
   load,
   reasoning = false,
+  initiallyOpen = false,
   markdown,
 }: {
   text: string;
   reference?: string;
   load?: Loader;
   reasoning?: boolean;
+  initiallyOpen?: boolean;
   markdown?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initiallyOpen);
   const body =
     markdown !== undefined ? (
       <MarkdownBody text={text} done={markdown} />
@@ -296,7 +326,13 @@ function CollapsedText({
         onPress={() => setOpen((v) => !v)}
       >
         <Text style={styles.action} numberOfLines={1}>
-          {open ? "收起" : reasoning ? "思考 · " + text : "查看完整消息"}
+          {open
+            ? reasoning
+              ? "收起思考过程"
+              : "收起"
+            : reasoning
+              ? "查看思考过程"
+              : "查看完整消息"}
         </Text>
       </Pressable>
       {open && (
@@ -310,27 +346,29 @@ function CollapsedText({
   );
 }
 
-function ToolGroup({
-  items,
-  load,
-}: {
-  items: Extract<ChatItem, { kind: "tool" }>[];
-  load?: Loader;
-}) {
-  const [open, setOpen] = useState(false);
+function ProcessDetails({ group, load }: { group: ProcessActivityGroup; load?: Loader }) {
+  const [expanded, setExpanded] = useState(false);
+  const visible = expanded
+    ? group.items
+    : group.running
+      ? currentProcessItems(group.items).filter((item) => item.kind !== "tool" || !item.error)
+      : [];
   return (
-    <View>
+    <View style={styles.block}>
       <Pressable
-        style={[ui.row, styles.group]}
         accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        onPress={() => setOpen(!open)}
+        accessibilityState={{ expanded }}
+        style={[ui.row, styles.group]}
+        onPress={() => setExpanded(!expanded)}
       >
-        <Feather name="layers" size={15} color={colors.muted} />
-        <Text style={[ui.muted, { flex: 1 }]}>已完成 {items.length} 次工具调用</Text>
-        <Feather name={open ? "chevron-up" : "chevron-down"} size={15} color={colors.muted} />
+        <Text style={[ui.muted, { flex: 1 }]}>
+          {expanded ? "收起运行过程" : group.running ? "正在运行 · 查看过程" : "查看运行过程"}
+        </Text>
+        <Feather name={expanded ? "chevron-up" : "chevron-down"} size={15} color={colors.muted} />
       </Pressable>
-      {open && items.map((item) => <ToolRow key={item.id} item={item} load={load} />)}
+      {visible.map((item) => (
+        <ChatItemView key={transcriptKey(item)} item={item} load={load} running={group.running} />
+      ))}
     </View>
   );
 }
@@ -339,16 +377,17 @@ export const ChatItemView = memo(function ChatItemView({
   item,
   load,
   observedQuestionHint,
+  running = false,
 }: {
   item: TranscriptRow;
+  running?: boolean;
   load?: Loader;
   observedQuestionHint?: ObservedQuestionHint;
 }) {
   const { t } = usePhoneLanguage();
   switch (item.kind) {
-    case "tool_group":
-    case "tool_records":
-      return <ToolGroup items={item.items} load={load} />;
+    case "process":
+      return <ProcessDetails key={item.running ? "live" : "history"} group={item} load={load} />;
     case "user":
       return (
         <View style={styles.userWrap}>
@@ -377,6 +416,8 @@ export const ChatItemView = memo(function ChatItemView({
           {item.reasoning || item.reasoningDetailRef ? (
             <CollapsedText
               reasoning
+              key={running && !item.done ? "live" : "history"}
+              initiallyOpen={running && !item.done}
               text={item.reasoning}
               reference={item.reasoningDetailRef}
               load={load}

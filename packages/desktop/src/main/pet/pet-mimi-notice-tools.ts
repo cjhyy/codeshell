@@ -1,5 +1,6 @@
 import {
   PET_DELEGATED_TASKS_QUERY_ACTION,
+  PET_FOCUS_QUERY_ACTION,
   parsePetDelegatedTasksQuery,
   type PetDelegatedTasksQuery,
   PET_NOTICES_QUERY_ACTION,
@@ -15,16 +16,18 @@ import {
   type MimiNoticeChangesDeps,
   type MimiNoticeRuleControls,
 } from "./pet-mimi-notice-changes.js";
+import { createMimiFocusReads, type FocusLogRead } from "./pet-mimi-focus-reads.js";
 import { createMimiNoticeReads, type MimiNoticeReadsDeps } from "./pet-mimi-notice-reads.js";
 
 export { ownerTurnRefusal, type MimiNoticeRuleControls } from "./pet-mimi-notice-changes.js";
 export type { MimiTurnOrigin, PetRecentProactiveNotice } from "./pet-mimi-notice-reads.js";
 
 /**
- * Mimi's notice and task history tools, Desktop side: the owner-only read
- * loopbacks registered on the worker bridge (Mimi's Session only), the two
- * deferred change executors for the dispatcher, and her turns' recent
- * briefs. Everything is built from main's existing notice wiring.
+ * Mimi's notice, task history and Focus tools, Desktop side: the owner-only
+ * read loopbacks registered on the worker bridge (Mimi's Session only), the
+ * two deferred change executors for the dispatcher, and her turns' recent
+ * briefs. Everything is built from main's existing notice wiring and the
+ * Focus log.
  */
 export interface MimiNoticeToolsDeps
   extends Omit<MimiNoticeReadsDeps, "rules">, Omit<MimiNoticeChangesDeps, "controls"> {
@@ -32,6 +35,8 @@ export interface MimiNoticeToolsDeps
   /** Mimi's own Session: the only caller the read loopbacks answer. */
   isMimiSession(sessionId: string): boolean;
   queryTasks(input: PetDelegatedTasksQuery): Promise<unknown>;
+  /** The Focus log on the Host's storage thread, for the Focus tool's reads. */
+  focusRead: FocusLogRead;
   /**
    * The settings page's rule controls (`createPetNoticeControls`), late-bound:
    * main builds them after the dispatcher that runs these executors.
@@ -39,12 +44,26 @@ export interface MimiNoticeToolsDeps
   controls(): Pick<PetNoticeControls, "getState" | "updateRule"> | undefined;
 }
 
+const NOTICE_REFUSALS = {
+  session: "only Mimi's Session may read notices",
+  turn: "notices are readable only in the owner's turn",
+};
+const FOCUS_REFUSALS = {
+  session: "only Mimi's Session may read Focus",
+  turn: "Focus is readable only in the owner's turn",
+};
+
 export function wireMimiNoticeTools(deps: MimiNoticeToolsDeps) {
   const ruleControls = (): MimiNoticeRuleControls | undefined => {
     const controls = deps.controls();
     return controls
       ? {
-          rules: async () => (await controls.getState()).rules ?? [],
+          // The daily Focus organize tells no one, so it is not a trigger these
+          // tools list or change; the owner switches it in the settings.
+          rules: async () =>
+            ((await controls.getState()).rules ?? []).filter(
+              (rule) => rule.kind !== "system-focus",
+            ),
           updateRule: (request) => controls.updateRule(request),
         }
       : undefined;
@@ -55,6 +74,11 @@ export function wireMimiNoticeTools(deps: MimiNoticeToolsDeps) {
     return controls.rules();
   };
   const reads = createMimiNoticeReads({ ...deps, rules });
+  const focus = createMimiFocusReads({
+    read: deps.focusRead,
+    now: deps.now,
+    timezoneOffsetMin: deps.timezoneOffsetMin,
+  });
   const changes = createMimiNoticeChanges({ ...deps, controls: ruleControls });
   /** Mimi Sessions whose running turn is the owner's (set by the dispatcher per turn). */
   const ownerTurns = new Map<string, () => Promise<boolean>>();
@@ -69,14 +93,17 @@ export function wireMimiNoticeTools(deps: MimiNoticeToolsDeps) {
     },
   };
   const onlyMimi =
-    (read: (args: Record<string, unknown>) => Promise<unknown>): HostActionHandler =>
+    (
+      read: (args: Record<string, unknown>) => Promise<unknown>,
+      refusals = NOTICE_REFUSALS,
+    ): HostActionHandler =>
     async (sessionId, args) => {
-      if (!deps.isMimiSession(sessionId)) throw new Error("only Mimi's Session may read notices");
+      if (!deps.isMimiSession(sessionId)) throw new Error(refusals.session);
       // Tool availability is stable across turns; the host enforces current ownership here.
       const turn = ownerTurns.get(sessionId);
       const assertOwner = async () => {
         if (!turn || !(await turn()) || ownerTurns.get(sessionId) !== turn)
-          throw new Error("notices are readable only in the owner's turn");
+          throw new Error(refusals.turn);
       };
       await assertOwner();
       const value = await read(args);
@@ -95,6 +122,7 @@ export function wireMimiNoticeTools(deps: MimiNoticeToolsDeps) {
     [PET_NOTICES_QUERY_ACTION, onlyMimi(reads.noticesQuery)],
     [PET_TRIGGERS_QUERY_ACTION, onlyMimi(reads.triggersQuery)],
     [PET_NOTIFICATION_SETTINGS_QUERY_ACTION, onlyMimi(reads.settingsQuery)],
+    [PET_FOCUS_QUERY_ACTION, onlyMimi(focus.focusQuery, FOCUS_REFUSALS)],
   ]);
   const removers = [...readers].map(([action, handler]) =>
     deps.bridge.setHostActionHandler(action, handler),

@@ -34,7 +34,8 @@ test("mobile CLI discovery exposes its total and can load sessions beyond both d
       utimesSync(file, new Date(modified), new Date(modified));
     }
     const ctx = {
-      readCcRoom: (_method: string, input: Parameters<typeof externalSessions>[0]) => externalSessions(input),
+      readCcRoom: (_method: string, input: Parameters<typeof externalSessions>[0]) =>
+        externalSessions(input),
       remote: { sendToViewer: (_viewer: string, event: unknown) => replies.push(event) },
     } as unknown as OrchestratorCtx;
     await handleCcRoomEvent(ctx, {
@@ -98,7 +99,7 @@ test("mobile session pages retain older project sessions and reply only to the r
       seed(`selected-${index}`, project, 10_000 + index, index % 2 ? "codex" : "claude-code");
     const indexedQueries: Parameters<typeof listDiskSessions>[0][] = [];
     const ctx = {
-      pendingApprovals: { pendingSessions: (ids: string[]) => ids.slice(0, 1) },
+      pendingApprovals: { pendingSessions: () => [`${prefix}selected-100`, "elsewhere"] },
       listDiskSessions: (options: Parameters<typeof listDiskSessions>[0]) => {
         indexedQueries.push(options);
         return listDiskSessions(options);
@@ -129,6 +130,8 @@ test("mobile session pages retain older project sessions and reply only to the r
     expect(first.event.sessions).toHaveLength(100);
     expect(first.event.sessions[0].awaitingApproval).toBe(true);
     expect(first.event.sessions[1].awaitingApproval).toBeUndefined();
+    // The complete set lets a phone refresh rows it kept from earlier pages.
+    expect(first.event.awaitingApprovalSessionIds).toEqual([`${prefix}selected-100`, "elsewhere"]);
     expect(first.event.sessions[0]).toMatchObject({
       cwd: project,
       provider: "claude-code",
@@ -305,6 +308,86 @@ test("implicit mobile selection rejects hidden or missing last runs and first se
       clientMessageId: "selection-changed",
       message: "会话选择已改变，请确认当前会话后重试。",
     });
+  } finally {
+    for (const directory of owned) rmSync(directory, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test("mobile session pages carry a one-line preview of each session's newest message", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "mobile-session-preview-"));
+  const root = sessionsRoot();
+  const prefix = `mobile-preview-${Date.now()}-`;
+  const owned: string[] = [];
+  const replies: any[] = [];
+  const seed = (name: string, at: number, transcript?: unknown[]) => {
+    const id = `${prefix}${name}`;
+    const directory = join(root, id);
+    mkdirSync(directory, { recursive: true });
+    owned.push(directory);
+    writeFileSync(
+      join(directory, "state.json"),
+      JSON.stringify({
+        sessionId: id,
+        origin: "desktop",
+        parentSessionId: null,
+        cwd: workspace,
+        title: name,
+        runActivityAt: at,
+      }),
+    );
+    if (transcript)
+      writeFileSync(
+        join(directory, "transcript.jsonl"),
+        transcript.map((event) => JSON.stringify(event)).join("\n") + "\n",
+      );
+    return id;
+  };
+  const message = (role: string, content: unknown, extra: Record<string, unknown> = {}) => ({
+    id: `${role}-${Math.random()}`,
+    type: "message",
+    turnNumber: 1,
+    timestamp: 1,
+    data: { role, content, ...extra },
+  });
+  try {
+    const replied = seed("replied", 3_000, [
+      message("user", "hello"),
+      message("assistant", [{ type: "text", text: "  All   done.\nShip it." }]),
+      { id: "t", type: "tool_result", turnNumber: 1, data: { output: "noise" } },
+    ]);
+    const asked = seed("asked", 2_000, [
+      message("assistant", "earlier"),
+      message(
+        "user",
+        '<attached-file path="a.txt">\nabsolutePath: /tmp/a.txt\norigin: upload\n</attached-file>\nPlease review ' +
+          "x".repeat(400),
+      ),
+      message("user", "background reminder", { injected: true }),
+    ]);
+    const empty = seed("empty", 1_000);
+    const ctx = {
+      pendingApprovals: { pendingSessions: () => [] },
+      remote: { sendToViewer: (_viewer: string, event: unknown) => replies.push(event) },
+      getBridge: () => ({ getLastRunContext: () => ({}) }),
+      deviceState: () => ({}),
+      mobileSessionCwds: new Map(),
+    } as unknown as OrchestratorCtx;
+    await handleClientEvent(ctx, {
+      type: "session.list",
+      requestId: "preview",
+      cwds: [workspace],
+      deviceId: "device",
+      viewerId: "viewer",
+    });
+    const rows = new Map(replies[0].sessions.map((row: any) => [row.id, row]));
+    expect((rows.get(replied) as any).preview).toBe("All done. Ship it.");
+    const preview = (rows.get(asked) as any).preview as string;
+    expect(preview.startsWith("Please review xxx")).toBe(true);
+    expect(Array.from(preview)).toHaveLength(120);
+    expect(preview.endsWith("…")).toBe(true);
+    expect(rows.get(empty)).toBeDefined();
+    expect("preview" in (rows.get(empty) as any)).toBe(false);
   } finally {
     for (const directory of owned) rmSync(directory, { recursive: true, force: true });
     rmSync(workspace, { recursive: true, force: true });

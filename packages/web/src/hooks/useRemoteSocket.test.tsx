@@ -8,7 +8,11 @@ import {
   loadAccountRelayCredential,
   remoteDeviceCredential,
 } from "../lib/accountRelaySession.js";
-import { browserRemotePlatform, configureRemotePlatform } from "../lib/platform.js";
+import {
+  browserRemotePlatform,
+  configureRemotePlatform,
+  type AccountRelayRecovery,
+} from "../lib/platform.js";
 
 class MemoryStorage {
   private readonly values = new Map<string, string>();
@@ -589,6 +593,154 @@ describe("useRemoteSocket resync", () => {
       }
     },
   );
+
+  /** Cold start on an ended relay grant with a scripted native recovery hook. */
+  async function recoveringColdStart(outcomes: AccountRelayRecovery[]) {
+    setupBrowser();
+    window.location.origin = "https://computer.fixture.test";
+    const now = 1_800_000_000_000;
+    const restoreNow = defineTestProperty(Date, "now", { value: () => now });
+    const nativeSet = globalThis.setTimeout;
+    const backoffs: (() => void)[] = [];
+    const restoreTimer = defineTestProperty(globalThis, "setTimeout", {
+      value: (run: () => void, ms: number, ...args: unknown[]) => {
+        if (ms === 240_000) return -1;
+        if (ms >= 400 && ms <= 8000) {
+          backoffs.push(run);
+          return -2;
+        }
+        return nativeSet(run, ms, ...args);
+      },
+    });
+    let reclaimed = false;
+    let recoveries = 0;
+    const logs: { event: string; detail?: Record<string, unknown> }[] = [];
+    configureRemotePlatform({
+      ...browserRemotePlatform,
+      logConnection: (event, detail) => logs.push({ event, detail }),
+      recoverAccountRelay: async () => {
+        const result = outcomes[Math.min(recoveries++, outcomes.length - 1)]!;
+        if (result.outcome === "recovered") reclaimed = true;
+        return result;
+      },
+    });
+    globalThis.fetch = (async (url: string) => {
+      if (url === "/__relay/session/resume")
+        return Response.json({ error: "invalid_relay_authorization" }, { status: 401 });
+      return Response.json(
+        reclaimed
+          ? {
+              active: true,
+              deviceId: "reclaimed",
+              secretHash: "a".repeat(43),
+              expiresAt: now + 300_000,
+            }
+          : { accountRelay: true, active: false },
+      );
+    }) as typeof fetch;
+    const settle = async () => {
+      for (let i = 0; i < 6; i += 1) {
+        await flushMicrotasks();
+        await new Promise((resolve) => nativeSet(resolve, 0));
+      }
+    };
+    const hook = await renderHook(() => useRemoteSocket({}));
+    await act(settle);
+    return {
+      hook,
+      logs,
+      backoffs,
+      recoveries: () => recoveries,
+      async retry() {
+        const next = backoffs.shift();
+        expect(next).toBeDefined();
+        await act(async () => {
+          next!();
+          await settle();
+        });
+      },
+      async dispose() {
+        await hook.unmount();
+        configureRemotePlatform(browserRemotePlatform);
+        restoreNow();
+        restoreTimer();
+      },
+    };
+  }
+
+  test("a transient re-claim keeps reconnecting with backoff and a later success comes online", async () => {
+    const run = await recoveringColdStart([
+      { outcome: "transient", reason: "computer_offline" },
+      { outcome: "transient", reason: "computer_passcode_off" },
+      { outcome: "recovered" },
+    ]);
+    try {
+      expect(run.recoveries()).toBe(1);
+      expect(run.hook.result.current.accountAccessRequired).toBe(false);
+      expect(run.hook.result.current.accessRequired).toBe(false);
+      expect(run.hook.result.current.status).toBe("connecting");
+      expect(FakeWebSocket.instances).toHaveLength(0);
+      await run.retry();
+      expect(run.recoveries()).toBe(2);
+      expect(run.hook.result.current.accountAccessRequired).toBe(false);
+      await run.retry();
+      expect(run.recoveries()).toBe(3);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      const ws = FakeWebSocket.instances[0]!;
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok" });
+        await flushMicrotasks();
+      });
+      expect(JSON.parse(ws.sent[0]!)).toMatchObject({ deviceId: "reclaimed" });
+      expect(run.hook.result.current.status).toBe("online");
+      expect(run.hook.result.current.accountAccessRequired).toBe(false);
+      expect(
+        run.logs
+          .filter((entry) => entry.event === "account.recover_result")
+          .map((entry) => [entry.detail?.outcome, entry.detail?.reason]),
+      ).toEqual([
+        ["transient", "computer_offline"],
+        ["transient", "computer_passcode_off"],
+        ["recovered", undefined],
+      ]);
+    } finally {
+      await run.dispose();
+    }
+  });
+
+  test("a definitive re-claim rejection shows re-verification without retrying", async () => {
+    const run = await recoveringColdStart([
+      { outcome: "rejected", reason: "computer_passcode_incorrect" },
+    ]);
+    try {
+      expect(run.recoveries()).toBe(1);
+      expect(run.hook.result.current.accountAccessRequired).toBe(true);
+      expect(run.backoffs).toHaveLength(0);
+      expect(run.logs.findLast((entry) => entry.event === "account.recover_result")).toMatchObject({
+        detail: { outcome: "rejected", reason: "computer_passcode_incorrect" },
+      });
+    } finally {
+      await run.dispose();
+    }
+  });
+
+  test("transient re-claims are bounded before asking the user", async () => {
+    const run = await recoveringColdStart([{ outcome: "transient", reason: "computer_offline" }]);
+    try {
+      while (run.backoffs.length) await run.retry();
+      expect(run.recoveries()).toBe(12);
+      expect(run.hook.result.current.accountAccessRequired).toBe(true);
+      expect(
+        run.logs.findLast((entry) => entry.event === "account.recover_result")?.detail,
+      ).toMatchObject({
+        outcome: "rejected",
+        reason: "transient_exhausted:computer_offline",
+      });
+    } finally {
+      await run.dispose();
+    }
+  });
 
   test("an offline resume keeps authorization pending and a later focus restores it", async () => {
     setupBrowser();

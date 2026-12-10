@@ -29,6 +29,8 @@ export interface TranscriptCheckpoint {
   offset: number;
   digest: string;
   roomCursor: number;
+  /** History messages in [0, offset), so a cold open parses only the tail. */
+  historyCount?: number;
   status: "committed" | "pending" | "failed";
   reason?: string;
 }
@@ -131,6 +133,8 @@ export class TranscriptCheckpointStore {
       value.offset < 0 ||
       !Number.isSafeInteger(value.roomCursor) ||
       value.roomCursor < 0 ||
+      (value.historyCount !== undefined &&
+        (!Number.isSafeInteger(value.historyCount) || value.historyCount < 0)) ||
       !["committed", "pending", "failed"].includes(value.status)
     )
       throw new Error("invalid transcript checkpoint");

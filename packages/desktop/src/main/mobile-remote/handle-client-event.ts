@@ -1,9 +1,12 @@
+import { getTrustCachedSync } from "../trust-store.js";
 import { randomUUID } from "node:crypto";
 import type { MobileApprovalAccess } from "../../shared/pending-approvals.js";
+import { logPhoneDecision, phoneVia, type PhoneApprovalLog } from "./approval-log-phone.js";
 import { readMobileSnapshot } from "./read-snapshot.js";
 import {
   buildSessionHistory,
   dispatchMobileChatTurn,
+  desktopDefaultPermission,
   type ClaimedMobileUpload,
   type MobileClientEvent,
   type MobileServerEvent,
@@ -41,6 +44,7 @@ import {
 import type { mobileNewSessionAuthority } from "./output-recovery-authority.js";
 import type { MobileOutputRecovery } from "./output-recovery.js";
 import { handleRoomEvent } from "./handle-room-event.js";
+import { readSessionListPreviews } from "./session-list-preview.js";
 import {
   handleOutputHistoryRecoveryCommand,
   type MobileOutputHistoryService,
@@ -114,6 +118,8 @@ export interface OrchestratorCtx {
   roomHistory?: import("../../shared/room-history.js").RoomHistoryAccess;
   approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;
   pendingApprovals: Pick<MobileApprovalAccess, "find" | "pendingSessions">;
+  /** Desktop's local log of people's decisions. Recording never changes a decision. */
+  approvalLog: PhoneApprovalLog;
   transcriptSubscriptions?: TranscriptSubscriptionManager;
   getBridge: () => AgentBridge | null;
   mobileSessionCwds: Map<string, string | null>;
@@ -213,6 +219,19 @@ export function agentRunTimeoutMs(method: string): number {
   return method === "agent/run" ? AGENT_RUN_TIMEOUT_MS : CONTROL_OP_TIMEOUT_MS;
 }
 
+/** A worker reply; a rejection keeps the error's structured data. */
+type WorkerReply =
+  | { ok: true; result: unknown }
+  | { ok: false; message: string; code?: number; data?: unknown };
+
+/** The kernel's error data when it holds no pending decision for the request. */
+function workerHoldsNoSuchRequest(reply: WorkerReply): boolean {
+  return !reply.ok && (reply.data as { failure?: unknown } | undefined)?.failure === "not_pending";
+}
+
+const STALE_APPROVAL_MESSAGE =
+  "This confirmation has expired, was already handled, or belongs to another session.";
+
 // Monotonic suffix so two requests for the same method in the same millisecond
 // get distinct ids (Date.now() alone collides under concurrency → reply串台).
 let mobileRequestSeq = 0;
@@ -223,7 +242,7 @@ export function injectAndAwaitResult(
   meta: WorkerFrameMeta,
   timeoutMs: number = agentRunTimeoutMs(method),
   assertGoalAuthority?: () => void,
-): Promise<{ ok: true; result: unknown } | { ok: false; message: string; code?: number }> {
+): Promise<WorkerReply> {
   const id = `mobile-${method.replace(/\W+/g, "-")}-${Date.now()}-${mobileRequestSeq++}`;
   const admission =
     assertGoalAuthority && typeof params.sessionId === "string"
@@ -244,9 +263,7 @@ export function injectAndAwaitResult(
   const wireMethod = admission ? "agent/admittedGoalControl" : method;
   return new Promise((resolveResult) => {
     let settled = false;
-    const done = (
-      v: { ok: true; result: unknown } | { ok: false; message: string; code?: number },
-    ): void => {
+    const done = (v: WorkerReply): void => {
       if (settled) return;
       settled = true;
       admission?.close();
@@ -259,7 +276,7 @@ export function injectAndAwaitResult(
         const m = JSON.parse(line) as {
           id?: string;
           result?: unknown;
-          error?: { message?: string; code?: number };
+          error?: { message?: string; code?: number; data?: unknown };
         };
         if (m.id !== id) return;
         if (m.error)
@@ -267,6 +284,7 @@ export function injectAndAwaitResult(
             ok: false,
             message: m.error.message ?? "worker rejected the request",
             code: m.error.code,
+            data: m.error.data,
           });
         else done({ ok: true, result: m.result });
       } catch {
@@ -591,6 +609,14 @@ export async function handleClientEvent(
         selectedProjectId: selection.projectId,
         selectedRootId: selection.rootId,
       };
+      if (event.inheritDesktopPermission) {
+        const cwd = ctx.effectiveMobileRunCwd(nextState);
+        const mode = desktopDefaultPermission(
+          cwd,
+          selection.projectId === null || getTrustCachedSync(cwd) === "trusted",
+        );
+        nextState.permissionMode = mode === "plan" ? "default" : mode;
+      }
       // Publish the device selection only after its fresh command authority is valid.
       if (ctx.newSessionAuthority)
         ctx.externalCommands?.created(
@@ -951,6 +977,7 @@ export async function handleClientEvent(
             ...(event.scope ? { scope: event.scope } : {}),
             ...(event.pathScope ? { pathScope: event.pathScope } : {}),
           },
+          phoneVia(ctx.approvalLog, deviceId),
         );
         if (!settled) throw new Error("审批已结束，或不属于当前会话。");
       } catch (error) {
@@ -972,12 +999,7 @@ export async function handleClientEvent(
       (event.connectionId !== undefined && event.connectionId !== pending.connectionId) ||
       (event.generation !== undefined && event.generation !== pending.generation)
     ) {
-      reply({
-        type: "error",
-        approvalId: event.approvalId,
-        message:
-          "This confirmation has expired, was already handled, or belongs to another session.",
-      });
+      reply({ type: "error", approvalId: event.approvalId, message: STALE_APPROVAL_MESSAGE });
       return;
     }
     // Build the same ApprovalResult branch the renderer's preload assembles:
@@ -1009,10 +1031,22 @@ export async function handleClientEvent(
       { ...route, decision },
       { origin: "mobile", producer: "mobile-approval" },
     );
+    if (workerHoldsNoSuchRequest(result)) {
+      // Our copy outlived the worker's request: retire it on every surface so
+      // no phone or window keeps a card nobody can answer.
+      await ctx.broadcastApprovalResolved(route);
+      reply({ type: "error", approvalId: event.approvalId, message: STALE_APPROVAL_MESSAGE });
+      return;
+    }
     if (!result.ok) {
       reply({ type: "error", approvalId: event.approvalId, message: result.message });
       return;
     }
+    logPhoneDecision(ctx.approvalLog, deviceId, {
+      sessionId,
+      requestId: event.approvalId,
+      decision,
+    });
     await ctx.broadcastApprovalResolved({
       ...route,
       approved: event.decision === "approve",
@@ -1091,10 +1125,16 @@ export async function handleClientEvent(
       cursor: event.cursor,
       cwds: event.cwds,
     });
-    const awaitingApproval = new Set(
-      await ctx.pendingApprovals?.pendingSessions?.(sessions.map((s) => s.id)),
-    );
+    // Every waiting session, not just this page's: the phone also clears the
+    // badge on rows it loaded before.
+    const awaitingApprovalSessionIds = await ctx.pendingApprovals?.pendingSessions?.();
+    const awaitingApproval = new Set(awaitingApprovalSessionIds);
     for (const s of sessions) ctx.mobileSessionCwds.set(s.id, s.cwd || null);
+    const visible = sessions.filter(
+      (s): s is typeof s & { origin: "desktop" | "automation" } =>
+        !s.parentSessionId && s.origin !== "subagent",
+    );
+    const previews = await readSessionListPreviews(visible.map((s) => s.id));
     const activeSessionId = st.selectedSessionId ?? implicitSessionId;
     const replyPage = (page: MobileServerEvent) =>
       event.viewerId ? ctx.remote.sendToViewer(event.viewerId, page) : reply(page);
@@ -1102,25 +1142,21 @@ export async function handleClientEvent(
       type: "session.list.ok",
       ...(event.requestId ? { requestId: event.requestId } : {}),
       nextCursor,
-      sessions: sessions.flatMap((s) =>
-        s.parentSessionId || s.origin === "subagent"
-          ? []
-          : [
-              {
-                id: s.id,
-                title: s.title,
-                cwd: s.cwd,
-                updatedAt: s.updatedAt,
-                lastActivityAt: s.updatedAt,
-                createdAt: s.createdAt,
-                origin: s.origin,
-                ...(awaitingApproval.has(s.id) ? { awaitingApproval: true } : {}),
-                ...(s.model ? { model: s.model } : {}),
-                ...(s.provider ? { provider: s.provider } : {}),
-              },
-            ],
-      ),
+      sessions: visible.map((s) => ({
+        id: s.id,
+        title: s.title,
+        cwd: s.cwd,
+        updatedAt: s.updatedAt,
+        lastActivityAt: s.updatedAt,
+        createdAt: s.createdAt,
+        origin: s.origin,
+        ...(awaitingApproval.has(s.id) ? { awaitingApproval: true } : {}),
+        ...(s.model ? { model: s.model } : {}),
+        ...(s.provider ? { provider: s.provider } : {}),
+        ...(previews.has(s.id) ? { preview: previews.get(s.id) } : {}),
+      })),
       activeSessionId,
+      ...(awaitingApprovalSessionIds ? { awaitingApprovalSessionIds } : {}),
     });
     if (activeSessionId) {
       if (deviceId) ctx.sendMobilePermissionMode(deviceId, activeSessionId);

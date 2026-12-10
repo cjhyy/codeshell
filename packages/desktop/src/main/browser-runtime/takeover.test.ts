@@ -17,7 +17,6 @@ function target() {
   const resource: TakeoverTarget = {
     title: "Fixture",
     url: "https://example.test/",
-    preview: async () => "jpeg",
     show: open,
     resume,
     dispose,
@@ -47,8 +46,14 @@ test("reservation precedes async opening; button retries observe one resume and 
   expect(await one).toEqual(await same);
   expect((await jobs.status("foreign", "id")).ok).toBe(false);
   expect(await jobs.present("foreign", "id", "return")).toBeNull();
-  expect((await jobs.present("s", "id", "status"))?.preview).toBe("jpeg");
-  expect(JSON.stringify(await jobs.status("s:child", "id"))).not.toContain("jpeg");
+  // The owning UI gets the bare receipt: no page picture of the handed-over form.
+  expect(Object.keys((await jobs.present("s", "id", "status"))!).sort()).toEqual([
+    "id",
+    "reason",
+    "state",
+    "title",
+    "url",
+  ]);
   const waiter = jobs.status("s:child", "id", 5_000);
   const first = jobs.present("s", "id", "return");
   const retry = jobs.present("s", "id", "return");
@@ -133,4 +138,32 @@ test("selecting another panel tab ends a panel handoff instead of leaving it wai
   grants.grant({ sessionId: "s", guestId: 43, sourceWindowId: 7, lifetime: "session" });
   expect((await waiter).takeover?.state).toBe("cancelled");
   expect(jobs.waiting("s")).toBe(false);
+});
+
+test("a handoff never captures the page it hands to the user", async () => {
+  const { captureTakeoverTarget } = await import("./takeover-target.js");
+  const capturePage = mock(async () => {
+    throw new Error("handoff pages must not be captured");
+  });
+  const contents = {
+    getTitle: () => "Sign up",
+    getURL: () => "https://signup.example.test/form",
+    capturePage,
+    isDestroyed: () => false,
+    once: () => {},
+    removeListener: () => {},
+  };
+  const resource = captureTakeoverTarget(
+    contents as unknown as Parameters<typeof captureTakeoverTarget>[0],
+    async () => {},
+    async () => ({ url: "https://signup.example.test/form", elements: [] }),
+    () => {},
+  );
+  const jobs = new BrowserTakeovers();
+  const started = await jobs.start("s", "s", "form", "verification", async () => resource);
+  const presented = await jobs.present("s", "form", "status");
+  await jobs.present("s", "form", "cancel");
+  expect(capturePage).not.toHaveBeenCalled();
+  expect(JSON.stringify([started, presented])).not.toContain("preview");
+  expect(presented).toMatchObject({ state: "waiting", title: "Sign up" });
 });

@@ -167,6 +167,8 @@ export async function listIndexedDiskSessions(
       status: data.status === "cancelled" ? "aborted_tools" : data.status,
       lastCompletionKind: data.completionKind,
       lastModelStop: data.modelStop,
+      // The index stores the projection, so map the description back to its state form.
+      subAgentContinuation: { description: data.subagentDescription },
     });
     if (!projected) throw new IndexUnavailable();
     return projected;

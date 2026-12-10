@@ -3,6 +3,7 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { killProcessGroup, type TokenUsage } from "@cjhyy/code-shell-core/extension";
+import { CLAUDE_CHILD_DROPPED_ENV } from "./child-env.js";
 
 export interface ClaudeTextInferenceOptions {
   systemPrompt: string;
@@ -109,15 +110,7 @@ export async function runClaudeTextInference(
       CLAUDE_CODE_DISABLE_TERMINAL_TITLE: "1",
       CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
     };
-    for (const name of [
-      "CLAUDECODE",
-      "CLAUDE_CODE_ENTRYPOINT",
-      "CLAUDE_CODE_SIMPLE",
-      "CODESHELL_CODEX_MCP_TOKEN",
-      "CODE_SHELL_HOST_MCP_SERVERS",
-      "CODESHELL_MODEL_TRACE_FD",
-    ])
-      delete env[name];
+    for (const name of CLAUDE_CHILD_DROPPED_ENV) delete env[name];
     return await new Promise((resolve, reject) => {
       const launch = dependencies.spawn ?? spawn;
       const child = launch(options.command ?? "claude", args, {

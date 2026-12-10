@@ -246,6 +246,7 @@ describe("Mimi external manager execution", () => {
     const firstStarted = deferred<void>();
     const first = deferred<RunResponse>();
     const calls: Record<string, unknown>[] = [];
+    const admitted: string[] = [];
     const { service, nativeCalls } = makeHarness({
       externalRuntime: {
         run: async (params) => {
@@ -264,6 +265,7 @@ describe("Mimi external manager execution", () => {
       message: "等一等",
       clientMessageId: "first",
       source,
+      onAdmitted: () => admitted.push("first"),
     });
     await firstStarted.promise;
     const secondCommand: PetDispatchCommand = {
@@ -272,12 +274,14 @@ describe("Mimi external manager execution", () => {
       clientMessageId: "second",
       attachments: [attachment],
       source,
+      onAdmitted: () => admitted.push("second"),
     };
     const second = service.dispatch(secondCommand);
     const duplicate = service.dispatch(secondCommand);
     const anotherSource = service.dispatch({
       ...secondCommand,
       source: { ...source, target: "other-chat" },
+      onAdmitted: () => admitted.push("other-chat"),
     });
     expect(await service.dispatch({ type: "get_global_status" })).toMatchObject({
       chatInputs: [
@@ -287,11 +291,15 @@ describe("Mimi external manager execution", () => {
       ],
     });
     expect(calls).toHaveLength(1);
+    expect(admitted).toEqual(["first"]);
     expect(nativeCalls).toEqual([]);
     first.resolve({ ok: true, result: { text: "第一条回复", reason: "completed" } });
-    await running;
-    expect(await second).toEqual(await duplicate);
+    expect(await running).toMatchObject({ ok: true, result: { text: "第一条回复" } });
+    const secondReply = await second;
+    expect(secondReply).toMatchObject({ ok: true, result: { text: "下一条回复" } });
+    expect(await duplicate).toEqual(secondReply);
     await anotherSource;
+    expect(admitted).toEqual(["first", "second", "other-chat"]);
     expect(calls.map((params) => params.clientMessageId)).toEqual(["first", "second", "second"]);
     expect(calls.slice(1).map((params) => params.attachments)).toEqual([
       [attachment],
@@ -515,9 +523,9 @@ describe("Mimi external manager execution", () => {
           calls.push(params);
           if (params.injected)
             return { ok: true, result: { text: "未能启动", reason: "completed" } };
-          const workspace = (petProfileParams(params).workspaces as Array<{ id: string; name: string }>).find(
-            (item) => item.name === "Repo",
-          )!;
+          const workspace = (
+            petProfileParams(params).workspaces as Array<{ id: string; name: string }>
+          ).find((item) => item.name === "Repo")!;
           return {
             ok: true,
             result: {

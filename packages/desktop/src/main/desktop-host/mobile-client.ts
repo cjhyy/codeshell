@@ -266,6 +266,16 @@ export class NativeMobile {
         return this.gatewayStatus();
       });
     const active = this.active;
+    if (method === "mobile/passcode") {
+      // The Host owns the passcode choice, including the copy it restores after
+      // a restart; this gateway only mirrors it for the open relay listener.
+      if (active?.mode === "relay" && active.id === input?.id)
+        active.passcodeVersion =
+          typeof input.version === "string" && /^[0-9a-f]{32}$/.test(input.version)
+            ? input.version
+            : undefined;
+      return;
+    }
     if (method === "mobile/withdraw") {
       if (active?.id === input?.id) {
         active!.access = undefined;

@@ -115,6 +115,8 @@ export interface MobileRemoteOrchestratorDeps {
   remote: RemoteHostManager;
   uploads: MobileUploadService;
   pendingApprovals: MobileApprovalAccess;
+  /** Desktop's local log of the decisions people make on a phone. */
+  approvalLog: OrchestratorCtx["approvalLog"];
   roomManager?: RoomManager;
   roomHistory?: OrchestratorCtx["roomHistory"];
   approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;
@@ -643,6 +645,7 @@ export class MobileRemoteOrchestrator {
       roomHistory: this.deps.roomHistory,
       approvalBridge: this.deps.approvalBridge,
       pendingApprovals: this.deps.pendingApprovals,
+      approvalLog: this.deps.approvalLog,
       transcriptSubscriptions: this.deps.transcriptSubscriptions,
       getBridge: () => this.deps.getBridge(),
       mobileSessionCwds: this.mobileSessionCwds,

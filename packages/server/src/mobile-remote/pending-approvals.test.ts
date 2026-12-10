@@ -23,6 +23,28 @@ function approvalRequestLine(sessionId: string, requestId: string): string {
 }
 
 describe("PendingMobileApprovals", () => {
+  test("only human decisions are pending or replayed after reconnect", () => {
+    const pending = new PendingMobileApprovals();
+    for (const toolName of [
+      "__workspace_action__",
+      "__browser_action__",
+      "__credential_action__",
+      "__host_action__",
+      "__panel_action__",
+      "__ask_user__",
+      "Edit",
+    ]) {
+      const request = JSON.parse(approvalRequestLine("session", toolName));
+      request.params.request.toolName = toolName;
+      pending.observeOutboundLine(JSON.stringify(request));
+      if (toolName === "__panel_action__") expect(pending.pendingSessions(["session"])).toEqual([]);
+    }
+    expect(pending.replayAllLines()).toEqual(pending.replayLines("session"));
+    expect(pending.replayLines("session").map((line) => JSON.parse(line).params.requestId)).toEqual(
+      ["__ask_user__", "Edit"],
+    );
+  });
+
   test("reconnect replays only requests before the worker's absolute deadline", () => {
     let now = 1_000;
     const pending = new PendingMobileApprovals(() => now);
@@ -201,5 +223,41 @@ describe("PendingMobileApprovals", () => {
     pending.resolve("ask-1");
 
     expect(pending.replayLines("s2")).toEqual([]);
+  });
+
+  test("a sub-agent's one-way browser notices never leave its parent waiting", () => {
+    // The kernel sends these without a route or deadline and never resolves them.
+    const pending = new PendingMobileApprovals();
+    for (const action of ["activate", "release"])
+      pending.observeOutboundLine(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "agent/approvalRequest",
+          params: {
+            sessionId: "parent",
+            requestId: `child-${action}`,
+            childHost: { sourceSessionId: "child", bindingId: "binding", [action]: true },
+            request: { toolName: "__browser_action__", args: { action }, riskLevel: "low" },
+          },
+        }),
+      );
+
+    expect(pending.pendingSessions(["parent"])).toEqual([]);
+    expect(pending.replayAllLines()).toEqual([]);
+  });
+
+  test("without ids it lists every session still waiting for a person", () => {
+    let now = 1_000;
+    const pending = new PendingMobileApprovals(() => now);
+    pending.observeOutboundLine(approvalRequestLine("waiting", "ask-1"));
+    const dated = JSON.parse(approvalRequestLine("dated", "ask-2"));
+    dated.params.expiresAt = 2_000;
+    pending.observeOutboundLine(JSON.stringify(dated));
+    pending.observeOutboundLine(approvalRequestLine("answered", "ask-3"));
+    pending.resolve("ask-3", { sessionId: "answered" });
+
+    expect(pending.pendingSessions().sort()).toEqual(["dated", "waiting"]);
+    now = 2_000;
+    expect(pending.pendingSessions()).toEqual(["waiting"]);
   });
 });

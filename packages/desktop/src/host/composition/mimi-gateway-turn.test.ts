@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import { runMimiGatewayTurn } from "./mimi-gateway-turn.js";
-import { sendMobileMimiMessage } from "../../main/mobile-remote/mimi-entrance.js";
+import {
+  MobileMimiReplies,
+  sendMobileMimiMessage,
+} from "../../main/mobile-remote/mimi-entrance.js";
 import type { MimiGatewayInput } from "../../shared/mimi-gateway-turn.js";
 import type { PetDispatchCommand, PetDispatchResult } from "../../main/pet/pet-dispatch-service.js";
 import type { PetHostActionReceiptRecordInput } from "../../main/pet/pet-host-action-completion.js";
@@ -121,9 +124,19 @@ test("foreign staged files are refused before notifying; a steered input consume
 });
 
 test("keeps otherwise identical platform message ids separate across accounts and threads", async () => {
-  const { commands, deps } = fixture({ ok: true, type: "chat", result: {}, petSessionId: input.sessionId });
+  const { commands, deps } = fixture({
+    ok: true,
+    type: "chat",
+    result: {},
+    petSessionId: input.sessionId,
+  });
   const ids: string[] = [];
-  for (const [accountId, threadId] of [["a", "one"], ["b", "one"], ["a", "two"], ["a", "one"]] as const) {
+  for (const [accountId, threadId] of [
+    ["a", "one"],
+    ["b", "one"],
+    ["a", "two"],
+    ["a", "one"],
+  ] as const) {
     await runMimiGatewayTurn({ ...input, origin: { ...input.origin!, accountId, threadId } }, deps);
     const command = commands.at(-1)!;
     expect(command).toMatchObject({ type: "chat", source: { accountId, threadId } });
@@ -211,6 +224,59 @@ test("a phone message merged into a running turn returns no reply of its own", a
   expect(effects.some((effect) => effect.startsWith("receipt:"))).toBe(false);
 });
 
+test("a phone message merged into a running turn gets that turn's final reply", async () => {
+  const { effects, deps } = fixture({
+    ok: true,
+    type: "chat",
+    result: { text: "", reason: "steered" },
+    petSessionId: "pet-local",
+    suppressReply: true,
+  });
+  const taken: string[] = [];
+  let finishLeader!: (result: PetDispatchResult) => void;
+  deps.manager.takeAbsorbingTurn = (id) => {
+    taken.push(id);
+    return new Promise((resolve) => {
+      finishLeader = resolve;
+    });
+  };
+  const phone: MimiGatewayInput = {
+    message: "also",
+    sessionId: "pet-local",
+    attachments: [],
+    entrance: "mobile-app",
+    clientMessageId: "mobile-merged-0001",
+  };
+  const reply = runMimiGatewayTurn(phone, deps);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(taken).toEqual(["mobile-merged-0001"]);
+  finishLeader({
+    ok: true,
+    type: "chat",
+    petSessionId: "pet-local",
+    result: { text: "both done" },
+  });
+  expect(await reply).toEqual({
+    text: "both done (enriched)",
+    petSessionId: "pet-local",
+    reason: "steered",
+  });
+  // The absorbing turn's own caller writes its receipt; this message adds none.
+  expect(effects.some((effect) => effect.startsWith("receipt:"))).toBe(false);
+
+  // A failed or reply-less absorbing turn leaves the merged message without text.
+  deps.manager.takeAbsorbingTurn = () => Promise.reject(new Error("worker lost"));
+  expect(await runMimiGatewayTurn(phone, deps)).toMatchObject({ text: "", suppressReply: true });
+  deps.manager.takeAbsorbingTurn = async () => ({
+    ok: true,
+    type: "chat",
+    petSessionId: "pet-local",
+    result: { text: "" },
+    suppressReply: true,
+  });
+  expect(await runMimiGatewayTurn(phone, deps)).toMatchObject({ text: "", suppressReply: true });
+});
+
 test("phone entrance: new phones get an early acknowledgement, old phones the full reply", async () => {
   const calls: Array<{ message: string; clientMessageId?: string }> = [];
   let finish!: (reply: { text: string; suppressReply?: boolean }) => void;
@@ -264,4 +330,72 @@ test("phone entrance: a failure before acceptance is reported, a later one is no
   expect(reply).toEqual({ text: "", queued: false, accepted: true });
   await Promise.resolve();
   expect(late).toHaveLength(1);
+});
+
+test("phone entrance: an accepted turn's final text stays available for the fallback lookup", async () => {
+  const replies = new MobileMimiReplies();
+  let finish!: (reply: { text: string; suppressReply?: boolean }) => void;
+  const deps = {
+    chat: (_message: string, app?: { accepted?(): void }) => {
+      app?.accepted?.();
+      return new Promise<{ text: string; suppressReply?: boolean }>((resolve) => {
+        finish = resolve;
+      });
+    },
+    mimiSessionId: async () => "pet-local",
+    replies,
+  };
+  const id = "mobile-0123456789";
+  expect(
+    await sendMobileMimiMessage({ message: "hi", ack: "accepted", clientMessageId: id }, deps),
+  ).toMatchObject({ text: "", accepted: true });
+  expect(replies.lookup(id)).toEqual({ status: "pending" });
+  finish({ text: "the whole final answer" });
+  await Promise.resolve();
+  expect(replies.lookup(id)).toEqual({
+    status: "done",
+    text: "the whole final answer",
+    queued: false,
+  });
+  expect(replies.lookup("mobile-unknown-id")).toEqual({ status: "unknown" });
+  expect(replies.lookup(undefined)).toEqual({ status: "unknown" });
+
+  // A steered/queued message has no reply of its own; a failed turn says so.
+  await sendMobileMimiMessage(
+    { message: "more", ack: "accepted", clientMessageId: "mobile-queued-0001" },
+    deps,
+  );
+  finish({ text: "", suppressReply: true });
+  await sendMobileMimiMessage(
+    { message: "x", ack: "accepted", clientMessageId: "mobile-failed-0001" },
+    {
+      chat: (_message, app) => {
+        app?.accepted?.();
+        return Promise.reject(new Error("worker lost"));
+      },
+      mimiSessionId: async () => undefined,
+      onLateFailure: () => {},
+      replies,
+    },
+  );
+  await Promise.resolve();
+  expect(replies.lookup("mobile-queued-0001")).toEqual({ status: "done", text: "", queued: true });
+  expect(replies.lookup("mobile-failed-0001")).toEqual({ status: "failed" });
+
+  // Ids that are not the phone's own namespace are never tracked.
+  await sendMobileMimiMessage({ message: "x", ack: "accepted", clientMessageId: "im:1" }, deps);
+  expect(replies.lookup("im:1")).toEqual({ status: "unknown" });
+});
+
+test("phone reply fallback is bounded by count and expires settled entries", async () => {
+  let now = 0;
+  const replies = new MobileMimiReplies(2, 1000, () => now);
+  replies.track("mobile-aaaaaaaa", Promise.resolve({ text: "a" }));
+  replies.track("mobile-bbbbbbbb", Promise.resolve({ text: "b" }));
+  replies.track("mobile-cccccccc", Promise.resolve({ text: "c" }));
+  await Promise.resolve();
+  expect(replies.lookup("mobile-aaaaaaaa")).toEqual({ status: "unknown" });
+  expect(replies.lookup("mobile-cccccccc")).toMatchObject({ status: "done", text: "c" });
+  now = 5000;
+  expect(replies.lookup("mobile-cccccccc")).toEqual({ status: "unknown" });
 });

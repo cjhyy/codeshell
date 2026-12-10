@@ -46,7 +46,8 @@ test("native Room confirmation verifies the current document and discards a deci
   };
   const rooms = new NativeRooms(unused, {
     workbenchDocument(identity) {
-      if (roomWorkbenchKey(identity) !== approval.requesterKey) throw Error("Workbench was revoked");
+      if (roomWorkbenchKey(identity) !== approval.requesterKey)
+        throw Error("Workbench was revoked");
       return document.signal;
     },
     async confirm(_item, requester, signal) {
@@ -74,9 +75,9 @@ test("native Room confirmation verifies the current document and discards a deci
   await expect(confirm({ ...request, caller: { ...caller, frameGeneration: 2 } })).rejects.toThrow(
     "Workbench was revoked",
   );
-  await expect(confirm({ ...request, approval: { ...approval, roomId: "other-room" } })).rejects.toThrow(
-    "Room approval changed",
-  );
+  await expect(
+    confirm({ ...request, approval: { ...approval, roomId: "other-room" } }),
+  ).rejects.toThrow("Room approval changed");
   expect(owners).toEqual([]);
   const decision = confirm(request).catch((error: unknown) => error);
   const signal = await entered.promise;
@@ -85,6 +86,65 @@ test("native Room confirmation verifies the current document and discards a deci
   expect(signal.aborted).toBe(true);
   dialog.resolve({ approved: true });
   expect(await decision).toMatchObject({ message: "Document navigated" });
+});
+
+test("a phone view open that subscribed on open is re-subscribed after a Host restart", async () => {
+  const calls: Array<[string, Record<string, unknown>]> = [];
+  const peer = {
+    async call(method: string, params: Record<string, unknown>) {
+      calls.push([method, params]);
+      if (method === "rooms/catalog") return [];
+      if (method === "rooms/phone" && params.type === "ccRoom.openSession")
+        return { transcriptRoomId: "room-v" };
+      return true;
+    },
+    notify() {},
+  };
+  const unused = () => {
+    throw Error("Unexpected fixture call");
+  };
+  const rooms = new NativeRooms(() => peer as never, {
+    workbenchDocument: unused,
+    confirm: unused,
+    remote: {
+      hasAuthenticatedViewer: () => true,
+      isTrustedDevice: () => true,
+      sendToViewer: unused,
+      sendToDevice: unused,
+      broadcast: unused,
+      onlineDeviceIds: () => [],
+    },
+    uploads: { claim: unused, retain: unused, discard: unused, release: unused, finalize: unused },
+    listBackground: unused,
+    projects: unused,
+    publish: () => undefined,
+  });
+  await rooms.phone({
+    type: "ccRoom.openSession",
+    sessionId: "thread-v",
+    cwd: "/repo",
+    kind: "codex",
+    mode: "default",
+    view: true,
+    transcriptLimit: 120,
+    deviceId: "device",
+    viewerId: "tab",
+  });
+  rooms.disconnect();
+  await rooms.connected();
+  expect(calls.filter(([method]) => method === "rooms/phone").map(([, event]) => event)).toEqual([
+    expect.objectContaining({ type: "ccRoom.openSession", view: true }),
+    {
+      type: "ccRoom.subscribeTranscript",
+      roomId: "room-v",
+      sessionId: "thread-v",
+      cwd: "/repo",
+      limit: 120,
+      kind: "codex",
+      deviceId: "device",
+      viewerId: "tab",
+    },
+  ]);
 });
 
 class TestChild extends EventEmitter {
@@ -408,7 +468,7 @@ class WorkerTestPort extends EventEmitter {
   }
 }
 
-test("only a trusted native mobile submission requests a workbench mirror", () => {
+test("only trusted mobile and Host submissions request a workbench mirror", () => {
   const client = new DesktopHostWorkerClient({ entryPath: "/owned/worker", buildEnv: () => ({}) });
   const port = new WorkerTestPort();
   client.bind(port);
@@ -422,6 +482,19 @@ test("only a trusted native mobile submission requests a workbench mirror", () =
     mirrorMobileChat: true,
   });
   expect(port.commands.at(-1)).toMatchObject({ type: "write", line, mobileChat: true });
+  // Mimi's headless Work Session run is trusted Host input with no owning window.
+  client.injectWorkerMessage(line, {
+    origin: "host",
+    producer: "pet-work-delegation",
+    mirrorMobileChat: true,
+  });
+  expect(port.commands.at(-1)).toMatchObject({ type: "write", line, mobileChat: true });
+  client.injectWorkerMessage(line, {
+    origin: "renderer",
+    producer: "renderer",
+    mirrorMobileChat: true,
+  });
+  expect(port.commands.at(-1)).not.toHaveProperty("mobileChat");
 });
 
 test("the successor Host receives current audiences and delayed notices from the old port are ignored", () => {
@@ -687,6 +760,7 @@ test("an acknowledged output recovery hold reaches a replacement Host before any
   expect(frames[fenceAt]).toEqual(held);
   release();
   release();
-  expect(frames.filter((frame) => frame.type === "output-recovery-fence" && !frame.held))
-    .toEqual([{ ...held, held: false }]);
+  expect(frames.filter((frame) => frame.type === "output-recovery-fence" && !frame.held)).toEqual([
+    { ...held, held: false },
+  ]);
 });

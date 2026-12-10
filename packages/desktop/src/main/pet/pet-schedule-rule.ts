@@ -49,13 +49,15 @@ export type SystemScheduleThen =
   /** Collect the facts since the last brief, have them written up, send `brief.<brief>`. */
   | { mode: "compose"; brief: "morning" | "evening" }
   /** Heartbeat: look for new facts; only if there are any, ask a model whether to say something. */
-  | { mode: "judge"; kind: "heartbeat" };
+  | { mode: "judge"; kind: "heartbeat" }
+  /** Focus organize: the same run as the owner's 「整理」 button (joins one already running). */
+  | { mode: "organize" };
 
 /** What a schedule rule does when it fires. */
 export type ScheduleThen = FollowUpThen | SystemScheduleThen;
 
 export function isSystemScheduleThen(then: ScheduleThen): then is SystemScheduleThen {
-  return then.mode === "compose" || then.mode === "judge";
+  return then.mode === "compose" || then.mode === "judge" || then.mode === "organize";
 }
 
 export type RuleWakeStatus = PetFollowUpWakeStatus;
@@ -211,6 +213,8 @@ export function parseScheduleThen(value: unknown): ScheduleThen | undefined {
     return hasOnlyKeys(value, ["mode", "kind"]) && value.kind === "heartbeat"
       ? (value as ScheduleThen)
       : undefined;
+  if (value.mode === "organize")
+    return hasOnlyKeys(value, ["mode"]) ? (value as ScheduleThen) : undefined;
   if (!isText(value.title, SCHEDULE_TITLE_MAX) || !isText(value.text, SCHEDULE_TEXT_MAX))
     return undefined;
   if (value.mode === "remind")

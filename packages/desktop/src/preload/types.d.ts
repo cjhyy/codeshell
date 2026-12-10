@@ -6,6 +6,7 @@ import type { ModelTraceApi } from "./model-trace-api.js";
 import type { GoalControlApi } from "./goal-control-api";
 import type { CcRoomModeApi } from "./cc-room-mode-types";
 import type { MobileSessionAnnouncement } from "./mobile-session-announcement.js";
+import type { ApprovalSubmission } from "./approval-submission.js";
 import type { CloudEnvironmentApi } from "../shared/cloud-environment.js";
 import type { CloudWorkbenchApi } from "../shared/cloud-management.js";
 import type {
@@ -95,6 +96,7 @@ export type {
   RawTranscriptEvent,
 } from "./session-stream-types";
 import type { SessionCatalogApi } from "../shared/session-catalog";
+import type { ApprovalLogApi } from "./approval-log-api";
 import type {
   PanelAppBindInput,
   PanelAppBindingState,
@@ -1116,6 +1118,8 @@ export interface CodeshellApi
   onDesktopHostStatus?(listener: (status: DesktopHostStatus) => void): () => void;
   /** Main-owned sidebar catalogue and transcript checkpoints. Optional for older hosts. */
   sessionCatalog?: SessionCatalogApi;
+  /** The Host's log of decisions people made; workbench only, no IPC fallback. */
+  approvalLog: ApprovalLogApi;
   /** Read-only bounded Pet projection. */
   pet: PetApi;
   taskInbox: TaskInboxApi;
@@ -1212,6 +1216,12 @@ export interface CodeshellApi
     jobId: string,
     expectedStartedAt: number,
   ): Promise<{ marked: boolean }>;
+  /**
+   * A person's own decision. Only this form carries `manual`, which lets the
+   * Host and Main keep it in the approval log; answers nobody gave by hand
+   * (full access, a closed Quick Chat) use the positional forms below.
+   */
+  approve(submission: ApprovalSubmission): Promise<RpcResponse>;
   /**
    * Multi-session form. The dual-arg legacy form is also supported at runtime.
    * `scope` (once/session/project) on an approve threads to the engine's
@@ -1599,9 +1609,7 @@ export interface CodeshellApi
     sessionId: string,
     id: string,
     action: "status" | "open" | "return" | "cancel",
-  ): Promise<
-    (import("@cjhyy/code-shell-core").BrowserTakeoverReceipt & { preview?: string }) | null
-  >;
+  ): Promise<import("@cjhyy/code-shell-core").BrowserTakeoverReceipt | null>;
   getBuiltInBrowserRuntimeHandoff(sessionId: string): Promise<BrowserRuntimeHandoffStatus>;
   /** From a popout: ask the owner (main window) to remove an anchor by id. */
   sendBrowserAnchorRemove(anchorId: string): void;

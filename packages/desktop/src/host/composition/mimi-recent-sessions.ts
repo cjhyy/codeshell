@@ -12,6 +12,8 @@ import {
   type SessionTailEvent,
 } from "@cjhyy/code-shell-capability-coding/orchestration";
 import type {
+  ExternalSessionPageRequest,
+  ExternalSessionPage,
   MimiRecentExternalSession,
   MimiRecentRange,
   MimiRecentSessionsSnapshot,
@@ -33,6 +35,18 @@ const AGENTS_TIMEOUT_MS = 3_000;
 const AGENTS_STDOUT_MAX = 512 * 1024;
 /** CodeShell's external runtime / model discovery, and `codex exec` (DriveAgent, CC Room). */
 const HIDDEN_CODEX_ORIGINATORS = new Set(["codeshell", "codex_exec"]);
+
+/**
+ * `claude -p` and the Agent SDK record an `sdk-*` entrypoint; CodeShell's own
+ * Claude runs all go through them. Interactive and IDE sessions do not.
+ */
+export function includeClaudeSession(session: { entrypoint?: string }): boolean {
+  return !session.entrypoint?.startsWith("sdk-");
+}
+
+export function includeCodexSession(session: { originator?: string }): boolean {
+  return !HIDDEN_CODEX_ORIGINATORS.has(session.originator ?? "");
+}
 
 /** `{ sinceDays: 1 | 3 | 7 }` only; anything else is rejected before any read. */
 export function parseMimiRecentSessionsParams(params: unknown): { sinceDays: MimiRecentRange } {
@@ -67,19 +81,22 @@ export function codexTitleText(text: string): string {
   return text.replace(CODEX_INTERNAL_CONTEXT, "").replace(CODEX_INTERNAL_CONTEXT_TAIL, "").trim();
 }
 
-function codexTailEvents(lines: readonly string[]): SessionTailEvent[] {
-  return lines.flatMap((line): SessionTailEvent[] => {
-    const record = parseObject(line);
-    const payload = record?.payload as Record<string, unknown> | undefined;
-    // An interrupted turn writes turn_aborted instead of task_complete.
-    if (record?.type === "event_msg" && payload?.type === "turn_aborted")
-      return [{ type: "turn_end", reason: "aborted" }];
-    return parseCodexTranscriptLine(line).flatMap((event): SessionTailEvent[] => {
-      if (event.type !== "user") return [event];
-      const text = codexTitleText(event.text);
-      return text ? [{ ...event, text }] : [];
-    });
+/** One Codex rollout line as the session's own events. */
+export function codexLineEvents(line: string): SessionTailEvent[] {
+  const record = parseObject(line);
+  const payload = record?.payload as Record<string, unknown> | undefined;
+  // An interrupted turn writes turn_aborted instead of task_complete.
+  if (record?.type === "event_msg" && payload?.type === "turn_aborted")
+    return [{ type: "turn_end", reason: "aborted" }];
+  return parseCodexTranscriptLine(line).flatMap((event): SessionTailEvent[] => {
+    if (event.type !== "user") return [event];
+    const text = codexTitleText(event.text);
+    return text ? [{ ...event, text }] : [];
   });
+}
+
+function codexTailEvents(lines: readonly string[]): SessionTailEvent[] {
+  return lines.flatMap(codexLineEvents);
 }
 
 export type MimiRecentScopes = Record<MimiRecentSource, ExternalSessionDiscoveryScope | null>;
@@ -155,7 +172,7 @@ export function codexThreadNames(text: string): Map<string, string> {
   return names;
 }
 
-function readNameIndex(codexHome: string): Map<string, string> {
+export function readCodexThreadNames(codexHome: string): Map<string, string> {
   try {
     return codexThreadNames(
       readTailLines(join(codexHome, "session_index.jsonl"), NAME_INDEX_BYTES).join("\n"),
@@ -194,24 +211,27 @@ export function claudeTitleText(text: string): string {
   return text.replace(CLAUDE_PASTE_TAG, "").trim();
 }
 
-function claudeTailEvents(lines: readonly string[]): SessionTailEvent[] {
-  return lines.flatMap((line) => {
-    const record = parseObject(line);
-    // Sub-agent turns, compaction summaries and meta records are not the session's own progress.
-    if (
-      record?.isSidechain === true ||
-      record?.isCompactSummary === true ||
-      record?.isVisibleInTranscriptOnly === true ||
-      record?.isMeta === true
-    )
-      return [];
-    return parseClaudeTranscriptLine(line).flatMap((event): SessionTailEvent[] => {
-      if (event.type !== "user") return [event];
-      if (CLAUDE_CLI_ECHO.some((prefix) => event.text.startsWith(prefix))) return [];
-      const text = claudeTitleText(event.text);
-      return text ? [{ ...event, text }] : [];
-    });
+/** One Claude Code transcript line as the session's own events. */
+export function claudeLineEvents(line: string): SessionTailEvent[] {
+  const record = parseObject(line);
+  // Sub-agent turns, compaction summaries and meta records are not the session's own progress.
+  if (
+    record?.isSidechain === true ||
+    record?.isCompactSummary === true ||
+    record?.isVisibleInTranscriptOnly === true ||
+    record?.isMeta === true
+  )
+    return [];
+  return parseClaudeTranscriptLine(line).flatMap((event): SessionTailEvent[] => {
+    if (event.type !== "user") return [event];
+    if (CLAUDE_CLI_ECHO.some((prefix) => event.text.startsWith(prefix))) return [];
+    const text = claudeTitleText(event.text);
+    return text ? [{ ...event, text }] : [];
   });
+}
+
+function claudeTailEvents(lines: readonly string[]): SessionTailEvent[] {
+  return lines.flatMap(claudeLineEvents);
 }
 
 export interface ClaudeLiveState {
@@ -296,15 +316,8 @@ async function readClaude(
   now: number,
 ): Promise<MimiRecentExternalSession[]> {
   const home = options.claudeHome ?? join(homedir(), ".claude");
-  // `claude -p` and the Agent SDK record an `sdk-*` entrypoint; CodeShell's own
-  // Claude runs all go through them. Interactive and IDE sessions do not.
   const kept = discoverRecentClaudeSessions(
-    {
-      sinceMs,
-      limit: MIMI_RECENT_SESSION_LIMIT,
-      now,
-      include: (session) => !session.entrypoint?.startsWith("sdk-"),
-    },
+    { sinceMs, limit: MIMI_RECENT_SESSION_LIMIT, now, include: includeClaudeSession },
     home,
     scope,
   );
@@ -341,16 +354,11 @@ function readCodex(
 ): MimiRecentExternalSession[] {
   const home = options.codexHome ?? join(homedir(), ".codex");
   const candidates = discoverRecentCodexSessions(
-    {
-      sinceMs,
-      limit: MIMI_RECENT_SESSION_LIMIT,
-      now,
-      include: (session) => !HIDDEN_CODEX_ORIGINATORS.has(session.originator ?? ""),
-    },
+    { sinceMs, limit: MIMI_RECENT_SESSION_LIMIT, now, include: includeCodexSession },
     home,
     scope,
   );
-  const names = candidates.length ? readNameIndex(home) : new Map<string, string>();
+  const names = candidates.length ? readCodexThreadNames(home) : new Map<string, string>();
   const rows: MimiRecentExternalSession[] = [];
   for (const session of candidates) {
     let tail: TailSummary = { turnOpen: false };
@@ -406,4 +414,63 @@ export async function readMimiRecentSessions(
   await read("codex", async (scope) => readCodex(scope, options, sinceMs, now));
   sortByActivity(snapshot.sessions);
   return snapshot;
+}
+
+/** Metadata only. Read one extra visible row to decide whether another page exists. */
+export function externalSessionPage(
+  request: ExternalSessionPageRequest,
+  scopes: MimiRecentScopes,
+  homes: { claudeHome?: string; codexHome?: string } = {},
+): ExternalSessionPage {
+  const { source, before, skipped = 0 } = request;
+  const scope = scopes[source];
+  if (!scope) return { sessions: [], enabled: false, next: null };
+  const size = 40;
+  let ties = 0;
+  const afterCursor = (time: number) =>
+    before === undefined || time < before || (time === before && ++ties > skipped);
+  const codexHome = homes.codexHome ?? join(homedir(), ".codex");
+  const found =
+    source === "codex"
+      ? discoverRecentCodexSessions(
+          {
+            limit: size + 1,
+            include: (s, time) => includeCodexSession(s) && afterCursor(time),
+          },
+          codexHome,
+          scope,
+        )
+      : discoverRecentClaudeSessions(
+          {
+            limit: size + 1,
+            include: (s, time) => includeClaudeSession(s) && afterCursor(time),
+          },
+          homes.claudeHome,
+          scope,
+        );
+  const names = source === "codex" && found.length ? readCodexThreadNames(codexHome) : undefined;
+  const sessions = found.slice(0, size).map((s) => ({
+    source,
+    sessionId: s.sessionId,
+    cwd: s.cwd,
+    lastActiveAt: s.lastModified,
+    title: bounded(
+      names?.get(s.sessionId) ||
+        (source === "codex" ? codexTitleText : claudeTitleText)(s.firstMessage) ||
+        s.sessionId,
+      TITLE_MAX,
+    ),
+  }));
+  const last = sessions.at(-1)?.lastActiveAt;
+  const next =
+    found.length > size && last !== undefined
+      ? {
+          source,
+          before: last,
+          skipped:
+            (last === before ? skipped : 0) +
+            sessions.filter((s) => s.lastActiveAt === last).length,
+        }
+      : null;
+  return { sessions, enabled: true, next };
 }

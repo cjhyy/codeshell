@@ -2549,6 +2549,46 @@ describe("ExternalRuntimeService", () => {
     }
   });
 
+  test("a native worker run still owning the Session refuses a new external run before it claims runId", async () => {
+    let workerRunning = true;
+    const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
+      assertRunAdmissible: (sessionId: string) => {
+        if (workerRunning && sessionId === request.sessionId)
+          throw new Error("该会话正在执行上一轮任务");
+      },
+    });
+    try {
+      await svc.start(request);
+      // The worker run (e.g. Mimi's delegation) currently owns the Session.
+      const manager = new SessionManager();
+      manager.startSessionRun(
+        manager.readSessionState(request.sessionId)!,
+        "worker-run",
+        "pet-delegation:x",
+      );
+      const emittedBefore = emitted.length;
+      await expect(
+        svc.send(request.sessionId, { text: "继续", clientMessageId: "user-continue" }, 77),
+      ).rejects.toThrow("该会话正在执行上一轮任务");
+      const state = new SessionManager().readSessionState(request.sessionId)!;
+      expect(state.runId).toBe("worker-run");
+      expect(state.status).toBe("active");
+      expect(providerInputs).toHaveLength(0);
+      // Neither the user bubble nor a run start reached the stream.
+      expect(emitted.slice(emittedBefore)).toEqual([]);
+
+      // Once the worker run ended the same message is accepted normally.
+      workerRunning = false;
+      await svc.send(request.sessionId, { text: "继续", clientMessageId: "user-continue" }, 77);
+      expect(providerInputs).toHaveLength(1);
+      expect(new SessionManager().readSessionState(request.sessionId)!.runId).not.toBe(
+        "worker-run",
+      );
+    } finally {
+      await svc.stopAll();
+    }
+  });
+
   test("Stop during input acceptance retains results and prevents that provider send", async () => {
     const background = backgroundDelivery();
     const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
@@ -3842,6 +3882,7 @@ describe("ExternalRuntimeService", () => {
             },
           ] as never,
         ownerWebContentsId: () => 77,
+        approvalLog: { append: () => undefined, failed: () => undefined },
       });
       const svc = service(
         { external_agent_runtime: true, external_host_tools: true },

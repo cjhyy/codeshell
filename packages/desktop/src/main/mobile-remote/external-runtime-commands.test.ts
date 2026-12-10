@@ -998,6 +998,52 @@ test("an arbitrary session ID or another tab cannot borrow the fresh-session run
   expect(f.started).toEqual([]);
 });
 
+test("a phone's answer to an external prompt reaches the router naming the phone", async () => {
+  const recorded: unknown[] = [];
+  const approvals = new ExternalRuntimeApprovals({
+    windows: () => [
+      { isDestroyed: () => false, webContents: { id: 77, send() {} } } as unknown as BrowserWindow,
+    ],
+    ownerWebContentsId: () => 77,
+    approvalLog: { append: (entry) => recorded.push(entry), failed: () => undefined },
+  });
+  const f = harness({ approvals: () => approvals });
+  const pending = approvals.request(
+    "external",
+    { toolName: "Bash", args: { command: "ls" } },
+    { runtime: { kind: "claude", cwd: "/workspace" } },
+  );
+  const requestId = approvals.pendingForSession("external", 77)[0]!.requestId;
+  await f.select();
+  expect(
+    await f.commands.respondApproval(
+      "tab",
+      "phone",
+      "external",
+      requestId,
+      { approved: true },
+      // The phone is named when the record is written, after the answer is delivered.
+      () => ({ kind: "phone", device: "Test iPhone" }),
+    ),
+  ).toBe(true);
+  await expect(pending).resolves.toEqual({ approved: true });
+  expect(recorded).toEqual([]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(recorded).toEqual([
+    {
+      at: expect.any(Number),
+      via: { kind: "phone", device: "Test iPhone" },
+      runtime: "claude",
+      sessionId: "external",
+      requestId,
+      cwd: "/workspace",
+      result: "approved",
+      toolName: "Bash",
+      summary: "ls",
+    },
+  ]);
+});
+
 test("mobile external approval replay and response require the exact authenticated selection and owner", async () => {
   const mirrored: Array<{ viewer: string; event: ExternalApprovalEvent }> = [];
   const approvals = new ExternalRuntimeApprovals({
@@ -1005,6 +1051,7 @@ test("mobile external approval replay and response require the exact authenticat
       { isDestroyed: () => false, webContents: { id: 77, send() {} } } as unknown as BrowserWindow,
     ],
     ownerWebContentsId: () => 77,
+    approvalLog: { append: () => undefined, failed: () => undefined },
   });
   const f = harness({
     approvals: () => approvals,

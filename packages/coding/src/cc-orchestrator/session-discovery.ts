@@ -52,7 +52,21 @@ export interface DiscoveredSessionIdentity {
   cwd: string;
   entrypoint?: string;
   originator?: string;
+  /**
+   * The file's modification time, from the stat pass the window already made,
+   * so a filter can pass over a session unchanged since it was last handled
+   * before it takes a place under the limit.
+   */
+  mtimeMs?: number;
 }
+
+/**
+ * Discovered titles are the first typed message cut to this many UTF-16
+ * units. A title this long may end mid-value, so a reader that must not keep
+ * a cut-off fragment (a half secret the redactor no longer recognises) can
+ * tell from the length alone.
+ */
+export const DISCOVERED_TITLE_MAX = 200;
 
 /** One registered CodeShell project root and its effective visibility. */
 export interface ExternalSessionProjectRoot {
@@ -154,8 +168,10 @@ export interface DiscoverOptions {
   /**
    * Applied after the identity read, before the title read and the limit, so
    * excluded sessions never fill the result or cost a content read.
+   * `modifiedAt` is the file's modification time, the same value as
+   * `session.mtimeMs`.
    */
-  include?: (session: DiscoveredSessionIdentity) => boolean;
+  include?: (session: DiscoveredSessionIdentity, modifiedAt: number) => boolean;
 }
 
 /** Default room-list window: last 2 weeks AND at most 20 — the intersection. */
@@ -198,7 +214,7 @@ function firstUserMessage(lines: string[]): string {
     const t = text.trim();
     if (!t) continue;
     if (CLI_ECHO_PREFIXES.some((prefix) => t.startsWith(prefix))) continue;
-    return t.slice(0, 200);
+    return t.slice(0, DISCOVERED_TITLE_MAX);
   }
   return "";
 }
@@ -484,7 +500,11 @@ export function discoverRecentClaudeSessions(
     const cwd = identity?.cwd;
     if (!cwd || !externalSessionCwdEnabled(cwd, scope)) continue;
     const entrypoint = identity?.entrypoint;
-    if (opts.include && !opts.include({ sessionId: s.sessionId, cwd, entrypoint })) continue;
+    if (
+      opts.include &&
+      !opts.include({ sessionId: s.sessionId, cwd, entrypoint, mtimeMs: s.mtimeMs }, s.mtimeMs)
+    )
+      continue;
     let firstMessage = "";
     try {
       firstMessage = cachedSessionTitle(s.file, s.ino, () => {

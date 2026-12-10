@@ -1,3 +1,4 @@
+import { pairAsGuest } from "./guest-pairing.mjs";
 // Run against a production Expo Web export served on loopback.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -31,29 +32,16 @@ try {
   );
   const claudeThread = "claude-recent-thread";
   await page.route("**/api/v1/desktop/session", (route) => route.fulfill({ json: { ok: true } }));
-  await page.route("**/api/v1/mobile-workbench/recent-sessions", (route) => {
+  const externalRequests = [];
+  await page.route("**/api/v1/mobile-workbench/external-sessions?**", (route) => {
+    const source = new URL(route.request().url()).searchParams.get("source");
+    externalRequests.push(source);
     const now = Date.now();
-    return route.fulfill({
-      json: {
-        nativeSessions: [],
-        errors: [],
-        refreshedAt: now,
-        external: {
-          refreshedAt: now,
-          sinceDays: 1,
-          sources: { claude: { enabled: true }, codex: { enabled: true } },
-          sessions: [
-            {
-              source: "claude",
-              sessionId: claudeThread,
-              cwd,
-              title: "Claude 最近讨论",
-              lastActiveAt: now,
-            },
-          ],
-        },
-      },
-    });
+    const session =
+      source === "codex"
+        ? { source, sessionId: thread, cwd, title: "Codex 读书笔记", lastActiveAt: now - 60_000 }
+        : { source, sessionId: claudeThread, cwd, title: "Claude 最近讨论", lastActiveAt: now };
+    return route.fulfill({ json: { enabled: true, sessions: [session], next: null } });
   });
   await page.routeWebSocket("**/ws", (ws) => {
     const send = (value) => ws.send(JSON.stringify(value));
@@ -85,25 +73,6 @@ try {
         case "ccRoom.probe":
           reply("ccRoom.probe.ok", { kind: event.kind, available: true });
           break;
-        case "ccRoom.listSessions": {
-          const list = (kind) =>
-            reply("ccRoom.listSessions.ok", {
-              cwd,
-              kind,
-              sessions: [
-                {
-                  sessionId: kind === "codex" ? thread : "claude-test-thread",
-                  cwd,
-                  firstMessage: kind === "codex" ? "Codex 读书笔记" : "Claude 读书笔记",
-                  lastModified: 0,
-                },
-              ],
-            });
-          assert.equal(event.cwd, cwd);
-          list(event.kind);
-          if (event.kind === "codex") list("claude-code");
-          break;
-        }
         case "room.list":
           reply("room.list.ok", { rooms: room ? [room] : [] });
           break;
@@ -160,12 +129,28 @@ try {
             active: true,
             roomCursor: 0,
             messages: [
+              ...(event.sessionId === thread
+                ? Array.from({ length: 30 }, (_, index) => ({
+                    role: "user",
+                    text: "近期记录 " + index,
+                  }))
+                : []),
               { role: "user", text: "之前的讨论" },
               { role: "assistant", text: "**记录已恢复**" },
             ],
-            totalCount: 2,
+            totalCount: event.sessionId === thread ? 33 : 2,
+            startIndex: event.sessionId === thread ? 1 : 0,
+            hasMore: event.sessionId === thread,
+          });
+          break;
+        case "ccRoom.readHistory":
+          assert.equal(event.before, 1);
+          reply("ccRoom.readHistory.ok", {
+            before: 1,
             startIndex: 0,
+            totalCount: 33,
             hasMore: false,
+            messages: [{ role: "user", text: "最早的记录" }],
           });
           break;
         case "room.history":
@@ -200,17 +185,17 @@ try {
       }
     });
   });
-  await page.goto(url.href);
-  await page.getByText("粘贴配对链接", { exact: true }).click();
-  await page
-    .getByLabel("配对链接或电脑地址")
-    .fill(url.origin + "/mobile?pairing=" + "A".repeat(43));
-  await page.getByRole("button", { name: "连接电脑", exact: true }).click();
-  await page.getByRole("tab", { name: "Mimi", exact: true }).click();
-  await page.getByRole("button", { name: "最近活动" }).click();
-  for (const sort of ["按时间", "按项目"]) {
-    await page.getByRole("tab", { name: sort }).click();
-    await page.getByRole("button", { name: /Claude 最近讨论/ }).click();
+  await pairAsGuest(page, url);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const externalSwitch = page.getByRole("switch", { name: "外部会话" });
+  // External CLI sessions live in the session drawer behind the 外部会话 switch.
+  await button("会话与项目").click();
+  await externalSwitch.click();
+  for (const sort of ["时间", "项目"]) {
+    await page.getByRole("tab", { name: sort, exact: true }).click();
+    if (sort === "项目" && !(await button("Claude 最近讨论").isVisible()))
+      await button("读书会").last().click();
+    await button("Claude 最近讨论").click();
     await page.getByText("记录已恢复", { exact: true }).waitFor();
     assert.equal(await page.getByLabel("消息输入框").isEditable(), false);
     await page.getByLabel("返回会话列表").click();
@@ -223,11 +208,16 @@ try {
     sent.some((e) => e.type === "ccRoom.listSessions"),
     false,
   );
-  await page.getByRole("button", { name: "浏览更多 CLI 历史会话" }).click();
-  await page.getByRole("radio", { name: "读书会" }).click();
-  await page.getByText("Claude 读书笔记", { exact: true }).waitFor();
+  // The provider filter narrows the external list to one CLI.
+  await page.getByRole("tab", { name: "时间", exact: true }).click();
+  await page.getByRole("radio", { name: "Claude Code", exact: true }).click();
+  await button("Claude 最近讨论").waitFor();
+  assert.equal(await button("Codex 读书笔记").count(), 0);
   await page.getByRole("radio", { name: "Codex", exact: true }).click();
-  await page.getByText("Codex 读书笔记", { exact: true }).click();
+  await button("Codex 读书笔记").waitFor();
+  assert.equal(await button("Claude 最近讨论").count(), 0);
+  assert.ok(externalRequests.includes("codex") && externalRequests.includes("claude"));
+  await button("Codex 读书笔记").click();
   await page
     .getByText("记录已恢复", { exact: true })
     .waitFor()
@@ -247,6 +237,38 @@ try {
     });
   assert.equal(await page.getByLabel("消息输入框").isEditable(), false);
   assert.equal(sent.filter((event) => event.type === "room.send").length, 0);
+
+  const transcript = page.getByText("记录已恢复", { exact: true });
+  const scrollBox = await transcript.evaluateHandle((node) => {
+    for (let el = node.parentElement; el; el = el.parentElement) {
+      if (
+        el.scrollHeight > el.clientHeight &&
+        ["auto", "scroll"].includes(getComputedStyle(el).overflowY)
+      )
+        return el;
+    }
+    throw new Error("Missing scrollable transcript");
+  });
+  for (let step = 0; step < 20 && !sent.some((e) => e.type === "ccRoom.readHistory"); step++) {
+    await scrollBox.evaluate((el) => el.scrollBy(0, el.clientHeight * 0.8));
+    await page.waitForTimeout(100);
+  }
+  await page
+    .getByText("最早的记录", { exact: true })
+    .waitFor()
+    .catch(async (e) => {
+      console.error(
+        sent.filter((x) => x.type.includes("History") || x.type.includes("ranscript")),
+        await scrollBox.evaluate((el) => [
+          el.scrollTop,
+          el.scrollHeight,
+          el.clientHeight,
+          el.innerText.slice(-200),
+        ]),
+      );
+      throw e;
+    });
+  assert.equal(sent.filter((event) => event.type === "ccRoom.readHistory").length, 1);
 
   await page.getByRole("button", { name: "继续对话 / 接管" }).click();
   await page.getByRole("button", { name: "确认接管" }).click();
@@ -283,14 +305,14 @@ try {
     ],
   );
   await page.getByLabel("返回会话列表").click();
-  await page.getByRole("button", { name: "浏览更多 CLI 历史会话" }).waitFor();
+  await button("Codex 读书笔记").waitFor();
   assert.equal(
     sent.some((event) => event.type === "ccRoom.unsubscribeTranscript" && event.roomId === roomId),
     true,
   );
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: phone scoped CLI discovery, restored the transcript, took over, changed room settings, and sent only to the bound CLI room.",
+    "PASS: drawer external-session discovery by time, project and provider, restored the transcript, took over, changed room settings, and sent only to the bound CLI room.",
   );
 } finally {
   await browser.close();

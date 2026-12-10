@@ -339,7 +339,7 @@ describe("aggregateFileChanges", () => {
         added: 0,
         removed: 0,
         count: 1,
-        origin: { kind: "external-agent", sourceId: "external-source" },
+        origin: { kind: "external-agent", sourceId: "external-source", taskCwd: "/repo" },
       },
     ]);
     expect(summary?.sessionDiffs).toEqual([]);

@@ -52,6 +52,49 @@ test("history preserves flat files, directory precedence and private sessions ac
   }
 });
 
+test("sub-agent rows indexed before the dispatch description existed pick it up after one migration and reconcile", async () => {
+  const home = await mkdtemp(join(tmpdir(), "codeshell-subagent-reindex-"));
+  const root = join(home, "sessions");
+  const entry = new URL("./session-index-worker.ts", import.meta.url);
+  const query = { limit: 5, sessionId: "child", includeSubagents: true };
+  let catalog = createSessionIndex(root, { workerUrl: entry });
+  try {
+    await mkdir(join(root, "child"), { recursive: true });
+    await writeFile(
+      join(root, "child", "state.json"),
+      JSON.stringify({
+        origin: "subagent",
+        parentSessionId: "parent",
+        title: "long prompt",
+        subAgentContinuation: { description: "Review the cut" },
+      }),
+    );
+    await catalog.reconcile();
+    expect((await catalog.list(query)).sessions[0]?.subagentDescription).toBe("Review the cut");
+    await catalog.close();
+    // Rewind the index to how the previous build left it: old projection, no migration 7.
+    const peek = await openStateStorage(root);
+    const file = (await peek.query<{ file: string }[]>("sql", { sql: "PRAGMA database_list" }))![0]!
+      .file;
+    await peek.close();
+    const raw = new Database(file);
+    const stored = raw.query("SELECT metadata_json AS m FROM sessions WHERE id='child'").get() as {
+      m: string;
+    };
+    const old = JSON.parse(stored.m);
+    delete old.subagentDescription;
+    raw.query("UPDATE sessions SET metadata_json=? WHERE id='child'").run(JSON.stringify(old));
+    raw.query("DELETE FROM schema_migrations WHERE version=7").run();
+    raw.close();
+    catalog = createSessionIndex(root, { workerUrl: entry });
+    await catalog.reconcile();
+    expect((await catalog.list(query)).sessions[0]?.subagentDescription).toBe("Review the cut");
+  } finally {
+    await catalog.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("opening history finds the first SDK session published after its directory was indexed", async () => {
   const home = await mkdtemp(join(tmpdir(), "codeshell-history-late-"));
   const root = join(home, "sessions");

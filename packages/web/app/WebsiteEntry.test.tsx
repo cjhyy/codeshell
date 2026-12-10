@@ -228,7 +228,13 @@ test("a private multi-account Cloud root keeps its inline account login", async 
 test("the official homepage renders independently of unavailable Account and Cloud services", async () => {
   const view = await mount("https://codeshell.site", "offline");
   expect(text(view.container)).toContain("使用邀请码注册");
-  expect(text(view.container)).toContain("沪ICP备2026060456号-1");
+  const links = all(view.container).filter((node) => node.tagName === "A");
+  const icp = links.find((node) => props(node).href === "https://beian.miit.gov.cn/");
+  const police = links.find(
+    (node) => props(node).href === "https://beian.mps.gov.cn/#/query/webSearch?code=31011502408442",
+  );
+  expect(text(icp)).toContain("沪ICP备2026060456号-1");
+  expect(text(police)).toContain("沪公网安备31011502408442号");
   expect(text(view.container)).not.toContain("正在连接工作台");
   expect(view.calls).toEqual(["/api/v1/account/web/session"]);
 });

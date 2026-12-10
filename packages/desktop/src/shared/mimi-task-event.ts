@@ -51,6 +51,8 @@ export interface MimiTaskEvent {
   type: string;
   runId?: string;
   previousRunId?: string;
+  /** Why a `session_started` run began (core `SessionRunTrigger`), when the host says. */
+  trigger?: "user" | "host_message" | "background_wake";
   clientMessageId?: string;
   summary?: string;
   status?: string;
@@ -70,6 +72,12 @@ export function projectMimiTaskEvent(value: unknown): MimiTaskEvent | undefined 
   switch (event.type) {
     case "session_started":
       if (typeof event.previousRunId === "string") input.previousRunId = event.previousRunId;
+      if (
+        event.trigger === "user" ||
+        event.trigger === "host_message" ||
+        event.trigger === "background_wake"
+      )
+        input.trigger = event.trigger;
       break;
     case "tool_use_start":
       input.toolName = safeToolName(event);

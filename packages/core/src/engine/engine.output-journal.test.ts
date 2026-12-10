@@ -17,6 +17,7 @@ import { registerProvider } from "../llm/client-factory.js";
 import type { CreateMessageOptions } from "../llm/types.js";
 import type { StreamEvent } from "../types.js";
 import { readOutputJournal } from "../session/output-journal.js";
+import { SessionManager } from "../session/session-manager.js";
 
 const scenarios = new Map<string, () => void>();
 class JournalFailureClient extends LLMClientBase {
@@ -458,6 +459,61 @@ test("actual Engine rejects a swallowed journal write failure and never reports 
   } finally {
     scenarios.delete(model);
     chmodSync(file, 0o600);
+    await engine.dispose();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("actual Engine superseded by another run publishes no uncursored visible output", async () => {
+  const root = mkdtempSync(join(tmpdir(), "codeshell-output-engine-"));
+  const model = `superseded-${Date.now()}-${Math.random()}`;
+  const sessions = join(root, "sessions");
+  const engine = new Engine({
+    llm: { provider: "output-journal-fault-fixture", model, apiKey: "synthetic" } as never,
+    cwd: root,
+    sessionStorageDir: sessions,
+    settingsScope: "isolated",
+    headless: true,
+    maxTurns: 1,
+    behaviorProfiles: [
+      {
+        id: "journal-fixture",
+        disableSessionTitle: true,
+        disableHooks: true,
+        disableInstructions: true,
+        disableMemoryContext: true,
+        disableCapabilityContext: true,
+        disableSourcesContext: true,
+        disableMcp: true,
+      },
+    ],
+  });
+  engine.getHookRegistry().clear();
+  // Another producer (e.g. an external runtime turn) claims the Session while
+  // this run is still waiting on its provider.
+  scenarios.set(model, () => {
+    const other = new SessionManager(sessions);
+    other.startSessionRun(other.readSessionState("taken")!, "newer-owner-run", "newer-submit");
+  });
+  const events: StreamEvent[] = [];
+  try {
+    const result = await engine.run("Return a fixture confirmation", {
+      sessionId: "taken",
+      clientMessageId: "older-submit",
+      behaviorMode: "journal-fixture",
+      onStream: (event) => {
+        events.push(event);
+      },
+    });
+    expect(result.reason).not.toBe("completed");
+    const visible = new Set(["error", "turn_complete", "assistant_message", "tool_result"]);
+    expect(events.filter((event) => visible.has(event.type) && !event.outputCursor)).toEqual([]);
+    const state = JSON.parse(readFileSync(join(sessions, "taken", "state.json"), "utf8"));
+    expect(state.runId).toBe("newer-owner-run");
+    // Losing ownership is not a storage failure of the newer owner's Session.
+    expect(state.outputRecoveryIncomplete).toBeUndefined();
+  } finally {
+    scenarios.delete(model);
     await engine.dispose();
     rmSync(root, { recursive: true, force: true });
   }

@@ -505,6 +505,137 @@ describe("useRemoteApp session switching recovery", () => {
     return { hook, ws, sent: () => ws.sent.map((line) => JSON.parse(line)) };
   }
 
+  test("work history failure stays with the conversation while browsing Mimi activity and retrying", async () => {
+    setupBrowser();
+    let mimi = false;
+    const hook = await renderHook(() =>
+      useRemoteApp({
+        sessionCatalog: "all",
+        externalCliSessions: mimi,
+        externalRoomApprovals: mimi,
+      }),
+    );
+    const ws = FakeWebSocket.instances[0]!;
+    const sent = () => ws.sent.map((line) => JSON.parse(line));
+    const failRead = async () => {
+      const selection = sent().findLast((event) => event.type === "session.select");
+      ws.message({ ...selection, type: "session.recovery.ready", ok: true, journalRequired: true });
+      await flushMicrotasks();
+      const read = sent().findLast((event) => event.type === "session.historyView");
+      ws.message({ ...read, result: { status: "incomplete" } });
+      await flushMicrotasks();
+    };
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({
+          type: "auth.ok",
+          capabilities: { outputJournal: 1, historyView: 1, turnQueue: 1 },
+        });
+        await flushMicrotasks();
+        hook.result.current.selectSession("work");
+        ws.message({
+          type: "approval.request",
+          approvalId: "decision",
+          sessionId: "work",
+          title: "Read",
+          body: "fixture",
+          risk: "low",
+        });
+        await failRead();
+      });
+      expect(hook.result.current.outputHistoryFailed).toBe(true);
+      expect(hook.result.current.loading.sessionHistory).toBe(false);
+      expect(hook.result.current.approvals.map((a) => a.requestId)).toEqual(["decision"]);
+      expect(hook.result.current.notice).toBeUndefined();
+      expect(await hook.result.current.sendChat({ text: "held", attachments: [] })).toBe(false);
+      hook.result.current.retryQueuedTurn!("draft");
+      hook.result.current.resumeTurnQueue!();
+      expect(sent().some((e) => ["queue.retry", "queue.resume"].includes(e.type))).toBe(false);
+      mimi = true;
+      await hook.rerender();
+      expect(hook.result.current.activeSessionId).toBe("work");
+      expect(hook.result.current.notice).toBeUndefined();
+      mimi = false;
+      await hook.rerender();
+      expect(hook.result.current.outputHistoryFailed).toBe(true);
+      await act(async () => {
+        hook.result.current.respondApproval("decision", "approve");
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.approvals.map((a) => a.requestId)).toEqual(["decision"]);
+      expect(sent().some((e) => e.type === "approval.respond")).toBe(false);
+      await act(async () => {
+        hook.result.current.reloadHistory!();
+        expect(await hook.result.current.sendChat({ text: "held", attachments: [] })).toBe(false);
+        await failRead();
+      });
+      expect(sent().filter((e) => e.type === "session.historyView")).toHaveLength(2);
+      expect(hook.result.current.outputHistoryFailed).toBe(true);
+      expect(hook.result.current.approvals).toHaveLength(1);
+      expect(sent().some((e) => ["chat.send", "approval.respond"].includes(e.type))).toBe(false);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test.each([
+    ["", true],
+    ["看图", true],
+    ["文字", false],
+    ["  ", false],
+  ] as const)("ordinary web chat sends text %j with image %s", async (text, image) => {
+    const { hook, ws, sent } = await connected();
+    const gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+    const file = new File([Uint8Array.from(atob(gif), (c) => c.charCodeAt(0))], "pixel.gif", {
+      type: "image/gif",
+    });
+    try {
+      let pending!: Promise<boolean>;
+      await act(async () => {
+        pending = hook.result.current.sendChat({
+          text,
+          attachments: image ? [{ clientId: "picture", file }] : [],
+        });
+        await flushMicrotasks();
+      });
+      const requests = sent().filter((event) => event.type === "chat.send");
+      if (!image && !text.trim()) {
+        expect(requests).toEqual([]);
+        expect(await pending).toBe(false);
+        return;
+      }
+      expect(requests).toHaveLength(1);
+      const [request] = requests;
+      expect(request.text).toBe(text);
+      expect(request.attachments).toEqual(
+        image
+          ? [
+              {
+                clientId: "picture",
+                name: "pixel.gif",
+                mime: "image/gif",
+                size: file.size,
+                transport: "inline",
+                dataUrl: `data:image/gif;base64,${gif}`,
+              },
+            ]
+          : [],
+      );
+      await act(async () => {
+        ws.message({
+          type: "chat.accepted",
+          clientMessageId: request.clientMessageId,
+          sessionId: "session-1",
+          cwd: null,
+        });
+        expect(await pending).toBe(true);
+      });
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("verified lazy history prepends older rows, keeps reload receipts and exposes recoverable detail errors", async () => {
     const { hook, ws, sent } = await connected(true);
     const cursor = (sequence: number) =>
@@ -1152,6 +1283,63 @@ describe("useRemoteApp session switching recovery", () => {
     }
   });
 
+  test("a CLI open is view-only and its reply carries the transcript: no separate subscribe", async () => {
+    const { hook, ws, sent } = await connected();
+    try {
+      await act(async () => {
+        hook.result.current.openCcSession("cli", "/repo", "default");
+        await flushMicrotasks();
+      });
+      const open = sent().findLast((event) => event.type === "ccRoom.openSession");
+      expect(open).toMatchObject({ sessionId: "cli", view: true, transcriptLimit: 150 });
+      await act(async () => {
+        ws.message({
+          type: "ccRoom.opened",
+          requestId: open.requestId,
+          sessionId: "cli",
+          roomId: "room",
+          status: "idle",
+          permissionMode: "default",
+          transcript: {
+            active: true,
+            messages: [{ role: "user", text: "earlier question", ts: 1 }],
+            hasMore: false,
+            totalCount: 1,
+            roomCursor: 7,
+          },
+        });
+        await flushMicrotasks();
+      });
+      expect(sent().some((event) => event.type === "ccRoom.subscribeTranscript")).toBe(false);
+      expect(hook.result.current.activeRoomId).toBe("room");
+      expect(JSON.stringify(hook.result.current.chat.items)).toContain("earlier question");
+      // The cheap room-log catch-up still closes the delivery race from roomCursor.
+      expect(sent().findLast((event) => event.type === "room.history")).toMatchObject({
+        roomId: "room",
+        sinceSeq: 7,
+      });
+      expect(hook.result.current.loading.roomHistory).toBe(true);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("an open reply without a transcript (older Host) falls back to subscribeTranscript", async () => {
+    const { hook, ws, sent } = await connected();
+    try {
+      await act(async () => {
+        hook.result.current.openCcSession("cli", "/repo", "default");
+        ws.message({ type: "ccRoom.opened", sessionId: "cli", roomId: "room", status: "running" });
+        await flushMicrotasks();
+      });
+      expect(sent().findLast((event) => event.type === "ccRoom.subscribeTranscript")).toMatchObject(
+        { roomId: "room", sessionId: "cli", cwd: "/repo", limit: 150 },
+      );
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   for (const feed of ["native", "cli"] as const)
     test(`disconnect clears cancelled ${feed} history loading`, async () => {
       const { hook, ws } = await connected(true);
@@ -1315,7 +1503,8 @@ describe("useRemoteApp session switching recovery", () => {
           await flushMicrotasks();
         });
         expect(hook.result.current.loading.sessionHistory).toBe(false);
-        expect(hook.result.current.notice).toBeTruthy();
+        expect(hook.result.current.outputHistoryFailed).toBe(true);
+        expect(hook.result.current.notice).toBeUndefined();
       } finally {
         now.mockRestore();
         await hook.unmount();
@@ -2816,6 +3005,7 @@ describe("useRemoteApp mobile image sends", () => {
     const puts: Array<{ url: string; size: number }> = [];
     const restoreFetch = defineTestProperty(window, "fetch", {
       value: async (url: string, init?: RequestInit) => {
+        expect(init?.body).toBe(file);
         puts.push({ url, size: (init?.body as Blob).size });
         return new Response(null, { status: 201 });
       },
@@ -3439,6 +3629,37 @@ describe("useRemoteApp project V2 session creation", () => {
 });
 
 describe("useRemoteApp model questions", () => {
+  test("a legacy host's internal requests leave only genuine decisions on the phone", async () => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
+        for (const toolName of [
+          "__workspace_action__",
+          "__browser_action__",
+          "__credential_action__",
+          "__ask_user__",
+          "Edit",
+        ]) {
+          ws.message({
+            method: "agent/approvalRequest",
+            params: { sessionId: "s1", requestId: toolName, request: { toolName, args: {} } },
+          });
+        }
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.approvals.map((item) => item.toolName)).toEqual([
+        "__ask_user__",
+        "Edit",
+      ]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("a model question exposes Skip/default, keeps waiting on its route and updates in place", async () => {
     setupBrowser();
     const hook = await renderHook(() => useRemoteApp());
@@ -5888,7 +6109,8 @@ describe("useRemoteApp native output journal", () => {
         await flushMicrotasks();
       });
       expect(text(f.hook.result.current.chat)).toBe(before);
-      expect(f.hook.result.current.notice).toBeTruthy();
+      expect(f.hook.result.current.outputHistoryFailed).toBe(true);
+      expect(f.hook.result.current.notice).toBeUndefined();
       f.startNextRun("late-run");
       await act(async () => {
         f.ws.message(
@@ -5933,7 +6155,8 @@ describe("useRemoteApp native output journal", () => {
         }
         await f.pump();
         expect(text(f.hook.result.current.chat)).toBe(before);
-        if (fault !== "room") expect(f.hook.result.current.notice).toBeTruthy();
+        expect(f.hook.result.current.outputHistoryFailed).toBe(fault !== "room");
+        expect(f.hook.result.current.notice).toBeUndefined();
         expect(f.hook.result.current.chat.run).not.toBe("completed");
       } finally {
         await f.cleanup();
@@ -5959,7 +6182,8 @@ describe("useRemoteApp native output journal", () => {
       });
       expect(text(f.hook.result.current.chat)).toBe(before);
       expect(f.hook.result.current.chat.run).not.toBe("completed");
-      expect(f.hook.result.current.notice).toBeTruthy();
+      expect(f.hook.result.current.outputHistoryFailed).toBe(true);
+      expect(f.hook.result.current.notice).toBeUndefined();
     } finally {
       await f.cleanup();
     }
@@ -8040,4 +8264,312 @@ test("a phone-created CLI room is matched by its requestId, then chats and answe
   } finally {
     await hook.unmount();
   }
+});
+
+describe("useRemoteApp host-internal requests and approval badges", () => {
+  test("host-internal worker requests never become approval cards", async () => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    const line = (requestId: string, toolName: string, extra: Record<string, unknown>) => ({
+      method: "agent/approvalRequest",
+      params: {
+        sessionId: "s1",
+        requestId,
+        ...extra,
+        request: { toolName, args: { action: "navigate" }, riskLevel: "low" },
+      },
+    });
+    const routed = { connectionId: "worker", generation: 1 };
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
+        // Older hosts relay a sub-agent's one-way notice and host loopbacks too.
+        ws.message(
+          line("child", "__browser_action__", {
+            childHost: { sourceSessionId: "child", bindingId: "b", activate: true },
+          }),
+        );
+        for (const toolName of [
+          "__browser_action__",
+          "__panel_action__",
+          "__credential_action__",
+          "__workspace_action__",
+        ])
+          ws.message(line(toolName, toolName, routed));
+        ws.message(line("bash", "Bash", routed));
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.approvals.map((approval) => approval.requestId)).toEqual(["bash"]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("a refreshed first page drops a stale badge from a row kept from a later page", async () => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp({ sessionCatalog: "all" }));
+    const ws = FakeWebSocket.instances[0]!;
+    const latest = () =>
+      ws.sent
+        .map((sent) => JSON.parse(sent))
+        .filter((event) => event.type === "session.list")
+        .at(-1)!;
+    const row = (id: string, awaitingApproval?: boolean) => ({
+      id,
+      cwd: "/a",
+      title: id,
+      updatedAt: 1,
+      ...(awaitingApproval ? { awaitingApproval } : {}),
+    });
+    const badge = (id: string) =>
+      hook.result.current.sessions.find((session) => session.id === id)?.awaitingApproval;
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
+        ws.message({ type: "room.projects.ok", projects: [{ id: "a", path: "/a", name: "A" }] });
+        await flushMicrotasks();
+        hook.result.current.refreshSessions();
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        ws.message({
+          type: "session.list.ok",
+          requestId: latest().requestId,
+          sessions: [row("new")],
+          nextCursor: "page-2",
+        });
+        await flushMicrotasks();
+        hook.result.current.loadMoreSessions!();
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        ws.message({
+          type: "session.list.ok",
+          requestId: latest().requestId,
+          sessions: [row("old", true)],
+          nextCursor: "page-3",
+        });
+        await flushMicrotasks();
+      });
+      expect(badge("old")).toBe(true);
+      await act(async () => {
+        hook.result.current.refreshSessions();
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        ws.message({
+          type: "session.list.ok",
+          requestId: latest().requestId,
+          sessions: [row("new")],
+          nextCursor: "page-2",
+          awaitingApprovalSessionIds: [],
+        });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.sessions.map((session) => session.id)).toEqual(["new", "old"]);
+      expect(badge("old")).toBeUndefined();
+    } finally {
+      await hook.unmount();
+    }
+  });
+});
+
+describe("useRemoteApp new-session failures the phone used to swallow", () => {
+  function capturedTimers(delays: number[]) {
+    const originalSet = globalThis.setTimeout;
+    const fired = new Map<number, Array<() => void>>();
+    const restore = defineTestProperty(globalThis, "setTimeout", {
+      value: (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+        if (delay !== undefined && delays.includes(delay)) {
+          const list = fired.get(delay) ?? [];
+          list.push(() => callback(...args));
+          fired.set(delay, list);
+        }
+        return originalSet(callback, delay, ...args);
+      },
+    });
+    return { last: (delay: number) => fired.get(delay)?.at(-1), restore };
+  }
+
+  test("a dropped connection during creation says the session was not created", async () => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok" });
+        await flushMicrotasks();
+        hook.result.current.newSession({ projectId: null });
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        ws.close();
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.sessionCreationFailures).toBe(1);
+      expect(hook.result.current.notice).toBe("连接中断，新建会话未完成，请重试。");
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("a creation whose socket was replaced while online is asked again and still binds", async () => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    const creates = () =>
+      ws.sent.map((line) => JSON.parse(line)).filter((event) => event.type === "session.create");
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok" });
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        hook.result.current.newSession({ projectId: null });
+        await flushMicrotasks();
+      });
+      expect(creates()).toHaveLength(1);
+      // A renewed relay socket authenticates without leaving online.
+      await act(async () => {
+        ws.message({ type: "auth.ok" });
+        await flushMicrotasks();
+      });
+      expect(creates()).toHaveLength(2);
+      expect(creates()[1]).toEqual(creates()[0]);
+      await act(async () => {
+        ws.message({
+          type: "chat.accepted",
+          clientRequestId: creates()[0].clientRequestId,
+          sessionId: "created-after-renewal",
+          cwd: null,
+        });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.activeSessionId).toBe("created-after-renewal");
+      expect(hook.result.current.sessionCreationFailures).toBe(0);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("an unanswered CLI open stops blocking, and a new session overrides a pending one", async () => {
+    setupBrowser();
+    const timers = capturedTimers([15_000]);
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok" });
+        await flushMicrotasks();
+        hook.result.current.openCcSession("cli", "/repo", "default");
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.ccModeRequest).toEqual({ mode: "default", switching: false });
+      await act(async () => {
+        timers.last(15_000)!();
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.ccModeRequest).toBeUndefined();
+      expect(hook.result.current.notice).toContain("电脑没有回应");
+
+      await act(async () => {
+        hook.result.current.openCcSession("cli", "/repo", "default");
+        await flushMicrotasks();
+      });
+      // A Host mode card the user still has to decide keeps the request open.
+      await act(async () => {
+        const open = ws.sent
+          .map((line) => JSON.parse(line))
+          .filter((event) => event.type === "ccRoom.openSession")
+          .at(-1);
+        ws.message({
+          type: "ccRoom.approvalRequest",
+          roomId: "room-1",
+          req: {
+            requestId: "mode-1",
+            toolName: "permission",
+            input: {},
+            purpose: "room-permission-mode",
+            modeChange: { cwd: "/repo", toMode: "default", openRequestId: open.requestId },
+          },
+        });
+        await flushMicrotasks();
+        timers.last(15_000)!();
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.ccModeRequest).toBeDefined();
+      await act(async () => {
+        hook.result.current.newSession({ projectId: null });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.ccModeRequest).toBeUndefined();
+    } finally {
+      await hook.unmount();
+      timers.restore();
+    }
+  });
+
+  test("a CLI room created while the socket was replaced is found in the room list", async () => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    const sent = () => ws.sent.map((line) => JSON.parse(line));
+    const room = (id: string, createdAt: number) => ({
+      id,
+      name: "repo",
+      cwd: "/repo",
+      kind: "codex",
+      permissionMode: "default",
+      createdAt,
+      lastActiveAt: createdAt,
+      open: true,
+      observing: false,
+    });
+    const auth = { type: "auth.ok", capabilities: { roomCreate: 1 } };
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message(auth);
+        ws.message({ type: "room.list.ok", rooms: [room("older", Date.now())] });
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        hook.result.current.createCcRoom?.("/repo", "codex");
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.ccRoomCreating).toBeDefined();
+      const lists = () => sent().filter((event) => event.type === "room.list").length;
+      const before = lists();
+      await act(async () => {
+        ws.message(auth);
+        await flushMicrotasks();
+      });
+      // Still waiting, and asking the Host what exists now.
+      expect(hook.result.current.ccRoomCreating).toBeDefined();
+      expect(lists()).toBeGreaterThan(before);
+      await act(async () => {
+        ws.message({ type: "room.list.ok", rooms: [room("older", Date.now())] });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.activeRoomId).toBeUndefined();
+      await act(async () => {
+        ws.message({
+          type: "room.list.ok",
+          rooms: [room("older", Date.now()), room("mine", Date.now())],
+        });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.ccRoomCreating).toBeUndefined();
+      expect(hook.result.current.activeRoomId).toBe("mine");
+      expect(hook.result.current.activeRoom?.id).toBe("mine");
+    } finally {
+      await hook.unmount();
+    }
+  });
 });

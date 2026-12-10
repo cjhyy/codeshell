@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { compareTaskInboxRecords, deduplicateTaskInboxRecords } from "./task-inbox-mappers.js";
+import {
+  compareTaskInboxRecords,
+  deduplicateTaskInboxRecords,
+  isTaskInboxDefaultVisible,
+  staleInterruptedExpiry,
+} from "./task-inbox-mappers.js";
 import {
   isBackgroundWork,
   taskInboxGroup,
@@ -34,8 +39,16 @@ function recordsFingerprint(snapshot: TaskInboxSnapshot): number {
 
 export function createTaskInboxPages(
   read: (visibility: TaskInboxVisibility) => Promise<TaskInboxSnapshot>,
+  now: () => number = Date.now,
 ) {
-  type View = { version: number; fingerprint: number; snapshot: TaskInboxSnapshot; bytes: number };
+  type View = {
+    version: number;
+    fingerprint: number;
+    snapshot: TaskInboxSnapshot;
+    bytes: number;
+    /** First moment a record still shown here becomes a stale interrupted one. */
+    expiresAt: number;
+  };
   const pages = new Map<
     string,
     { owner: object; expires: number; query: string; snapshot: TaskInboxSnapshot; bytes: number }
@@ -63,14 +76,21 @@ export function createTaskInboxPages(
     // A restored Host database can reuse a version number for other rows.
     const fingerprint = recordsFingerprint(current);
     const cached = views.get(key);
-    if (cached && cached.version === current.version && cached.fingerprint === fingerprint)
+    if (
+      cached &&
+      cached.version === current.version &&
+      cached.fingerprint === fingerprint &&
+      now() < cached.expiresAt
+    )
       return cached;
     const search = query.search?.trim().toLocaleLowerCase();
+    const cutoff = (query.visibility ?? "visible") === "visible" ? now() : undefined;
     const snapshot: TaskInboxSnapshot = Object.freeze({
       ...current,
       records: deduplicateTaskInboxRecords(current.records)
         .filter(
           (record) =>
+            (cutoff === undefined || isTaskInboxDefaultVisible(record, cutoff)) &&
             (!query.source || record.source === query.source) &&
             (!query.status || record.status === query.status) &&
             (!query.projectId || record.projectId === query.projectId) &&
@@ -78,10 +98,15 @@ export function createTaskInboxPages(
         )
         .sort(compareTaskInboxRecords),
     });
-    const view = {
+    let expiresAt = Infinity;
+    if (cutoff !== undefined)
+      for (const record of snapshot.records)
+        expiresAt = Math.min(expiresAt, staleInterruptedExpiry(record) ?? Infinity);
+    const view: View = {
       version: current.version,
       fingerprint,
       snapshot,
+      expiresAt,
       bytes: Buffer.byteLength(JSON.stringify(snapshot)),
     };
     views.delete(key);
@@ -90,7 +115,13 @@ export function createTaskInboxPages(
     return view;
   }
   function groupHead(snapshot: TaskInboxSnapshot, size: number): TaskInboxListResult {
-    const groupCounts: TaskInboxGroupCounts = { waiting: 0, running: 0, failed: 0, done: 0 };
+    const groupCounts: TaskInboxGroupCounts = {
+      waiting: 0,
+      running: 0,
+      failed: 0,
+      interrupted: 0,
+      done: 0,
+    };
     const records: TaskInboxSnapshot["records"] = [];
     const projects = new Set<string>();
     // The view is already in group order, newest first within each group.

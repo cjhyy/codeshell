@@ -58,13 +58,16 @@ export type SystemScheduleRuleId =
   | "system-brief-evening"
   | "system-heartbeat"
   /** The heartbeat's one extra look ("recheck in N minutes"): a one-shot. */
-  | "system-heartbeat-recheck";
+  | "system-heartbeat-recheck"
+  /** The daily Focus organize the owner switched on (`pet.focus.organize`). */
+  | "system-focus-organize";
 
 export const SYSTEM_SCHEDULE_THEN: Readonly<Record<SystemScheduleRuleId, SystemScheduleThen>> = {
   "system-brief-morning": { mode: "compose", brief: "morning" },
   "system-brief-evening": { mode: "compose", brief: "evening" },
   "system-heartbeat": { mode: "judge", kind: "heartbeat" },
   "system-heartbeat-recheck": { mode: "judge", kind: "heartbeat" },
+  "system-focus-organize": { mode: "organize" },
 };
 
 function systemScheduleThen(id: unknown): SystemScheduleThen | undefined {
@@ -892,12 +895,26 @@ export class PetRuleStore {
     if (rule.when.cron === undefined || rule.wake.status === "claimed") return;
     const at = this.timestamp();
     if (rule.wake.status === "scheduled" && dueAt(rule.wake) > at) return;
-    const { detail, taskId, previous } = rule.wake;
-    rule.wake = {
-      ...this.scheduledWake(staged, rule.id, this.firstOccurrenceOf(rule.when, at, rule.id)),
-      ...(detail !== undefined ? { detail } : {}),
-      ...(taskId !== undefined ? { taskId } : {}),
-      ...(previous ? { previous } : {}),
+    rule.wake = this.renewedWake(staged, rule.id, rule.when, at, rule.wake);
+  }
+
+  /**
+   * The first occurrence after `at`, carrying what the last one left (its
+   * outcome, for the rule list): a new start does not erase when the rule
+   * last fired and how.
+   */
+  private renewedWake(
+    staged: Map<string, NoticeRule>,
+    id: string,
+    when: ScheduleWhen,
+    at: number,
+    last?: RuleWake,
+  ): RuleWake {
+    return {
+      ...this.scheduledWake(staged, id, this.firstOccurrenceOf(when, at, id)),
+      ...(last?.detail !== undefined ? { detail: last.detail } : {}),
+      ...(last?.taskId !== undefined ? { taskId: last.taskId } : {}),
+      ...(last?.previous ? { previous: last.previous } : {}),
     };
   }
 
@@ -942,6 +959,10 @@ export class PetRuleStore {
       if (current && !retimed && current.state === snapshot.state) return unchanged(current);
       const at = this.timestamp();
       const fresh = snapshot.state === "active" && (retimed || current?.state !== "active");
+      // A paused rule keeps its (stale) occurrence; it is renewed when switched back on.
+      // A running occurrence keeps its claim: it settles, then moves on under this timing.
+      const kept =
+        current && (!fresh || current.wake.status === "claimed") ? current.wake : undefined;
       const rule = {
         id,
         version: (current?.version ?? 0) + 1,
@@ -949,11 +970,7 @@ export class PetRuleStore {
         createdBy: "system",
         when: snapshot.when,
         then: structuredClone(then),
-        // A paused rule keeps its (stale) occurrence; it is renewed when switched back on.
-        wake:
-          fresh || !current
-            ? this.scheduledWake(staged, id, this.firstOccurrenceOf(snapshot.when, at, id))
-            : current.wake,
+        wake: kept ?? this.renewedWake(staged, id, snapshot.when, at, current?.wake),
         attention: "always",
         channel: "auto",
         target: { kind: "owner" },

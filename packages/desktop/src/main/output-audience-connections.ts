@@ -12,10 +12,7 @@ export class OutputAudienceConnections {
   >();
   private mobileSink?: (output: MobileOutput, viewers: ReadonlySet<string>) => void;
 
-  constructor(
-    private readonly update: (bindings: OutputAudiences) => void,
-    private readonly owner: (id: string) => number | undefined,
-  ) {}
+  constructor(private readonly update: (bindings: OutputAudiences) => void) {}
 
   setMobileSink(sink: (output: MobileOutput, viewers: ReadonlySet<string>) => void): void {
     this.mobileSink = sink;
@@ -81,8 +78,6 @@ export class OutputAudienceConnections {
             binding.frame.send("agent:streamEvent", delivery.envelope);
         } else {
           const { output } = delivery;
-          if (output.type === "owned" && this.owner(output.sessionId) !== output.ownerWebContentsId)
-            continue;
           const current = new Set(delivery.viewers.filter((id) => this.viewers.has(id)));
           if (current.size) this.mobileSink?.(output, current);
         }

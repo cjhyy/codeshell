@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, type Hash } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -10,17 +10,17 @@ import {
   watchFile,
   type Stats,
 } from "node:fs";
-import { lstat, open } from "node:fs/promises";
+import { lstat, open, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   applyHistoryToolResult,
+  claudeHistoryMessage,
+  claudeTranscriptEvents,
+  codexHistoryMessage,
+  codexTranscriptEvents,
   encodeCwd,
   findCodexRolloutFile,
-  parseClaudeTranscriptLine,
-  parseCodexRecentHistory,
-  parseCodexTranscriptLine,
-  parseRecentHistory,
   type HistoryMessage,
   type SessionTailEvent,
 } from "@cjhyy/code-shell-capability-coding/orchestration";
@@ -87,26 +87,70 @@ export interface TranscriptSubscriptionOptions {
   resolveFile?: (target: TranscriptTarget) => string | undefined;
   pollIntervalMs?: number;
 }
+type History = { messages: HistoryMessage[]; totalCount: number };
+interface ParsedRecord {
+  start: number;
+  /** Absolute offset just past the record's newline (the Room source key). */
+  end: number;
+  value: unknown;
+}
+/**
+ * Bytes [0, offset) of one file incarnation, proven once against the durable
+ * digest. Later reads start at `offset`; the head/tail anchors are re-read to
+ * catch a rewrite of the consumed prefix without hashing all of it again.
+ */
+interface VerifiedPrefix {
+  identity: string;
+  offset: number;
+  /** sha256 state over [0, offset). Copied before every update. */
+  hash: Hash;
+  head: Buffer;
+  tail: Buffer;
+}
+/** Bytes after a verified prefix, with each complete line parsed once. */
+interface TranscriptCapture {
+  base: number;
+  bytes: Buffer;
+  /** Absolute offset of the last complete newline. */
+  complete: number;
+  records: ParsedRecord[];
+  identity: string;
+  stamp: string;
+}
 interface FollowRecord extends TranscriptTarget {
   file: string;
   checkpoint: TranscriptCheckpoint;
+  prefix: VerifiedPrefix;
   subscribers: Set<string>;
   listener: (curr: Stats, prev: Stats) => void;
   observedStamp?: string;
   polling?: Promise<void>;
   pollAgain?: boolean;
-  history: { messages: HistoryMessage[]; totalCount: number };
+  history: History;
+}
+/** A stopped follower's proven position, reused by the next open in this Host. */
+interface RetainedFollow extends TranscriptTarget {
+  file: string;
+  checkpoint: TranscriptCheckpoint;
+  prefix: VerifiedPrefix;
+  history: History;
 }
 const MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
 const MAX_LINE_BYTES = 4 * 1024 * 1024;
+const ANCHOR_BYTES = 64 * 1024;
+const READ_CHUNK_BYTES = 1024 * 1024;
+const ASYNC_CHUNK_BYTES = 256 * 1024;
+const HISTORY_RING = 500;
+const MAX_RETAINED_FOLLOWS = 8;
 const decoder = new TextDecoder("utf-8", { fatal: true });
-const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const identity = (stat: Stats) => `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
 const stamp = (stat: Stats) => `${identity(stat)}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+const digestOf = (prefix: VerifiedPrefix) => prefix.hash.copy().digest("hex");
 
 /** Shared observer of actual external CLI files, with crash-retry provenance. */
 export class TranscriptSubscriptionManager {
   private readonly follows = new Map<string, FollowRecord>();
+  private readonly retained = new Map<string, RetainedFollow>();
   private readonly roomBySubscriber = new Map<string, string>();
   private readonly failures = new Map<string, Error>();
   private readonly checkpoints?: TranscriptCheckpointStore;
@@ -140,12 +184,16 @@ export class TranscriptSubscriptionManager {
     const file = this.resolveFile(request);
     if (!file) throw new Error("external transcript is missing");
     let checkpoint = this.checkpoints?.load(request.roomId);
-    let current: ReturnType<typeof readTranscript>;
     if (checkpoint && (!sameTarget(checkpoint, request) || checkpoint.file !== file))
       throw new Error("transcript checkpoint identity mismatch");
+    if (checkpoint?.status === "failed")
+      throw new Error(checkpoint.reason ?? "transcript requires recovery");
+    if (!checkpoint && this.opts.hasTranscriptHistory?.(request.roomId))
+      throw new Error("transcript checkpoint is missing; recovery is required");
+    const kept = this.takeRetained(request, file, checkpoint);
+    let opened: { prefix: VerifiedPrefix; history: History };
     try {
-      current = readTranscript(file, checkpoint?.offset ?? 0);
-      if (checkpoint) verifyPrefix(current, checkpoint);
+      opened = kept ?? openTranscript(file, request.kind, request.limit, checkpoint);
     } catch (error) {
       if (checkpoint) {
         const failure = error instanceof Error ? error : new Error(String(error));
@@ -160,16 +208,26 @@ export class TranscriptSubscriptionManager {
       throw error;
     }
     if (checkpoint) {
-      if (!sameTarget(checkpoint, request) || checkpoint.file !== file)
-        throw new Error("transcript checkpoint identity mismatch");
-      if (checkpoint.status === "failed")
-        throw new Error(checkpoint.reason ?? "transcript requires recovery");
-      verifyPrefix(current, checkpoint);
       if (this.opts.roomCursor(request.roomId) < checkpoint.roomCursor)
         throw new Error("room history is behind its transcript checkpoint");
+      if (checkpoint.historyCount === undefined && checkpoint.status === "committed") {
+        // Older checkpoints lack the count that lets the next cold open read only the tail.
+        checkpoint = { ...checkpoint, historyCount: opened.history.totalCount };
+        this.checkpoints?.save(checkpoint);
+      }
     } else {
-      if (this.opts.hasTranscriptHistory?.(request.roomId))
-        throw new Error("transcript checkpoint is missing; recovery is required");
+      // A fresh baseline starts at the current newline; earlier output is history only.
+      if (kept) {
+        try {
+          const current = readTranscriptSync(file, kept.prefix);
+          opened = {
+            prefix: advance(kept.prefix, current),
+            history: foldHistory(kept.history, current.records, request.kind),
+          };
+        } catch {
+          opened = openTranscript(file, request.kind, request.limit);
+        }
+      }
       checkpoint = {
         version: 1,
         roomId: request.roomId,
@@ -177,12 +235,13 @@ export class TranscriptSubscriptionManager {
         sessionId: request.sessionId,
         kind: request.kind,
         file,
-        identity: current.identity,
+        identity: opened.prefix.identity,
         sourceId: randomUUID(),
-        offset: current.complete,
-        digest: current.completeDigest,
+        offset: opened.prefix.offset,
+        digest: digestOf(opened.prefix),
         roomCursor: this.opts.roomCursor(request.roomId),
         status: "committed",
+        historyCount: opened.history.totalCount,
       };
       this.checkpoints?.save(checkpoint);
     }
@@ -195,23 +254,19 @@ export class TranscriptSubscriptionManager {
       ...request,
       file,
       checkpoint,
+      prefix: opened.prefix,
       subscribers: new Set([request.subscriberId]),
       listener,
-      history: appendHistory(
-        { messages: [], totalCount: 0 },
-        current.bytes,
-        0,
-        checkpoint.offset,
-        request.kind,
-      ),
+      history: opened.history,
     };
     this.opts.onStart(request.roomId);
     this.follows.set(request.roomId, record);
     this.roomBySubscriber.set(request.subscriberId, request.roomId);
     try {
-      // A pending checkpoint replays from its previous committed newline. Room
-      // persistence deduplicates the actual incarnation/line/event coordinates.
-      this.drain(record, current);
+      // A pending checkpoint replays from its previous committed newline, and
+      // output appended while nobody followed is read from the same offset.
+      // Room persistence deduplicates the actual incarnation/line/event coordinates.
+      this.drain(record);
       const snapshot = recentSnapshot(record.history, request.limit);
       const roomCursor = this.opts.roomCursor(request.roomId);
       watchFile(file, { interval: this.pollIntervalMs, persistent: false }, listener);
@@ -264,6 +319,27 @@ export class TranscriptSubscriptionManager {
       }
       this.stopRecord(record);
     }
+    this.retained.clear();
+  }
+  /** Reuse a stopped follower only when it is exactly the durable position. */
+  private takeRetained(
+    request: TranscriptTarget,
+    file: string,
+    checkpoint: TranscriptCheckpoint | undefined,
+  ): { prefix: VerifiedPrefix; history: History } | undefined {
+    const kept = this.retained.get(request.roomId);
+    if (!kept) return undefined;
+    this.retained.delete(request.roomId);
+    if (!sameTarget(kept, request) || kept.file !== file) return undefined;
+    if (
+      checkpoint &&
+      (checkpoint.sourceId !== kept.checkpoint.sourceId ||
+        checkpoint.identity !== kept.prefix.identity ||
+        checkpoint.offset !== kept.prefix.offset ||
+        checkpoint.digest !== kept.checkpoint.digest)
+    )
+      return undefined;
+    return { prefix: kept.prefix, history: kept.history };
   }
   private poll(record: FollowRecord): Promise<void> {
     record.pollAgain = true;
@@ -277,7 +353,7 @@ export class TranscriptSubscriptionManager {
           const info = await lstat(record.file);
           if (!active()) return;
           if (record.observedStamp === stamp(info)) continue;
-          const current = await readTranscriptAsync(record.file, checkpoint.offset, active);
+          const current = await readTranscriptAsync(record.file, record.prefix, active);
           if (!active()) return;
           // A repeat subscription or final drain may have advanced the cursor
           // while I/O yielded. Never publish against an obsolete checkpoint.
@@ -301,12 +377,11 @@ export class TranscriptSubscriptionManager {
     });
     return record.polling;
   }
-  private drain(record: FollowRecord, captured?: ReturnType<typeof readTranscript>): void {
-    let current: ReturnType<typeof readTranscript>;
+  private drain(record: FollowRecord, captured?: TranscriptCapture): void {
+    let current: TranscriptCapture;
     try {
       if (!captured && record.observedStamp === stamp(lstatSync(record.file))) return;
-      current = captured ?? readTranscript(record.file, record.checkpoint.offset);
-      verifyPrefix(current, record.checkpoint);
+      current = captured ?? readTranscriptSync(record.file, record.prefix);
     } catch (error) {
       this.fail(record, error, true);
       throw error;
@@ -318,14 +393,9 @@ export class TranscriptSubscriptionManager {
     }
     const messages: RoomMessageInput[] = [];
     try {
-      let offset = before.offset;
-      while (offset < current.complete) {
-        const end = current.bytes.indexOf(0x0a, offset) + 1;
-        const line = decoder.decode(current.bytes.subarray(offset, end - 1));
+      for (const { end, value } of current.records) {
         const events =
-          record.kind === "codex"
-            ? parseCodexTranscriptLine(line)
-            : parseClaudeTranscriptLine(line);
+          record.kind === "codex" ? codexTranscriptEvents(value) : claudeTranscriptEvents(value);
         messages.push(
           ...events.map((event, index) => ({
             ...tailEventToRoomMessage(event),
@@ -334,7 +404,6 @@ export class TranscriptSubscriptionManager {
         );
         if (messages.length > 10_000)
           throw new Error("external transcript catchup exceeds 10,000 normalized events");
-        offset = end;
       }
     } catch (error) {
       this.fail(record, error, true);
@@ -343,22 +412,19 @@ export class TranscriptSubscriptionManager {
     try {
       this.checkpoints?.save({ ...before, status: "pending" });
       if (messages.length) this.opts.onMessages(record.roomId, messages);
+      const prefix = advance(record.prefix, current);
+      const history = foldHistory(record.history, current.records, record.kind);
       const committed: TranscriptCheckpoint = {
         ...before,
         status: "committed",
         offset: current.complete,
-        digest: current.completeDigest,
+        digest: digestOf(prefix),
         roomCursor: this.opts.roomCursor(record.roomId),
+        historyCount: history.totalCount,
       };
-      const history = appendHistory(
-        record.history,
-        current.bytes,
-        before.offset,
-        current.complete,
-        record.kind,
-      );
       this.checkpoints?.save(committed);
       record.checkpoint = committed;
+      record.prefix = prefix;
       record.history = history;
       record.observedStamp = current.stamp;
     } catch (error) {
@@ -372,6 +438,7 @@ export class TranscriptSubscriptionManager {
     if (this.failures.has(record.roomId)) return;
     const failure = error instanceof Error ? error : new Error(String(error));
     this.failures.set(record.roomId, failure);
+    this.retained.delete(record.roomId);
     if (permanent) {
       try {
         this.checkpoints?.save({
@@ -393,6 +460,23 @@ export class TranscriptSubscriptionManager {
     for (const subscriberId of record.subscribers)
       if (this.roomBySubscriber.get(subscriberId) === record.roomId)
         this.roomBySubscriber.delete(subscriberId);
+    if (!this.failures.has(record.roomId)) {
+      this.retained.delete(record.roomId);
+      this.retained.set(record.roomId, {
+        roomId: record.roomId,
+        cwd: record.cwd,
+        sessionId: record.sessionId,
+        kind: record.kind,
+        file: record.file,
+        checkpoint: record.checkpoint,
+        prefix: record.prefix,
+        history: record.history,
+      });
+      for (const roomId of this.retained.keys()) {
+        if (this.retained.size <= MAX_RETAINED_FOLLOWS) break;
+        this.retained.delete(roomId);
+      }
+    }
     this.opts.onStop(record.roomId);
   }
 }
@@ -412,7 +496,8 @@ function resolveTranscriptFile(target: TranscriptTarget): string | undefined {
     );
   return findCodexRolloutFile(join(homedir(), ".codex"), target.cwd, target.sessionId);
 }
-function readTranscript(file: string, validateFrom = 0): TranscriptCapture {
+
+function openTranscriptFile(file: string): { fd: number; before: Stats } {
   const info = lstatSync(file);
   if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1)
     throw new Error("external transcript is unsafe");
@@ -423,69 +508,92 @@ function readTranscript(file: string, validateFrom = 0): TranscriptCapture {
     if (!before.isFile() || before.nlink !== 1 || identity(before) !== identity(info))
       throw new Error("external transcript incarnation changed while opening");
     if (before.size > MAX_TRANSCRIPT_BYTES) throw new Error("external transcript exceeds 64 MiB");
-    const bytes = Buffer.allocUnsafe(before.size);
-    let offset = 0;
-    while (offset < bytes.length) {
-      const count = readSync(fd, bytes, offset, bytes.length - offset, offset);
-      if (!count) throw new Error("external transcript was truncated while reading");
-      offset += count;
-    }
-    const complete = bytes.lastIndexOf(0x0a) + 1;
-    // Re-read the captured complete prefix in bounded chunks. Growth after the
-    // captured size is harmless; changing any captured complete byte is not.
-    const verified = createHash("sha256");
-    const chunk = Buffer.allocUnsafe(64 * 1024);
-    offset = 0;
-    while (offset < complete) {
-      const count = readSync(fd, chunk, 0, Math.min(chunk.length, complete - offset), offset);
-      if (!count) throw new Error("external transcript was truncated during prefix verification");
-      verified.update(chunk.subarray(0, count));
-      offset += count;
-    }
-    const after = fstatSync(fd);
-    const path = lstatSync(file);
-    if (
-      !path.isFile() ||
-      path.isSymbolicLink() ||
-      after.nlink !== 1 ||
-      path.nlink !== 1 ||
-      identity(after) !== identity(before) ||
-      identity(path) !== identity(before) ||
-      after.size < before.size ||
-      path.size < before.size
-    )
-      throw new Error("external transcript incarnation changed or shrank while reading");
-    const completeDigest = digest(bytes.subarray(0, complete));
-    if (verified.digest("hex") !== completeDigest)
-      throw new Error("external transcript captured prefix was rewritten while reading");
-    validateRecords(bytes, complete, validateFrom);
-    return {
+    return { fd, before };
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
+/** Growth after the captured size is harmless; anything else is not. */
+function assertStillCaptured(before: Stats, after: Stats, path: Stats): void {
+  if (
+    !path.isFile() ||
+    path.isSymbolicLink() ||
+    after.nlink !== 1 ||
+    path.nlink !== 1 ||
+    identity(after) !== identity(before) ||
+    identity(path) !== identity(before) ||
+    after.size < before.size ||
+    path.size < before.size
+  )
+    throw new Error("external transcript incarnation changed or shrank while reading");
+}
+function assertPrefixPosition(before: Stats, prefix: { identity: string; offset: number }): void {
+  if (identity(before) !== prefix.identity)
+    throw new Error("external transcript file incarnation changed; recovery is required");
+  if (before.size < prefix.offset)
+    throw new Error("external transcript shrank; recovery is required");
+}
+function readExact(fd: number, position: number, length: number, into?: Buffer): Buffer {
+  const bytes = into ? into.subarray(0, length) : Buffer.allocUnsafe(length);
+  let offset = 0;
+  while (offset < length) {
+    const count = readSync(fd, bytes, offset, length - offset, position + offset);
+    if (!count) throw new Error("external transcript was truncated while reading");
+    offset += count;
+  }
+  return bytes;
+}
+async function readExactAsync(
+  handle: FileHandle,
+  position: number,
+  length: number,
+  active: () => boolean,
+): Promise<Buffer> {
+  const bytes = Buffer.allocUnsafe(length);
+  let offset = 0;
+  while (offset < length) {
+    if (!active()) throw new Error("transcript follower was closed");
+    const { bytesRead } = await handle.read(
       bytes,
-      complete,
-      identity: identity(before),
-      stamp: stamp(before),
-      completeDigest,
-      prefixOffset: validateFrom,
-      prefixDigest: digest(bytes.subarray(0, validateFrom)),
-    };
+      offset,
+      Math.min(ASYNC_CHUNK_BYTES, length - offset),
+      position + offset,
+    );
+    if (!bytesRead) throw new Error("external transcript was truncated while reading");
+    offset += bytesRead;
+  }
+  return bytes;
+}
+const rewritten = () => new Error("external transcript prefix was rewritten; recovery is required");
+
+/** Read only what follows a verified prefix (plus its two anchors). */
+function readTranscriptSync(file: string, prefix: VerifiedPrefix): TranscriptCapture {
+  const { fd, before } = openTranscriptFile(file);
+  try {
+    assertPrefixPosition(before, prefix);
+    if (
+      !readExact(fd, 0, prefix.head.length).equals(prefix.head) ||
+      !readExact(fd, prefix.offset - prefix.tail.length, prefix.tail.length).equals(prefix.tail)
+    )
+      throw rewritten();
+    const bytes = readExact(fd, prefix.offset, before.size - prefix.offset);
+    const complete = prefix.offset + bytes.lastIndexOf(0x0a) + 1;
+    // Re-read the captured complete lines: changing one while reading is not an append.
+    const captured = bytes.subarray(0, complete - prefix.offset);
+    if (!readExact(fd, prefix.offset, captured.length).equals(captured))
+      throw new Error("external transcript captured prefix was rewritten while reading");
+    assertStillCaptured(before, fstatSync(fd), lstatSync(file));
+    return captureOf(prefix.offset, bytes, complete, before);
   } finally {
     closeSync(fd);
   }
 }
-interface TranscriptCapture {
-  bytes: Buffer;
-  complete: number;
-  identity: string;
-  stamp: string;
-  completeDigest: string;
-  prefixOffset: number;
-  prefixDigest: string;
-}
 
-/** Full integrity proof, with bounded async I/O/hash chunks for live polling. */
+/** The same incremental proof, yielding between bounded reads for live polling. */
 async function readTranscriptAsync(
   file: string,
-  validateFrom: number,
+  prefix: VerifiedPrefix,
   active: () => boolean,
 ): Promise<TranscriptCapture> {
   const info = await lstat(file);
@@ -497,175 +605,305 @@ async function readTranscriptAsync(
     if (!before.isFile() || before.nlink !== 1 || identity(before) !== identity(info))
       throw new Error("external transcript incarnation changed while opening");
     if (before.size > MAX_TRANSCRIPT_BYTES) throw new Error("external transcript exceeds 64 MiB");
-    const bytes = Buffer.allocUnsafe(before.size);
-    let offset = 0;
-    while (offset < bytes.length) {
-      if (!active()) throw new Error("transcript follower was closed");
-      const { bytesRead } = await handle.read(
-        bytes,
-        offset,
-        Math.min(256 * 1024, bytes.length - offset),
-        offset,
-      );
-      if (!bytesRead) throw new Error("external transcript was truncated while reading");
-      offset += bytesRead;
-    }
-    const complete = bytes.lastIndexOf(0x0a) + 1;
-    const verified = createHash("sha256");
-    const captured = createHash("sha256");
-    const prefix = createHash("sha256");
-    const chunk = Buffer.allocUnsafe(256 * 1024);
-    offset = 0;
-    while (offset < complete) {
-      if (!active()) throw new Error("transcript follower was closed");
-      const { bytesRead } = await handle.read(
-        chunk,
-        0,
-        Math.min(chunk.length, complete - offset),
-        offset,
-      );
-      if (!bytesRead)
-        throw new Error("external transcript was truncated during prefix verification");
-      verified.update(chunk.subarray(0, bytesRead));
-      captured.update(bytes.subarray(offset, offset + bytesRead));
-      if (offset < validateFrom)
-        prefix.update(bytes.subarray(offset, Math.min(validateFrom, offset + bytesRead)));
-      offset += bytesRead;
-    }
-    const after = await handle.stat();
-    const path = await lstat(file);
-    if (
-      !path.isFile() ||
-      path.isSymbolicLink() ||
-      after.nlink !== 1 ||
-      path.nlink !== 1 ||
-      identity(after) !== identity(before) ||
-      identity(path) !== identity(before) ||
-      after.size < before.size ||
-      path.size < before.size
-    )
-      throw new Error("external transcript incarnation changed or shrank while reading");
-    const completeDigest = captured.digest("hex");
-    if (verified.digest("hex") !== completeDigest)
+    assertPrefixPosition(before, prefix);
+    const head = await readExactAsync(handle, 0, prefix.head.length, active);
+    const tail = await readExactAsync(
+      handle,
+      prefix.offset - prefix.tail.length,
+      prefix.tail.length,
+      active,
+    );
+    if (!head.equals(prefix.head) || !tail.equals(prefix.tail)) throw rewritten();
+    const bytes = await readExactAsync(handle, prefix.offset, before.size - prefix.offset, active);
+    const complete = prefix.offset + bytes.lastIndexOf(0x0a) + 1;
+    const captured = bytes.subarray(0, complete - prefix.offset);
+    const verified = await readExactAsync(handle, prefix.offset, captured.length, active);
+    if (!verified.equals(captured))
       throw new Error("external transcript captured prefix was rewritten while reading");
+    assertStillCaptured(before, await handle.stat(), await lstat(file));
     if (!active()) throw new Error("transcript follower was closed");
-    validateRecords(bytes, complete, validateFrom);
-    return {
-      bytes,
-      complete,
-      identity: identity(before),
-      stamp: stamp(before),
-      completeDigest,
-      prefixOffset: validateFrom,
-      prefixDigest: prefix.digest("hex"),
-    };
+    return captureOf(prefix.offset, bytes, complete, before);
   } finally {
     await handle.close();
   }
 }
-function validateRecords(bytes: Buffer, complete: number, validateFrom: number): void {
-  let start = validateFrom;
-  while (start < complete) {
+function captureOf(base: number, bytes: Buffer, complete: number, before: Stats) {
+  if (bytes.length - (complete - base) > MAX_LINE_BYTES)
+    throw new Error("external transcript partial line exceeds 4 MiB");
+  const records: ParsedRecord[] = [];
+  let start = 0;
+  while (start < complete - base) {
     const end = bytes.indexOf(0x0a, start);
     if (end - start > MAX_LINE_BYTES) throw new Error("external transcript line exceeds 4 MiB");
     const line = decoder.decode(bytes.subarray(start, end));
     if (line.trim()) {
-      const value = JSON.parse(line);
-      if (
-        !value ||
-        typeof value !== "object" ||
-        Array.isArray(value) ||
-        typeof value.type !== "string"
-      )
-        throw new Error("external transcript contains an invalid record");
-      if (
-        (value.type === "assistant" || value.type === "user") &&
-        (!value.message ||
-          typeof value.message !== "object" ||
-          (typeof value.message.content !== "string" && !Array.isArray(value.message.content)))
-      ) {
-        throw new Error("external transcript contains an invalid message record");
-      }
-      if (
-        (value.type === "response_item" || value.type === "event_msg") &&
-        (!value.payload ||
-          typeof value.payload !== "object" ||
-          typeof value.payload.type !== "string")
-      ) {
-        throw new Error("external transcript contains an invalid payload record");
-      }
+      const value: unknown = JSON.parse(line);
+      validateRecord(value);
+      records.push({ start: base + start, end: base + end + 1, value });
     }
     start = end + 1;
   }
-  if (bytes.length - complete > MAX_LINE_BYTES)
-    throw new Error("external transcript partial line exceeds 4 MiB");
+  return {
+    base,
+    bytes,
+    complete,
+    records,
+    identity: identity(before),
+    stamp: stamp(before),
+  } satisfies TranscriptCapture;
 }
-function verifyPrefix(
-  current: ReturnType<typeof readTranscript>,
-  checkpoint: TranscriptCheckpoint,
-): void {
-  if (current.identity !== checkpoint.identity)
-    throw new Error("external transcript file incarnation changed; recovery is required");
-  if (current.bytes.length < checkpoint.offset || current.complete < checkpoint.offset)
-    throw new Error("external transcript shrank; recovery is required");
-  const prefixDigest =
-    current.prefixOffset === checkpoint.offset
-      ? current.prefixDigest
-      : digest(current.bytes.subarray(0, checkpoint.offset));
-  if (prefixDigest !== checkpoint.digest)
-    throw new Error("external transcript prefix was rewritten; recovery is required");
+function validateRecord(record: unknown): void {
+  const value = record as any;
+  if (!value || typeof value !== "object" || Array.isArray(value) || typeof value.type !== "string")
+    throw new Error("external transcript contains an invalid record");
+  if (
+    (value.type === "assistant" || value.type === "user") &&
+    (!value.message ||
+      typeof value.message !== "object" ||
+      (typeof value.message.content !== "string" && !Array.isArray(value.message.content)))
+  ) {
+    throw new Error("external transcript contains an invalid message record");
+  }
+  if (
+    (value.type === "response_item" || value.type === "event_msg") &&
+    (!value.payload || typeof value.payload !== "object" || typeof value.payload.type !== "string")
+  ) {
+    throw new Error("external transcript contains an invalid payload record");
+  }
 }
-function appendHistory(
-  previous: { messages: HistoryMessage[]; totalCount: number },
-  bytes: Buffer,
-  start: number,
-  end: number,
-  kind: RoomKind,
-): { messages: HistoryMessage[]; totalCount: number } {
-  const messages = previous.messages.slice();
-  let totalCount = previous.totalCount;
-  while (start < end) {
-    const newline = bytes.indexOf(0x0a, start);
-    const line = decoder.decode(bytes.subarray(start, newline));
-    start = newline + 1;
-    if (!line.trim()) continue;
-    // Lines are parsed one at a time, so a Claude tool_result is paired here
-    // with its earlier tool_use; unpaired calls stay open (e.g. a question
-    // still waiting in the terminal).
-    if (kind !== "codex") {
-      for (const event of parseClaudeTranscriptLine(line))
-        if (event.type === "tool_result") applyHistoryToolResult(messages, event);
+/** Older consumed lines were validated when committed; history tolerates noise. */
+function parseTolerant(bytes: Buffer): unknown {
+  try {
+    const line = decoder.decode(bytes);
+    return line.trim() ? JSON.parse(line) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Absolute offset just past the final newline; the partial writer tail is excluded. */
+function lastNewline(fd: number, size: number): number {
+  let end = size;
+  while (end > 0 && size - end <= MAX_LINE_BYTES) {
+    const start = Math.max(0, end - ANCHOR_BYTES);
+    const newline = readExact(fd, start, end - start).lastIndexOf(0x0a);
+    if (newline >= 0) {
+      const complete = start + newline + 1;
+      if (size - complete > MAX_LINE_BYTES)
+        throw new Error("external transcript partial line exceeds 4 MiB");
+      return complete;
     }
-    const parsed =
-      kind === "codex" ? parseCodexRecentHistory(line, 1) : parseRecentHistory(line, 1);
-    for (const message of parsed.messages) {
-      const last = messages.at(-1);
-      // The maintained Codex parser emits a tool-only assistant for a single
-      // function line; preserve its cross-line grouping in this bounded ring.
-      if (
-        kind === "codex" &&
-        message.role === "assistant" &&
-        !message.text &&
-        message.tools?.length &&
-        last?.role === "assistant"
-      ) {
-        const tools = [...(last.tools ?? []), ...message.tools];
-        if (tools.length > 10_000)
-          throw new Error("external transcript snapshot tool count exceeds limit");
-        messages[messages.length - 1] = { ...last, tools };
-      } else {
-        messages.push(message);
-        totalCount++;
-        if (messages.length > 500) messages.shift();
+    end = start;
+  }
+  if (size > MAX_LINE_BYTES) throw new Error("external transcript partial line exceeds 4 MiB");
+  return 0;
+}
+
+/**
+ * The newest lines before `end` holding at least `limit` history messages,
+ * read backwards in growing blocks. A Codex window starts at a text message,
+ * because a tool-only line merges into whichever assistant turn precedes it.
+ */
+function scanWindow(
+  fd: number,
+  end: number,
+  limit: number,
+  kind: RoomKind,
+): { start: number; bytes: Buffer; records: ParsedRecord[] } {
+  let size = Math.min(end, READ_CHUNK_BYTES);
+  for (;;) {
+    const from = end - size;
+    const bytes = readExact(fd, from, size);
+    const first = from > 0 ? bytes.indexOf(0x0a) + 1 : 0;
+    const records: ParsedRecord[] = [];
+    if (from === 0 || first > 0) {
+      let start = first;
+      while (start < bytes.length) {
+        const newline = bytes.indexOf(0x0a, start);
+        const value = parseTolerant(bytes.subarray(start, newline));
+        if (value !== undefined)
+          records.push({ start: from + start, end: from + newline + 1, value });
+        start = newline + 1;
       }
     }
+    let count = 0;
+    for (let index = records.length - 1; index >= 0; index--) {
+      const message = historyMessage(kind, records[index].value);
+      // Codex text messages always start a message; tool-only lines may merge.
+      if (!message || (kind === "codex" && !message.text)) continue;
+      if (++count >= limit) {
+        const start = records[index].start;
+        return { start, bytes: bytes.subarray(start - from), records: records.slice(index) };
+      }
+    }
+    if (from === 0) return { start: 0, bytes, records };
+    size = Math.min(end, size * 4);
   }
-  return { messages, totalCount };
 }
-function recentSnapshot(
-  history: { messages: HistoryMessage[]; totalCount: number },
+/** Copy the part of `chunk` (at absolute `position`) that falls inside `target`. */
+function copyOverlap(target: Buffer, targetStart: number, chunk: Buffer, position: number): void {
+  const from = Math.max(targetStart, position);
+  const to = Math.min(targetStart + target.length, position + chunk.length);
+  if (from < to) chunk.copy(target, from - targetStart, from - position, to - position);
+}
+function overlapEquals(window: Buffer, windowStart: number, chunk: Buffer, position: number) {
+  const from = Math.max(windowStart, position);
+  const to = Math.min(windowStart + window.length, position + chunk.length);
+  return (
+    from >= to ||
+    window
+      .subarray(from - windowStart, to - windowStart)
+      .equals(chunk.subarray(from - position, to - position))
+  );
+}
+
+/**
+ * Prove [0, target) against the durable digest in one bounded forward pass and
+ * build the opening history. With a stored history count only the newest lines
+ * are parsed (each once); otherwise the same pass parses every line once.
+ */
+function openTranscript(
+  file: string,
+  kind: RoomKind,
   limit: number,
-) {
+  checkpoint?: TranscriptCheckpoint,
+  countOnly = checkpoint?.historyCount !== undefined,
+): { prefix: VerifiedPrefix; history: History } {
+  const { fd, before } = openTranscriptFile(file);
+  try {
+    let target: number;
+    if (checkpoint) {
+      assertPrefixPosition(before, checkpoint);
+      target = checkpoint.offset;
+    } else target = lastNewline(fd, before.size);
+    const window = countOnly ? scanWindow(fd, target, limit, kind) : undefined;
+    // Without a checkpoint every line becomes the baseline and is validated
+    // like any committed line; a legacy checkpoint's prefix was validated before.
+    const strict = !checkpoint;
+    const hash = createHash("sha256");
+    const head = Buffer.allocUnsafe(Math.min(ANCHOR_BYTES, target));
+    const tail = Buffer.allocUnsafe(Math.min(ANCHOR_BYTES, target));
+    const fold = { messages: [] as HistoryMessage[], totalCount: 0 };
+    const chunk = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, Math.max(1, target)));
+    let carry: Buffer[] = [];
+    let carryBytes = 0;
+    const line = (bytes: Buffer) => {
+      if (strict && bytes.length > MAX_LINE_BYTES)
+        throw new Error("external transcript line exceeds 4 MiB");
+      let value: unknown;
+      if (strict) {
+        const text = decoder.decode(bytes);
+        if (!text.trim()) return;
+        value = JSON.parse(text);
+        validateRecord(value);
+      } else value = parseTolerant(bytes);
+      if (value !== undefined) appendHistoryRecord(fold, value, kind);
+    };
+    for (let position = 0; position < target; ) {
+      const data = readExact(fd, position, Math.min(chunk.length, target - position), chunk);
+      hash.update(data);
+      copyOverlap(head, 0, data, position);
+      copyOverlap(tail, target - tail.length, data, position);
+      if (window) {
+        if (!overlapEquals(window.bytes, window.start, data, position))
+          throw new Error("external transcript captured prefix was rewritten while reading");
+      } else {
+        let from = 0;
+        for (;;) {
+          const newline = data.indexOf(0x0a, from);
+          if (newline < 0) break;
+          const piece = data.subarray(from, newline);
+          line(carry.length ? Buffer.concat([...carry, piece]) : piece);
+          carry = [];
+          carryBytes = 0;
+          from = newline + 1;
+        }
+        if (from < data.length) {
+          carry.push(Buffer.from(data.subarray(from)));
+          carryBytes += data.length - from;
+          if (strict && carryBytes > MAX_LINE_BYTES)
+            throw new Error("external transcript line exceeds 4 MiB");
+        }
+      }
+      position += data.length;
+    }
+    if (checkpoint && hash.copy().digest("hex") !== checkpoint.digest) throw rewritten();
+    assertStillCaptured(before, fstatSync(fd), lstatSync(file));
+    const prefix: VerifiedPrefix = { identity: identity(before), offset: target, hash, head, tail };
+    if (!window) return { prefix, history: fold };
+    const recent = foldHistory({ messages: [], totalCount: 0 }, window.records, kind);
+    const stored = checkpoint!.historyCount!;
+    // A count that cannot hold this window (or a whole-file window that
+    // disagrees) is not trusted: parse the prefix once instead.
+    if (recent.totalCount > stored || (window.start === 0 && recent.totalCount !== stored))
+      return openTranscript(file, kind, limit, checkpoint, false);
+    return { prefix, history: { messages: recent.messages, totalCount: stored } };
+  } finally {
+    closeSync(fd);
+  }
+}
+function advance(prefix: VerifiedPrefix, capture: TranscriptCapture): VerifiedPrefix {
+  const added = capture.bytes.subarray(0, capture.complete - capture.base);
+  if (!added.length) return prefix;
+  const hash = prefix.hash.copy();
+  hash.update(added);
+  const offset = capture.complete;
+  const head =
+    prefix.head.length >= ANCHOR_BYTES
+      ? prefix.head
+      : Buffer.concat([prefix.head, added.subarray(0, ANCHOR_BYTES - prefix.head.length)]);
+  const keep = Math.min(ANCHOR_BYTES, offset);
+  const tail =
+    added.length >= keep
+      ? Buffer.from(added.subarray(added.length - keep))
+      : Buffer.concat([prefix.tail.subarray(prefix.tail.length - (keep - added.length)), added]);
+  return { identity: prefix.identity, offset, hash, head, tail };
+}
+function historyMessage(kind: RoomKind, value: unknown): HistoryMessage | undefined {
+  return kind === "codex" ? codexHistoryMessage(value) : claudeHistoryMessage(value);
+}
+function foldHistory(
+  previous: History,
+  records: Iterable<{ value: unknown }>,
+  kind: RoomKind,
+): History {
+  const next = { messages: previous.messages.slice(), totalCount: previous.totalCount };
+  for (const { value } of records) appendHistoryRecord(next, value, kind);
+  return next;
+}
+/** Fold one parsed line into an owned bounded ring (the per-line full-parse semantics). */
+function appendHistoryRecord(history: History, value: unknown, kind: RoomKind): void {
+  const { messages } = history;
+  // Lines are folded one at a time, so a Claude tool_result is paired here
+  // with its earlier tool_use; unpaired calls stay open (e.g. a question
+  // still waiting in the terminal).
+  if (kind !== "codex") {
+    for (const event of claudeTranscriptEvents(value))
+      if (event.type === "tool_result") applyHistoryToolResult(messages, event);
+  }
+  const message = historyMessage(kind, value);
+  if (!message) return;
+  const last = messages.at(-1);
+  // The maintained Codex parser emits a tool-only assistant for a single
+  // function line; preserve its cross-line grouping in this bounded ring.
+  if (
+    kind === "codex" &&
+    message.role === "assistant" &&
+    !message.text &&
+    message.tools?.length &&
+    last?.role === "assistant"
+  ) {
+    const tools = [...(last.tools ?? []), ...message.tools];
+    if (tools.length > 10_000)
+      throw new Error("external transcript snapshot tool count exceeds limit");
+    messages[messages.length - 1] = { ...last, tools };
+  } else {
+    messages.push(message);
+    history.totalCount++;
+    if (messages.length > HISTORY_RING) messages.shift();
+  }
+}
+function recentSnapshot(history: History, limit: number) {
   const messages = history.messages.slice(-limit);
   return {
     messages,

@@ -11,7 +11,6 @@ export interface OwnedOutputHint {
   sessionId: string;
   seq: number;
   epoch: string;
-  ownerWebContentsId: number;
   outputCursor?: string;
 }
 

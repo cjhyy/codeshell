@@ -1,5 +1,14 @@
 import { createHash } from "node:crypto";
 import { USER_DECISION_TIMEOUT_MS } from "@cjhyy/code-shell-core/internal";
+import {
+  approvalLogEntry,
+  approvalLogSubject,
+  deliveredDecision,
+  recordQuietly,
+  type ApprovalLogEntry,
+  type ApprovalLogSink,
+  type ApprovalLogVia,
+} from "../../shared/approval-log.js";
 import type { PetLongTask } from "@cjhyy/code-shell-pet";
 import type { NoticeAttention, NoticeChannel } from "@cjhyy/code-shell-pet/protocol";
 import type { DeliveryPlanEntry } from "./pet-delivery-plan.js";
@@ -43,7 +52,14 @@ import type {
   NoticeTarget,
 } from "./pet-notice-types.js";
 
-type Decision = { approved: boolean; answer?: string; reason?: string; failure?: "timed_out" };
+type Decision = {
+  approved: boolean;
+  answer?: string;
+  reason?: string;
+  /** Mimi's own wording for the model; Core hears it as the reason, the log never keeps it. */
+  explanation?: string;
+  failure?: "timed_out";
+};
 interface Envelope {
   sessionId: string;
   requestId: string;
@@ -236,7 +252,8 @@ export interface PetImDecisionsOptions {
   unreadDecisions?: (
     items?: ImDecision[],
   ) => ((sessionId: string, requestId: string) => boolean) | undefined;
-  approve: (entry: ImDecision, decision: Decision) => Promise<void>;
+  /** `via`: the person's IM conversation that answered; absent for this module's own deadline. */
+  approve: (entry: ImDecision, decision: Decision, via?: ApprovalLogVia) => Promise<void>;
   /** Drop a model question's auto-resolve deadline (回答 码 等待). */
   keepWaiting?: (entry: ImDecision) => Promise<void>;
   /**
@@ -1020,9 +1037,10 @@ export class PetImDecisions {
       case "deny":
       case "skip":
         // No reason on a model question: Core reports a skip and the model continues.
+        // The owner gave no reason either way; the model hears Mimi's explanation.
         decision = skippable
           ? { approved: false }
-          : { approved: false, reason: "User declined via the originating IM conversation" };
+          : { approved: false, explanation: "User declined via the originating IM conversation" };
         break;
       case "wait":
         if (!Number.isFinite(this.expiresAt(entry))) return "它已经在一直等你的回答了。";
@@ -1050,7 +1068,7 @@ export class PetImDecisions {
     this.confirming.delete(code);
     this.answering.add(code);
     try {
-      await this.options.approve(entry, decision);
+      await this.options.approve(entry, decision, { kind: "im", channel: origin?.channel });
       const record = await this.router.decisionRecord(code);
       if (record && !isPromptEnded(record.prompt.phase))
         await this.router.updateDecision(code, { phase: "answered", endedAt: this.now() });
@@ -1086,6 +1104,8 @@ export function imDecisionWorkerActions(
     approved: boolean;
     answer?: string;
   }) => void,
+  /** Desktop's local log of people's decisions; a record that fails is only reported. */
+  log: ApprovalLogSink,
 ): Pick<PetImDecisionsOptions, "approve" | "keepWaiting"> {
   const send = async (method: string, params: Record<string, unknown>, producer: string) => {
     const outcome = await requestWorker(method, params, 15_000, {
@@ -1094,9 +1114,28 @@ export function imDecisionWorkerActions(
     if (!outcome.ok) throw new Error(outcome.message);
   };
   return {
-    approve: async (entry, decision) => {
-      const { request: _request, expiresAt: _expiresAt, ...route } = entry.envelope;
-      await send("agent/approve", { ...route, decision }, "pet-im-decision");
+    approve: async (entry, decision, via) => {
+      const { request, expiresAt: _expiresAt, ...route } = entry.envelope;
+      await send(
+        "agent/approve",
+        { ...route, decision: deliveredDecision(decision) },
+        "pet-im-decision",
+      );
+      // Only a person's answer is kept, and only once the worker accepted it.
+      if (via)
+        recordQuietly(
+          (record: ApprovalLogEntry) => log.append(record),
+          () =>
+            approvalLogEntry({
+              at: Date.now(),
+              via,
+              decision,
+              subject: approvalLogSubject(request),
+              sessionId: route.sessionId,
+              requestId: route.requestId,
+            }),
+          (error) => log.failed(error),
+        );
       broadcastResolved({ ...route, approved: decision.approved, answer: decision.answer });
     },
     keepWaiting: async (entry) => {

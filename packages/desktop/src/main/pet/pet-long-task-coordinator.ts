@@ -4,6 +4,13 @@ import {
   wasClosedWhileWaitingForBackgroundResult,
 } from "./pet-long-task-background.js";
 import { immediateWorkPrefix, stopImmediateTask } from "./pet-long-task-stop.js";
+import {
+  currentAttemptStartedAt,
+  matchesRun,
+  projectionPredatesCurrentAttempt,
+  runFence,
+  sessionMovedPastTaskRun,
+} from "./pet-long-task-run-identity.js";
 import { canonicalJson } from "./bounded-json-store.js";
 import { createHash } from "node:crypto";
 import {
@@ -117,20 +124,6 @@ function isMissingSessionCancelOutcome(
   return !outcome.ok && outcome.code === ErrorCodes.SessionClosed;
 }
 
-/** Earliest timestamp that can belong to the current retry/reuse attempt. */
-function currentAttemptStartedAt(task: PetLongTask): number {
-  const retryAt = [...task.events].reverse().find((event) => event.kind === "retrying")?.at;
-  return Math.max(task.createdAt, retryAt ?? task.createdAt, task.startedAt ?? task.createdAt);
-}
-
-function projectionPredatesCurrentAttempt(
-  task: PetLongTask,
-  session: DesktopPetProjectionSnapshot["sessions"][number],
-): boolean {
-  const sessionAt = session.terminal?.at ?? session.lastActivityAt;
-  return sessionAt < currentAttemptStartedAt(task);
-}
-
 /**
  * A run that ended as an ordinary completed turn, with no special boundary:
  * it did work, only acknowledged, or its Goal parked it. Whether that closes
@@ -142,20 +135,6 @@ function isOrdinaryCompletion(outcome: SessionOutcome): boolean {
     (outcome.kind === "done" && outcome.scope === "turn") ||
     (outcome.kind === "blocked" && outcome.reason !== "limit")
   );
-}
-
-function matchesRun(
-  task: PetLongTask,
-  identity: { runId?: unknown; clientMessageId?: unknown },
-): boolean {
-  return (
-    task.clientMessageId === identity.clientMessageId &&
-    (task.runId ? task.runId === identity.runId : !!task.clientMessageId)
-  );
-}
-
-function runFence(task: PetLongTask) {
-  return { attempt: task.attempt, runId: task.runId, clientMessageId: task.clientMessageId };
 }
 
 function projectionPhase(phase: string | undefined): PetLongTaskPhase {
@@ -575,9 +554,32 @@ export class PetLongTaskCoordinator {
     if (event.type === "session_started") {
       if (isTerminal(task) || typeof event.runId !== "string" || !event.runId) return;
       if (task.runId && matchesRun(task, event)) return;
+      const followsTaskRun = !!task.runId && event.previousRunId === task.runId;
+      // Only core waking the Session for finished background work continues the
+      // task's run. A user or host message (a runtime switch replays the last
+      // one) is new work, even when the provider does not echo its submit id.
       const backgroundResume =
-        task.runId && event.previousRunId === task.runId && event.clientMessageId === undefined;
-      if (task.runId && !backgroundResume) return;
+        followsTaskRun &&
+        event.clientMessageId === undefined &&
+        (event.trigger === undefined || event.trigger === "background_wake");
+      if (task.runId && !backgroundResume) {
+        // The task's run ended without a closing event this coordinator saw
+        // (for example the runtime was swapped mid-run). Another run now owns
+        // the Session, so the task can no longer finish on its own.
+        if (
+          followsTaskRun &&
+          task.status !== "interrupted" &&
+          !isWaitingForBackgroundResult(task)
+        ) {
+          await this.options.store.transition(task.id, {
+            ...runFence(task),
+            kind: "interrupted",
+            at,
+            reason: "The work session started another run before this task's run reported its end",
+          });
+        }
+        return;
+      }
       if (!backgroundResume && task.clientMessageId !== event.clientMessageId) return;
       await this.options.store.transition(task.id, {
         kind: "run-bound",
@@ -871,6 +873,8 @@ export class PetLongTaskCoordinator {
       if (
         task &&
         task.status !== "paused" &&
+        // An interrupted task's run is over; a later run's decision is not its own.
+        task.status !== "interrupted" &&
         !(task.launchDigest && !task.startedAt && !task.runId)
       ) {
         await this.options.store.transition(task.id, {
@@ -1023,6 +1027,15 @@ export class PetLongTaskCoordinator {
         continue;
       }
       if (projectionPredatesCurrentAttempt(task, session)) continue;
+      if (sessionMovedPastTaskRun(task, session)) {
+        await this.options.store.transition(task.id, {
+          ...runFence(task),
+          kind: "interrupted",
+          at: session.terminal!.at,
+          reason: "The work session finished a later run; this task's run never reported its end",
+        });
+        continue;
+      }
       if (task.launchDigest && !matchesRun(task, session)) continue;
       if (session.terminal || session.completionKind) {
         await this.observeProjectionEvent({

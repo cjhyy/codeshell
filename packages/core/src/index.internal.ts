@@ -73,7 +73,11 @@ export {
   type MemoryOrchestratorOptions,
 } from "./services/memory-orchestrator.js";
 export { auxCachedRequest } from "./llm/aux-prompt-cache.js";
-export { MEMORY_CLOSURE_IDLE_MS, planMemoryClosure, withMemoryClosureLease } from "./services/memory-closure.js";
+export {
+  MEMORY_CLOSURE_IDLE_MS,
+  planMemoryClosure,
+  withMemoryClosureLease,
+} from "./services/memory-closure.js";
 // Engine context stays on local disk; remote clients and exports leave it out.
 export {
   isContextEvent,
@@ -81,6 +85,7 @@ export {
   withoutLocalContextState,
 } from "./session/context-messages.js";
 export { isEphemeralSessionState, listSessionEntries } from "./session/session-manager.js";
+export { readTranscriptLastMessage, type TranscriptLastMessage } from "./session/session-list.js";
 // Session usage storage for Hosts: keep billed usage when a Session is deleted,
 // resolve child rollups without the index, and keep the state database index current.
 export { descendantSessionIds, detachSessionUsage } from "./cost-ledger/receipt-files.js";

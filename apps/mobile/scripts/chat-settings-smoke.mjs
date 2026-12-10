@@ -1,3 +1,4 @@
+import { pairAsGuest } from "./guest-pairing.mjs";
 // Run against a production Expo Web export served on loopback.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -110,12 +111,7 @@ try {
     });
   });
 
-  await page.goto(url.href);
-  await page.getByText("粘贴配对链接", { exact: true }).click();
-  await page
-    .getByLabel("配对链接或电脑地址")
-    .fill(url.origin + "/mobile?pairing=" + "A".repeat(43));
-  await page.getByRole("button", { name: "连接电脑", exact: true }).click();
+  await pairAsGuest(page, url);
   await page.getByRole("button", { name: "继续会话" }).click();
   await page.getByRole("button", { name: "下条消息的模型" }).click();
   await page.getByRole("radio", { name: "本地模型 · fixture-text" }).click();
@@ -128,6 +124,7 @@ try {
   await page.getByLabel("消息输入框").fill("把笔记按章节整理");
   assert.equal(await page.getByRole("button", { name: "界面语言" }).count(), 0);
   await page.getByRole("tab", { name: "设置" }).click();
+  await page.getByRole("button", { name: "手机设置", exact: true }).click();
   await page.getByRole("button", { name: "界面语言" }).click();
   await page.getByRole("radio", { name: "English" }).click();
   await page.getByRole("tab", { name: "会话", exact: true }).click();
@@ -137,6 +134,7 @@ try {
   await page.getByRole("button", { name: "Close" }).click();
   assert.equal(sockets, 1);
   await page.getByRole("tab", { name: "设置" }).click();
+  await page.getByRole("button", { name: "手机设置", exact: true }).click();
   await page.getByRole("button", { name: "App language" }).click();
   await page.getByRole("radio", { name: "Follow system" }).click();
   await page.getByRole("tab", { name: "会话", exact: true }).click();
@@ -236,6 +234,28 @@ try {
   assert.equal(await page.getByRole("link", { name: "不安全链接" }).count(), 0);
   stream(4, { type: "turn_complete", reason: "completed" });
   await page.getByRole("heading", { name: "正在整理 Markdown" }).waitFor();
+  stream(5, { type: "stream_request_start", turnNumber: 2 });
+  stream(6, { type: "thinking_delta", text: "先核对资料" });
+  await page.getByText("先核对资料", { exact: true }).waitFor();
+  stream(7, {
+    type: "tool_use_start",
+    toolCall: { id: "read-notes", toolName: "Read", args: { path: "notes" } },
+  });
+  stream(8, {
+    type: "tool_result",
+    result: { id: "read-notes", result: "路径不存在", isError: true },
+  });
+  stream(9, { type: "text_delta", text: "核对完毕。" });
+  stream(10, { type: "turn_complete", reason: "completed" });
+  await page.getByText("核对完毕。", { exact: true }).waitFor();
+  assert.equal(await page.getByText("先核对资料", { exact: true }).count(), 0);
+  assert.equal(await page.getByText("Read", { exact: true }).count(), 0);
+  await page.getByRole("button", { name: "查看运行过程" }).click();
+  await page.getByText("Read", { exact: true }).waitFor();
+  await page.getByRole("button", { name: /工具 Read/ }).click();
+  await page.getByText("路径不存在", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "查看思考过程" }).click();
+  await page.getByText("先核对资料", { exact: true }).waitFor();
   assert.deepEqual(externalRequests, []);
   assert.deepEqual(errors, []);
   console.log(

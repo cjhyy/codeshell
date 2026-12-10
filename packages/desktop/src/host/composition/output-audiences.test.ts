@@ -29,11 +29,11 @@ test("Host selects only the bound Mimi session and authenticated mobile outputs"
         event: { text: "private body", outputCursor: "cursor" },
       },
     },
-    { origin: "owned", envelope: { ...envelope, sessionId: "unowned" } },
+    // No Desktop window shows this Session (Mimi, background runs): phones still follow it.
+    { origin: "owned", envelope: { ...envelope, sessionId: "windowless" } },
     { origin: "worker", envelope: { sessionId: "other", event: {} }, line: "raw" },
   ];
-  const owner = (id: string) => (id === "owned" ? 13 : null);
-  expect(routeAudienceOutput(frames, bindings, owner)).toEqual([
+  expect(routeAudienceOutput(frames, bindings)).toEqual([
     { target: "mimi", id: 3, revision: 2, envelope },
     {
       target: "mobile",
@@ -48,24 +48,24 @@ test("Host selects only the bound Mimi session and authenticated mobile outputs"
         sessionId: "owned",
         epoch: "v1",
         seq: 4,
-        ownerWebContentsId: 13,
         outputCursor: "cursor",
       },
     },
+    {
+      target: "mobile",
+      viewers: ["tab"],
+      output: { type: "owned", sessionId: "windowless", epoch: "v1", seq: 4 },
+    },
     { target: "mobile", viewers: ["tab"], output: { type: "raw", line: "raw" } },
   ]);
-  expect(routeAudienceOutput(frames, { windows: [] }, owner)).toEqual([]);
+  expect(routeAudienceOutput(frames, { windows: [] })).toEqual([]);
 });
 
-test("queued deliveries cannot reach a replacement document, different owner, or reconnected phone", () => {
+test("queued deliveries cannot reach a replacement document or reconnected phone", () => {
   let bindings: OutputAudiences = { windows: [] };
-  let owner = 3;
-  const receiver = new OutputAudienceConnections(
-    (s) => {
-      bindings = s;
-    },
-    () => owner,
-  );
+  const receiver = new OutputAudienceConnections((s) => {
+    bindings = s;
+  });
   const sent: unknown[] = [],
     mobile: MobileOutput[] = [];
   const frame = () => ({
@@ -83,7 +83,7 @@ test("queued deliveries cannot reach a replacement document, different owner, or
   receiver.setViewers(["old-tab"]);
   receiver.setMimiSession("mimi");
   const envelope = { sessionId: "mimi", seq: 4, epoch: "e", event: { outputCursor: "c" } };
-  const route = () => routeAudienceOutput([{ origin: "owned", envelope }], bindings, () => owner);
+  const route = () => routeAudienceOutput([{ origin: "owned", envelope }], bindings);
   const old = route();
   receiver.deliver(old);
   expect(sent).toHaveLength(1);
@@ -96,8 +96,8 @@ test("queued deliveries cannot reach a replacement document, different owner, or
   expect(sent).toHaveLength(1);
   expect(mobile).toHaveLength(1);
   const changed = route();
-  owner = 4;
   trusted = false;
+  receiver.setViewers([]);
   receiver.deliver(changed);
   expect(sent).toHaveLength(1);
   expect(mobile).toHaveLength(1);
@@ -116,12 +116,9 @@ test("published output reaches only the selected paired socket, including a seco
   const remote = new RemoteHostManager({ devices });
   const sockets: WebSocket[] = [];
   let bindings: OutputAudiences = { windows: [] };
-  const native = new OutputAudienceConnections(
-    (next) => {
-      bindings = next;
-    },
-    () => undefined,
-  );
+  const native = new OutputAudienceConnections((next) => {
+    bindings = next;
+  });
   native.setMobileSink((output, viewers) => {
     if (output.type === "stream") remote.sendRawToViewers(viewers, JSON.stringify(output));
   });
@@ -166,7 +163,6 @@ test("published output reaches only the selected paired socket, including a seco
     const queued = routeAudienceOutput(
       [{ origin: "worker", line: "committed", envelope }],
       bindings,
-      () => null,
     );
     const b = await connect({
       type: "auth.device",

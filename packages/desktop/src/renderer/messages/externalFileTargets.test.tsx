@@ -69,14 +69,22 @@ test("real completion reducer preserves two external roots with the same relativ
       added: 0,
       removed: 0,
       count: 1,
-      origin: { kind: "external-agent", sourceId: "external:/owned/worktree-one" },
+      origin: {
+        kind: "external-agent",
+        sourceId: "external:/owned/worktree-one",
+        taskCwd: "/owned/worktree-one",
+      },
     },
     {
       path: "/owned/worktree-two/src/a.ts",
       added: 0,
       removed: 0,
       count: 1,
-      origin: { kind: "external-agent", sourceId: "external:/owned/worktree-two" },
+      origin: {
+        kind: "external-agent",
+        sourceId: "external:/owned/worktree-two",
+        taskCwd: "/owned/worktree-two",
+      },
     },
   ]);
   expect(card(state).sessionDiffs).toEqual([]);
@@ -92,7 +100,11 @@ test("real completion does not attribute the parent relative tool to an external
       added: 0,
       removed: 0,
       count: 1,
-      origin: { kind: "external-agent", sourceId: "external:/owned/child" },
+      origin: {
+        kind: "external-agent",
+        sourceId: "external:/owned/child",
+        taskCwd: "/owned/child",
+      },
     },
   ]);
   expect(summary.sessionDiffs?.map((diff) => diff.path)).toEqual(["src/a.ts"]);
@@ -112,7 +124,7 @@ for (const markerFirst of [false, true]) {
         added: 1,
         removed: 1,
         count: 2,
-        origin: { kind: "external-agent", sourceId: "/owned/child" },
+        origin: { kind: "external-agent", sourceId: "/owned/child", taskCwd: "/owned/child" },
       },
     ]);
     expect(summary?.sessionDiffs).toHaveLength(1);
@@ -130,7 +142,11 @@ for (const markerFirst of [false, true]) {
     expect(card(state).files).toEqual(
       summary!.files.map((file) => ({
         ...file,
-        origin: { kind: "external-agent", sourceId: "external:/owned/child" },
+        origin: {
+          kind: "external-agent",
+          sourceId: "external:/owned/child",
+          taskCwd: "/owned/child",
+        },
       })),
     );
   });
@@ -192,7 +208,7 @@ test("external absolute identity preserves the conservative previews of differen
       added: 2,
       removed: 2,
       count: 3,
-      origin: { kind: "external-agent", sourceId: "/owned/child" },
+      origin: { kind: "external-agent", sourceId: "/owned/child", taskCwd: "/owned/child" },
     },
   ]);
   const parsed = parseUnifiedDiff(summary.sessionDiffs[0]!.diff);
@@ -396,6 +412,7 @@ test("completion reducer validates provenance and aggregator matches exact path 
   expect(card(state).files[0]?.origin).toMatchObject({
     kind: "external-agent",
     sourceId: "external-first",
+    taskCwd: "/owned/one",
     cli: "claude",
     observedAt: 123,
     ref: missingProvenance.files[0],
@@ -415,6 +432,7 @@ test("completion reducer validates provenance and aggregator matches exact path 
   expect(card(damaged).files[0]?.origin).toEqual({
     kind: "external-agent",
     sourceId: "external-first",
+    taskCwd: "/owned/one",
   });
 });
 test("known missing card keeps command clicks internal and preserves reference", async () => {
@@ -432,7 +450,7 @@ test("known missing card keeps command clicks internal and preserves reference",
         .map((node) => node.textContent ?? node.nodeValue ?? "")
         .join("");
       expect(text).toContain("完成时已不存在");
-      expect(text).toContain("工作区外");
+      expect(text).toContain("父会话工作区外 · 子任务目录 /owned/one");
       await click(link, "meta");
       await click(link, "ctrl");
       expect(external).toEqual([]);

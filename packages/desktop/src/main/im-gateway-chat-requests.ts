@@ -35,10 +35,23 @@ export class GatewayChatRequests {
     this.prune();
     const origin = request.origin;
     const key = origin?.messageId
-      ? JSON.stringify([origin.channel, origin.target, origin.senderId, origin.messageId, origin.accountId, origin.threadId])
+      ? JSON.stringify([
+          origin.channel,
+          origin.target,
+          origin.senderId,
+          origin.messageId,
+          origin.accountId,
+          origin.threadId,
+        ])
       : undefined;
+    const media = (request.attachments ?? []).map(({ kind, mimeType, size, dataBase64 }) => [
+      kind,
+      mimeType,
+      size,
+      dataBase64,
+    ]);
     const fingerprint = createHash("sha256")
-      .update(JSON.stringify([request.message, request.attachments ?? []]))
+      .update(JSON.stringify([request.message, media]))
       .digest("hex");
     const existing = key ? this.tickets.get(this.identities.get(key) ?? "") : undefined;
     if (existing) {

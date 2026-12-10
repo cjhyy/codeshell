@@ -27,14 +27,19 @@ import { LogsView } from "./logs/LogsView";
 import { ApprovalsView } from "./approvals/ApprovalsView";
 import { SessionsView } from "./sessions/SessionsView";
 import { TaskInboxPage } from "./task-inbox/TaskInboxPage";
-import { FocusPage } from "./task-inbox/FocusPage";
 import { I18nProvider } from "./i18n/I18nProvider";
 const root = createRoot(document.getElementById("root"));
 window.fixture = { calls: [], logMode: "ready", failApproval: false, copied: "" };
 Object.defineProperty(window, "isSecureContext", { value: true });
 Object.defineProperty(navigator, "clipboard", { value: { writeText: async text => { window.fixture.copied = text; } } });
 const envelope = (id) => ({ sessionId: "original-session", requestId: id, request: { toolName: "Bash", args: { command: "echo " + id, cwd: "/original/project", nested: { value: "完整参数" } }, riskLevel: "medium" } });
-const history = Array.from({ length: 75 }, (_, i) => ({ envelope: envelope("history-" + i), at: 1800000000000 + i, decision: i % 2 ? "deny" : "approve", reason: "reason-" + i }));
+const records = Array.from({ length: 75 }, (_, i) => ({ id: "record-" + String(i).padStart(3, "0"), at: 1800000000000 - i, result: i % 2 ? "denied" : "approved", via: { kind: "desktop" }, sessionId: "original-session", requestId: "history-" + i, toolName: "Bash", summary: "echo history-" + i, ...(i % 2 ? { reason: "reason-" + i } : {}) }));
+const listApprovalLog = async (query = {}) => {
+  const matching = records.filter((r) => (!query.via || r.via.kind === query.via) && (!query.result || r.result === query.result) && (!query.before || r.at < query.before.at || (r.at === query.before.at && r.id < query.before.id)));
+  const page = matching.slice(0, query.limit ?? 100);
+  const last = page.at(-1);
+  return { records: page, ...(last && matching.length > page.length ? { next: { at: last.at, id: last.id } } : {}), unreadable: 0 };
+};
 const sessions = Array.from({ length: 120 }, (_, i) => ({ id: "session-" + i, title: "Session " + i, file: "/fixture/" + i, size: 1024, createdAt: 1800000000000, updatedAt: 1800000000000 + i }));
 const run = { runId: "run-original", objective: "Original run", status: "completed", cwd: "/original/project", createdAt: 1800000000000, updatedAt: 1800000000010, startedAt: 1800000000000, finishedAt: 1800000000010, sessionId: "original-session", error: null, summary: "Run completed", model: null, provider: null, durationMs: 10, usage: null, attemptCount: 1, latestCheckpointId: null, latestApprovalId: null, tags: [], metadata: {} };
 window.codeshell = {
@@ -53,10 +58,8 @@ window.codeshell = {
     return { items: [{ kind: "user", text: "Historical transcript from original storage" }], loadedBytes: options.maxBytes, hasMore: options.maxBytes < 1048576 };
   },
   listRuns: async () => [run], getRun: async () => ({ ...run, checkpoints: [], artifacts: [], events: [] }),
+  approvalLog: { list: listApprovalLog, importLegacy: async () => ({ imported: 0, duplicates: 0, expired: 0, invalid: 0 }) },
   taskInbox: {
-    focus: async () => ({ items: [{ id: "fixture-focus", title: "Fixture Focus item", taskKeys: [], checklist: [], revision: 1, updatedAt: 1800000000010 }] }),
-    focusView: async (id, visible) => { window.fixture.calls.push(["focusView", id, visible]); },
-    focusSummary: async () => ({ summaries: [], suggestions: [] }),
     list: async () => ({ version: 1, errors: [], records: [{ schemaVersion: 1, taskKey: "job:1", source: "background-job", sourceId: "1", title: "Original task", status: "done", summary: "Full task summary", artifacts: [], capabilities: ["open"], createdAt: 1800000000000, updatedAt: 1800000000010, sourceRevision: "r1" }] }), onChanged: () => () => {}, act: async () => ({ status: "ok" }) },
 };
 function App() {
@@ -65,11 +68,11 @@ function App() {
   return <div className="flex h-screen min-h-0 flex-col bg-background text-foreground">
     <div className="h-11 shrink-0 border-b px-3 py-3 text-xs">CodeShell</div>
     <AppMainView lifecycle={null} searchLayer={null} navigation={<ActivityNavigation page={page} onNavigate={setPage} taskInboxEnabled={true} />}>
-      {page === "usage" ? <UsagePage /> : page === "traces" ? <ModelTracesView /> : page === "logs" ? <LogsView /> : page === "approvals" ? <ApprovalsView queue={queue} history={history} onDecide={async (env) => {
+      {page === "usage" ? <UsagePage /> : page === "traces" ? <ModelTracesView /> : page === "logs" ? <LogsView /> : page === "approvals" ? <ApprovalsView queue={queue} sessionIndices={{}} projects={[]} onDecide={async (env) => {
         window.fixture.calls.push(["decide", env.requestId]);
         if (window.fixture.failApproval) throw new Error("Owned approval failure");
         setQueue([]);
-      }} /> : page === "sessions" ? <SessionsView onOpenSession={async id => { window.fixture.calls.push(["open", id]); }} /> : page === "focus" ? <FocusPage /> : <TaskInboxPage onOpenTaskInboxRecord={async () => {}} />}
+      }} /> : page === "sessions" ? <SessionsView onOpenSession={async id => { window.fixture.calls.push(["open", id]); }} /> : <TaskInboxPage onOpenTaskInboxRecord={async () => {}} />}
     </AppMainView>
   </div>;
 }
@@ -191,11 +194,10 @@ try {
 
       const routes =
         lang === "zh"
-          ? ["用量", "执行观测", "Focus", "后台工作", "会话管理", "审批记录", "诊断日志"]
+          ? ["用量", "执行观测", "后台工作", "会话管理", "审批记录", "诊断日志"]
           : [
               "Usage",
               "Execution traces",
-              "Focus",
               "Background work",
               "Conversations",
               "Approvals",
@@ -225,12 +227,6 @@ try {
           path: path.join(output, `${lang}-${viewport.width}-${index}.png`),
         });
         cases.push({ lang, viewport, label });
-        if (label === "Focus") {
-          await page.getByRole("button", { name: "Fixture Focus item" }).waitFor();
-          await page.waitForFunction(() =>
-            window.fixture.calls.some(([operation, , visible]) => operation === "focusView" && visible),
-          );
-        }
         if (label === (lang === "zh" ? "会话管理" : "Conversations")) {
           await page
             .getByRole("button", { name: lang === "zh" ? "查看记录" : "View record", exact: true })

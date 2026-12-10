@@ -44,7 +44,10 @@ import {
   selectPetChatAttachments,
   type PetChatAttachmentContext,
 } from "./pet-chat-attachment-context.js";
-import type { TaskInboxPetView } from "../task-inbox/task-inbox-pet-view.js";
+import type {
+  TaskInboxPetView,
+  TaskInboxPetViewOptions,
+} from "../task-inbox/task-inbox-pet-view.js";
 import type { PetContextOriginRef, PetGroundedTaskRef } from "@cjhyy/code-shell-pet";
 import { petContextOriginForSource, type PetContextLinkStore } from "./pet-context-links.js";
 import { PetClosureInbox, receiptWorld, type ClaimedReceipt } from "./pet-closure-inbox.js";
@@ -417,8 +420,11 @@ export interface PetDispatchOptions {
   ): Promise<Record<string, unknown>> | Record<string, unknown>;
   /** Read-only source/task view over the shared owner conversation; no routing authority. */
   contextLinks?: Pick<PetContextLinkStore, "record" | "query">;
-  /** Same rebuilt local read model as the task center; absence/failure retains the ledger fallback. */
-  taskInbox?(): Promise<TaskInboxPetView> | TaskInboxPetView;
+  /**
+   * Same rebuilt local read model as the task center; absence/failure retains the ledger fallback.
+   * Implementations must apply `options.statuses` before the cut: list_pending relies on it.
+   */
+  taskInbox?(options?: TaskInboxPetViewOptions): Promise<TaskInboxPetView> | TaskInboxPetView;
   /**
    * Topic-segment controller. beginTurn (before each chat turn) may return a
    * carryover brief to inject into the runtime context; onDelegationClosed
@@ -666,9 +672,11 @@ export function buildArchiveFallbackSummary(carryoverBrief: string | undefined):
 }
 
 export class PetDispatchService {
-  private async readTaskInbox(): Promise<TaskInboxPetView | undefined> {
+  private async readTaskInbox(
+    options?: TaskInboxPetViewOptions,
+  ): Promise<TaskInboxPetView | undefined> {
     try {
-      return await this.options.taskInbox?.();
+      return await this.options.taskInbox?.(options);
     } catch {
       // The disposable projection must never make Mimi or her durable ledger unavailable.
       return undefined;
@@ -1011,6 +1019,11 @@ export class PetDispatchService {
     };
   }
 
+  /** See PetManagerTurnScheduler.takeAbsorbingTurn. */
+  takeAbsorbingTurn(clientMessageId: string): Promise<PetDispatchResult> | undefined {
+    return this.turns.takeAbsorbingTurn(clientMessageId);
+  }
+
   async dispatch(command: PetDispatchCommand): Promise<PetDispatchResult> {
     if (command?.type === "stop_chat") return this.turns.stopChat(command.clientMessageId);
     return command?.type === "chat" ? this.turns.dispatchChat(command) : this.dispatchNow(command);
@@ -1050,23 +1063,16 @@ export class PetDispatchService {
         };
       }
       case "list_pending": {
-        const taskInbox = await this.readTaskInbox();
+        const taskInbox = await this.readTaskInbox({
+          statuses: ["waiting", "paused", "interrupted"],
+        });
         return {
           ok: true,
           type: "pending_list",
           pending: (await this.options.aggregator.getSnapshot()).pending
             .filter((pending) => pending.status === "pending")
             .slice(0, 100),
-          ...(taskInbox
-            ? {
-                taskInbox: {
-                  ...taskInbox,
-                  tasks: taskInbox.tasks.filter((task) =>
-                    ["waiting", "paused", "interrupted"].includes(task.status),
-                  ),
-                },
-              }
-            : {}),
+          ...(taskInbox ? { taskInbox } : {}),
         };
       }
       case "open_session":

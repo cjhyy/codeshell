@@ -25,6 +25,7 @@ export type PhoneApp = Pick<
   | "turnQueue"
   | "retryQueuedTurn"
   | "sessionCreationFailures"
+  | "historyEarlierError"
   | "historyHasEarlier"
   | "historyLoadingEarlier"
   | "loadEarlierHistory"
@@ -45,6 +46,7 @@ export type PhoneApp = Pick<
   Partial<
     Pick<
       RemoteApp,
+      | "loadHistoryDetail"
       | "runtimeModels"
       | "runtimeModelsLoading"
       | "runtimeModelsError"

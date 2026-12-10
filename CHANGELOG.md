@@ -8,6 +8,49 @@ breaking.
 
 ## [Unreleased]
 
+### Added
+
+- Mimi's workbench has a Focus tab. Organize reads recent CodeShell, Claude Code and Codex sessions, files them into Focuses and writes a report for each day. A Focus can be renamed, noted, ended, merged or deleted. A session can be moved to another Focus or left out of later runs, and a single record can be removed. Day reports copy as Markdown. One organize asks the model at most 6 times; with an API model each question may go to the background-task model and then the main model, so at most 12 calls. With nothing new, no model is called.
+- Organize in Recent sessions starts the same run, shows its result with a link to the Focus tab and today's summary, and each row can be added to a Focus or counted in again.
+- Focus can organize once a day. Mimi settings › Memory › Focus & daily reports has the switch (off by default), the time (22:30 by default) and the model every organize uses (follows Mimi unless one is chosen). The daily run is one of Mimi's own rules in Mimi settings › Rules, where it can also be switched. A night the computer slept through is caught up once when CodeShell is next open, within 24 hours. A chosen model that can no longer be used makes organizing fail with that reason instead of switching to another model. The Focus tab's header says whether and when it runs and with which model, with a link to change it, and its row in Rules links to Memory as well.
+- The Focus tab's day reports start with a weekly report for this week or last week, Monday to Sunday by the local calendar. It is written from the week's day reports and records grouped by Focus, never from the notes, by the model organize uses: one question per report. A model chosen for Focus is asked alone, and one that can no longer be used makes the report fail with that reason instead of switching to another model; following Mimi with an API model, the question may go to the background-task model and then the main model. A week without records calls no model. Writing a week again keeps the older report in the log and shows the newest. A weekly report copies as Markdown.
+- Mimi has a read-only Focus tool. When the owner asks what they have been busy with or how a piece of work is going, she reads the open Focuses, one Focus's note and latest records, the day reports, or this or last week's weekly report. Its answers give today's date and this week's dates, counted by code. It answers only Mimi's own session during the owner's turn, also on an external Mimi runtime, and cannot change a note, create a Focus or start organizing.
+
+### Removed
+
+- The old Focus page in Activity, its usage per Focus and its summary. The summary's cache and usage receipts are deleted at startup, so they no longer mark usage totals as incomplete.
+- The old summary section in Recent sessions.
+
+### Fixed
+
+- The hidden sessions that Mimi's notice replies, importance checks, briefs and heartbeats leave in CodeShell when it runs on Claude Code or Codex are deleted at the next start, once 15 minutes old, like leftover Focus questions.
+
+## [0.12.0-rc.8] - 2026-12-09
+
+### Added
+
+- The iPhone app can start a Claude Code or Codex session hosted on the computer.
+- The Mimi tab on the iPhone opens Mimi's own session read-only, with its history and live output, and shows Mimi's avatar.
+- Desktop Account settings list trusted phones and can revoke one phone or all of them.
+- The codeshell.site homepage shows the public security filing next to the ICP filing.
+
+### Changed
+
+- New computer passcodes need at least 10 characters.
+- Account relay continuity and the computer passcode are kept, encrypted, across Desktop restarts and registered again after a reconnect.
+- Model questions are drawn from their recorded calls, so a question card stays in place after the session is rebuilt or the window reloads.
+- When a launcher sets `CODE_SHELL_HOME`, user settings, hooks, onboarding and browser policy resolve from that home.
+- The synced-preferences panel was removed from Settings.
+
+### Fixed
+
+- After a Desktop restart, phones that enter the restored computer passcode can connect again. Before, every such connection failed with "这台电脑的授权已失效".
+- On the iPhone, the composer stays above the keyboard. Photos are re-encoded before sending, and image attachments are no longer sent empty. Relay renewal no longer briefly shows the computer as offline. When renewal expires, the app first tries to reconnect with the remembered passcode.
+- Mimi no longer reports a false "处理失败" after a successful reply, and accepts image-only WeChat messages from external runtimes.
+- A session runs only one live turn at a time across the worker and external runtimes. Mimi tasks left running after a runtime switch are repaired at startup.
+- Quitting Desktop during an account credential refresh no longer signs the account out on the next launch.
+- At launch, the saved account shows as restoring instead of signed out.
+
 ## [0.12.0-rc.7] - 2026-12-07
 
 ### Added
