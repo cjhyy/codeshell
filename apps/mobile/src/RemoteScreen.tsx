@@ -71,6 +71,7 @@ import { RecentTranscripts, transcriptPreview } from "./session-preview";
 import { transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
 import { KeyboardAvoidingBox, useKeyboardVisible } from "./KeyboardAvoidingBox";
 import { colors, ui } from "./theme";
+import { useMimiChatPushes } from "./useMimiChat";
 
 const STATUS_LABEL: Record<RemoteApp["status"], string> = {
   connecting: "连接中…",
@@ -133,11 +134,13 @@ export function RemoteScreen({
   const creatingCli =
     requestedSheet === "codex" || requestedSheet === "claude-code" ? requestedSheet : null;
   const drawerCli = requestedSheet === "sessions" && drawer.external;
+  const mimiPushes = useMimiChatPushes();
   const app = useRemoteApp({
     sessionCatalog: "all",
     externalCliSessions: tab === "mimi" || drawerCli || !!roomRoute || !!creatingCli,
     discoverExternalCliSessions: false,
     externalRoomApprovals: tab === "mimi" || !!roomRoute,
+    onNotification: mimiPushes.onNotification,
   });
   const relay = !!(target.relay || target.accountRelay);
   const insets = useSafeAreaInsets();
@@ -633,6 +636,7 @@ export function RemoteScreen({
               setShowNotices={setShowMimiActivity}
               onSettings={() => setMimiSettings(true)}
               api={api}
+              pushes={mimiPushes.subscribe}
               visible={mimiVisible}
               app={app}
             />

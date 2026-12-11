@@ -3,10 +3,6 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { enrichPetChatReplyWithHostActions } from "./host-action-reply";
-import {
-  PET_HOST_ACTION_RECEIPT_CLIENT_ID_PREFIX,
-  replacementReceiptSourceClientMessageId,
-} from "../../shared/pet-host-action-receipt";
 
 describe("enrichPetChatReplyWithHostActions", () => {
   test("returns the base reply untouched without host actions", async () => {
@@ -403,16 +399,6 @@ describe("enrichPetChatReplyWithHostActions", () => {
     expect(enriched.text).toBe("消息已交给 微信 发送。");
     // The model's pre-send promise never speaks to the outcome, so it stays out.
     expect(enriched.text).not.toContain("我这就发给你");
-  });
-
-  test("still recognizes the outbound receipts older builds stored", () => {
-    const sourceClientMessageId = "message-with-punctuation";
-    const id = `${PET_HOST_ACTION_RECEIPT_CLIENT_ID_PREFIX}${sourceClientMessageId}`;
-    for (const stored of [
-      "消息已发送到 微信，项目。群。",
-      "会议改到周四。\n\n消息已提交到 微信，平台接口已接受发送请求；尚未确认收件设备已展示。",
-    ])
-      expect(replacementReceiptSourceClientMessageId(id, stored)).toBe(sourceClientMessageId);
   });
 
   test("an outbound receipt without a target label names the send queue", async () => {

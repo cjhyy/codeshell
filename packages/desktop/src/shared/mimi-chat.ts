@@ -14,23 +14,34 @@ export const MIMI_CHAT_PAGE_MAX = 200;
 export const MIMI_CHAT_ID_MAX = 512;
 export const MIMI_CHAT_TEXT_MAX = 100_000;
 export const MIMI_CHAT_ATTACHMENTS_MAX = 8;
+/** Phones receive each write's lines as this JSON-RPC notification. */
+export const MIMI_CHAT_CHANGED_METHOD = "mimi/chat.changed";
 
-export type MimiChatWho = "you" | "mimi" | "system";
-export type MimiChatKind = "text" | "progress" | "work" | "notice" | "divider";
+// Every value of each field, the source of its type. The phone app keeps a
+// copy of these (apps/mobile/src/mimi-chat.ts); a root test compares them.
+export const MIMI_CHAT_WHO = ["you", "mimi", "system"] as const;
+export const MIMI_CHAT_KINDS = ["text", "progress", "work", "notice", "divider"] as const;
 /** An owner message waiting behind a running reply, or merged into it. */
-export type MimiChatInputState = "queued" | "merged";
-export type MimiChatDeliveryState = "sending" | "sent" | "waiting" | "failed";
-export type MimiChatDeliveryReason =
-  | "stale_context"
-  | "rate_limited"
-  | "auth_expired"
-  | "unauthorized"
-  | "rejected"
-  | "expired"
-  | "revoked"
-  /** The send may have gone out, but it could not be confirmed (and is never resent). */
-  | "unconfirmed"
-  | "unknown";
+export const MIMI_CHAT_INPUT_STATES = ["queued", "merged"] as const;
+export const MIMI_CHAT_DELIVERY_STATES = ["sending", "sent", "waiting", "failed"] as const;
+export const MIMI_CHAT_DELIVERY_REASONS = [
+  "stale_context",
+  "rate_limited",
+  "auth_expired",
+  "unauthorized",
+  "rejected",
+  "expired",
+  "revoked",
+  // The send may have gone out, but it could not be confirmed (and is never resent).
+  "unconfirmed",
+  "unknown",
+] as const;
+
+export type MimiChatWho = (typeof MIMI_CHAT_WHO)[number];
+export type MimiChatKind = (typeof MIMI_CHAT_KINDS)[number];
+export type MimiChatInputState = (typeof MIMI_CHAT_INPUT_STATES)[number];
+export type MimiChatDeliveryState = (typeof MIMI_CHAT_DELIVERY_STATES)[number];
+export type MimiChatDeliveryReason = (typeof MIMI_CHAT_DELIVERY_REASONS)[number];
 
 export interface MimiChatAttachment {
   kind: "image" | "file";
@@ -168,32 +179,11 @@ export type MimiChatWorkerOperations = {
   };
 };
 
-const WHO: ReadonlySet<string> = new Set<MimiChatWho>(["you", "mimi", "system"]);
-const KINDS: ReadonlySet<string> = new Set<MimiChatKind>([
-  "text",
-  "progress",
-  "work",
-  "notice",
-  "divider",
-]);
-const INPUTS: ReadonlySet<string> = new Set<MimiChatInputState>(["queued", "merged"]);
-const DELIVERY_STATES: ReadonlySet<string> = new Set<MimiChatDeliveryState>([
-  "sending",
-  "sent",
-  "waiting",
-  "failed",
-]);
-const DELIVERY_REASONS: ReadonlySet<string> = new Set<MimiChatDeliveryReason>([
-  "stale_context",
-  "rate_limited",
-  "auth_expired",
-  "unauthorized",
-  "rejected",
-  "expired",
-  "revoked",
-  "unconfirmed",
-  "unknown",
-]);
+const WHO: ReadonlySet<string> = new Set(MIMI_CHAT_WHO);
+const KINDS: ReadonlySet<string> = new Set(MIMI_CHAT_KINDS);
+const INPUTS: ReadonlySet<string> = new Set(MIMI_CHAT_INPUT_STATES);
+const DELIVERY_STATES: ReadonlySet<string> = new Set(MIMI_CHAT_DELIVERY_STATES);
+const DELIVERY_REASONS: ReadonlySet<string> = new Set(MIMI_CHAT_DELIVERY_REASONS);
 const ERROR_MAX = 2_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {

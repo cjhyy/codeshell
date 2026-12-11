@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { GatewayControlEventAttachment } from "../im-gateway-control-server.js";
-import { PET_HOST_ACTION_OUTBOUND_FAILURE_PREFIX } from "../../shared/pet-host-action-receipt.js";
 import type { PetHostActionExecution } from "./pet-dispatch-service.js";
 
 const MAX_KEPT_QR_FILES = 4;
@@ -80,7 +79,7 @@ export async function enrichPetChatReplyWithHostActions(
         execution.kind === "gatewayReply"
           ? `Gateway 回复未发送：${execution.error ?? "未知错误"}`
           : execution.kind === "outboundMessage"
-            ? `${PET_HOST_ACTION_OUTBOUND_FAILURE_PREFIX}${execution.error ?? "未知错误"}`
+            ? `主动消息操作失败：${execution.error ?? "未知错误"}`
             : `${label}操作失败：${execution.error ?? "未知错误"}`,
       );
       continue;

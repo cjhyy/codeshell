@@ -211,6 +211,28 @@ async function readBody(request: import("node:http").IncomingMessage) {
   for await (const chunk of request) text += chunk;
   return text ? JSON.parse(text) : {};
 }
+// Mimi's chat log: the rows her page reads (GET /mimi/chat). Each write is
+// pushed as a `mimi/chat.changed` line, as the Desktop Host does.
+const mimiChat = {
+  petSessionId: "dev-mimi",
+  seq: 0,
+  entries: [] as Array<Record<string, unknown> & { seq: number }>,
+};
+function addMimiChatRows(entries: Array<Record<string, unknown>>) {
+  const at = Date.now();
+  const lines = entries.map((entry) => {
+    const seq = ++mimiChat.seq;
+    mimiChat.entries.push({ at, ...entry, seq, rev: seq });
+    return { seq, op: "add", entry: { at, ...entry } };
+  });
+  manager.broadcastRaw(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      method: "mimi/chat.changed",
+      params: { petSessionId: mimiChat.petSessionId, lines },
+    }),
+  );
+}
 const sampleClaudeSession = {
   source: "claude",
   sessionId: "demo-claude-layout",
@@ -260,12 +282,34 @@ const webApi = {
         errors: [],
       });
     }
-    if (path === "/api/v1/mobile-workbench/mimi" && request.method === "POST") {
-      const { message } = await readBody(request);
+    if (path === "/api/v1/mobile-workbench/mimi/chat" && request.method === "GET") {
+      const before = Number(url.searchParams.get("beforeSeq")) || Infinity;
+      const older = mimiChat.entries.filter((entry) => entry.seq < before);
+      const entries = older.slice(-60);
       return send({
-        text: "演示电脑收到了你的消息：" + String(message).slice(0, 200),
-        queued: false,
+        petSessionId: mimiChat.petSessionId,
+        entries,
+        hasMore: older.length > entries.length,
       });
+    }
+    if (path === "/api/v1/mobile-workbench/mimi" && request.method === "POST") {
+      const { message, clientMessageId } = await readBody(request);
+      const id = typeof clientMessageId === "string" ? clientMessageId : `mobile-${Date.now()}`;
+      addMimiChatRows([{ id, who: "you", kind: "text", text: String(message), from: "phone" }]);
+      setTimeout(
+        () =>
+          addMimiChatRows([
+            {
+              id: `reply:${id}`,
+              who: "mimi",
+              kind: "text",
+              text: "演示电脑收到了你的消息：" + String(message).slice(0, 200),
+              answers: id,
+            },
+          ]),
+        600,
+      );
+      return send({ accepted: true });
     }
     if (path === "/api/v1/configuration" && request.method === "GET") return send(configuration);
     if (path === "/api/v1/configuration/defaults" && request.method === "PUT") {

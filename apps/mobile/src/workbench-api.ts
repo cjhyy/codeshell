@@ -163,28 +163,15 @@ export function workbenchApi(origin: string) {
       );
     },
     /**
-     * Sends to Mimi. A current desktop acknowledges once the message reaches
-     * Mimi (`accepted`) and the reply appears in her Session; an older one
-     * ignores `ack` and answers with the reply text after the whole turn.
+     * Sends to Mimi; resolves once the message reached her. Her chat log gets
+     * the message as a row with this id, and her reply after it.
      */
-    async chat(message: string, clientMessageId?: string): Promise<MimiChatReply> {
+    async chat(message: string, clientMessageId: string): Promise<{ accepted: true }> {
       await ready();
-      return withDeadline(120000, "等待回复超时，消息可能已送达。", (signal) =>
-        request(
-          "/api/v1/mobile-workbench/mimi",
-          { message, ack: "accepted", ...(clientMessageId && { clientMessageId }) },
-          undefined,
-          signal,
-        ),
+      return withDeadline(120000, "等待电脑确认超时，消息可能已送达。", (signal) =>
+        request("/api/v1/mobile-workbench/mimi", { message, clientMessageId }, undefined, signal),
       );
     },
   };
 }
 export type WorkbenchApi = ReturnType<typeof workbenchApi>;
-export interface MimiChatReply {
-  text: string;
-  queued: boolean;
-  /** Current desktops: delivered to Mimi; her reply is shown in her Session. */
-  accepted?: boolean;
-  sessionId?: string;
-}

@@ -1,4 +1,5 @@
-// Mimi's briefs and notices open on their own page, apart from her conversation.
+// Mimi's briefs and notices open on their own page, apart from her conversation;
+// both read the rows of her chat log.
 import { pairAsGuest } from "./guest-pairing.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -21,28 +22,41 @@ try {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   const now = Date.now();
-  const notes = [
-    { id: "pet-host-action-n1", text: "Codex 那边的测试跑完了，全部通过。", at: now - 3600_000 },
-    {
-      id: "pet-host-action-receipt",
+  const row = (seq, at, entry) => ({ kind: "text", ...entry, at, seq, rev: seq });
+  const entries = [
+    row(1, now - 3600_000, {
+      id: "notice:n1",
+      who: "mimi",
+      kind: "notice",
+      text: "Codex 那边的测试跑完了，全部通过。",
+    }),
+    row(2, now - 1800_000, {
+      id: "im:wechat:a",
+      who: "you",
+      text: "记一下明天十点开会",
+      from: "wechat",
+    }),
+    row(3, now - 1799_000, {
+      id: "reply:a",
+      who: "mimi",
       text: "已经帮你记下了",
-      replaces: "im:wechat:a",
-      channel: "wechat",
-      at: now - 1800_000,
-    },
-    {
-      id: "pet-host-action-brief:morning:1",
+      answers: "im:wechat:a",
+      delivery: { channel: "wechat", state: "sent" },
+    }),
+    row(4, now - 60_000, {
+      id: "brief:morning:1",
+      who: "mimi",
+      kind: "notice",
       text: "【早报】\n**昨天做了**\n- 手机会话列表改版\n- 晨报补上昨天的会话",
-      at: now - 60_000,
-    },
+    }),
   ];
   await page.route("**/*", (route) => {
     const path = new URL(route.request().url());
     if (path.origin !== url.origin) return route.abort();
     if (path.pathname === "/api/v1/mobile-workbench/mimi")
       return route.fulfill({ json: { sessionId: "pet-1" } });
-    if (path.pathname === "/api/v1/mobile-workbench/mimi/notes")
-      return route.fulfill({ json: { sessionId: "pet-1", notes } });
+    if (path.pathname === "/api/v1/mobile-workbench/mimi/chat")
+      return route.fulfill({ json: { petSessionId: "pet-1", entries, hasMore: false } });
     if (path.pathname === "/api/v1/mobile-workbench/external-sessions")
       return route.fulfill({ json: { enabled: false, next: null, sessions: [] } });
     if (path.pathname === "/api/v1/desktop/session") return route.fulfill({ json: { ok: true } });
@@ -103,6 +117,10 @@ try {
   assert.ok(pet && Math.abs(pet.x + pet.width / 2 - page.viewportSize().width / 2) <= 2);
   const message = page.getByLabel("给 Mimi 发消息");
 
+  // Her reply is in the conversation, with where it came from and went.
+  await text("已经帮你记下了").waitFor();
+  await text("来自微信").waitFor();
+  await text("已发送到微信").waitFor();
   // Nothing of the notices is drawn into her conversation.
   assert.equal(await text("早报").count(), 0);
   assert.equal(
