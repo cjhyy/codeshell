@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { NotDeliveredError } from "./channel.js";
 import type { DesktopGatewayConfig } from "./config.js";
 import {
   DesktopControlClient,
@@ -334,6 +335,62 @@ describe("DesktopControlClient", () => {
         cursor: 2,
       });
       if (process.platform !== "win32") expect(statSync(checkpointPath).mode & 0o777).toBe(0o600);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a refused event reports why it was refused", async () => {
+    const root = mkdtempSync(join(tmpdir(), "codeshell-event-reason-"));
+    const abort = new AbortController();
+    const reported: unknown[] = [];
+    const client = new DesktopControlClient(baseConfig(), {
+      readDescriptor: async () => descriptor,
+      sleep: async () => undefined,
+      fetch: eventEndpoints(
+        () =>
+          Response.json({
+            streamId: "a".repeat(32),
+            cursor: 1,
+            events: [
+              {
+                id: 1,
+                createdAt: 1,
+                deliveryKey: "d".repeat(64),
+                type: "pet.task.completed",
+                text: "one",
+                target: { channel: "wechat", target: "owner" },
+              },
+              { id: 2, createdAt: 1, type: "tunnel.connected", text: "two" },
+            ],
+          }),
+        reported,
+      ),
+    });
+    try {
+      await client.watchEvents(
+        abort.signal,
+        async (event) => {
+          if (event.id === 2) return abort.abort();
+          // As the relay throws it: every failed send, each with its own error.
+          throw Object.assign(
+            new AggregateError(
+              [new NotDeliveredError("prepare failed", { reason: "stale_context" })],
+              "notification failed",
+            ),
+            { attempted: false, idempotent: true },
+          );
+        },
+        { checkpointPath: join(root, "events.json"), retryBaseMs: 1, retryMaxMs: 1 },
+      );
+      expect(reported[0]).toEqual(
+        expect.objectContaining({
+          eventId: 1,
+          outcome: "failed",
+          attempted: false,
+          reason: "stale_context",
+        }),
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

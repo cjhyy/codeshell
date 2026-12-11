@@ -1,20 +1,6 @@
-import {
-  PET_PENDING_NOTICE_BODY_MAX,
-  PET_PENDING_NOTICE_TITLE_MAX,
-  PET_PENDING_NOTICES_MAX,
-} from "@cjhyy/code-shell-pet";
-import type { PetPendingNoticeSource } from "./pet-dispatch-service.js";
 import type { PetNoticePowerEvents } from "./pet-notice-decision-hooks.js";
 import type { PetNoticeRouter } from "./pet-notice-router.js";
-import { textLine } from "./pet-notice-task-closure.js";
 import { errorText } from "./pet-notice-types.js";
-
-/** A queued notice as Mimi's runtime context carries it (`pendingNotices`): data only. */
-export interface PetPendingNotice {
-  kind: string;
-  title?: string;
-  body: string;
-}
 
 /** The owner's IM message that starts a Mimi turn. */
 export interface PetInboundOrigin {
@@ -26,20 +12,35 @@ export interface PetInboundOrigin {
   isDirectMessage?: boolean;
 }
 
+/** How long the answer to the owner's message waits for the resends ahead of it. */
+export const RESEND_FIRST_WAIT_MS = 10_000;
+
 /**
- * Notices for one inbound message, handed to the dispatcher. They are taken
- * from the ledger only when that message's own Mimi turn starts (`take`), and
- * settled for good the moment the turn starts with them (`started`), so a
- * message that waits in the chat queue never holds them and never hands them
- * out twice. `finish` (always call it after dispatch) releases notices that
- * were taken but whose turn never started.
+ * Waits for the resends a message set off, so they go out ahead of the answer
+ * to it, but at most `waitMs`: a slow one goes on and never holds the answer
+ * up longer than that. Never throws.
  */
-export interface PetInboundReplay extends PetPendingNoticeSource {
-  finish(): void;
+export async function resendMissedFirst(
+  resend: Promise<void> | undefined,
+  waitMs = RESEND_FIRST_WAIT_MS,
+): Promise<void> {
+  if (!resend) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      resend.catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, waitMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export interface PetNoticeReplayDeps {
-  router: Pick<PetNoticeRouter, "replayPending" | "releaseReplay" | "markReplayed" | "flushDigest">;
+  router: Pick<PetNoticeRouter, "resendMissed" | "flushDigest">;
   /** Stores loaded (the wiring's `ready`). */
   ready: Promise<void>;
   /** Electron `powerMonitor`: a digest that slept through its moment goes out on wake / unlock. */
@@ -48,13 +49,16 @@ export interface PetNoticeReplayDeps {
 }
 
 export interface PetNoticeReplayHandle {
-  /** Queued notices for an owner's IM message; undefined without an IM origin. */
-  inboundReplay(origin: PetInboundOrigin | undefined): PetInboundReplay | undefined;
+  /**
+   * The owner wrote over IM: what that conversation missed is resent word for
+   * word, before Mimi answers. Never throws.
+   */
+  resendMissed(origin: PetInboundOrigin | undefined): Promise<void>;
   dispose(): void;
 }
 
 /**
- * The owner coming back: their next IM message replays what was queued for
+ * The owner coming back: their next IM message resends what was queued for
  * them, and waking, unlocking or writing sends a digest that came due.
  */
 export function createNoticeReplay(deps: PetNoticeReplayDeps): PetNoticeReplayHandle {
@@ -71,67 +75,28 @@ export function createNoticeReplay(deps: PetNoticeReplayDeps): PetNoticeReplayHa
   deps.powerEvents?.on("resume", flushDueDigest);
   deps.powerEvents?.on("unlock-screen", flushDueDigest);
 
-  function inboundReplay(origin: PetInboundOrigin | undefined): PetInboundReplay | undefined {
-    if (!origin) return undefined;
-    let ids: string[] = [];
-    let state: "idle" | "taken" | "started" | "finished" = "idle";
-    return {
-      async take() {
-        if (state !== "idle" || disposed) return [];
-        state = "taken";
-        // The owner is back: anything the digest was holding for this moment goes now.
-        flushDueDigest();
-        let replayed: Awaited<ReturnType<PetNoticeRouter["replayPending"]>>;
-        try {
-          await ready;
-          replayed = await router.replayPending(origin.channel, {
-            target: origin.target,
-            ...(origin.accountId && { accountId: origin.accountId }),
-            ...(origin.threadId && { threadId: origin.threadId }),
-            ...(origin.senderId !== undefined ? { senderId: origin.senderId } : {}),
-            ...(origin.isDirectMessage !== undefined
-              ? { isDirectMessage: origin.isDirectMessage }
-              : {}),
-          });
-        } catch (error) {
-          log("pet.notice.replay_failed", { channel: origin.channel, error: errorText(error) });
-          return [];
-        }
-        const kept = replayed.slice(0, PET_PENDING_NOTICES_MAX);
-        // More than one turn can carry stays queued for the next message.
-        router.releaseReplay(replayed.slice(PET_PENDING_NOTICES_MAX).map((notice) => notice.id));
-        ids = kept.map((notice) => notice.id);
-        // finish() may have run while the ledger was being read.
-        if ((state as string) === "finished") {
-          router.releaseReplay(ids);
-          return [];
-        }
-        return kept.map((notice): PetPendingNotice => {
-          const title = textLine(notice.title, PET_PENDING_NOTICE_TITLE_MAX);
-          return {
-            kind: notice.kind.slice(0, 64),
-            ...(title ? { title } : {}),
-            body: notice.body.slice(0, PET_PENDING_NOTICE_BODY_MAX) || "-",
-          };
-        });
-      },
-      started() {
-        if (state !== "taken") return;
-        state = "started";
-        if (ids.length === 0) return;
-        void router
-          .markReplayed(ids)
-          .catch((error) => log("pet.notice.replay_mark_failed", { error: errorText(error) }));
-      },
-      finish() {
-        if (state === "taken") router.releaseReplay(ids);
-        if (state !== "started") state = "finished";
-      },
-    };
+  async function resendMissed(origin: PetInboundOrigin | undefined): Promise<void> {
+    if (!origin || disposed) return;
+    // The owner is back: anything the digest was holding for this moment goes now.
+    flushDueDigest();
+    try {
+      await ready;
+      await router.resendMissed(origin.channel, {
+        target: origin.target,
+        ...(origin.accountId && { accountId: origin.accountId }),
+        ...(origin.threadId && { threadId: origin.threadId }),
+        ...(origin.senderId !== undefined ? { senderId: origin.senderId } : {}),
+        ...(origin.isDirectMessage !== undefined
+          ? { isDirectMessage: origin.isDirectMessage }
+          : {}),
+      });
+    } catch (error) {
+      log("pet.notice.resend_missed_failed", { channel: origin.channel, error: errorText(error) });
+    }
   }
 
   return {
-    inboundReplay,
+    resendMissed,
     dispose() {
       disposed = true;
       deps.powerEvents?.removeListener("resume", flushDueDigest);

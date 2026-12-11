@@ -196,11 +196,53 @@ export interface OutgoingAttachment {
  */
 export class NotDeliveredError extends Error {
   readonly deliveryAttempted = false as const;
+  /** Why the platform refused, when the adapter can tell (see {@link DeliveryFailureReason}). */
+  readonly deliveryReason: DeliveryFailureReason;
 
-  constructor(message: string, options?: { cause?: unknown }) {
+  constructor(message: string, options?: { cause?: unknown; reason?: DeliveryFailureReason }) {
     super(message, options);
     this.name = "NotDeliveredError";
+    this.deliveryReason = options?.reason ?? "rejected";
   }
+}
+
+/**
+ * Why a send was refused:
+ * - `stale_context`: the conversation must be written to first (a WeChat
+ *   context token expired); the owner's next message makes it sendable again.
+ * - `auth_expired`: the bot's own login expired and must be renewed.
+ * - `rate_limited`: the platform throttled the account.
+ * - `rejected`: any other explicit refusal.
+ */
+export type DeliveryFailureReason = "stale_context" | "auth_expired" | "rate_limited" | "rejected";
+
+export const DELIVERY_FAILURE_REASONS: readonly DeliveryFailureReason[] = [
+  "stale_context",
+  "auth_expired",
+  "rate_limited",
+  "rejected",
+];
+
+/**
+ * The reason a failed send was refused, through causes; across several
+ * failures (an AggregateError) the first one that names a reason. Undefined
+ * when no part of it is a definite refusal.
+ */
+export function deliveryFailureReason(error: unknown): DeliveryFailureReason | undefined {
+  for (let current = error, depth = 0; current && depth < 8; depth += 1) {
+    const reason = (current as { deliveryReason?: unknown }).deliveryReason;
+    if (DELIVERY_FAILURE_REASONS.includes(reason as DeliveryFailureReason))
+      return reason as DeliveryFailureReason;
+    if (current instanceof AggregateError) {
+      for (const inner of current.errors) {
+        const found = deliveryFailureReason(inner);
+        if (found) return found;
+      }
+      return undefined;
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
 }
 
 /** Whether a send failure is a definite rejection (see {@link NotDeliveredError}), through causes. */

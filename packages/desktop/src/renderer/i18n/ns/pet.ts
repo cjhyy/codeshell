@@ -490,6 +490,7 @@ export const pet = {
         deliveryResent: "已补发到{channel} · {time}",
         deliveryWaiting: "{channel}暂时发不出去（{reason}），你下次在{channel}发消息时会原样补发",
         deliveryFailed: "没能发到{channel}（{reason}）",
+        deliveryUnconfirmed: "可能已发到{channel}，但没能确认送达",
         deliveryReason: {
           stale_context: "会话已过期",
           rate_limited: "发送太频繁",
@@ -498,6 +499,7 @@ export const pet = {
           rejected: "对方拒收",
           expired: "等待太久，已放弃",
           revoked: "已被撤回",
+          unconfirmed: "没能确认送达",
           unknown: "原因不明",
         },
         sourcePhone: "手机",
@@ -1098,6 +1100,7 @@ export const pet = {
         deliveryWaiting:
           "{channel} can't take messages right now ({reason}); it will be resent as is the next time you message on {channel}",
         deliveryFailed: "Could not send to {channel} ({reason})",
+        deliveryUnconfirmed: "May have reached {channel}, but delivery could not be confirmed",
         deliveryReason: {
           stale_context: "the conversation expired",
           rate_limited: "sending too often",
@@ -1106,6 +1109,7 @@ export const pet = {
           rejected: "rejected by the recipient",
           expired: "waited too long and gave up",
           revoked: "withdrawn",
+          unconfirmed: "delivery not confirmed",
           unknown: "unknown reason",
         },
         sourcePhone: "Phone",

@@ -526,36 +526,47 @@ describe("decision prompts through the router", () => {
     expect(current.ownerSends[0]!.text).toContain("只允许这一次吗？直接回我就行。");
   });
 
-  test("a missed snapshot never makes a queued prompt stale; a live one without it does", async () => {
-    current = harness();
-    current.channels[1] = { id: "lark", label: "飞书", ready: "unavailable" };
-    await current.handler(SID, upsertArgs({ events: ["blocked"], channel: "lark" }));
-    const d = decisionRelay(current);
+  async function queuedPrompt(h: Harness) {
+    h.channels[1] = { id: "lark", label: "飞书", ready: "unavailable" };
+    await h.handler(SID, upsertArgs({ events: ["blocked"], channel: "lark" }));
+    const d = decisionRelay(h);
     d.raise();
     await settle();
-    await d.poll(() => current!.wiring.ledger.queued().length > 0);
-    const [queued] = current.wiring.ledger.queued();
-    current.channels[1] = {
+    await d.poll(() => h.wiring.ledger.queued().length > 0);
+    const [queued] = await h.wiring.ledger.queued();
+    h.channels[1] = {
       id: "lark",
       label: "飞书",
       ready: "ready",
       targetId: "lark:owner",
       isDirect: true,
     };
-    const owner = { channel: "lark", target: "dm-1", isDirectMessage: true };
+    return queued!;
+  }
+  const LARK_OWNER = { channel: "lark", target: "dm-1", isDirectMessage: true };
+
+  test("a missed snapshot never makes a queued prompt stale", async () => {
+    current = harness();
+    const queued = await queuedPrompt(current);
     // One failed snapshot: pending emptied, no pending-remove for the decision.
     current.pending.length = 0;
     current.setWorkerState("disconnected");
-    let replay = current.wiring.inboundReplay(owner)!;
-    expect((await replay.take()).map((notice) => notice.kind)).toEqual(["session.blocked"]);
-    replay.finish();
-    expect(current.wiring.ledger.get(queued!.id)?.delivery?.status).toBe("queued");
-    // A live snapshot without the decision: it was resolved.
-    current.setWorkerState("active");
-    replay = current.wiring.inboundReplay(owner)!;
-    expect(await replay.take()).toEqual([]);
-    replay.finish();
-    expect(current.wiring.ledger.get(queued!.id)?.delivery).toMatchObject({
+    await current.wiring.resendMissed(LARK_OWNER);
+    await current.idle();
+    expect(current.ownerSends).toEqual([
+      expect.objectContaining({ targetId: "lark:owner", text: expect.stringMatching(/^补发 · /u) }),
+    ]);
+    expect((await current.wiring.ledger.get(queued.id))?.delivery?.status).toBe("accepted");
+  });
+
+  test("a live snapshot without the decision revokes its queued prompt", async () => {
+    current = harness();
+    const queued = await queuedPrompt(current);
+    current.pending.length = 0;
+    await current.wiring.resendMissed(LARK_OWNER);
+    await current.idle();
+    expect(current.ownerSends).toEqual([]);
+    expect((await current.wiring.ledger.get(queued.id))?.delivery).toMatchObject({
       status: "revoked",
       error: "resolved",
     });
@@ -600,13 +611,8 @@ describe("decision prompts through the router", () => {
       targetId: "lark:owner",
       isDirect: true,
     };
-    const replay = current.wiring.inboundReplay({
-      channel: "lark",
-      target: "dm-1",
-      isDirectMessage: true,
-    })!;
-    expect(await replay.take()).toEqual([]);
-    replay.finish();
+    await current.wiring.resendMissed(LARK_OWNER);
+    await current.idle();
     expect(current.ownerSends).toEqual([]);
   });
 });

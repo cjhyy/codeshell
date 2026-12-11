@@ -107,6 +107,13 @@ describe("PetDeliveryStatusTip", () => {
     expect(html({ channel: "wechat", state: "failed" })).toContain("原因不明");
   });
 
+  test("a send the outbox could not confirm is not called a failure", () => {
+    const unconfirmed = html({ channel: "wechat", state: "failed", reason: "unconfirmed" });
+    expect(unconfirmed).toContain("可能已发到个人微信，但没能确认送达");
+    expect(unconfirmed).not.toContain("没能发到");
+    expect(unconfirmed).toContain("text-status-warn");
+  });
+
   test("a resent message says when it finally went out", () => {
     const sentAt = new Date(2026, 11, 11, 9, 5).getTime();
     expect(html({ channel: "wechat", state: "sent", sentAt })).toContain(

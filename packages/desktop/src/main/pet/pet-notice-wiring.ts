@@ -39,7 +39,7 @@ export type {
   PetNoticePowerEvents,
 } from "./pet-notice-decision-hooks.js";
 export type { PetNoticeWiringGateway } from "./pet-notice-outlets.js";
-export type { PetInboundOrigin, PetInboundReplay, PetPendingNotice } from "./pet-notice-replay.js";
+export type { PetInboundOrigin } from "./pet-notice-replay.js";
 export {
   DEFAULT_QUIET_HOURS,
   parsePetNotificationSettings,
@@ -136,6 +136,7 @@ export function wirePetNotices(deps: PetNoticeWiringDeps): PetNoticeWiring {
     outlets,
     ...(deps.imTimeoutMs !== undefined ? { imTimeoutMs: deps.imTimeoutMs } : {}),
     ...(deps.timezoneOffsetMin ? { timezoneOffsetMin: deps.timezoneOffsetMin } : {}),
+    ...(deps.chat ? { chat: deps.chat } : {}),
     media: mediaStore,
     log,
   });
@@ -377,7 +378,12 @@ export function wirePetNotices(deps: PetNoticeWiringDeps): PetNoticeWiring {
         .then(() =>
           disposed
             ? undefined
-            : router.applyOutboxResult(result.deliveryKey, result.outcome, result.error),
+            : router.applyOutboxResult(
+                result.deliveryKey,
+                result.outcome,
+                result.error,
+                result.reason,
+              ),
         )
         .catch((error) => log("pet.notice.outbox_result_failed", { error: errorText(error) }));
     },
@@ -409,7 +415,8 @@ export function wirePetNotices(deps: PetNoticeWiringDeps): PetNoticeWiring {
       }),
     notifyTaskClosed: closure.notifyTaskClosed,
     armDelegationRule: closure.armDelegationRule,
-    inboundReplay: replay.inboundReplay,
+    resendMissed: replay.resendMissed,
+    sendMessage: (message) => track(router.sendMessage(message)),
     decisions: decisions.hooks,
     externalDecisions,
     deliveries,

@@ -35,6 +35,7 @@ import {
   rememberSettled,
   type OutboxDeliveryOutcome,
   type OutboxDeliveryResult,
+  type OutboxRefusalReason,
   type OutboxRelayReport,
   type OutboxSettledDelivery,
 } from "./im-gateway-outbox-deliveries.js";
@@ -42,6 +43,7 @@ import {
 export type {
   OutboxDeliveryOutcome,
   OutboxDeliveryResult,
+  OutboxRefusalReason,
 } from "./im-gateway-outbox-deliveries.js";
 
 export const DESKTOP_CONTROL_PROTOCOL_VERSION = CONTRACTS.desktopControl;
@@ -143,6 +145,13 @@ export interface GatewayControlEventInput {
    * Absent: retried until delivered (the at-least-once events).
    */
   maxAttempts?: number;
+  /**
+   * One of Mimi's messages: refused because the conversation must be written
+   * to first (or the bot's login expired), it settles `failed` at once with
+   * that reason instead of retrying, and her notice queue resends it when
+   * the owner writes again.
+   */
+  waitsForOwner?: true;
 }
 
 export interface GatewayControlEventAttachment {
@@ -571,9 +580,15 @@ export class GatewayControlServer {
       }
       await this.commitOutbox({
         events,
-        settled: this.settle(event.deliveryKey!, decision.outcome, decision.error, now),
+        settled: this.settle(
+          event.deliveryKey!,
+          decision.outcome,
+          decision.error,
+          now,
+          decision.reason,
+        ),
       });
-      this.notifyResult(event.deliveryKey!, decision.outcome, decision.error);
+      this.notifyResult(event.deliveryKey!, decision.outcome, decision.error, decision.reason);
       return true;
     });
   }
@@ -637,19 +652,35 @@ export class GatewayControlServer {
     outcome: OutboxDeliveryOutcome,
     error: string | undefined,
     now: number,
+    reason?: OutboxRefusalReason,
   ): Map<string, OutboxSettledDelivery> {
     return rememberSettled(
       this.settled,
       deliveryKey,
-      { outcome, at: now, ...(error ? { error: error.slice(0, 500) } : {}) },
+      {
+        outcome,
+        at: now,
+        ...(error ? { error: error.slice(0, 500) } : {}),
+        ...(reason ? { reason } : {}),
+      },
       now,
     );
   }
 
-  private notifyResult(deliveryKey: string, outcome: OutboxDeliveryOutcome, error?: string): void {
+  private notifyResult(
+    deliveryKey: string,
+    outcome: OutboxDeliveryOutcome,
+    error?: string,
+    reason?: OutboxRefusalReason,
+  ): void {
     for (const listener of [...this.resultListeners]) {
       try {
-        listener({ deliveryKey, outcome, ...(error ? { error } : {}) });
+        listener({
+          deliveryKey,
+          outcome,
+          ...(error ? { error } : {}),
+          ...(reason ? { reason } : {}),
+        });
       } catch (failure) {
         dlog("main", "im_gateway.event_result_listener.failed", { error: String(failure) });
       }
@@ -1219,7 +1250,8 @@ export class GatewayControlServer {
       const served = pending.flatMap((event) => this.eventForDelivery(event, now) ?? []);
       for (const event of served) this.servedAt.set(event.id, now);
       return {
-        events: served.map(({ closed: _closed, ...event }) => event),
+        // Whether a refusal waits for the owner is Desktop's policy, not the relay's.
+        events: served.map(({ closed: _closed, waitsForOwner: _owner, ...event }) => event),
         cursor: pending.at(-1)?.id ?? after,
       };
     };
@@ -1490,9 +1522,11 @@ export function parseGatewayControlEvent(value: unknown): GatewayControlEvent {
       "target",
       "expiresAt",
       "maxAttempts",
+      "waitsForOwner",
       "attempt",
       "closed",
     ]) ||
+    (value.waitsForOwner !== undefined && value.waitsForOwner !== true) ||
     (value.expiresAt !== undefined && !Number.isSafeInteger(value.expiresAt)) ||
     (value.maxAttempts !== undefined &&
       (!Number.isSafeInteger(value.maxAttempts) ||
@@ -1541,6 +1575,7 @@ export function parseGatewayControlEvent(value: unknown): GatewayControlEvent {
       : { target: { ...(value.target as { channel: string; target: string }) } }),
     ...(value.expiresAt === undefined ? {} : { expiresAt: value.expiresAt as number }),
     ...(value.maxAttempts === undefined ? {} : { maxAttempts: value.maxAttempts as number }),
+    ...(value.waitsForOwner === true ? { waitsForOwner: true as const } : {}),
     ...(value.attempt === undefined ? {} : { attempt: value.attempt as number }),
     ...(value.closed === undefined
       ? {}

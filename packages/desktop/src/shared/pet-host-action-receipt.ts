@@ -15,18 +15,7 @@ export interface PetHostActionReplacementDisplayMetadata {
   deliveryChannel?: string;
 }
 
-/** Single source for the durable outbound receipt rendered by Electron main. */
-export function formatPetHostActionOutboundAcceptedReceipt(
-  label: string,
-  attachmentCount: number,
-): string {
-  const subject = attachmentCount > 0 ? `消息和 ${attachmentCount} 个附件` : "消息";
-  return label
-    ? `${subject}已提交到 ${label}，${PET_HOST_ACTION_OUTBOUND_ACCEPTED_SUFFIX}`
-    : `${subject}已提交，${PET_HOST_ACTION_OUTBOUND_ACCEPTED_SUFFIX}`;
-}
-
-/** Match both current structured wording and receipts already stored by older builds. */
+/** Match the outbound receipts older builds stored under the plain receipt id. */
 export function isLegacyPetHostActionReplacementReceiptText(text: string): boolean {
   return text.split("\n").some((line) => {
     if (line.startsWith(PET_HOST_ACTION_OUTBOUND_FAILURE_PREFIX)) return true;

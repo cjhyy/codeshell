@@ -263,6 +263,20 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       },
       onWorkerLost: (keep) => sessionOutcomeDeriver.reset(keep),
       lastUserMessage,
+      // Every IM notice is a row of Mimi's chat, and its delivery is written back there.
+      chat: {
+        notice: async (id, text, delivery) => {
+          const added = await desktopHost.callBusiness("mimi/chat.append", {
+            entries: [{ id, who: "mimi", kind: "notice", text, delivery }],
+          });
+          // Already a row (a resend): only its delivery moves.
+          if (!added.lines.length)
+            await desktopHost.callBusiness("mimi/chat.update", { id, patch: { delivery } });
+        },
+        setDelivery: (id, delivery) =>
+          desktopHost.callBusiness("mimi/chat.update", { id, patch: { delivery } }),
+        result: (key, update) => desktopHost.callBusiness("mimi/chat.delivery", { key, update }),
+      },
     });
     petNotices = notices;
     const writePetNotificationSettings = async (notifications: Record<string, unknown>) => {

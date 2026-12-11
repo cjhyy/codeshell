@@ -1,4 +1,4 @@
-import type { ChannelCapabilities } from "./channel.js";
+import type { ChannelCapabilities, DeliveryFailureReason } from "./channel.js";
 
 /**
  * 2: outbox events may expire, be revoked and carry a delivery budget; the
@@ -65,6 +65,8 @@ export interface DesktopControlEventResult {
   /** failed: every failed send was on a channel that collapses resends with the same client id. */
   idempotent?: boolean;
   error?: string;
+  /** failed: why the platform refused, when a send was refused for a known reason. */
+  reason?: DeliveryFailureReason;
 }
 
 export interface DesktopControlEventAttachment {

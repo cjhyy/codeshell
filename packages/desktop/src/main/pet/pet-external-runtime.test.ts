@@ -199,7 +199,9 @@ describe("actual external Mimi runtime composition", () => {
         ...request,
         profileParams: {
           ...request.profileParams,
-          runtimeContext: { pendingNotices: [{ kind: "session.done", body: untrustedTitle }] },
+          runtimeContext: {
+            recentProactive: { notices: [{ kind: "brief.morning", text: untrustedTitle }] },
+          },
           ledgerContext: { workspaces: [{ id: "workspace-a", name: "Workspace" }] },
         },
       }),
@@ -208,11 +210,11 @@ describe("actual external Mimi runtime composition", () => {
     const serialized = input.split("<pet-world>\n")[1]!.split("\n</pet-world>")[0]!;
     const world = JSON.parse(serialized);
     expect(world.workspaces).toEqual([{ id: "workspace-a", name: "Workspace" }]);
-    expect(world.pendingNotices[0].body).toBe(untrustedTitle);
+    expect(world.recentProactive.notices[0].text).toBe(untrustedTitle);
     expect(input.match(/<\/pet-world>/gu)).toHaveLength(1);
     const messages = new SessionManager().resume("pet-external").transcript.getEvents("message");
     expect(messages.find((event) => event.data.role === "user")?.data.content).toBe(request.task);
-    expect(JSON.stringify(messages)).not.toContain("pendingNotices");
+    expect(JSON.stringify(messages)).not.toContain("recentProactive");
   });
 
   test.each(["codex/gpt-6.1-sol", "claude-code/sonnet"])(

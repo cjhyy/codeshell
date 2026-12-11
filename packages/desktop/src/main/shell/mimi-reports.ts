@@ -106,6 +106,7 @@ export function connectMimiTasks({
       await notices.notifyTaskClosed(task, {
         ...(userMessageId && { answeredInChat: true, continued }),
         ...(enriched ? { text: enriched.text } : {}),
+        ...(row && { chatRow: row.id }),
         ...(enriched && (enriched.button || enriched.attachments.length > 0)
           ? {
               media: {
@@ -169,37 +170,41 @@ export function subscribeMimiReports({
         },
         task,
       );
-      let shown: Awaited<ReturnType<MimiReportEndpoints["render"]>> | undefined;
-      if (!event.deliveryRequest) {
-        // Mimi's draft for an IM-started task's origin; the delivery plan
-        // names everyone else, and the router sends (quiet hours, caps, digest).
-        const enriched = report.routedToOrigin
+      // Mimi's draft for an IM-started task's origin, or (a Session asked her
+      // to deliver it) what she sent: one row of her chat, written before the
+      // send so the send's delivery is written back to it.
+      const shown = event.deliveryRequest
+        ? report.hostActions?.length
+          ? await reports.render(report.text, report.hostActions, { attachmentKinds: [] })
+          : undefined
+        : report.routedToOrigin
           ? await reports.render(report.text, report.hostActions, {
               attachmentKinds: task?.completionTarget?.replyAttachmentKinds,
             })
           : undefined;
-        shown = enriched;
+      const row = shown && mimiReplyRow(`report:${event.reportId}`, shown);
+      const written =
+        row &&
+        (await reports.chat([row]).then(
+          () => true,
+          (error: unknown) => {
+            dlog("main", "pet.report.chat.failed", {
+              reportId: event.reportId,
+              error: String(error),
+            });
+            return false;
+          },
+        ));
+      if (!event.deliveryRequest)
+        // The delivery plan names everyone else; the router sends (quiet hours, caps, digest).
         await notices.notifySessionReport({
           sessionId: event.sessionId,
           reportId: event.reportId,
           message: event.message,
           ...(task ? { task } : {}),
-          ...(enriched ? { composed: enriched } : {}),
+          ...(shown ? { composed: shown } : {}),
+          ...(row && written ? { chatRow: row.id } : {}),
         });
-      } else if (report.hostActions?.length) {
-        // A Session asked Mimi to deliver this report; what she sent is the row.
-        shown = await reports.render(report.text, report.hostActions, { attachmentKinds: [] });
-      }
-      const row = shown && mimiReplyRow(`report:${event.reportId}`, shown);
-      if (row)
-        await reports
-          .chat([row])
-          .catch((error) =>
-            dlog("main", "pet.report.chat.failed", {
-              reportId: event.reportId,
-              error: String(error),
-            }),
-          );
       await deliveredPetReports.mark(event.reportId);
       dlog("main", "pet.report.delivered_to_mimi", {
         reportId: event.reportId,

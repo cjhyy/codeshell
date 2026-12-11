@@ -42,4 +42,4 @@ export interface DispatchConfiguration {
 type ChatCommand = Extract<PetDispatchCommand, { type: "chat" }>;
 export type WiredMimiCommand =
   | Exclude<PetDispatchCommand, ChatCommand>
-  | (Omit<ChatCommand, "pendingNotices" | "onAdmitted"> & { noticeSource?: string });
+  | Omit<ChatCommand, "onAdmitted">;

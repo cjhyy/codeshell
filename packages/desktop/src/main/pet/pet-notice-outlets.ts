@@ -199,17 +199,24 @@ export function createNoticeOutlets(deps: PetNoticeOutletDeps): PetNoticeOutletS
         destination = { channel, target: recipient, ...(accountId && { accountId }), ...(threadId && { threadId }) };
       } else {
         const live = await deps.gateway.liveOwnerChannel?.(channel);
+        // A target Mimi picked (SendMessage) stays hers; otherwise the channel's own.
+        const pinned = target.targetId;
+        const viaLive =
+          deps.gateway.liveOwnerChannel !== undefined &&
+          (pinned === undefined || live?.target.id === pinned);
         const targetId =
-          live?.target.id ?? ownerChannels().find((entry) => entry.id === channel)?.targetId;
-        const ownerTarget = deps.gateway.liveOwnerChannel
+          pinned ??
+          live?.target.id ??
+          ownerChannels().find((entry) => entry.id === channel)?.targetId;
+        const ownerTarget = viaLive
           ? live?.target
           : ownerTargets().find((entry) => entry.id === targetId);
-        const resolved = deps.gateway.liveOwnerChannel
+        const resolved = viaLive
           ? live?.address
           : targetId && deps.gateway.resolveOwnerTarget?.(targetId);
         if (!resolved) return { accepted: false, error: "no-owner-target" };
         destination = resolved;
-        if (live)
+        if (viaLive && live)
           owner = {
             targetId: live.target.id,
             nonDirectBody: live.target.isDirect ? payload.nonDirectBody : undefined,
@@ -236,6 +243,9 @@ export function createNoticeOutlets(deps: PetNoticeOutletDeps): PetNoticeOutletS
           target: destination,
           ...(payload.expiresAt !== undefined ? { expiresAt: payload.expiresAt } : {}),
           ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+          // Refused until the owner writes again: settled at once, and the
+          // router resends it word for word on their next message.
+          waitsForOwner: true,
         },
         owner,
       );

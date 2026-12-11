@@ -8,6 +8,7 @@ import {
 import type { PetChatControlRequest, PetChatControlResult } from "../im-gateway-control-server.js";
 import { resolveNoRepoCwd } from "../agent-bridge.js";
 import type { PetNoticeWiring } from "../pet/pet-notice-wiring.js";
+import { resendMissedFirst } from "../pet/pet-notice-replay.js";
 import type { PetImDecisions } from "../pet/pet-im-decisions.js";
 import type { NativeMimiDispatch } from "../desktop-host/mimi-dispatch-client.js";
 import type { MimiDispatchService } from "../../shared/mimi-dispatch.js";
@@ -67,6 +68,9 @@ export async function dispatchGatewayPetChat(
   const dispatcher = options.dispatcher();
   if (!dispatcher) throw new Error("Mimi Pet 尚未就绪，请稍后重试");
   const sessionId = await dispatcher.getSessionId();
+  // The owner just wrote, so this conversation can be written to again: what
+  // it missed goes out first, word for word, ahead of any answer to this message.
+  await resendMissedFirst(options.notices()?.resendMissed(request.origin));
   // A reply to an open item (a decision prompt, a goal pause, a result) is read
   // against those items first, before Mimi, a Session binding or the chat
   // scheduler can take it as a new task or as inferred authorization.
@@ -75,41 +79,30 @@ export async function dispatchGatewayPetChat(
     await recordDecisionReply(options, request, mobileApp, decisionReply);
     return { text: decisionReply, petSessionId: sessionId };
   }
-  // "交给 Mimi": Mimi's turn gets the notice's data with the owner's request;
-  // the item is used once that turn is dispatched, and freed if it never is.
   try {
     const attachments = await stageGatewayAttachments(request, sessionId);
-    const replay = options.notices()?.inboundReplay(request.origin);
-    try {
-      return await options.host.gatewayTurn(
-        {
-          sessionId,
-          message: request.message,
-          origin: request.origin,
-          ...(request.typingRequestId && { typingRequestId: request.typingRequestId }),
-          ...(mobileApp && {
-            entrance: "mobile-app" as const,
-            ...(mobileApp.clientMessageId && { clientMessageId: mobileApp.clientMessageId }),
-          }),
-          handoff: decisionReply?.handoff,
-          ...(decisionReply?.referencedTaskId && {
-            referencedTaskId: decisionReply.referencedTaskId,
-          }),
-          attachments,
-        },
-        {
-          submitted: () => mobileApp?.accepted?.(),
-          dispatched: () => {
-            replay?.finish();
-            void decisionReply?.dispatched();
-          },
-          attachmentsSent: () => markAttachmentsSent(resolveNoRepoCwd(), sessionId, attachments),
-        },
-        replay,
-      );
-    } finally {
-      replay?.finish();
-    }
+    return await options.host.gatewayTurn(
+      {
+        sessionId,
+        message: request.message,
+        origin: request.origin,
+        ...(request.typingRequestId && { typingRequestId: request.typingRequestId }),
+        ...(mobileApp && {
+          entrance: "mobile-app" as const,
+          ...(mobileApp.clientMessageId && { clientMessageId: mobileApp.clientMessageId }),
+        }),
+        handoff: decisionReply?.handoff,
+        ...(decisionReply?.referencedTaskId && {
+          referencedTaskId: decisionReply.referencedTaskId,
+        }),
+        attachments,
+      },
+      {
+        submitted: () => mobileApp?.accepted?.(),
+        dispatched: () => void decisionReply?.dispatched(),
+        attachmentsSent: () => markAttachmentsSent(resolveNoRepoCwd(), sessionId, attachments),
+      },
+    );
   } finally {
     decisionReply?.abandoned();
   }

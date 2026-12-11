@@ -93,25 +93,10 @@ describe("petNoticeWorld", () => {
     ]);
   });
 
-  test("a failing source leaves the turn without it; pending notices are taken once", async () => {
-    let taken = 0;
-    const world = await petNoticeWorld(
-      {
-        type: "chat",
-        message: "hi",
-        pendingNotices: {
-          take: async () => {
-            taken += 1;
-            return [{ kind: "session.done", body: "做完了" }];
-          },
-          started: () => undefined,
-        },
-      },
-      async () => {
-        throw new Error("ledger unreadable");
-      },
-    );
-    expect(taken).toBe(1);
-    expect(world).toEqual({ pendingNotices: [{ kind: "session.done", body: "做完了" }] });
+  test("a failing source leaves the turn without it", async () => {
+    const world = await petNoticeWorld({ type: "chat", message: "hi" }, async () => {
+      throw new Error("ledger unreadable");
+    });
+    expect(world).toEqual({});
   });
 });

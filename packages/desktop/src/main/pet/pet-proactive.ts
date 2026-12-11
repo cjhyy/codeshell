@@ -234,6 +234,19 @@ export function createPetProactive(deps: PetProactiveDeps): PetProactive {
         onError: onError("pet.proactive.brief_model_failed"),
       },
     );
+    // Also in Mimi's chat: an IM-only brief would otherwise leave the desktop
+    // with nothing to show when the owner comes back. Display-only, no popup.
+    // Written first, so its IM delivery is written back to it.
+    const chatRow = `brief:${kind}:${today}`;
+    const shown = deps.showInChat
+      ? await deps
+          .showInChat({ key: chatRow, text: `【${name}】\n${written.text}` })
+          .then(() => true)
+          .catch((error: unknown) => {
+            onError("pet.proactive.brief_chat_failed")(error);
+            return false;
+          })
+      : false;
     const decision = await deps.submit({
       kind: `brief.${kind}`,
       priority: "P1",
@@ -253,6 +266,7 @@ export function createPetProactive(deps: PetProactiveDeps): PetProactive {
         })),
       },
       body: written.text,
+      ...(shown && { chatRow }),
       attention: "always",
       channel: "auto",
       target: { kind: "owner" },
@@ -265,12 +279,6 @@ export function createPetProactive(deps: PetProactiveDeps): PetProactive {
       return outcome(`${name}未发出（${decision.reason}）。`, "failed");
     }
     await deps.state.change({ type: "markBrief", kind, at, day: today });
-    // Also in Mimi's chat: an IM-only brief would otherwise leave the desktop
-    // with nothing to show when the owner comes back. Display-only, no popup.
-    if (deps.showInChat)
-      await deps
-        .showInChat({ key: `brief:${kind}:${today}`, text: `【${name}】\n${written.text}` })
-        .catch(onError("pet.proactive.brief_chat_failed"));
     deps.log("pet.proactive.brief_sent", {
       kind,
       records: facts.records.length,

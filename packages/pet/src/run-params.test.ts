@@ -1,11 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { PET_BEHAVIOR_PROFILE } from "./profile.js";
-import {
-  PET_PENDING_NOTICE_BODY_MAX,
-  PET_PENDING_NOTICES_MAX,
-  petRunOptionsFrom,
-  validatePetRunParams,
-} from "./run-params.js";
+import { PET_BEHAVIOR_PROFILE, PET_SYSTEM_PROMPT } from "./profile.js";
+import { petRunOptionsFrom, validatePetRunParams } from "./run-params.js";
 
 describe("validatePetRunParams", () => {
   test("accepts only bounded stable voice context", () => {
@@ -48,39 +43,15 @@ describe("validatePetRunParams", () => {
     expect(run({ runtimeContext: [], ledgerContext: {} })).toContain("runtimeContext");
     expect(run({ runtimeContext: { text: "<".repeat(6_000) } })).toContain("runtimeContext");
     expect(run({ ledgerContext: { text: "<".repeat(22_000) } })).toContain("ledgerContext");
-    expect(run({ runtimeContext: { pendingNotices: [{ body: "missing kind" }] } })).toContain(
-      "pendingNotices",
-    );
     expect(
       validatePetRunParams({ behaviorMode: "pet", kind: "pet", petRuntimeContext: {} }),
     ).toContain("petRuntimeContext");
   });
 
-  test("bounds pendingNotices in the runtime context", () => {
-    const run = (pendingNotices: unknown) =>
-      validatePetRunParams({
-        behaviorMode: "pet",
-        kind: "pet",
-        profileParams: { runtimeContext: JSON.stringify({ pendingNotices }) },
-      });
-    expect(
-      run([
-        { kind: "session.done", title: "修登录", body: "「修登录」做完了" },
-        { kind: "session.blocked", body: "等你决定" },
-      ]),
-    ).toBeNull();
-    const invalid = "profileParams.runtimeContext.pendingNotices is invalid";
-    expect(run({})).toBe(invalid);
-    expect(
-      run(Array.from({ length: PET_PENDING_NOTICES_MAX + 1 }, () => ({ kind: "k", body: "b" }))),
-    ).toBe(invalid);
-    expect(run([{ kind: "session.done" }])).toBe(invalid);
-    expect(run([{ kind: "session.done", body: "x".repeat(PET_PENDING_NOTICE_BODY_MAX + 1) }])).toBe(
-      invalid,
-    );
-    expect(run([{ kind: "session.done", body: "ok", extra: 1 }])).toBe(invalid);
-    expect(run([{ kind: "", body: "ok" }])).toBe(invalid);
-    expect(run([{ kind: "session.done", title: 3, body: "ok" }])).toBe(invalid);
+  test("no longer reads missed notices from the runtime context", () => {
+    // What an IM conversation missed is resent word for word before the turn;
+    // Mimi is not asked to retell it.
+    expect(PET_SYSTEM_PROMPT).not.toContain("pendingNotices");
   });
 
   test("rejects malformed canonical workspaces", () => {

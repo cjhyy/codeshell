@@ -232,7 +232,10 @@ export class TelegramAdapter implements ChannelAdapter {
     if (!response.ok || !result.ok) {
       const message = result.description ?? `Telegram ${method} 失败（HTTP ${response.status}）`;
       // Telegram answered with an error (chat not found, bot blocked, 429…): nothing was sent.
-      throw response.status >= 500 ? new Error(message) : new NotDeliveredError(message);
+      if (response.status >= 500) throw new Error(message);
+      throw new NotDeliveredError(message, {
+        reason: response.status === 429 ? "rate_limited" : "rejected",
+      });
     }
     return result.result as T;
   }

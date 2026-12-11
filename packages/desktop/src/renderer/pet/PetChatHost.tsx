@@ -304,6 +304,8 @@ export function PetDeliveryStatusTip({ delivery }: { delivery: MimiChatDelivery 
   const { t } = useT();
   const channel = channelName(delivery.channel);
   const reason = t(`pet.chat.deliveryReason.${delivery.reason ?? "unknown"}`);
+  // Not a failure for sure: it may have gone out, it just was never confirmed.
+  const unconfirmed = delivery.state === "failed" && delivery.reason === "unconfirmed";
   const text =
     delivery.state === "sent"
       ? delivery.sentAt !== undefined
@@ -313,7 +315,9 @@ export function PetDeliveryStatusTip({ delivery }: { delivery: MimiChatDelivery 
         ? t("pet.chat.deliverySending", { channel })
         : delivery.state === "waiting"
           ? t("pet.chat.deliveryWaiting", { channel, reason })
-          : t("pet.chat.deliveryFailed", { channel, reason });
+          : unconfirmed
+            ? t("pet.chat.deliveryUnconfirmed", { channel })
+            : t("pet.chat.deliveryFailed", { channel, reason });
   const Icon =
     delivery.state === "sent"
       ? CheckCircle2
@@ -328,10 +332,10 @@ export function PetDeliveryStatusTip({ delivery }: { delivery: MimiChatDelivery 
         "mt-2 flex items-center gap-1.5 border-t border-border/50 pt-2 text-[11px] font-medium leading-4",
         delivery.state === "sent"
           ? "text-status-ok"
-          : delivery.state === "failed"
-            ? "text-status-err"
-            : delivery.state === "waiting"
-              ? "text-status-warn"
+          : delivery.state === "waiting" || unconfirmed
+            ? "text-status-warn"
+            : delivery.state === "failed"
+              ? "text-status-err"
               : "text-muted-foreground",
       )}
       role="status"

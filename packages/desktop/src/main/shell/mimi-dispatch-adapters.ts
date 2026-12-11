@@ -6,7 +6,7 @@ import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-mode
 import { type PetNoticeWiring } from "../pet/pet-notice-wiring.js";
 import { wireMimiNoticeTools } from "../pet/pet-mimi-notice-tools.js";
 import { archivePetSessionsBySelector } from "../pet/pet-session-archive.js";
-import { materializeOutgoingAttachments } from "@cjhyy/code-shell-chat";
+import { parseNoticeMedia } from "../pet/pet-notice-types.js";
 import { type SessionBridgeWiring } from "../pet/session-bridge-wiring.js";
 import { createPetExternalRuntime } from "../pet/pet-external-runtime.js";
 import { taskInboxPetView } from "../task-inbox/task-inbox-pet-view.js";
@@ -155,19 +155,33 @@ export function connectMimiDispatch({
         ) {
           throw new Error("invalid outbound message request");
         }
-        const attachmentMetadata = await inspectKnownReplyAttachments(paths as string[]);
-        const attachments = await materializeOutgoingAttachments(attachmentMetadata);
-        const target = await imGatewayService.sendOwnerMessage(targetId, text, attachments);
+        const target = imGatewayService
+          .listOwnerMessageTargets()
+          .find((entry) => entry.id === targetId);
+        if (!target) throw new Error("消息目标未授权、已移除或 Gateway 尚未运行");
+        const media = parseNoticeMedia({
+          attachments: await inspectKnownReplyAttachments(paths as string[]),
+        });
+        // Mimi's message goes the way her notices go: through the gateway
+        // outbox, as its own row of her chat with its delivery state, and
+        // resent word for word when the owner writes again after a refusal.
+        const sent = await notices.sendMessage({
+          channel: target.channel,
+          targetId: target.id,
+          text: text.trim(),
+          ...(media && { media }),
+        });
+        if (sent !== "accepted")
+          throw new Error(
+            `${target.label}现在发不出去；主人下次在${target.label}发消息时会原样补发`,
+          );
+        const attachmentCount = media?.attachments?.length ?? 0;
         return {
           targetId: target.id,
           channel: target.channel,
           label: target.label,
           accepted: true,
-          // Carry the delivered body back so the Mimi bubble can show what was
-          // actually sent instead of a bare receipt. Only reached once
-          // sendOwnerMessage resolved, so this text is what the platform took.
-          text: text.trim(),
-          ...(attachments.length > 0 ? { attachmentCount: attachments.length } : {}),
+          ...(attachmentCount > 0 ? { attachmentCount } : {}),
         };
       },
       gatewayReply: async (payload) => {

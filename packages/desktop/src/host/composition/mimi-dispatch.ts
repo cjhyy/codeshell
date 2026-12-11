@@ -347,18 +347,11 @@ export class HostedMimiDispatch {
             case "reportLongTaskClosure":
               return manager.reportLongTaskClosure(args[0]);
             case "gatewayTurn": {
-              const [input, token, replay] = args;
-              if (typeof token !== "string" || typeof replay !== "boolean")
-                throw Error("Invalid gateway turn");
+              const [input, token] = args;
+              if (typeof token !== "string") throw Error("Invalid gateway turn");
               return runMimiGatewayTurn(input, {
                 ...this.replies,
                 manager,
-                ...(replay && {
-                  pending: {
-                    take: () => native("takePending")(token),
-                    started: () => native("pendingStarted")(token),
-                  },
-                }),
                 native: {
                   submitted: () => native("gatewaySubmitted")(token),
                   dispatched: () => native("gatewayDispatched")(token),
@@ -369,18 +362,7 @@ export class HostedMimiDispatch {
               });
             }
             case "dispatch": {
-              const cmd = args[0] as WiredMimiCommand;
-              if (cmd.type !== "chat") return manager.dispatch(cmd);
-              const { noticeSource, ...chat } = cmd;
-              const command: PetDispatchCommand = {
-                ...chat,
-                ...(noticeSource && {
-                  pendingNotices: {
-                    take: () => native("takePending")(noticeSource),
-                    started: () => native("pendingStarted")(noticeSource),
-                  },
-                }),
-              };
+              const command = args[0] as WiredMimiCommand;
               if (command.type !== "chat" || command.hostWake || !command.clientMessageId)
                 return manager.dispatch(command);
               return this.desktopTurn(manager, command);

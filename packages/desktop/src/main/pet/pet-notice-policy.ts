@@ -131,6 +131,8 @@ export type RouteReason =
   | "bound-reply-delivered"
   /** Router-only: the owner put the notice off; its held copy goes out at its time. */
   | "deferred"
+  /** Router-only: one of Mimi's own messages (SendMessage), never routed by this policy. */
+  | "mimi-message"
   | "desktop-channel"
   | "named-im"
   | "im-unbound"

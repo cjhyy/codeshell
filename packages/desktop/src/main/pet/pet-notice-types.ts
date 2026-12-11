@@ -4,6 +4,7 @@ import type { PetLongTaskCompletionTarget } from "@cjhyy/code-shell-pet";
 import type { NoticeAttention, NoticeChannel } from "@cjhyy/code-shell-pet/protocol";
 import type { NoticeActions, NoticeActionsInput } from "./pet-notice-action-codes.js";
 import type { NoticeFacts } from "./pet-notice-compose.js";
+import type { NoticeChatLog } from "./pet-notice-chat.js";
 import type {
   NoticeDecisionPrompt,
   NoticeDecisionPromptPatch,
@@ -62,7 +63,8 @@ export interface PetAttentionOptions {
 /** Where an IM notice is addressed: the IM conversation it came from, or the owner. */
 export type NoticeTarget =
   | { kind: "route"; route: PetLongTaskCompletionTarget }
-  | { kind: "owner" };
+  /** `targetId`: the owner target Mimi picked (SendMessage); otherwise the channel's own. */
+  | { kind: "owner"; targetId?: string };
 
 /**
  * One file a notice carries, as a validated descriptor. Once the router has
@@ -180,6 +182,12 @@ export interface NoticeSubmission {
   reply?: boolean;
   /** The chat sender yielded this reply. The router must persist its delivery before acknowledging it. */
   claimedChatReply?: boolean;
+  /**
+   * The row of Mimi's chat this notice already is (a closure, report or brief
+   * its writer added before submitting): an IM send writes its delivery
+   * there. Without it the send adds its own `notice:<recordId>` row.
+   */
+  chatRow?: string;
   /** Files / URL action sent with the text; such a notice is never digested or merged. */
   media?: NoticeMedia;
   /**
@@ -243,6 +251,9 @@ export interface NoticeImPayload {
   expiresAt?: number;
 }
 
+/** Why the channel refused a send, as the relay reports it. */
+export type NoticeRefusalReason = "stale_context" | "auth_expired" | "rate_limited" | "rejected";
+
 /** A gateway outbox delivery's final result, as the outbox reports it. */
 export type NoticeOutboxOutcome =
   | "delivered"
@@ -257,7 +268,7 @@ export type NoticeOutboxState =
   | "pending"
   /** The outbox has not been read yet (the control server is starting): ask again later. */
   | "not-ready"
-  | { outcome: NoticeOutboxOutcome; error?: string };
+  | { outcome: NoticeOutboxOutcome; error?: string; reason?: NoticeRefusalReason };
 
 /** What one submission did: the routing decision and, when IM was tried, the send. */
 export interface NoticeSubmitResult {
@@ -376,15 +387,6 @@ export interface NoticeConversation {
   isDirectMessage?: boolean;
 }
 
-/** A queued notice handed back for Mimi's next turn: text plus a few capped fields. */
-export interface ReplayedNotice {
-  id: string;
-  kind: string;
-  sessionId?: string;
-  title?: string;
-  body: string;
-}
-
 export interface PetNoticeRouterOptions extends Pick<
   PetAttentionOptions,
   "now" | "setTimeout" | "clearTimeout"
@@ -409,8 +411,8 @@ export interface PetNoticeRouterOptions extends Pick<
   timezoneOffsetMin?: (ms: number) => number;
   /** An IM send that has not answered by then counts as failed (default 30 s). */
   imTimeoutMs?: number;
-  /** How long replayed notices stay withheld without markReplayed/releaseReplay (default 10 min). */
-  replayHoldMs?: number;
+  /** Mimi's chat log: every IM send is a row there, with its delivery state. */
+  chat?: NoticeChatLog;
   /** Copies a notice's files per record; without it attachments are read from their paths. */
   media?: NoticeMediaFreezer;
   log?: (event: string, data: Record<string, unknown>) => void;
@@ -434,9 +436,13 @@ export function unpackFacts(raw: unknown): {
   /** The channel the notice asked for; absent means "auto". */
   channel?: NoticeChannel;
   media?: NoticeMedia;
+  /** See {@link NoticeSubmission.chatRow}. */
+  chatRow?: string;
+  /** See {@link NoticeSubmission.reply}. */
+  reply?: true;
 } {
   if (!isObject(raw)) return { facts: {}, target: { kind: "owner" } };
-  const { target, media: rawMedia, channel, ...facts } = raw;
+  const { target, media: rawMedia, channel, chatRow, reply, ...facts } = raw;
   const route = isObject(target) && target.kind === "route" ? target.route : undefined;
   const media = parseNoticeMedia(rawMedia);
   return {
@@ -444,9 +450,30 @@ export function unpackFacts(raw: unknown): {
     target:
       isObject(route) && typeof route.channel === "string" && typeof route.target === "string"
         ? { kind: "route", route: route as unknown as PetLongTaskCompletionTarget }
-        : { kind: "owner" },
+        : isObject(target) && typeof target.targetId === "string" && target.targetId
+          ? { kind: "owner", targetId: target.targetId }
+          : { kind: "owner" },
     ...(typeof channel === "string" && channel && channel !== "auto" ? { channel } : {}),
     ...(media ? { media } : {}),
+    ...(typeof chatRow === "string" && chatRow ? { chatRow } : {}),
+    ...(reply === true ? { reply: true as const } : {}),
+  };
+}
+
+/**
+ * Stored beside a notice's facts: what recovery, the digest and a resend
+ * need to rebuild its submission.
+ */
+export function packFacts(notice: NoticeSubmission): Record<string, unknown> {
+  return {
+    ...notice.facts,
+    target: notice.target,
+    // A held notice keeps the channel it asked for, so its digest goes there too.
+    ...(notice.channel !== "auto" ? { channel: notice.channel } : {}),
+    ...(notice.media ? { media: notice.media } : {}),
+    ...(notice.chatRow ? { chatRow: notice.chatRow } : {}),
+    // An answer waits for the owner however long it takes (see staleReason).
+    ...(notice.reply ? { reply: true } : {}),
   };
 }
 
@@ -465,7 +492,8 @@ export function noticeDeliveryKey(claimKey: string, target: NoticeTarget): strin
 
 /** The IM address for `channel`: the origin route only when it lives on that channel. */
 export function imTarget(target: NoticeTarget, channel: string): NoticeTarget {
-  return target.kind === "route" && target.route.channel === channel ? target : { kind: "owner" };
+  if (target.kind === "owner") return target;
+  return target.route.channel === channel ? target : { kind: "owner" };
 }
 
 /** Groups notices that go to the same place: the owner, or one IM conversation. */
@@ -509,7 +537,7 @@ export function pinToRoute(decision: RouteDecision, channel: string): RouteDecis
 }
 
 export function noticeFromRecord(record: NoticeRecord): NoticeSubmission {
-  const { facts, target, media } = unpackFacts(record.facts);
+  const { facts, target, media, chatRow, reply } = unpackFacts(record.facts);
   return {
     kind: record.kind,
     priority: record.priority,
@@ -522,6 +550,8 @@ export function noticeFromRecord(record: NoticeRecord): NoticeSubmission {
     channel: "desktop",
     target,
     ...(media ? { media } : {}),
+    ...(chatRow ? { chatRow } : {}),
+    ...(reply ? { reply } : {}),
   };
 }
 
@@ -541,10 +571,11 @@ export function normalizeSettings(
 }
 
 /**
- * Why a queued or held notice should no longer be replayed or digested:
+ * Why a queued or held notice should no longer be resent or digested:
  * expired, its decision was resolved elsewhere, its Goal was cleared (a goal
  * pause whose goal rule is cancelled), or (done / failed / report) the owner already
- * looked at the Session on the desktop.
+ * looked at the Session on the desktop. An answer to something the owner
+ * asked for over IM (`reply`) is never moot because they looked.
  */
 export async function staleReason(
   record: NoticeRecord,
@@ -568,6 +599,7 @@ export async function staleReason(
     return "goal-cleared";
   if (
     sessionId &&
+    unpackFacts(record.facts).reply !== true &&
     (record.kind === "session.done" ||
       record.kind === "session.failed" ||
       record.kind === "session.report") &&

@@ -28,6 +28,8 @@ export type MimiChatDeliveryReason =
   | "rejected"
   | "expired"
   | "revoked"
+  /** The send may have gone out, but it could not be confirmed (and is never resent). */
+  | "unconfirmed"
   | "unknown";
 
 export interface MimiChatAttachment {
@@ -189,6 +191,7 @@ const DELIVERY_REASONS: ReadonlySet<string> = new Set<MimiChatDeliveryReason>([
   "rejected",
   "expired",
   "revoked",
+  "unconfirmed",
   "unknown",
 ]);
 const ERROR_MAX = 2_000;

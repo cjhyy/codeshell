@@ -8,11 +8,7 @@ import type {
   MimiReplyOperations,
 } from "../../shared/mimi-gateway-turn.js";
 import type { MimiChatAttachment } from "../../shared/mimi-chat.js";
-import type {
-  PetDispatchResult,
-  PetDispatchService,
-  PetPendingNoticeSource,
-} from "../../main/pet/pet-dispatch-service.js";
+import type { PetDispatchResult, PetDispatchService } from "../../main/pet/pet-dispatch-service.js";
 import type { HostedMimiChat } from "./mimi-chat.js";
 
 type ChatTurn = Extract<PetDispatchResult, { type: "chat" }>;
@@ -26,7 +22,6 @@ export function mimiWorkerText(result: unknown): string {
 export interface MimiGatewayTurnDeps {
   manager: Pick<PetDispatchService, "getSessionId" | "dispatch"> &
     Partial<Pick<PetDispatchService, "takeAbsorbingTurn">>;
-  pending?: PetPendingNoticeSource;
   admitTyping?(id: string, origin: NonNullable<MimiGatewayInput["origin"]>): void;
   native: {
     [K in keyof MimiGatewayNative]: (...args: Parameters<MimiGatewayNative[K]>) => Promise<void>;
@@ -74,7 +69,6 @@ export async function runMimiGatewayTurn(
       message: input.handoff ?? input.message,
       clientMessageId,
       ...(attachments.length > 0 && { attachments }),
-      ...(deps.pending && { pendingNotices: deps.pending }),
       ...(origin &&
         input.typingRequestId &&
         deps.admitTyping && {

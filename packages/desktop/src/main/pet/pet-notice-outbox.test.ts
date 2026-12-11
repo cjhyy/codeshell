@@ -55,14 +55,28 @@ describe("owner notices through the gateway outbox", () => {
       type: "pet.task.completed",
       target: { channel: "wechat", target: "owner-dm" },
       maxAttempts: 5,
+      // A refusal only the owner can lift settles at once instead of retrying.
+      waitsForOwner: true,
     });
     expect(status(current, "done:a")).toBe("enqueued");
     // The router's queue is only for an unavailable channel; the outbox owns the retry.
     expect(current.wiring.ledger.queued()).toEqual([]);
-    expect(await current.wiring.inboundReplay(OWNER_DM)!.take()).toEqual([]);
+    await current.wiring.resendMissed(OWNER_DM);
+    expect(current.outbox.events).toHaveLength(1);
+    // The send is a row of Mimi's chat from the moment it is written.
+    const id = (await current.wiring.ledger.byDedupeKey("done:a"))!.id;
+    expect(current.chat.get(`notice:${id}`)).toEqual({
+      text: "「修登录」做完了",
+      delivery: { channel: "wechat", state: "sending", key: event!.deliveryKey },
+    });
     current.outbox.settle(event!.deliveryKey!, "delivered");
     await current.idle();
     expect(status(current, "done:a")).toBe("accepted");
+    expect(current.chat.get(`notice:${id}`)?.delivery).toEqual({
+      channel: "wechat",
+      state: "sent",
+      key: event!.deliveryKey,
+    });
     expect(current.desktop).toEqual([]);
   });
 
@@ -73,9 +87,150 @@ describe("owner notices through the gateway outbox", () => {
     await current.idle();
     expect(status(current, "done:b")).toBe("queued");
     expect(current.desktop.map((input) => input.body)).toEqual(["「修登录」做完了"]);
-    const replay = current.wiring.inboundReplay(OWNER_DM)!;
-    expect(await replay.take()).toMatchObject([{ kind: "session.done", title: "修登录" }]);
-    replay.finish();
+    const id = (await current.wiring.ledger.byDedupeKey("done:b"))!.id;
+    expect(current.chat.get(`notice:${id}`)?.delivery).toMatchObject({
+      state: "waiting",
+      reason: "unknown",
+    });
+    current.outbox.outcome = undefined;
+    env.clock += 60 * 60_000;
+    await current.wiring.resendMissed(OWNER_DM);
+    await current.idle();
+    expect(current.ownerSends.map((send) => send.text)).toEqual([
+      "「修登录」做完了",
+      "补发 · 22:13\n「修登录」做完了",
+    ]);
+    expect(status(current, "done:b")).toBe("accepted");
+    expect(current.chat.get(`notice:${id}`)?.delivery).toMatchObject({
+      state: "sent",
+      sentAt: env.clock,
+    });
+  });
+
+  test("a stale WeChat context waits for the owner, then goes out word for word", async () => {
+    current = harness();
+    current.outbox.outcome = () => "failed";
+    current.outbox.reason = () => "stale_context";
+    await current.wiring.router.submit(done({ dedupeKey: "done:stale" }));
+    await current.idle();
+    expect(status(current, "done:stale")).toBe("queued");
+    const id = (await current.wiring.ledger.byDedupeKey("done:stale"))!.id;
+    expect(current.chat.get(`notice:${id}`)?.delivery).toMatchObject({
+      channel: "wechat",
+      state: "waiting",
+      reason: "stale_context",
+    });
+    // The owner writes: the conversation is fresh again.
+    current.outbox.outcome = undefined;
+    current.outbox.reason = undefined;
+    await current.wiring.resendMissed(OWNER_DM);
+    await current.idle();
+    expect(current.ownerSends.map((send) => send.text)).toEqual([
+      "「修登录」做完了",
+      "补发 · 22:13\n「修登录」做完了",
+    ]);
+    // The same delivery, so the channel can drop a duplicate.
+    expect(current.outbox.events.map((event) => event.deliveryKey)).toEqual([
+      current.outbox.events[0]!.deliveryKey,
+      current.outbox.events[0]!.deliveryKey,
+    ]);
+    expect(current.chat.get(`notice:${id}`)?.delivery?.state).toBe("sent");
+  });
+
+  test("an outright refusal fails without waiting for the owner", async () => {
+    current = harness();
+    current.outbox.outcome = () => "failed";
+    current.outbox.reason = () => "rejected";
+    await current.wiring.router.submit(done({ dedupeKey: "done:no" }));
+    await current.idle();
+    expect(status(current, "done:no")).toBe("failed");
+    const id = (await current.wiring.ledger.byDedupeKey("done:no"))!.id;
+    expect(current.chat.get(`notice:${id}`)?.delivery).toMatchObject({
+      state: "failed",
+      reason: "rejected",
+    });
+    await current.wiring.resendMissed(OWNER_DM);
+    await current.idle();
+    expect(current.outbox.events).toHaveLength(1);
+  });
+
+  test("a reply in an IM conversation waits too when that conversation must be refreshed", async () => {
+    current = harness();
+    current.outbox.outcome = () => "failed";
+    current.outbox.reason = () => "stale_context";
+    const route = {
+      kind: "im-gateway" as const,
+      channel: "wechat",
+      target: "owner-dm",
+      senderId: "me",
+    };
+    await current.wiring.router.submit(
+      done({ dedupeKey: "done:route", reply: true, target: { kind: "route", route } }),
+    );
+    await current.idle();
+    expect(status(current, "done:route")).toBe("queued");
+    current.outbox.outcome = undefined;
+    current.outbox.reason = undefined;
+    await current.wiring.resendMissed(OWNER_DM);
+    await current.idle();
+    // The conversation it came from is the owner's own chat here.
+    expect(current.ownerSends.map((send) => send.text)).toEqual([
+      "「修登录」做完了",
+      "补发 · 22:13\n「修登录」做完了",
+    ]);
+    expect(status(current, "done:route")).toBe("accepted");
+  });
+
+  test("a writer's own row carries the delivery instead of a notice row", async () => {
+    current = harness();
+    current.chat.set("closure:t1:1", { text: "修好了" });
+    await current.wiring.router.submit(
+      done({ dedupeKey: "done:row", body: "修好了", chatRow: "closure:t1:1" }),
+    );
+    await current.idle();
+    const id = (await current.wiring.ledger.byDedupeKey("done:row"))!.id;
+    expect(current.chat.has(`notice:${id}`)).toBe(false);
+    expect(current.chat.get("closure:t1:1")).toEqual({
+      text: "修好了",
+      delivery: { channel: "wechat", state: "sent", key: current.outbox.events[0]!.deliveryKey },
+    });
+  });
+
+  test("Mimi's own message goes to the target she picked, as a row of her chat", async () => {
+    current = harness();
+    current.outbox.outcome = () => "failed";
+    current.outbox.reason = () => "stale_context";
+    expect(
+      await current.wiring.sendMessage({
+        channel: "wechat",
+        targetId: "wechat:owner",
+        text: "到家记得收快递",
+      }),
+    ).toBe("accepted");
+    await current.idle();
+    // Not a notice: no desktop copy before the outbox answered, one row in her chat.
+    expect(current.outbox.events).toEqual([
+      expect.objectContaining({
+        text: "到家记得收快递",
+        target: { channel: "wechat", target: "owner-dm" },
+        waitsForOwner: true,
+      }),
+    ]);
+    const [row] = [...current.chat.entries()];
+    expect(row![0]).toMatch(/^notice:/u);
+    expect(row![1]).toMatchObject({
+      text: "到家记得收快递",
+      delivery: { state: "waiting", reason: "stale_context" },
+    });
+    current.outbox.outcome = undefined;
+    current.outbox.reason = undefined;
+    await current.wiring.resendMissed(OWNER_DM);
+    await current.idle();
+    expect(current.ownerSends.map((send) => send.text)).toEqual([
+      "到家记得收快递",
+      "补发 · 22:13\n到家记得收快递",
+    ]);
+    expect(current.chat.get(row![0])?.delivery?.state).toBe("sent");
   });
 
   test("possibly delivered on a channel without client ids: unknown, never resent", async () => {

@@ -22,6 +22,8 @@ export interface PetTaskClosureNotice {
   text?: string;
   /** Files / URL action from the closure turn's validated GatewayReply draft. */
   media?: NoticeMedia;
+  /** The closure's row in Mimi's chat (holding `text`): its IM delivery is written there. */
+  chatRow?: string;
 }
 
 /** One line of untrusted text: whitespace collapsed, trimmed, capped; undefined when empty. */
@@ -177,6 +179,7 @@ export function createTaskClosureAdapter(deps: PetTaskClosureDeps): PetTaskClosu
       // The owner asked for this over IM: their answer is never held back.
       ...(delivery.reply ? { reply: true } : {}),
       ...(closure.answeredInChat && { claimedChatReply: true }),
+      ...(body && closure.chatRow ? { chatRow: closure.chatRow } : {}),
       ...(media ? { media } : {}),
       ...(actions ? { actions } : {}),
     });

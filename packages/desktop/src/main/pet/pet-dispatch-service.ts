@@ -193,17 +193,6 @@ export interface PetHostActionExecution {
   error?: string;
 }
 
-/**
- * Notices an IM conversation missed, taken only when this command's own Mimi
- * turn starts (never for an input steered into another turn), so a message
- * that waited in the chat queue cannot hand them out twice.
- */
-export interface PetPendingNoticeSource {
-  take(): Promise<readonly { kind: string; title?: string; body: string }[]>;
-  /** The turn is starting with them in its runtime context. */
-  started(): void | Promise<void>;
-}
-
 export type PetDispatchCommand =
   | { type: "get_global_status" }
   | { type: "list_pending" }
@@ -219,8 +208,6 @@ export type PetDispatchCommand =
       attachments?: InputAttachmentMeta[];
       /** Main-only wake authority; renderer IPC deliberately rejects this field. */
       hostWake?: PetFollowUpWake;
-      /** Main-only: notices queued for this IM conversation (renderer IPC rejects it). */
-      pendingNotices?: PetPendingNoticeSource;
       /** In-process callback for the admitted foreground gateway turn. */
       onAdmitted?(): void;
       /**
@@ -1442,7 +1429,6 @@ export class PetDispatchService {
           "followUps",
           "outboundTargets",
           "hostWake",
-          "pendingNotices",
           "recentProactive",
           "contextAssociation",
           "inputAttachments",
@@ -1548,7 +1534,6 @@ export class PetDispatchService {
           ...remainingWorldExtras,
         };
         const activeChat = this.turns.current;
-        await command.pendingNotices?.started();
         const receipts = this.options.hostActionReceipts;
         const readTask = this.options.longTasks?.get;
         const immediate =

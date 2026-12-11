@@ -14,7 +14,13 @@ import type { GatewayControlEventInput } from "../../im-gateway-control-server.j
 import type { ImGatewayOwnerChannel } from "../../im-gateway-service.js";
 import { collectCurrentImDecisions, PetImDecisions } from "../pet-im-decisions.js";
 import type { NoticeSubmission } from "../pet-notice-router.js";
-import type { NoticeOutboxOutcome, NoticeOutboxState } from "../pet-notice-types.js";
+import type {
+  NoticeOutboxOutcome,
+  NoticeOutboxState,
+  NoticeRefusalReason,
+} from "../pet-notice-types.js";
+import type { NoticeChatLog } from "../pet-notice-chat.js";
+import type { MimiChatDelivery } from "../../../shared/mimi-chat.js";
 import {
   wirePetNotices,
   type PetNoticeWiring,
@@ -122,9 +128,22 @@ export interface FakeOutbox {
   revoked: string[];
   hold: boolean;
   outcome?: (event: GatewayControlEventInput) => NoticeOutboxOutcome | undefined;
+  /** Why the channel refused (with a `failed` outcome), as the relay reports it. */
+  reason?: (event: GatewayControlEventInput) => NoticeRefusalReason | undefined;
   state(deliveryKey: string): NoticeOutboxState | undefined;
   /** Report a result the way the server does (`onEventResult`). */
-  settle(deliveryKey: string, outcome: NoticeOutboxOutcome, error?: string): void;
+  settle(
+    deliveryKey: string,
+    outcome: NoticeOutboxOutcome,
+    error?: string,
+    reason?: NoticeRefusalReason,
+  ): void;
+}
+
+/** A row of Mimi's chat as the fake chat log holds it. */
+export interface FakeChatRow {
+  text?: string;
+  delivery?: MimiChatDelivery;
 }
 
 export interface Harness {
@@ -146,6 +165,8 @@ export interface Harness {
   /** Outbox events addressed to an owner target, as the owner would read them. */
   ownerSends: OwnerSend[];
   outbox: FakeOutbox;
+  /** Mimi's chat rows the router wrote or moved, by id (seed one to model a writer's own row). */
+  chat: Map<string, FakeChatRow>;
   desktop: DesktopNotificationInput[];
   sessions: DesktopPetSession[];
   pending: DesktopPendingDecision[];
@@ -184,14 +205,47 @@ export function harness(overrides: Partial<PetNoticeWiringDeps> = {}): Harness {
     revoked: [],
     hold: false,
     state: (key) => states.get(key),
-    settle(key, outcome, error) {
-      states.set(key, { outcome, ...(error ? { error } : {}) });
+    settle(key, outcome, error, reason) {
+      states.set(key, { outcome, ...(error ? { error } : {}), ...(reason ? { reason } : {}) });
       const applied = ref.wiring?.outboxResult({
         deliveryKey: key,
         outcome,
         ...(error ? { error } : {}),
+        ...(reason ? { reason } : {}),
       });
       if (applied) results.push(applied);
+    },
+  };
+  // Mimi's chat as the Desktop Host keeps it: an add of an existing id only
+  // moves its delivery, a delivered row stays delivered.
+  const chatRows = new Map<string, FakeChatRow>();
+  const chat: NoticeChatLog = {
+    notice: async (id, text, delivery) => {
+      const row = chatRows.get(id);
+      chatRows.set(id, row ? { ...row, delivery } : { text, delivery });
+    },
+    setDelivery: async (id, delivery) => {
+      const row = chatRows.get(id);
+      if (row) chatRows.set(id, { ...row, delivery });
+    },
+    result: async (key, update) => {
+      for (const [id, row] of chatRows) {
+        const current = row.delivery;
+        if (current?.key !== key) continue;
+        if (current.state === "sent" && update.state !== "sent") return;
+        const sentAt = update.sentAt ?? current.sentAt;
+        chatRows.set(id, {
+          ...row,
+          delivery: {
+            channel: current.channel,
+            key,
+            state: update.state,
+            ...(update.reason ? { reason: update.reason } : {}),
+            ...(update.detail ? { detail: update.detail } : {}),
+            ...(sentAt !== undefined ? { sentAt } : {}),
+          },
+        });
+      }
     },
   };
   const desktop: DesktopNotificationInput[] = [];
@@ -289,7 +343,14 @@ export function harness(overrides: Partial<PetNoticeWiringDeps> = {}): Harness {
           });
         else published.push(event);
         if (!outbox.hold)
-          queueMicrotask(() => outbox.settle(key, outbox.outcome?.(event) ?? "delivered"));
+          queueMicrotask(() =>
+            outbox.settle(
+              key,
+              outbox.outcome?.(event) ?? "delivered",
+              undefined,
+              outbox.reason?.(event),
+            ),
+          );
       },
       revoke: async (key) => {
         outbox.revoked.push(key);
@@ -308,6 +369,7 @@ export function harness(overrides: Partial<PetNoticeWiringDeps> = {}): Harness {
     log: () => undefined,
     timezoneOffsetMin: () => 0,
     onWorkerLost: (keep) => deriver.reset(keep),
+    chat,
     ...overrides,
   } as PetNoticeWiringDeps);
   if (!handler) throw new Error("host action handler was not registered");
@@ -351,6 +413,7 @@ export function harness(overrides: Partial<PetNoticeWiringDeps> = {}): Harness {
     published,
     ownerSends,
     outbox,
+    chat: chatRows,
     desktop,
     sessions,
     pending,

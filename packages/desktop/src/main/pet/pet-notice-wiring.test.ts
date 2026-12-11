@@ -275,9 +275,8 @@ describe("goal pauses", () => {
     expect(current.wiring.ledger.queued()).toEqual([]);
     expect(current.wiring.ledger.held()).toEqual([]);
     current.channels[0] = { ...current.channels[0]!, ready: "ready" };
-    const replay = current.wiring.inboundReplay(OWNER_DM)!;
-    expect(await replay.take()).toEqual([]);
-    replay.finish();
+    await current.wiring.resendMissed(OWNER_DM);
+    await current.idle();
     env.clock += 60 * 60_000;
     await current.wiring.router.flushDigest();
     expect(current.ownerSends).toEqual([]);
