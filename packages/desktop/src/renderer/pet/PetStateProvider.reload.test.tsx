@@ -217,6 +217,52 @@ describe("Mimi reload during a live reply", () => {
     }
   });
 
+  test("the next run's draft holds only that run, the last one being her chat's rows", async () => {
+    const next = {
+      runId: "run-next",
+      clientMessageId: "input-next",
+      previousRunId: identity.runId,
+    };
+    const view = await mount(liveSnapshot());
+    try {
+      await act(async () => {
+        await view.subscribed();
+        view.emit(envelope(4, { type: "turn_complete", reason: "completed" }));
+        view.push([
+          {
+            seq: 2,
+            op: "add",
+            entry: {
+              id: `reply:${identity.clientMessageId}`,
+              who: "mimi",
+              kind: "text",
+              text: "before",
+              answers: identity.clientMessageId,
+              at: 2,
+            },
+          },
+          { seq: 3, op: "add", entry: owner("input-next", "and then", 3) },
+        ]);
+        view.emit(envelope(5, { type: "session_started", sessionId }, next));
+        view.emit(envelope(6, { type: "stream_request_start", messageId: "reply-next" }, next));
+        view.emit(envelope(7, { type: "text_delta", text: "second" }, next));
+      });
+      expect(view.state.chatDraft).toEqual({
+        turnId: "input-next",
+        segments: [{ text: "second", progress: false }],
+        confirming: false,
+      });
+      expect(view.rows().map((row) => row.text)).toEqual([
+        "reload request",
+        "before",
+        "and then",
+        "second",
+      ]);
+    } finally {
+      await view.close();
+    }
+  });
+
   test.each([
     "pet-closure:work-session:completed",
     "pet-report:work-session:1",
