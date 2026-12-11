@@ -28,6 +28,12 @@ export interface DiscoveredSession {
   cwd: string;
   firstMessage: string;
   lastModified: number;
+  /**
+   * Claude Code: the newest user/assistant record's timestamp. Display and
+   * "worked on" checks use it; lastModified (the file mtime) stays the
+   * listing's order and paging position, and also moves on bookkeeping writes.
+   */
+  lastMessageAt?: number;
   /** Omitted when bounded discovery cannot establish the full message count. */
   messageCount?: number;
 }
@@ -39,6 +45,12 @@ export interface RecentExternalSession {
   cwd: string;
   file: string;
   lastModified: number;
+  /**
+   * Claude Code: the newest user/assistant record's timestamp. Display and
+   * "worked on" checks use it; lastModified (the file mtime) stays the
+   * listing's order and paging position, and also moves on bookkeeping writes.
+   */
+  lastMessageAt?: number;
   firstMessage: string;
   /** Claude Code `entrypoint` ("cli", "sdk-cli", ...), when recorded before content. */
   entrypoint?: string;
@@ -327,11 +339,13 @@ export function discoverSessions(
     }
     const lines = raw.split("\n");
     if (isCollidingClaudeCwd(firstRecordedCwd(lines), cwd)) continue;
+    const messageAt = lastMessageAt(lines);
     out.push({
       sessionId: s.sessionId,
       cwd,
       firstMessage: firstUserMessage(lines),
       lastModified: s.mtimeMs,
+      ...(messageAt !== undefined ? { lastMessageAt: messageAt } : {}),
       messageCount: completeSnapshotMessageCount(raw),
     });
   }
@@ -348,6 +362,80 @@ function openRegularSessionFile(file: string): number {
   } catch (error) {
     closeSync(fd);
     throw error;
+  }
+}
+
+/**
+ * When the conversation last moved: the newest user or assistant record's own
+ * timestamp. A Claude Code process left open in a terminal keeps rewriting
+ * bookkeeping lines (cost-state, mode, api-request-route) at the file's end,
+ * so the file's mtime advances for hours after the last message.
+ */
+export function lastMessageAt(lines: readonly string[]): number | undefined {
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index]!;
+    if (!line.includes('"timestamp"')) continue;
+    let record: unknown;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!record || typeof record !== "object" || Array.isArray(record)) continue;
+    const { type, timestamp } = record as { type?: unknown; timestamp?: unknown };
+    if (type !== "user" && type !== "assistant") continue;
+    const at = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN;
+    if (Number.isFinite(at)) return at;
+  }
+  return undefined;
+}
+
+const MESSAGE_TAIL_BYTES = 512 * 1024;
+const MAX_LAST_MESSAGE_ENTRIES = 1_000;
+/** Per file, by inode + size + mtime: Mimi rescans recent sessions every few seconds. */
+const lastMessages = new Map<
+  string,
+  { ino: number; size: number; mtimeMs: number; at: number | undefined }
+>();
+
+/** lastMessageAt from the file's tail, re-read only when the file changed. */
+function cachedLastMessageAt(stat: { file: string; ino: number; mtimeMs: number }) {
+  let size: number;
+  try {
+    size = statSync(stat.file).size;
+  } catch {
+    return undefined;
+  }
+  const hit = lastMessages.get(stat.file);
+  if (hit && hit.ino === stat.ino && hit.size === size && hit.mtimeMs === stat.mtimeMs)
+    return hit.at;
+  let at: number | undefined;
+  try {
+    at = lastMessageAt(readBoundedTail(stat.file, MESSAGE_TAIL_BYTES));
+  } catch {
+    return undefined;
+  }
+  lastMessages.delete(stat.file);
+  lastMessages.set(stat.file, { ino: stat.ino, size, mtimeMs: stat.mtimeMs, at });
+  if (lastMessages.size > MAX_LAST_MESSAGE_ENTRIES)
+    lastMessages.delete(lastMessages.keys().next().value!);
+  return at;
+}
+
+/** The complete lines in the last maxBytes of a file. */
+function readBoundedTail(file: string, maxBytes: number): string[] {
+  const fd = openRegularSessionFile(file);
+  try {
+    const size = fstatSync(fd).size;
+    const start = Math.max(0, size - maxBytes);
+    const buf = Buffer.alloc(size - start);
+    const n = readSync(fd, buf, 0, buf.length, start);
+    const lines = buf.toString("utf-8", 0, n).split("\n");
+    // A tail that starts mid-file starts mid-line.
+    if (start > 0) lines.shift();
+    return lines;
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -514,11 +602,13 @@ export function discoverRecentClaudeSessions(
     } catch {
       continue;
     }
+    const messageAt = cachedLastMessageAt(s);
     out.push({
       sessionId: s.sessionId,
       cwd,
       file: s.file,
       lastModified: s.mtimeMs,
+      ...(messageAt !== undefined ? { lastMessageAt: messageAt } : {}),
       firstMessage,
       ...(entrypoint ? { entrypoint } : {}),
     });

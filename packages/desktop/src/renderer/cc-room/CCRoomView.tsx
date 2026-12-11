@@ -43,6 +43,7 @@ interface DiscoveredSession {
   cwd?: string;
   firstMessage: string;
   lastModified: number;
+  lastMessageAt?: number;
   messageCount?: number;
 }
 
@@ -577,7 +578,7 @@ function CliRoomBrowser({
                 <div className="truncate font-medium">{s.firstMessage || "(无消息)"}</div>
                 <div className="text-xs text-muted-foreground">
                   {s.messageCount !== undefined && <span>{s.messageCount} 条消息 · </span>}
-                  {new Date(s.lastModified).toLocaleString()}
+                  {new Date(s.lastMessageAt ?? s.lastModified).toLocaleString()}
                 </div>
                 {s.cwd && s.cwd !== cwd && (
                   <div className="truncate text-xs text-muted-foreground" title={s.cwd}>

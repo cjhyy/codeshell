@@ -452,8 +452,8 @@ export function DesktopSidebar({
                 {session.messageCount !== undefined ? (
                   <span>{session.messageCount} 条消息</span>
                 ) : null}
-                {Number.isFinite(session.lastModified) ? (
-                  <span>{relativeTime(session.lastModified)}</span>
+                {Number.isFinite(session.lastMessageAt ?? session.lastModified) ? (
+                  <span>{relativeTime(session.lastMessageAt ?? session.lastModified)}</span>
                 ) : null}
               </span>
             </button>

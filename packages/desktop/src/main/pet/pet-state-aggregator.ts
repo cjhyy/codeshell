@@ -160,9 +160,12 @@ function terminalFromDisk(
 }
 
 function diskProjection(session: DiskSessionMeta, observedAt: number): DesktopPetSession {
+  // The directory mtime (updatedAt) also moves on bookkeeping writes, long
+  // after the run ended: when the Session was worked on is its run activity.
+  const activityAt = session.activityAt ?? session.updatedAt;
   const terminal = terminalFromDisk(
     session.modelStop ? "failed" : session.status,
-    session.updatedAt,
+    activityAt,
     session.completionKind,
   );
   return {
@@ -173,7 +176,7 @@ function diskProjection(session: DiskSessionMeta, observedAt: number): DesktopPe
     workspaceDisplayName: session.cwd ? bounded(path.basename(session.cwd), 80) : undefined,
     runState: terminal ? "terminal" : "dormant",
     queueDepth: 0,
-    lastActivityAt: session.updatedAt,
+    lastActivityAt: activityAt,
     pendingDecisionCount: 0,
     completionKind: session.completionKind,
     summary:

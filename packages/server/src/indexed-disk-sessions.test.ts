@@ -220,3 +220,22 @@ test("activity pages use run times through directory rewrites and page legacy se
     ["unknown", 0],
   ]);
 });
+
+test("activityAt is the run time, not the directory mtime, including rows indexed before it existed", async () => {
+  const state = { origin: "desktop", parentSessionId: null, cwd: project, startedAt: 1_000 };
+  // A bookkeeping write bumped the directory long after the run ended.
+  persist("bumped", 99_000, { ...state, status: "completed", runActivityAt: 5_000 });
+  const opts = { limit: 5, sessionId: "bumped" };
+  const file = await listDiskSessions(opts, root);
+  expect(file.sessions[0]).toMatchObject({ activityAt: 5_000 });
+  expect(file.sessions[0]!.updatedAt).toBeGreaterThan(5_000);
+  expect(await listIndexedDiskSessions(storage, opts)).toStrictEqual(file);
+
+  // An older index row: its stored projection predates activityAt.
+  const json = JSON.parse(
+    db.query("SELECT metadata_json AS m FROM sessions WHERE id = 'bumped'").get()!.m as string,
+  );
+  delete json.activityAt;
+  db.query("UPDATE sessions SET metadata_json = ? WHERE id = 'bumped'").run(JSON.stringify(json));
+  expect(await listIndexedDiskSessions(storage, opts)).toStrictEqual(file);
+});

@@ -360,6 +360,22 @@ describe("PetStateAggregator", () => {
     });
   });
 
+  test("a disk session ended when it last ran, not when its directory was last touched", async () => {
+    const aggregator = new PetStateAggregator({
+      bridge: new FakeBridge(),
+      // A bookkeeping write bumped the directory mtime (updatedAt) a week later.
+      listDiskSessions: pagedCatalog([
+        disk("one", { status: "completed", updatedAt: 900_000, activityAt: 2_500 }),
+      ]).list,
+      now: () => 1_000_000,
+    });
+    await aggregator.start();
+    expect(aggregator.getSnapshot().sessions[0]).toMatchObject({
+      lastActivityAt: 2_500,
+      terminal: { status: "completed", at: 2_500 },
+    });
+  });
+
   test("preserves active work whose ordinary summary mentions a background wait", async () => {
     const bridge = new FakeBridge();
     bridge.active = true;

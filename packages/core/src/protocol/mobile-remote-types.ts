@@ -50,7 +50,10 @@ export interface CcDiscoveredSession {
   /** External CLI's authoritative cwd. Older hosts may omit it. */
   cwd?: string;
   firstMessage: string;
+  /** The transcript's mtime: the list's order. Moves on CLI bookkeeping writes too. */
   lastModified: number;
+  /** Claude Code: when the last message was written. Show this as the activity time. */
+  lastMessageAt?: number;
   /** Omitted when bounded discovery cannot establish the full message count. */
   messageCount?: number;
 }
