@@ -1,7 +1,7 @@
 import { appendFile, mkdir, open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
-  MIMI_CHAT_FILE_NAME,
+  MIMI_CHAT_DIR_NAME,
   MIMI_CHAT_PAGE_DEFAULT,
   MIMI_CHAT_PAGE_MAX,
   applyMimiChatPatch,
@@ -58,7 +58,7 @@ export interface MimiChatLogOptions {
 }
 
 /**
- * The only writer of Mimi's `chat.jsonl` (one per Mimi Session).
+ * The only writer of Mimi's chat logs (one per Mimi Session).
  *
  * Writes are serialized and each is one append of whole lines, so a crash can
  * at most leave a torn last line, which readers skip and the next write closes
@@ -230,7 +230,7 @@ export class MimiChatLog {
 
   private fileOf(petSessionId: string): string {
     if (!SAFE_SESSION_ID.test(petSessionId)) throw new Error("Invalid Mimi Session id");
-    return join(this.options.sessionsRootDir, petSessionId, MIMI_CHAT_FILE_NAME);
+    return join(this.options.sessionsRootDir, MIMI_CHAT_DIR_NAME, `${petSessionId}.jsonl`);
   }
 
   private now(): number {

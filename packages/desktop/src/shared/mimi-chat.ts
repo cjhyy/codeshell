@@ -1,14 +1,19 @@
 /**
  * Mimi's chat log (design: docs/todo/mimi-chat-log-20261211.md).
  *
- * One append-only `chat.jsonl` per Mimi Session holds every bubble the owner
- * sees in her chat. The Desktop Host is its only writer; each line either adds
+ * One append-only log per Mimi Session holds every bubble the owner sees in
+ * her chat. The Desktop Host is its only writer; each line either adds
  * a row or patches one of a row's mutable fields. Readers (Desktop windows and
  * the phone) merge rows by id and order them by `seq`: they never parse ids,
  * never join other sources, and see the same rows live as after a reload.
  */
 
-export const MIMI_CHAT_FILE_NAME = "chat.jsonl";
+/**
+ * Where the logs live, under the sessions root: `<dir>/<petSessionId>.jsonl`.
+ * Never inside her Session's directory, which Core takes as a Session to
+ * resume: a row may be written before the worker has created it.
+ */
+export const MIMI_CHAT_DIR_NAME = ".mimi-chat";
 export const MIMI_CHAT_PAGE_DEFAULT = 60;
 export const MIMI_CHAT_PAGE_MAX = 200;
 export const MIMI_CHAT_ID_MAX = 512;

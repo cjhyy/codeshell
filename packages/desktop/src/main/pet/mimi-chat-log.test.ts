@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   appendFileSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -11,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   EMPTY_MIMI_CHAT_VIEW,
+  MIMI_CHAT_DIR_NAME,
   applyMimiChatLines,
   mergeMimiChatPage,
   mimiChatRows,
@@ -32,7 +34,7 @@ function row(id: string, extra: Partial<MimiChatEntryInput> = {}): MimiChatEntry
 }
 
 function file(): string {
-  return join(root, SESSION, "chat.jsonl");
+  return join(root, MIMI_CHAT_DIR_NAME, `${SESSION}.jsonl`);
 }
 
 beforeEach(() => {
@@ -45,6 +47,14 @@ afterEach(() => {
 });
 
 describe("MimiChatLog", () => {
+  test("stays out of her Session's directory until the worker creates it", async () => {
+    await log().append(SESSION, [row("a")]);
+    // Core resumes a Session whose directory exists. A row written before her
+    // first turn (a fresh install, a replaced Session) must not create it.
+    expect(existsSync(join(root, SESSION))).toBe(false);
+    expect((await log().read(SESSION)).entries.map((entry) => entry.id)).toEqual(["a"]);
+  });
+
   test("adds rows in order, once per id, and stamps their time", async () => {
     const chat = log();
     const first = await chat.append(SESSION, [row("a"), row("b", { at: 7 }), row("a")]);
