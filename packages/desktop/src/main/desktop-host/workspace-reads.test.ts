@@ -1,11 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
-import { execFileSync } from "node:child_process";
-import { EventEmitter } from "node:events";
+import { execFile, execFileSync } from "node:child_process";
+import { EventEmitter, once } from "node:events";
 import {
   chmod,
   mkdir,
   mkdtemp,
   open,
+  readFile,
   readdir,
   realpath,
   rm,
@@ -16,6 +17,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { createHubFiles } from "../../../../server/src/hub/files.js";
 import { DesktopHostErrors, type RpcResponse } from "../../shared/desktop-host-protocol.js";
 import { getProjectStore } from "../project-store.js";
@@ -53,13 +55,13 @@ class FileRpcPort extends EventEmitter {
   }
 }
 
-function desktopFileRpc(port: FileRpcPort) {
+function desktopFileRpc(port: FileRpcPort, signal?: AbortSignal) {
   let id = 0;
-  function rpc(method: string, params: Record<string, unknown>) {
-    return new Promise<RpcResponse>((resolve) => {
-      port.once("response", resolve);
-      port.emit("message", { data: { jsonrpc: "2.0", id: ++id, method, params }, ports: [] });
-    });
+  async function rpc(method: string, params: Record<string, unknown>): Promise<RpcResponse> {
+    const response = once(port, "response", { signal });
+    port.emit("message", { data: { jsonrpc: "2.0", id: ++id, method, params }, ports: [] });
+    const [reply] = await response;
+    return reply;
   }
   const host = new DesktopHostServer(
     "test",
@@ -120,67 +122,73 @@ test.skipIf(process.platform !== "win32")(
   async () => {
     const temporary = await mkdtemp(join(tmpdir(), "cs-workspace-windows-acl-"));
     const cwd = join(await realpath(temporary), "workspace");
-    const parent = join(cwd, "search-only");
+    const parentName = "search-only";
+    const parent = join(cwd, parentName);
     const directory = join(parent, "readable");
     const file = join(directory, "notes.txt");
+    const savedAcl = join(temporary, "original.acl");
+    const restoredAcl = join(temporary, "restored.acl");
+    const probe = join(temporary, "probe.cjs");
     const port = new FileRpcPort();
-    let originalAcl: string | undefined;
-    const accessSection = "[System.Security.AccessControl.AccessControlSections]::Access";
-    function runAcl(script: string) {
-      return execFileSync(
-        "powershell.exe",
-        ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; " + script],
-        {
-          encoding: "utf8",
-          windowsHide: true,
-          env: { ...process.env, CS_ACL_FIXTURE: parent, CS_ACL_ORIGINAL: originalAcl },
-        },
-      ).trim();
+    const exec = promisify(execFile);
+    let originalAcl: Buffer | undefined;
+    async function run(stage: string, executable: string, args: string[]) {
+      try {
+        // Seven native calls and the RPC deadline fit inside the shard's 30s
+        // test budget, with time left for filesystem cleanup on failure.
+        return (await exec(executable, args, { cwd, windowsHide: true, timeout: 3_000 })).stdout;
+      } catch (error) {
+        throw new Error("Windows ACL fixture: " + stage + " failed", { cause: error });
+      }
     }
     try {
       await mkdir(directory, { recursive: true });
-      execFileSync("git", ["init", "-q", cwd]);
+      await run("initialize repository", "git", ["init", "-q"]);
       await writeFile(file, "known entry");
       const project = await getProjectStore().createFromPath(cwd);
       const root = { owner: { projectId: project.id }, rootId: project.primaryRootId };
-
-      originalAcl = runAcl(
-        `(Get-Acl -LiteralPath $env:CS_ACL_FIXTURE).GetSecurityDescriptorSddlForm(${accessSection})`,
-      );
-      expect(originalAcl).toMatch(/^D:/);
-      // Deny only enumeration to this process's user on this temporary parent.
-      // The non-inheriting ACE leaves traversal, metadata and child access intact.
-      runAcl(`
-        $acl = Get-Acl -LiteralPath $env:CS_ACL_FIXTURE
-        $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
-          $sid, 'ListDirectory', 'None', 'None', 'Deny')
-        $acl.AddAccessRule($rule)
-        Set-Acl -LiteralPath $env:CS_ACL_FIXTURE -AclObject $acl
-      `);
-      // Check the baseline primitives with Node as well as Bun's actual RPC path.
-      execFileSync(
-        "node",
-        [
-          "-e",
-          `
+      await writeFile(
+        probe,
+        `
           const assert = require("node:assert/strict");
           const fs = require("node:fs");
-          const [parent, child, file] = process.argv.slice(1);
+          const [parent, child, file] = process.argv.slice(2);
           assert.throws(() => fs.readdirSync(parent), { code: "EACCES" });
           assert.ok(fs.lstatSync(parent).isDirectory());
           assert.ok(fs.statSync(fs.realpathSync(file)).isFile());
           assert.equal(fs.readFileSync(file, "utf8"), "known entry");
           assert.deepEqual(fs.readdirSync(child), ["notes.txt"]);
+          fs.promises.realpath(file).catch((error) => {
+            console.error(error);
+            process.exitCode = 1;
+          });
         `,
-          parent,
-          directory,
-          file,
-        ],
-        { windowsHide: true },
       );
+      const user = await run("get current user SID", "whoami.exe", ["/user", "/fo", "csv", "/nh"]);
+      const sid = user.trim().match(/,"(S-1-(?:\d+-)+\d+)"$/)?.[1];
+      if (!sid) throw new Error("Windows ACL fixture: whoami did not report a user SID");
+
+      // Save by relative name so /restore targets just this entry under cwd.
+      // RD is ListDirectory. Omitting inheritance flags keeps the deny on the
+      // parent, so the runner's user can still reach the child by name.
+      await run("save parent DACL", "icacls.exe", [parentName, "/save", savedAcl]);
+      const backup = await readFile(savedAcl);
+      expect(backup.toString("utf16le")).toMatch(/^\uFEFF?search-only\r?\nD:/);
+      originalAcl = backup;
+      console.info("Windows ACL fixture: applying parent enumeration deny");
+      await run("deny parent enumeration", "icacls.exe", [
+        parentName,
+        "/deny",
+        "*" + sid + ":(RD)",
+      ]);
+
+      // Check the baseline primitives with Node as well as Bun's actual RPC path.
+      await run("probe Node filesystem access", "node", [probe, parent, directory, file]);
       await expect(readdir(parent)).rejects.toMatchObject({ code: "EACCES" });
-      const { rpc } = desktopFileRpc(port);
+      console.info(
+        "Windows ACL fixture: Node and Bun confirmed access policy; exercising Desktop RPC",
+      );
+      const { rpc } = desktopFileRpc(port, AbortSignal.timeout(4_000));
       expect(await rpc("initialize", { protocolVersions: ["2.0"] })).toHaveProperty("result");
       expect([
         await rpc("files/exists", { ...root, path: file }),
@@ -195,15 +203,15 @@ test.skipIf(process.platform !== "win32")(
       ]);
     } finally {
       port.close();
-      if (originalAcl?.startsWith("D:")) {
-        runAcl(`
-          $acl = Get-Acl -LiteralPath $env:CS_ACL_FIXTURE
-          $acl.SetSecurityDescriptorSddlForm($env:CS_ACL_ORIGINAL, ${accessSection})
-          Set-Acl -LiteralPath $env:CS_ACL_FIXTURE -AclObject $acl
-        `);
+      if (originalAcl) {
+        console.info("Windows ACL fixture: restoring parent DACL");
+        await run("restore parent DACL", "icacls.exe", [cwd, "/restore", savedAcl]);
+        await run("verify restored parent DACL", "icacls.exe", [parentName, "/save", restoredAcl]);
+        expect(await readFile(restoredAcl)).toEqual(originalAcl);
       }
       await rm(temporary, { recursive: true, force: true });
     }
+    console.info("Windows ACL fixture: Desktop RPC assertions passed and parent DACL was restored");
   },
 );
 

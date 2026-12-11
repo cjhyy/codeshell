@@ -248,7 +248,11 @@ describe("workspace package boundaries", () => {
   it("keeps Host runtime and declaration imports independent of other hosts and capabilities", async () => {
     const manifest = await loadManifest(join(repoRoot, "packages", "host", "package.json"));
     expect(dependencyNames(manifest)).toEqual(["@cjhyy/code-shell-core"]);
-    expect(Object.keys(manifest.exports ?? {})).toEqual([".", "./session-files"]);
+    expect(Object.keys(manifest.exports ?? {})).toEqual([
+      ".",
+      "./session-files",
+      "./workspace-files",
+    ]);
 
     const hostSourceRoot = join(repoRoot, "packages", "host", "src");
     const builtins = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
@@ -299,6 +303,14 @@ describe("workspace package boundaries", () => {
         subpath: "./session-files",
         typeImport: true,
         typesTarget: "./dist/index.session-files.d.ts",
+      },
+      {
+        importTarget: "./dist/index.workspace-files.js",
+        runtimeImport: true,
+        specifier: `${name}/workspace-files`,
+        subpath: "./workspace-files",
+        typeImport: true,
+        typesTarget: "./dist/index.workspace-files.d.ts",
       },
     ]);
     const order = PUBLIC_RELEASE_PACKAGES.map((definition) => definition.name);
