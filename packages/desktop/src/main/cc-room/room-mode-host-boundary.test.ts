@@ -106,7 +106,18 @@ function fixture() {
     cwd: string,
     mode: "default" | "bypassPermissions" = "default",
   ) => authority.openSession({ sessionId, cwd, kind: "claude-code", mode, requester });
-  return { project, subdir, worktree, outside, escape, starts, approvals, manager, open };
+  return {
+    project,
+    subdir,
+    worktree,
+    outside,
+    escape,
+    claudeHome,
+    starts,
+    approvals,
+    manager,
+    open,
+  };
 }
 
 describe("Desktop room-mode Host boundary", () => {
@@ -140,15 +151,45 @@ describe("Desktop room-mode Host boundary", () => {
     expect(f.manager.listRooms()).toEqual([]);
   });
 
-  test("a session id that the CLI did not record in that directory is refused before any card", async () => {
+  test("a session is opened in the directory the CLI records it in, which is what gets authorized", async () => {
     const f = fixture();
-    // s-sub exists, but in the subdirectory, not at the project root.
-    await expect(f.open("s-sub", f.project, "bypassPermissions")).rejects.toThrow("CLI 会话记录");
+    // s-sub is filed under the subdirectory; a client that names the project
+    // root gets the subdirectory, and the card names it too.
+    const sub = await f.open("s-sub", f.project, "bypassPermissions");
+    expect(sub).toMatchObject({ status: "running", mode: "bypassPermissions" });
+    expect(f.approvals).toHaveLength(1);
+    expect(f.approvals[0]).toMatchObject({ sessionId: "s-sub", cwd: f.subdir });
+    expect(f.starts).toEqual([{ mode: "bypassPermissions", cwd: f.subdir, session: "s-sub" }]);
+  });
+
+  test("a registered cwd never launders a session recorded in an unregistered directory", async () => {
+    const f = fixture();
+    for (const id of ["s-outside", "s-escape"])
+      await expect(f.open(id, f.project, "bypassPermissions")).rejects.toThrow(/not registered/);
     await expect(f.open("s-forged", f.project, "bypassPermissions")).rejects.toThrow(
       "CLI 会话记录",
     );
     expect(f.approvals).toEqual([]);
     expect(f.starts).toEqual([]);
     expect(f.manager.listRooms()).toEqual([]);
+  });
+
+  test("a session moved into a linked worktree mid-way opens in the worktree from its old directory", async () => {
+    const f = fixture();
+    // Claude re-files a session moved by EnterWorktree under the worktree's
+    // folder; its first records still name the project it started in.
+    const dir = join(f.claudeHome, "projects", encodeCwd(f.worktree));
+    mkdirSync(dir, { recursive: true });
+    const record = (cwd: string) =>
+      JSON.stringify({
+        type: "user",
+        cwd,
+        sessionId: "s-moved",
+        message: { role: "user", content: "x" },
+      });
+    writeFileSync(join(dir, "s-moved.jsonl"), `${record(f.project)}\n${record(f.worktree)}\n`);
+
+    await expect(f.open("s-moved", f.project)).resolves.toMatchObject({ status: "running" });
+    expect(f.starts).toEqual([{ mode: "default", cwd: f.worktree, session: "s-moved" }]);
   });
 });

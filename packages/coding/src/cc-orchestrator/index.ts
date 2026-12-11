@@ -3,6 +3,7 @@ export * from "./cc-capability.js";
 export * from "./agent-adapter.js";
 export * from "./external-agent-driver.js";
 export * from "./session-discovery.js";
+export * from "./claude-session-home.js";
 export * from "./codex-session-discovery.js";
 export * from "./related-session-discovery.js";
 export * from "./claude-session-list.js";
