@@ -11,11 +11,7 @@ import type {
   MimiDispatchService,
   NativeMimiServices,
 } from "../../shared/mimi-dispatch.js";
-import type {
-  PetDispatchCommand,
-  PetPendingNoticeSource,
-  PetHostActionExecutor,
-} from "../pet/pet-dispatch-service.js";
+import type { PetDispatchCommand, PetHostActionExecutor } from "../pet/pet-dispatch-service.js";
 
 const workerControls = new Set([
   "agent/run",
@@ -28,7 +24,6 @@ const workerControls = new Set([
 ]);
 function reverseMethods(
   services: NativeMimiServices,
-  notices: Map<string, PetPendingNoticeSource>,
   gates: Map<string, string>,
   gateway: Map<string, MimiGatewayNative>,
   peer: () => PrivateHostPeer,
@@ -97,18 +92,13 @@ function reverseMethods(
     roots: services.replyAttachmentRoots,
     workspaces: services.listWorkspaces,
     remoteContext: services.remoteContext,
-    gatewaySubmitted: (id: string, event: Parameters<MimiGatewayNative["submitted"]>[0]) =>
-      turn(id).submitted(event),
+    gatewaySubmitted: (id: string) => turn(id).submitted(),
     gatewayDispatched: (id: string) => turn(id).dispatched(),
     gatewayAttachmentsSent: (id: string) => turn(id).attachmentsSent(),
-    gatewayCompleted: (id: string, event: Parameters<MimiGatewayNative["completed"]>[0]) =>
-      turn(id).completed(event),
-    takePending: (id: string) => notices.get(id)?.take() ?? [],
-    pendingStarted: (id: string) => notices.get(id)?.started(),
   };
 }
 type MimiPrivateCalls = MimiDispatchService & {
-  gatewayTurn(input: MimiGatewayInput, token: string, replay: boolean): Promise<MimiGatewayResult>;
+  gatewayTurn(input: MimiGatewayInput, token: string): Promise<MimiGatewayResult>;
 };
 export type MimiNativeMethods = ReturnType<typeof reverseMethods>;
 export class NativeMimiDispatch implements MimiDispatchService {
@@ -116,7 +106,6 @@ export class NativeMimiDispatch implements MimiDispatchService {
   private peer?: PrivateHostPeer;
   private configured?: Promise<void>;
   private ready?: Promise<void>;
-  private readonly notices = new Map<string, PetPendingNoticeSource>();
   private readonly gateway = new Map<string, MimiGatewayNative>();
   private readonly gates = new Map<string, string>();
   constructor(private readonly connect: () => Promise<void>) {}
@@ -133,7 +122,7 @@ export class NativeMimiDispatch implements MimiDispatchService {
       port.close();
       return;
     }
-    const methods = reverseMethods(services, this.notices, this.gates, this.gateway, () => peer);
+    const methods = reverseMethods(services, this.gates, this.gateway, () => peer);
     const peer: PrivateHostPeer = new PrivateHostPeer(
       port,
       (method, args, signal) => {
@@ -165,7 +154,6 @@ export class NativeMimiDispatch implements MimiDispatchService {
     peer?.close();
     for (const id of this.gates.keys()) this.services?.noticeTurns.end(id);
     this.gates.clear();
-    this.notices.clear();
     this.gateway.clear();
   }
   private async invoke<K extends keyof MimiPrivateCalls>(
@@ -187,31 +175,16 @@ export class NativeMimiDispatch implements MimiDispatchService {
     scope?.throwIfAborted();
     return result;
   }
-  async dispatch(command: PetDispatchCommand, signal?: AbortSignal) {
-    if (command.type !== "chat" || !command.pendingNotices)
-      return this.invoke("dispatch", [command], signal);
-    const { pendingNotices, ...chat } = command;
-    const token = randomUUID();
-    this.notices.set(token, pendingNotices);
-    try {
-      return await this.invoke("dispatch", [{ ...chat, noticeSource: token }], signal);
-    } finally {
-      this.notices.delete(token);
-    }
+  dispatch(command: PetDispatchCommand, signal?: AbortSignal) {
+    return this.invoke("dispatch", [command], signal);
   }
-  async gatewayTurn(
-    input: MimiGatewayInput,
-    callbacks: MimiGatewayNative,
-    pending?: PetPendingNoticeSource,
-  ) {
+  async gatewayTurn(input: MimiGatewayInput, callbacks: MimiGatewayNative) {
     const token = randomUUID();
     this.gateway.set(token, callbacks);
-    if (pending) this.notices.set(token, pending);
     try {
-      return await this.invoke("gatewayTurn", [input, token, !!pending]);
+      return await this.invoke("gatewayTurn", [input, token]);
     } finally {
       this.gateway.delete(token);
-      this.notices.delete(token);
     }
   }
   requestImmediateDelegation(

@@ -20,7 +20,8 @@ import type {
 } from "./pet-notice-decision-hooks.js";
 import type { MimiNoticeLedger } from "../../shared/mimi-notice-ledger.js";
 import type { PetNoticeOutbox, PetNoticeWiringGateway } from "./pet-notice-outlets.js";
-import type { PetInboundOrigin, PetInboundReplay } from "./pet-notice-replay.js";
+import type { PetInboundOrigin } from "./pet-notice-replay.js";
+import type { NoticeChatLog } from "./pet-notice-chat.js";
 import type { PetNoticeRouter } from "./pet-notice-router.js";
 import type { RouteDecision } from "./pet-notice-policy.js";
 import type { SessionReportNotifier } from "./pet-notice-session-report.js";
@@ -29,6 +30,7 @@ import type { PetNotificationSettings } from "./pet-notice-settings.js";
 import type { PetTaskClosureNotice } from "./pet-notice-task-closure.js";
 import type {
   NoticeOutboxOutcome,
+  NoticeRefusalReason,
   NoticeSubmission,
   PetAttentionOptions,
 } from "./pet-notice-types.js";
@@ -113,6 +115,8 @@ export interface PetNoticeWiringDeps {
   /** Test seams: the router's IM timeout and the owner's UTC offset. */
   imTimeoutMs?: number;
   timezoneOffsetMin?: (ms: number) => number;
+  /** Mimi's chat log: each IM notice is a row there, with its delivery state. */
+  chat?: NoticeChatLog;
 }
 
 export interface PetNoticeWiring {
@@ -150,6 +154,11 @@ export interface PetNoticeWiring {
    * decision, rejects when it could not be routed. Shutdown waits for it.
    */
   submitNotice(notice: NoticeSubmission): Promise<RouteDecision>;
+  /**
+   * One of Mimi's own messages (SendMessage) to the owner target she picked,
+   * delivered like her notices (see `PetNoticeRouter.sendMessage`).
+   */
+  sendMessage: PetNoticeRouter["sendMessage"];
   /** A Session's ReportToMimi: one `session.report` per conversation its delivery plan names. */
   notifySessionReport: SessionReportNotifier;
   /** The WatchSession host action, over main's catalog and long tasks. */
@@ -161,8 +170,11 @@ export interface PetNoticeWiring {
    * rule so blocked prompts and the bell follow it. Never throws.
    */
   armDelegationRule(task: PetLongTask): Promise<void>;
-  /** Queued notices for an owner's IM message; undefined without an IM origin. */
-  inboundReplay(origin: PetInboundOrigin | undefined): PetInboundReplay | undefined;
+  /**
+   * The owner wrote over IM: resend, word for word, what that conversation
+   * missed, before Mimi answers. Never throws.
+   */
+  resendMissed(origin: PetInboundOrigin | undefined): Promise<void>;
   /** Pending decisions: PetImDecisions asks here where a decision's prompt goes. */
   decisions: PetDecisionNoticeHooks;
   /**
@@ -180,6 +192,7 @@ export interface PetNoticeWiring {
     deliveryKey: string;
     outcome: NoticeOutboxOutcome;
     error?: string;
+    reason?: NoticeRefusalReason;
   }): Promise<void>;
   /** The gateway outbox finished starting: settle what recovery had to leave for it. */
   outboxReady(): Promise<void>;

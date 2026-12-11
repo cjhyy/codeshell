@@ -1,186 +1,209 @@
 import { expect, test } from "bun:test";
-import type { ChatItem } from "@codeshell/web/lib/streamReducer";
+import { mimiTurnStarts } from "../src/mimi-avatar";
+import { EMPTY_MIMI_CHAT_VIEW, mergeMimiChatPage, type MimiChatEntry } from "../src/mimi-chat";
 import {
-  MIMI_REPLY_FAILED,
-  MIMI_REPLY_TIMEOUT,
-  mimiConversation,
-  mimiConversationRows,
-  readMimiChatNotes,
+  mimiDeliveryNote,
   mimiNotices,
-  mimiPendingAnswers,
-  repliedMimiInputs,
-  type MimiPendingInput,
+  mimiPhoneRows,
+  mimiTurnKinds,
+  type MimiPhoneRow,
 } from "../src/mimi-conversation";
 
-const user = (id: string, clientMessageId?: string): ChatItem => ({
-  kind: "user",
-  id,
-  text: "ask " + id,
-  ...(clientMessageId && { clientMessageId }),
-});
-const said = (id: string, text: string, extra: Partial<ChatItem> = {}): ChatItem =>
-  ({ kind: "assistant", id, text, reasoning: "", done: true, ...extra }) as ChatItem;
+const AT = Date.UTC(2026, 11, 11, 1, 0);
+let seq = 0;
+function row(entry: Partial<MimiChatEntry> & Pick<MimiChatEntry, "id" | "who">): MimiChatEntry {
+  seq += 1;
+  return { kind: "text", text: entry.id, at: AT + seq, seq, rev: seq, ...entry };
+}
+const view = (entries: MimiChatEntry[], hasMore = false) =>
+  mergeMimiChatPage(EMPTY_MIMI_CHAT_VIEW, { entries, hasMore });
+const brief = (rows: MimiPhoneRow[]) =>
+  rows.map((item) =>
+    item.kind === "message"
+      ? [item.who, item.item.kind, item.id, ...item.notes.map((note) => note.text)]
+      : [item.kind, item.id],
+  );
 
-test("Mimi's page shows only the owner's messages and her last reply of each turn", () => {
-  const items: ChatItem[] = [
-    user("u1", "mobile-a"),
-    said("a1", "", { reasoning: "thinking…", reasoningDetailRef: "r1" } as Partial<ChatItem>),
-    said("a2", "我先看看。"),
-    { kind: "tool", id: "t1", name: "Sessions", done: true },
-    { kind: "subagent", id: "s1", agentId: "child", label: "子任务", status: "done" },
-    said("a3", "child text", { agentId: "child" } as Partial<ChatItem>),
-    said("a4", "项目 A 已完成。", {
-      reasoning: "why",
-      reasoningDetailRef: "r4",
-    } as Partial<ChatItem>),
-    { kind: "system", id: "sys", text: "context note" },
-    { kind: "system_error", id: "err", text: "模型出错" },
-    user("u2"),
-    said("a5", "好的"),
+test("Mimi's page is her chat, row for row, then this phone's messages it does not show yet", () => {
+  const entries = [
+    row({ id: "im:wechat:a", who: "you", from: "wechat", text: "帮我看看测试" }),
+    row({ id: "p1", who: "mimi", kind: "progress", text: "我先看看。", answers: "im:wechat:a" }),
+    row({
+      id: "r1",
+      who: "mimi",
+      text: "测试都过了。",
+      answers: "im:wechat:a",
+      delivery: { channel: "wechat", state: "sent" },
+    }),
+    row({
+      id: "w1",
+      who: "mimi",
+      kind: "work",
+      text: "修登录",
+      work: { sessionId: "s1", title: "登录修复" },
+    }),
+    row({ id: "brief:1", who: "mimi", kind: "notice", text: "【早报】\n昨天做了三件事" }),
+    row({ id: "mobile-0001", who: "you", from: "phone", text: "再看一下", input: "queued" }),
+    row({
+      id: "e1",
+      who: "system",
+      text: "这一轮出错了：超时",
+      error: "timeout",
+      answers: "mobile-0001",
+    }),
+    row({ id: "d1", who: "system", kind: "divider", text: "上一段：测试与登录" }),
   ];
-  const rows = mimiConversation(items);
-  expect(rows.map((row) => row.id)).toEqual(["u1", "a4", "err", "u2", "a5"]);
-  const reply = rows[1] as Extract<ChatItem, { kind: "assistant" }>;
-  expect(reply.reasoning).toBe("");
-  expect(reply).not.toHaveProperty("reasoningDetailRef");
-  expect(reply.text).toBe("项目 A 已完成。");
-});
-
-test("the desktop's answer fills a turn with no reply, and steps aside once the Session has one", () => {
-  const waiting: ChatItem[] = [
-    user("u1", "mobile-a"),
-    { kind: "tool", id: "t", name: "X", done: true },
-  ];
-  expect(repliedMimiInputs(waiting).has("mobile-a")).toBe(false);
-  const outcomes = { "mobile-a": { kind: "reply", text: "收到，已经处理好了。" } } as const;
-  expect(mimiConversation(waiting, outcomes)).toEqual([
-    waiting[0]!,
-    {
-      kind: "assistant",
-      id: "mimi-reply:mobile-a",
-      text: "收到，已经处理好了。",
-      reasoning: "",
-      done: true,
-    },
+  const rows = mimiPhoneRows(view(entries), [
+    { clientMessageId: "mobile-0001", text: "再看一下", state: "delivered" },
+    { clientMessageId: "mobile-0002", text: "还在吗", state: "sending" },
+    { clientMessageId: "mobile-0003", text: "第三条", state: "failed", note: "连接已失效" },
   ]);
-  const caughtUp = [...waiting, said("a1", "收到，已经处理好了。")];
-  expect(repliedMimiInputs(caughtUp).has("mobile-a")).toBe(true);
-  expect(mimiConversation(caughtUp, outcomes).map((row) => row.id)).toEqual(["u1", "a1"]);
-});
-
-test("a failed or unanswered turn is said on that message", () => {
-  const items = [user("u1", "mobile-a"), user("u2", "mobile-b"), user("u3", "mobile-c")];
-  const rows = mimiConversation(items, {
-    "mobile-a": { kind: "failed" },
-    "mobile-b": { kind: "timeout" },
-    "mobile-c": { kind: "none" },
+  expect(brief(rows)).toEqual([
+    ["you", "user", "im:wechat:a"],
+    ["mimi", "assistant", "p1"],
+    ["mimi", "assistant", "r1", "已发送到微信"],
+    ["work", "w1"],
+    ["you", "user", "mobile-0001", "已排队，将在下一个执行步骤加入当前回复"],
+    ["system", "system_error", "e1"],
+    ["divider", "d1"],
+    ["you", "user", "mobile-0002", "发送中…"],
+    ["you", "user", "mobile-0003", "连接已失效"],
+  ]);
+  const first = rows[0]!;
+  expect(first.kind === "message" && first.from).toBe("微信");
+  expect(rows[1]!.kind === "message" && rows[1]!.progress).toBe(true);
+  // The phone's own messages carry no source label.
+  expect(rows[4]!.kind === "message" && rows[4]!.from).toBeUndefined();
+  expect(rows[3]).toEqual({
+    kind: "work",
+    id: "w1",
+    title: "登录修复",
+    text: "修登录",
+    resumed: false,
   });
-  expect(rows).toEqual([
-    items[0]!,
-    { kind: "system_error", id: "mimi-failed:mobile-a", text: MIMI_REPLY_FAILED },
-    items[1]!,
-    { kind: "system", id: "mimi-timeout:mobile-b", text: MIMI_REPLY_TIMEOUT },
-    items[2]!,
+});
+
+test("a divider placed before a row shows right before it, wherever it was written", () => {
+  const owner = row({ id: "o1", who: "you", text: "新话题" });
+  const divider = row({ id: "d1", who: "system", kind: "divider", text: "", before: "o1" });
+  const rows = mimiPhoneRows(view([owner, divider]));
+  expect(rows.map((item) => item.id)).toEqual(["d1", "o1"]);
+  expect(rows[0]).toEqual({ kind: "divider", id: "d1", text: "" });
+});
+
+test("files travel with the row: inline for an owner message, beside Mimi's reply", () => {
+  const image = {
+    kind: "image" as const,
+    name: "a.png",
+    path: "/w/.code-shell/attachments/s/a.png",
+    mime: "image/png",
+  };
+  const rows = mimiPhoneRows(
+    view([
+      row({ id: "o1", who: "you", attachments: [image] }),
+      row({
+        id: "m1",
+        who: "mimi",
+        text: "",
+        attachments: [{ kind: "file", name: "qr.txt", path: "/q/qr.txt" }],
+      }),
+    ]),
+  );
+  const [owner, reply] = rows;
+  expect(owner!.kind === "message" && owner!.item).toEqual({
+    kind: "user",
+    id: "o1",
+    text: "o1",
+    attachments: [{ name: "a.png", path: image.path, size: 0, mime: "image/png" }],
+  });
+  expect(reply!.kind === "message" && reply!.attachments).toEqual([
+    { kind: "file", name: "qr.txt", path: "/q/qr.txt" },
   ]);
 });
 
-test("a message merged into another turn does not repeat that turn's reply", () => {
-  // The first message's turn absorbed the second; both lookups return its text.
-  const items = [user("u1", "mobile-a"), user("u2", "mobile-b"), said("a1", "两件事都办好了。")];
-  const both = {
-    "mobile-a": { kind: "reply", text: "两件事都办好了。" },
-    "mobile-b": { kind: "reply", text: "两件事都办好了。" },
-  } as const;
-  expect(mimiConversation(items, both).map((row) => row.id)).toEqual(["u1", "u2", "a1"]);
-
-  // Neither shown by the Session yet: only the first carries the shared answer.
-  const pending: MimiPendingInput[] = [
-    { clientMessageId: "mobile-a", text: "a", state: "delivered" },
-    { clientMessageId: "mobile-b", text: "b", state: "delivered" },
-    { clientMessageId: "mobile-c", text: "c", state: "delivered" },
-    { clientMessageId: "mobile-d", text: "d", state: "delivered" },
-  ];
+test("delivery notes say what became of a message in the desktop's words", () => {
+  const sentAt = new Date(2026, 11, 11, 9, 5).getTime();
+  expect(mimiDeliveryNote({ channel: "wechat", state: "sent" })).toEqual({
+    tone: "ok",
+    text: "已发送到微信",
+  });
+  expect(mimiDeliveryNote({ channel: "wechat", state: "sent", sentAt }).text).toBe(
+    "已补发到微信 · 09:05",
+  );
+  expect(mimiDeliveryNote({ channel: "lark", state: "sending" })).toEqual({
+    tone: "muted",
+    text: "正在发到飞书…",
+  });
   expect(
-    mimiPendingAnswers(
-      pending,
-      { ...both, "mobile-c": { kind: "none" }, "mobile-d": { kind: "failed" } },
-      [],
-    ),
-  ).toEqual({ "mobile-a": both["mobile-a"], "mobile-d": { kind: "failed" } });
-  expect(mimiPendingAnswers(pending.slice(0, 1), both, [said("a1", "两件事都办好了。")])).toEqual(
-    {},
+    mimiDeliveryNote({ channel: "wechat", state: "waiting", reason: "stale_context" }),
+  ).toEqual({
+    tone: "warn",
+    text: "微信暂时发不出去（会话已过期），你下次在微信发消息时会原样补发",
+  });
+  expect(mimiDeliveryNote({ channel: "wechat", state: "failed", reason: "unconfirmed" })).toEqual({
+    tone: "warn",
+    text: "可能已发到微信，但没能确认送达",
+  });
+  expect(mimiDeliveryNote({ channel: "telegram", state: "failed", reason: "rejected" })).toEqual({
+    tone: "err",
+    text: "没能发到Telegram（对方拒收）",
+  });
+  expect(mimiDeliveryNote({ channel: "x-chat", state: "failed" }).text).toBe(
+    "没能发到x-chat（原因不明）",
   );
 });
 
-test("a WeChat message is marked, and so is what Mimi sent back: her GatewayReply text, else her reply", () => {
-  const gateway = (id: string, text: string, extra: object = {}): ChatItem =>
-    ({ kind: "tool", id, name: "GatewayReply", args: { text }, done: true, ...extra }) as ChatItem;
-  const items: ChatItem[] = [
-    user("u1", "im:wechat:abc"),
-    gateway("g1", "明天九点提醒你"),
-    said("a1", "已回复。"),
-    user("u2", "im:wechat:def"),
-    said("a2", "好的，收到"),
-    user("u3", "mobile-x"),
-    gateway("g3", "not for a channel"),
-    said("a3", "手机上的回复"),
-    user("u4", "im:wechat:ghi"),
-    gateway("g4", "failed", { error: true }),
-    gateway("g5", "child", { agentId: "child" }),
-    said("a4", "最后的回复"),
-  ];
-  const { rows, marks } = mimiConversationRows(items);
-  expect(
-    rows.map((row) => [row.id, row.kind === "assistant" || row.kind === "user" ? row.text : ""]),
-  ).toEqual([
-    ["u1", "ask u1"],
-    ["gateway:g1", "明天九点提醒你"],
-    ["u2", "ask u2"],
-    ["a2", "好的，收到"],
-    ["u3", "ask u3"],
-    ["a3", "手机上的回复"],
-    ["u4", "ask u4"],
-    ["a4", "最后的回复"],
+test("a corrected reply says so, above how it went out", () => {
+  const rows = mimiPhoneRows(
+    view([
+      row({
+        id: "r1",
+        who: "mimi",
+        edited: true,
+        delivery: { channel: "wechat", state: "failed", reason: "auth_expired" },
+      }),
+    ]),
+  );
+  expect(rows[0]!.kind === "message" && rows[0]!.notes).toEqual([
+    { tone: "muted", text: "结果已更新" },
+    { tone: "err", text: "没能发到微信（登录已过期）" },
   ]);
-  expect(Object.fromEntries(marks)).toEqual({
-    u1: { channel: "微信", direction: "from" },
-    "gateway:g1": { channel: "微信", direction: "to" },
-    u2: { channel: "微信", direction: "from" },
-    a2: { channel: "微信", direction: "to" },
-    u4: { channel: "微信", direction: "from" },
-    a4: { channel: "微信", direction: "to" },
-  });
 });
 
-test("only a delivery receipt joins the conversation; briefs and notices go to their own page", () => {
-  const items: ChatItem[] = [
-    user("u1", "im:wechat:a"),
-    said("a1", "模型原话"),
-    user("u2", "mobile-b"),
-    said("a2", "好的"),
+test("her briefs and notices are listed newest first, titled by their 【name】", () => {
+  const entries = [
+    row({ id: "n1", who: "mimi", kind: "notice", text: "Codex 那边的测试跑完了。" }),
+    row({ id: "o1", who: "you", text: "好" }),
+    row({
+      id: "n2",
+      who: "mimi",
+      kind: "notice",
+      text: "【早报】\n**昨天做了**\n- 手机会话列表改版",
+      delivery: { channel: "wechat", state: "waiting", reason: "stale_context" },
+    }),
   ];
-  const notes = readMimiChatNotes({
-    notes: [
-      { id: "first", text: "最早的提醒", at: 1 },
-      {
-        id: "receipt",
-        text: "实际发到微信的话",
-        replaces: "im:wechat:a",
-        channel: "wechat",
-        at: 2,
-      },
-      { id: "brief", text: "【早报】\n昨天做了两件事", after: "mobile-b", at: 3 },
-      { id: "orphan", text: "不显示", replaces: "not-loaded" },
-      { id: 3, text: "malformed" },
-      null,
-    ],
-  });
-  const { rows, marks } = mimiConversationRows(items, {}, notes);
-  expect(rows.map((row) => row.id)).toEqual(["u1", "note:receipt", "u2", "a2"]);
-  expect(marks.get("note:receipt")).toEqual({ channel: "微信", direction: "to" });
-  expect(mimiNotices(notes)).toEqual([
-    { id: "brief", title: "早报", body: "昨天做了两件事", at: 3 },
-    { id: "first", title: "提醒", body: "最早的提醒", at: 1 },
+  const notices = mimiNotices(view(entries));
+  expect(notices.map(({ id, title, body }) => ({ id, title, body }))).toEqual([
+    { id: "n2", title: "早报", body: "**昨天做了**\n- 手机会话列表改版" },
+    { id: "n1", title: "提醒", body: "Codex 那边的测试跑完了。" },
   ]);
-  expect(readMimiChatNotes(undefined)).toEqual([]);
+  expect(notices[0]!.at).toBe(entries[2]!.at);
+  expect(notices[0]!.note?.tone).toBe("warn");
+  expect(notices[1]!.note).toBeUndefined();
+});
+
+test("her avatar heads each of her turns, not every row inside one", () => {
+  const rows = mimiPhoneRows(
+    view([
+      row({ id: "o1", who: "you" }),
+      row({ id: "p1", who: "mimi", kind: "progress" }),
+      row({ id: "w1", who: "mimi", kind: "work", work: { sessionId: "s", title: "t" } }),
+      row({ id: "r1", who: "mimi" }),
+      row({ id: "e1", who: "system" }),
+      row({ id: "o2", who: "you" }),
+      row({ id: "d1", who: "system", kind: "divider" }),
+      row({ id: "r2", who: "mimi" }),
+    ]),
+  );
+  expect([...mimiTurnStarts(mimiTurnKinds(rows))]).toEqual(["p1", "r2"]);
 });

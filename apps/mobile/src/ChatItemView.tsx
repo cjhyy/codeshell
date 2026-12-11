@@ -440,6 +440,45 @@ export function TranscriptError({ text }: { text: string }) {
   );
 }
 
+type AttachmentPreview = { name: string; uri?: string; fullImage?: () => Promise<string> };
+
+/** A message's files: images inline, any other file by its name. */
+export function ChatAttachments({
+  attachments,
+  previews,
+}: {
+  attachments: readonly { name: string; mime?: string; path?: string; absPath?: string }[];
+  previews?: AttachmentPreview[];
+}) {
+  return (
+    <View style={styles.attachments}>
+      {attachments.map((attachment, index) => {
+        const preview = previews?.[index];
+        const local = preview?.name === attachment.name ? preview : undefined;
+        const path = attachment.path ?? attachment.absPath;
+        return local?.uri ||
+          /^image\/(png|jpeg|webp|gif)$/.test(attachment.mime ?? "") ||
+          /\.(png|jpe?g|gif|webp)$/i.test(attachment.name) ? (
+          <ChatImage
+            key={JSON.stringify([index, attachment.name, path])}
+            name={attachment.name}
+            preview={local?.uri}
+            fullImage={local?.fullImage}
+            path={path}
+          />
+        ) : (
+          <View key={index} style={styles.attachmentFile}>
+            <Feather name="paperclip" size={14} color={colors.muted} />
+            <Text style={[ui.muted, { flexShrink: 1 }]} numberOfLines={2}>
+              {attachment.name}
+            </Text>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
 export const ChatItemView = memo(function ChatItemView({
   item,
   load,
@@ -449,7 +488,7 @@ export const ChatItemView = memo(function ChatItemView({
   item: TranscriptRow;
   load?: Loader;
   observedQuestionHint?: ObservedQuestionHint;
-  previews?: { name: string; uri?: string; fullImage?: () => Promise<string> }[];
+  previews?: AttachmentPreview[];
 }) {
   const { t } = usePhoneLanguage();
   switch (item.kind) {
@@ -463,31 +502,7 @@ export const ChatItemView = memo(function ChatItemView({
               <CollapsedText text={item.text} reference={item.textDetailRef} load={load} />
             ) : null}
             {!!item.attachments?.length && (
-              <View style={styles.attachments}>
-                {item.attachments.map((attachment, index) => {
-                  const preview = previews?.[index];
-                  const local = preview?.name === attachment.name ? preview : undefined;
-                  const path = attachment.path ?? attachment.absPath;
-                  return local?.uri ||
-                    /^image\/(png|jpeg|webp|gif)$/.test(attachment.mime ?? "") ||
-                    /\.(png|jpe?g|gif|webp)$/i.test(attachment.name) ? (
-                    <ChatImage
-                      key={JSON.stringify([index, attachment.name, path])}
-                      name={attachment.name}
-                      preview={local?.uri}
-                      fullImage={local?.fullImage}
-                      path={path}
-                    />
-                  ) : (
-                    <View key={index} style={styles.attachmentFile}>
-                      <Feather name="paperclip" size={14} color={colors.muted} />
-                      <Text style={[ui.muted, { flexShrink: 1 }]} numberOfLines={2}>
-                        {attachment.name}
-                      </Text>
-                    </View>
-                  );
-                })}
-              </View>
+              <ChatAttachments attachments={item.attachments} previews={previews} />
             )}
           </View>
         </View>

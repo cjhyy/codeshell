@@ -2,10 +2,6 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { GatewayControlEventAttachment } from "../im-gateway-control-server.js";
-import {
-  formatPetHostActionOutboundAcceptedReceipt,
-  PET_HOST_ACTION_OUTBOUND_FAILURE_PREFIX,
-} from "../../shared/pet-host-action-receipt.js";
 import type { PetHostActionExecution } from "./pet-dispatch-service.js";
 
 const MAX_KEPT_QR_FILES = 4;
@@ -83,7 +79,7 @@ export async function enrichPetChatReplyWithHostActions(
         execution.kind === "gatewayReply"
           ? `Gateway 回复未发送：${execution.error ?? "未知错误"}`
           : execution.kind === "outboundMessage"
-            ? `${PET_HOST_ACTION_OUTBOUND_FAILURE_PREFIX}${execution.error ?? "未知错误"}`
+            ? `主动消息操作失败：${execution.error ?? "未知错误"}`
             : `${label}操作失败：${execution.error ?? "未知错误"}`,
       );
       continue;
@@ -368,11 +364,9 @@ function renderOutboundMessageLine(execution: PetHostActionExecution): string {
     execution.result.attachmentCount > 0
       ? execution.result.attachmentCount
       : 0;
-  const receipt = formatPetHostActionOutboundAcceptedReceipt(label, attachmentCount);
-  // The delivered body is the point of the turn; the receipt only qualifies it.
-  // Older executions predate result.text, so fall back to the receipt alone.
-  const sent = typeof execution.result?.text === "string" ? execution.result.text.trim() : "";
-  return sent ? `${sent}\n\n${receipt}` : receipt;
+  // The message itself is its own row of Mimi's chat, with its delivery state.
+  const subject = attachmentCount > 0 ? `消息和 ${attachmentCount} 个附件` : "消息";
+  return label ? `${subject}已交给 ${label} 发送。` : `${subject}已交给发送队列。`;
 }
 
 /** Render the one-time pairing URL as a PNG QR file; best-effort. */

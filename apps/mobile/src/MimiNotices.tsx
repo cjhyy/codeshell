@@ -1,58 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { ChatItemView, type TranscriptRow } from "./ChatItemView";
 import { MarkdownBody } from "./MarkdownBody";
-import {
-  mimiNotices,
-  readMimiChatNotes,
-  type MimiChatNote,
-  type MimiNotice,
-} from "./mimi-conversation";
+import type { MimiNotice, MimiRowNote } from "./mimi-conversation";
 import { formatSessionListTime } from "./session-activity";
 import { colors, ui } from "./theme";
-import { WorkbenchCapabilityMissing, type WorkbenchApi } from "./workbench-api";
 
-const NOTES_PATH = "/api/v1/mobile-workbench/mimi/notes";
 const SEEN_KEY = "codeshell.mimi.noticesSeenAt";
 
-/**
- * What only Mimi's transcript holds, read whenever her Session moves and every
- * minute while her page is shown (a brief sent while it is open). Older
- * desktops have no such read; their phone shows no notes.
- */
-export function useMimiNotes(api: WorkbenchApi, app: RemoteApp, visible: boolean) {
-  const online = app.status === "online";
-  const [state, setState] = useState<{ sessionId?: string; notes: MimiChatNote[] }>({
-    notes: [],
-  });
-  const unsupported = useRef(false);
-  const itemCount = app.chat.items.length;
-  useEffect(() => {
-    if (!visible || !online || unsupported.current) return;
-    let active = true;
-    const read = () =>
-      void api.read(NOTES_PATH).then(
-        (value) => {
-          const sessionId = (value as { sessionId?: unknown } | undefined)?.sessionId;
-          if (active && typeof sessionId === "string")
-            setState({ sessionId, notes: readMimiChatNotes(value) });
-        },
-        (error) => {
-          if (error instanceof WorkbenchCapabilityMissing) unsupported.current = true;
-        },
-      );
-    read();
-    const timer = setInterval(read, 60_000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [api, visible, online, itemCount, app.chat.run]);
-  return state;
-}
+export const NOTE_COLORS: Record<MimiRowNote["tone"], string> = {
+  muted: colors.muted,
+  ok: colors.ok,
+  warn: colors.warn,
+  err: colors.err,
+};
 
 /** Whether a notice arrived after the page was last opened, remembered across launches. */
 export function useNoticesSeen(notices: readonly MimiNotice[]) {
@@ -72,20 +36,18 @@ export function useNoticesSeen(notices: readonly MimiNotice[]) {
   return { unread: seenAt !== undefined && latest > seenAt, markSeen };
 }
 
-/** The bell in Mimi's header, with a dot while a notice is unread. */
-/** Briefs, notices and reports, newest first, apart from the conversation. */
+/** Her recent steps, then her briefs and notices, newest first, apart from the conversation. */
 export function MimiNoticesPane({
-  notes,
+  notices,
   steps,
   load,
   onBack,
 }: {
-  notes: readonly MimiChatNote[];
+  notices: readonly MimiNotice[];
   steps: TranscriptRow[];
   load: RemoteApp["loadHistoryDetail"];
   onBack: () => void;
 }) {
-  const notices = useMemo(() => mimiNotices(notes), [notes]);
   return (
     <View style={styles.pane}>
       <View style={[ui.row, styles.head]}>
@@ -128,6 +90,11 @@ export function MimiNoticesPane({
               <Text style={ui.muted}>{formatSessionListTime(item.at)}</Text>
             </View>
             {!!item.body && <MarkdownBody text={item.body} done />}
+            {item.note && (
+              <Text style={[styles.note, { color: NOTE_COLORS[item.note.tone] }]}>
+                {item.note.text}
+              </Text>
+            )}
           </View>
         )}
       />
@@ -149,5 +116,6 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   title: { flex: 1, fontWeight: "600" },
+  note: { fontSize: 12 },
   empty: { ...ui.muted, textAlign: "center", marginTop: 48 },
 });

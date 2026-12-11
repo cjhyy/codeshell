@@ -3,10 +3,6 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { enrichPetChatReplyWithHostActions } from "./host-action-reply";
-import {
-  PET_HOST_ACTION_RECEIPT_CLIENT_ID_PREFIX,
-  replacementReceiptSourceClientMessageId,
-} from "../../shared/pet-host-action-receipt";
 
 describe("enrichPetChatReplyWithHostActions", () => {
   test("returns the base reply untouched without host actions", async () => {
@@ -299,9 +295,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
 
     expect(enriched.text).toContain("跟进项已标记为已处理：「整理发布说明」");
     expect(enriched.text).toContain("已归档 2 个工作 Session");
-    expect(enriched.text).toContain(
-      "消息和 1 个附件已提交到 微信，平台接口已接受发送请求；尚未确认收件设备已展示",
-    );
+    expect(enriched.text).toContain("消息和 1 个附件已交给 微信 发送。");
     expect(enriched.attachments).toEqual([]);
   });
 
@@ -383,8 +377,7 @@ describe("enrichPetChatReplyWithHostActions", () => {
     );
   });
 
-  test("shows the delivered body above the outbound receipt", async () => {
-    const sourceClientMessageId = "message-with-body";
+  test("leaves the message to its own chat row: the receipt only says where it went", async () => {
     const enriched = await enrichPetChatReplyWithHostActions(
       "我这就发给你。",
       [
@@ -403,22 +396,12 @@ describe("enrichPetChatReplyWithHostActions", () => {
       { qrDir: join(tmpdir(), "unused"), attachmentKinds: [] },
     );
 
-    expect(enriched.text).toBe(
-      "会议改到周四下午三点。\n\n消息已提交到 微信，平台接口已接受发送请求；尚未确认收件设备已展示。",
-    );
+    expect(enriched.text).toBe("消息已交给 微信 发送。");
     // The model's pre-send promise never speaks to the outcome, so it stays out.
     expect(enriched.text).not.toContain("我这就发给你");
-    // A multi-line receipt must still be recognized as a replacement receipt.
-    expect(
-      replacementReceiptSourceClientMessageId(
-        `${PET_HOST_ACTION_RECEIPT_CLIENT_ID_PREFIX}${sourceClientMessageId}`,
-        enriched.text,
-      ),
-    ).toBe(sourceClientMessageId);
   });
 
-  test("keeps outbound receipt generation and legacy replacement recognition in one contract", async () => {
-    const sourceClientMessageId = "message-with-punctuation";
+  test("an outbound receipt without a target label names the send queue", async () => {
     const enriched = await enrichPetChatReplyWithHostActions(
       "",
       [
@@ -426,24 +409,12 @@ describe("enrichPetChatReplyWithHostActions", () => {
           kind: "outboundMessage",
           payload: { targetId: "owner-one", text: "done" },
           ok: true,
-          result: { label: "微信，项目。群", accepted: true, attachmentCount: 0 },
+          result: { accepted: true },
         },
       ],
       { qrDir: join(tmpdir(), "unused"), attachmentKinds: [] },
     );
-
-    expect(
-      replacementReceiptSourceClientMessageId(
-        `${PET_HOST_ACTION_RECEIPT_CLIENT_ID_PREFIX}${sourceClientMessageId}`,
-        enriched.text,
-      ),
-    ).toBe(sourceClientMessageId);
-    expect(
-      replacementReceiptSourceClientMessageId(
-        `${PET_HOST_ACTION_RECEIPT_CLIENT_ID_PREFIX}${sourceClientMessageId}`,
-        "消息已发送到 微信，项目。群。",
-      ),
-    ).toBe(sourceClientMessageId);
+    expect(enriched.text).toBe("消息已交给发送队列。");
   });
 
   test("discards Mimi's premature delivery claim when outbound delivery fails", async () => {

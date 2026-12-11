@@ -154,7 +154,7 @@ export function PetProgressOverview({
     longTaskError,
     controlLongTask,
     clearLongTask,
-    chatState,
+    chatView,
   } = useOptionalPetState();
   const [cleaning, setCleaning] = React.useState(false);
   /** Hide rows (restorable), then close Mimi's records on them: cancel what is unfinished, clear all. */
@@ -196,16 +196,15 @@ export function PetProgressOverview({
     () => buildPetProgress(longTasks.tasks, delegationReceipts, items, sessions, followUps),
     [longTasks.tasks, delegationReceipts, items, sessions, followUps],
   );
+  // The owner's message in Mimi's chat, by its id (the bubble's anchor).
   const origins = React.useMemo(
     () =>
       new Map(
-        chatState.messages.flatMap((m) =>
-          m.kind === "user" && m.clientMessageId && !m.injected && m.text.trim()
-            ? [[m.clientMessageId, m.id] as const]
-            : [],
+        [...chatView.entries.values()].flatMap((entry) =>
+          entry.who === "you" && entry.text.trim() ? [[entry.id, entry.id] as const] : [],
         ),
       ),
-    [chatState.messages],
+    [chatView],
   );
   const [selected, setSelected] = React.useState<string | null>(null);
   const [only, setOnly] = React.useState<ProgressState | null>(null);

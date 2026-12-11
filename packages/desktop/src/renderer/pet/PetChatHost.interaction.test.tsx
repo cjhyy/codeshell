@@ -2,11 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { PetApi, PetChatEvent, PetCommand } from "../../preload/pet-api";
+import type { MimiChatAddedEntry, MimiChatLine } from "../../shared/mimi-chat";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
-import { INITIAL_STATE } from "../types";
 import { PetChatHost } from "./PetChatHost";
 import { PetDesktopWindow } from "./PetDesktopWindow";
-import { PET_CHAT_BUCKET, PetStateProvider, usePetState } from "./PetStateProvider";
+import { PetStateProvider, usePetState } from "./PetStateProvider";
 
 function elements(node: Node, tagName: string): HTMLElement[] {
   return [
@@ -25,6 +25,16 @@ function renderedText(node: Node): string {
   return node.childNodes.length
     ? Array.from(node.childNodes).map(renderedText).join("")
     : (node.textContent ?? "");
+}
+
+let lineSeq = 0;
+function add(fields: Partial<MimiChatAddedEntry> & Pick<MimiChatAddedEntry, "id">): MimiChatLine {
+  lineSeq += 1;
+  return {
+    seq: lineSeq,
+    op: "add",
+    entry: { who: "mimi", kind: "text", text: "", at: lineSeq, ...fields },
+  };
 }
 
 function enterEvent(isComposing = false, keyCode = 13, shiftKey = false) {
@@ -95,6 +105,7 @@ describe("Mimi chat interactions", () => {
           chatListener = undefined;
         };
       },
+      readChat: async () => ({ petSessionId: "pet-input-test", entries: [], hasMore: false }),
       getAttentionSnapshot: async () => ({ surfaceablePendingCount: 0 }),
       onAttentionEvent: () => () => {},
       setActiveSession: async () => ({ ok: true }),
@@ -114,6 +125,10 @@ describe("Mimi chat interactions", () => {
     if (originalScrollIntoView) HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
     else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   });
+
+  /** Lines Mimi's chat just wrote, as every window receives them. */
+  const push = (...lines: MimiChatLine[]) =>
+    chatListener?.({ kind: "chat-lines", petSessionId: "pet-input-test", lines });
 
   async function mount(surface: "host" | "widget", onOpenSession = (_request: unknown) => {}) {
     function Consumer() {
@@ -221,36 +236,17 @@ describe("Mimi chat interactions", () => {
       opened.push(request);
     });
     await act(async () => {
-      latest.chatDispatch({
-        type: "hydrate",
-        bucket: PET_CHAT_BUCKET,
-        state: {
-          ...INITIAL_STATE,
-          messages: [
-            { kind: "user", id: "u1", text: "帮我处理这个任务", clientMessageId: "task-input" },
-            { kind: "assistant", id: "a1", text: "正在安排执行。", done: true },
-            {
-              kind: "context_boundary",
-              id: "ctx1",
-              strategy: "summary",
-              before: 12000,
-              after: 1500,
-            },
-          ],
-        },
-      });
-      chatListener?.({
-        kind: "delegation-started",
-        originClientMessageId: "task-input",
-        delegations: [
-          {
-            sessionId: "new-work-session",
-            task: "处理任务",
-            workspacePath: "/work/app",
-            reusedSession: false,
-          },
-        ],
-      });
+      push(
+        add({ id: "task-input", who: "you", text: "帮我处理这个任务", from: "desktop" }),
+        add({ id: "reply:task-input", text: "正在安排执行。", answers: "task-input" }),
+        add({
+          id: "work:task-input",
+          kind: "work",
+          text: "处理任务",
+          answers: "task-input",
+          work: { sessionId: "new-work-session", title: "处理任务", workspace: "/work/app" },
+        }),
+      );
       await flushMicrotasks();
     });
     expect(renderedText(container)).toContain("帮我处理这个任务");
@@ -273,19 +269,15 @@ describe("Mimi chat interactions", () => {
       forcedScrolls += 1;
     };
     await mount("host");
-    const hydrate = (text: string) =>
-      latest.chatDispatch({
-        type: "hydrate",
-        bucket: PET_CHAT_BUCKET,
-        state: {
-          ...INITIAL_STATE,
-          messages: [
-            { kind: "user", id: "u1", text: "old question" },
-            { kind: "assistant", id: "a1", text, done: false },
-          ],
-        },
-      });
-    await act(async () => hydrate("first paragraph"));
+    let replies = 0;
+    const write = (text: string) => {
+      replies += 1;
+      push(add({ id: `a${replies}`, text, answers: "u1" }));
+    };
+    await act(async () => {
+      push(add({ id: "u1", who: "you", text: "old question", from: "desktop" }));
+      write("first paragraph");
+    });
     const scroller = elements(container, "DIV").find(
       (node) => typeof propsOf(node).onScroll === "function",
     )!;
@@ -296,7 +288,7 @@ describe("Mimi chat interactions", () => {
     });
     await act(async () => propsOf(scroller).onScroll({ currentTarget: scroller }));
     const before = forcedScrolls;
-    await act(async () => hydrate("first paragraph and additional streamed text"));
+    await act(async () => write("a longer answer arrives"));
     expect(forcedScrolls).toBe(before);
     const latestButton = elements(container, "BUTTON").find(
       (node) => renderedText(node) === "回到最新消息",
@@ -304,7 +296,7 @@ describe("Mimi chat interactions", () => {
     expect(latestButton).toBeDefined();
     await act(async () => propsOf(latestButton).onClick());
     expect(forcedScrolls).toBe(before + 1);
-    await act(async () => hydrate("another paragraph"));
+    await act(async () => write("another paragraph"));
     expect(forcedScrolls).toBe(before + 2);
   });
 
@@ -386,7 +378,9 @@ describe("Mimi chat interactions", () => {
     });
     expect(sent).toHaveLength(2);
     expect(sent[1]).toEqual(sent[0]);
-    expect(latest.chatState.messages.filter((message) => message.kind === "user")).toHaveLength(1);
+    expect(latest.chatPending.map((send) => send.clientMessageId)).toEqual([
+      sent[0]!.clientMessageId,
+    ]);
     expect(renderedText(container)).not.toContain("Connection lost");
   });
 
@@ -514,26 +508,12 @@ describe("Mimi chat interactions", () => {
     expect(latest.chatBusy).toBe(false);
   });
 
-  test.each([
-    ["exited", false],
-    ["gave_up", false],
-    ["exited", true],
-    ["gave_up", true],
-  ] as const)(
-    "clears a streamed reply after worker %s with pending history %s and recovers an incomplete retry",
-    async (type, pendingHistory) => {
+  test.each(["exited", "gave_up"] as const)(
+    "clears a streamed reply after worker %s and recovers an incomplete retry",
+    async (type) => {
       let streamListener: ((envelope: any) => void) | undefined;
       let lifecycleListener: ((event: any) => void) | undefined;
-      let resolveHistory: ((items: unknown[]) => void) | undefined;
       Object.assign(window.codeshell, {
-        ...(pendingHistory
-          ? {
-              getSessionTranscript: () =>
-                new Promise((resolve) => {
-                  resolveHistory = resolve;
-                }),
-            }
-          : {}),
         onStreamEvent: (listener: typeof streamListener) => {
           streamListener = listener;
           return () => {
@@ -618,10 +598,6 @@ describe("Mimi chat interactions", () => {
         });
         await sending;
       });
-      await act(async () => {
-        resolveHistory?.([]);
-        await flushMicrotasks();
-      });
       expect(latest.chatBusy).toBe(false);
       expect(latest.chatState.streamingAssistantId).toBeNull();
       expect(renderedText(container)).toContain("the agent worker exited before responding");
@@ -637,9 +613,7 @@ describe("Mimi chat interactions", () => {
       });
       expect(sent).toHaveLength(2);
       expect(sent[1]).toEqual(sent[0]);
-      expect(latest.chatState.messages.filter((message) => message.kind === "user")).toHaveLength(
-        1,
-      );
+      expect(latest.chatPending.map((send) => send.clientMessageId)).toEqual(["crashed-input"]);
       expect(renderedText(container)).toContain("no final result was saved");
       expect(elements(container, "BUTTON").some((node) => renderedText(node) === "重新发送")).toBe(
         false,
@@ -743,7 +717,9 @@ describe("Mimi chat interactions", () => {
       await first;
     });
     expect(latest.chatBusy).toBe(true);
-    expect(latest.chatFailures.map((failure) => failure.clientMessageId)).toEqual(["old"]);
+    expect(
+      latest.chatPending.filter((send) => send.failure).map((send) => send.clientMessageId),
+    ).toEqual(["old"]);
     await act(async () => {
       replies.get("new")!({ ok: true, type: "chat", result: { reason: "completed" } });
       await second;

@@ -9,7 +9,8 @@ export type PetChatActivityPhase =
   | "replying"
   | "working"
   | "continuing"
-  | "adjusting";
+  | "adjusting"
+  | "confirming";
 
 export interface PetChatActivity {
   text: string;
@@ -177,6 +178,10 @@ function petToolStepLabel(tool: ToolMessage, t: TFunction): string {
 export function describePetChatActivity(
   messages: readonly Message[],
   t: TFunction,
+  options: {
+    /** She used a reply tool: the host is confirming what she will say. */
+    confirming?: boolean;
+  } = {},
 ): PetChatActivity {
   const activity = summarizeLiveActivity(messages as Message[]);
   if (activity.toolInFlight && activity.lastTool) {
@@ -186,6 +191,7 @@ export function describePetChatActivity(
       toolName: safeToolName(activity.lastTool.toolName),
     };
   }
+  if (options.confirming) return { text: t("pet.chat.activity.confirming"), phase: "confirming" };
 
   const latest = messages.at(-1);
   if (latest?.kind === "assistant" && latest.text.trim()) {

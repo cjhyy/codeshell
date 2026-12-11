@@ -74,6 +74,62 @@ describe("burst load", () => {
   });
 });
 
+describe("a target Mimi picked", () => {
+  test("stays hers even when the channel's live owner chat is another", async () => {
+    const target = (id: string, isDirect: boolean) => ({
+      id,
+      channel: "wechat" as const,
+      label: id,
+      maxTextLength: 8_000,
+      attachments: ["image" as const],
+      maxAttachments: 1,
+      maxAttachmentBytes: 1_000,
+      proactiveReady: "ready" as const,
+      ...(isDirect ? { isDirect: true as const } : {}),
+    });
+    const addresses: Record<string, { channel: string; target: string }> = {
+      "wechat:owner": { channel: "wechat", target: "owner-dm" },
+      "wechat:family": { channel: "wechat", target: "family-group" },
+    };
+    current = harness({
+      gateway: {
+        ownerChannels: () => [
+          { id: "wechat", label: "微信", ready: "ready", targetId: "wechat:owner", isDirect: true },
+        ],
+        listOwnerMessageTargets: () => [
+          target("wechat:owner", true),
+          target("wechat:family", false),
+        ],
+        resolveOwnerTarget: (id) => addresses[id],
+        liveOwnerChannel: async () => ({
+          target: target("wechat:owner", true),
+          address: addresses["wechat:owner"]!,
+        }),
+        lastOwnerInboundChannel: () => "wechat",
+        isOwnerConversation: () => true,
+      },
+    });
+    expect(
+      await current.wiring.sendMessage({
+        channel: "wechat",
+        targetId: "wechat:family",
+        text: "晚饭想吃什么？",
+      }),
+    ).toBe("accepted");
+    await current.wiring.sendMessage({
+      channel: "wechat",
+      targetId: "wechat:owner",
+      text: "到家了",
+    });
+    await current.idle();
+    expect(current.outbox.events.map((event) => [event.text, event.target])).toEqual([
+      ["晚饭想吃什么？", { channel: "wechat", target: "family-group" }],
+      ["到家了", { channel: "wechat", target: "owner-dm" }],
+    ]);
+    expect(current.outbox.events.every((event) => event.waitsForOwner === true)).toBe(true);
+  });
+});
+
 describe("owner attachments", () => {
   test("owner-target media is filtered by the target's capabilities", async () => {
     current = harness();

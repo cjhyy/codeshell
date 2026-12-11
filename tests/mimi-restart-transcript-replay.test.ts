@@ -24,15 +24,11 @@ import { BUILTIN_CHANNEL_CAPABILITIES, type ChannelAdapter } from "../packages/c
 import { PetDispatchService } from "../packages/desktop/src/main/pet/pet-dispatch-service.js";
 import { PetHostActionReceiptStore } from "../packages/desktop/src/main/pet/pet-host-action-receipts.js";
 import { enrichPetChatReplyWithHostActions } from "../packages/desktop/src/main/pet/host-action-reply.js";
-import {
-  completePetHostActionReceipt,
-  PetHostActionReceiptService,
-} from "../packages/desktop/src/main/pet/pet-host-action-completion.js";
 
-// Desktop main appends the visible IM reply to Mimi's transcript after the
-// worker's turn. The worker's live Engine never saw that receipt, so a reload
-// (worker restart, idle eviction) must replay exactly the history the live
-// Engine was sending — otherwise the prompt prefix and its cache fork.
+// What the owner sees of an IM turn (the reply the host confirmed) is a row of
+// Mimi's chat log, never a line of her transcript. A reload (worker restart,
+// idle eviction) must replay exactly the history the live Engine was sending,
+// otherwise the prompt prefix and its cache fork.
 type Step = (request: CreateMessageOptions) => LLMResponse;
 type Script = { steps: Step[]; requests: CreateMessageOptions[] };
 const scripts = new Map<string, Script>();
@@ -87,7 +83,7 @@ function createHarness() {
   const sessionId = "pet-restart";
 
   // The worker process: replaced wholesale by `restartWorker`, while desktop
-  // main (dispatcher, receipt service, gateway) survives, as in production.
+  // main (dispatcher, gateway) survives, as in production.
   let worker: { client: AgentClient; close: () => Promise<void> } | undefined;
   let outbound: ((line: string, entry: { sessionId: string; event: unknown }) => void) | undefined;
   const startWorker = () => {
@@ -172,8 +168,6 @@ function createHarness() {
       onDelegationClosed: async () => {},
     },
   });
-  // The same durable receipt recorder Desktop main wires for Mimi.
-  const receipts = new PetHostActionReceiptService({ sessionsRootDir, qrDir: join(dir, "qr") });
   const sent: string[] = [];
   const adapter: ChannelAdapter = {
     channel: "wechat",
@@ -187,8 +181,8 @@ function createHarness() {
   gateway.use(
     createMimiPetChat({
       desktop: {
-        // Mirrors desktop main's IM handler: dispatch, render, then persist the
-        // visible reply as a replacement receipt in Mimi's transcript.
+        // Mirrors desktop main's IM handler: dispatch, then render the reply the
+        // host confirmed. Its chat row goes to the chat log, not the transcript.
         petChat: async (input) => {
           const origin = input.origin!;
           const clientMessageId = `im:wechat:${createHash("sha256")
@@ -211,19 +205,6 @@ function createHarness() {
               attachmentKinds: [],
             },
           );
-          const receipt = await completePetHostActionReceipt({
-            recorder: receipts,
-            input: {
-              petSessionId: result.petSessionId,
-              clientMessageId,
-              executions: result.hostActions ?? [],
-              authoritativeMessage: enriched.text,
-              replaceAssistant: true,
-              deliveryChannel: origin.channel,
-            },
-            publish: () => {},
-          });
-          expect(receipt?.message).toBe(enriched.text);
           return { ...enriched, petSessionId: result.petSessionId };
         },
       },
@@ -281,26 +262,14 @@ async function runConversation(restartBeforeLastTurn: boolean) {
 }
 
 describe("Mimi transcript replay after a worker restart", () => {
-  test("host receipts stay in the transcript for display but out of the replayed model history", async () => {
+  test("a reloaded Mimi replays exactly the history the live Engine was sending", async () => {
     const live = await runConversation(false);
     const reloaded = await runConversation(true);
     const [, liveSecond, liveThird] = live.script.requests;
     const [, reloadedSecond, reloadedThird] = reloaded.script.requests;
 
-    // The receipts are durable conversation records (UI / IM history read them).
-    const receiptRows = reloaded
-      .transcriptRows()
-      .filter(
-        (row) =>
-          row.type === "message" &&
-          String(row.data.clientMessageId ?? "").startsWith("pet-host-action-replace"),
-      );
-    expect(receiptRows.map((row) => row.data.content)).toEqual([
-      "第一条回复",
-      "第二条回复",
-      "第三条回复",
-    ]);
-    expect(receiptRows.every((row) => row.data.displayOnly === true)).toBe(true);
+    // Nothing written for display sits in her transcript.
+    expect(reloaded.transcriptRows().filter((row) => row.data.displayOnly === true)).toEqual([]);
 
     // The live Engine's third request extends the second request: the run
     // world stays in history, so nothing the second request sent is rewritten.
@@ -309,17 +278,10 @@ describe("Mimi transcript replay after a worker restart", () => {
     expect(liveShared).toBe(liveSecond!.messages.length);
 
     // A reloaded Engine shares exactly the same prefix with what the live
-    // Engine sent before the restart: the receipts never enter the history.
+    // Engine sent before the restart.
     expect(sharedPrefix(reloadedSecond!, reloadedThird!)).toBe(liveShared);
     expect(reloadedThird!.messages).toHaveLength(liveThird!.messages.length);
-    expect(JSON.stringify(reloadedThird!.messages)).not.toContain("pet-host-action");
     const roles = (request: CreateMessageOptions) => request.messages.map((m) => m.role);
     expect(roles(reloadedThird!)).toEqual(roles(liveThird!));
-    // No assistant message in the replay repeats the receipt text verbatim.
-    const assistantText = reloadedThird!.messages
-      .filter((message) => message.role === "assistant" && typeof message.content === "string")
-      .map((message) => message.content);
-    expect(assistantText).not.toContain("第一条回复");
-    expect(assistantText).not.toContain("第二条回复");
   });
 });

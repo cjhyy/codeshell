@@ -10,10 +10,12 @@ import type {
   ExternalSessionPage,
   MimiRecentSessionsSnapshot,
 } from "../../shared/mimi-recent-sessions.js";
-import { join } from "node:path";
-import { sessionsRoot } from "@cjhyy/code-shell-core";
-import { readMimiChatNotes } from "./mimi-notes.js";
-import { MobileMimiReplies, sendMobileMimiMessage, type MobileMimiChat } from "./mimi-entrance.js";
+import type { MimiChatPage, MimiChatReadInput } from "../../shared/mimi-chat.js";
+import {
+  mimiChatPageRequest,
+  sendMobileMimiMessage,
+  type MobileMimiChat,
+} from "./mimi-entrance.js";
 
 export function mobileWorkbench(options: {
   windows: Set<BrowserWindow>;
@@ -22,9 +24,11 @@ export function mobileWorkbench(options: {
   recentSessions: () => Promise<MimiRecentSessionsSnapshot>;
   /**
    * The phone app's Mimi entrance. `accepted` fires once the message has
-   * reached Mimi's queue; the reply itself is written to Mimi's Session.
+   * reached Mimi's queue; her reply is a row of her chat log.
    */
   chat: MobileMimiChat;
+  /** A page of Mimi's chat log: the rows every Mimi window shows. */
+  chatLog: (input: MimiChatReadInput) => Promise<MimiChatPage>;
   /** Mimi's own Session id; the phone views it read-only. */
   mimiSessionId?: () => Promise<string | undefined>;
   /** The desktop character (MimiAppearance id); the phone shows its avatar. */
@@ -39,7 +43,6 @@ export function mobileWorkbench(options: {
     clientMessageId: string,
   ) => void;
 }) {
-  const mimiReplies = new MobileMimiReplies();
   const mimiSessionId = async () => {
     try {
       const id = await options.mimiSessionId?.();
@@ -146,17 +149,15 @@ export function mobileWorkbench(options: {
       } catch {}
       // Older phones ignore the extra field; older desktops omit it.
       result = { sessionId, ...(typeof appearance === "string" && appearance && { appearance }) };
-    } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/mimi/notes") {
-      // Briefs, notices and delivery receipts live only in Mimi's transcript;
-      // the phone places them into her conversation as the Desktop chat does.
-      const sessionId = await mimiSessionId();
-      if (!sessionId) return json(503, { error: "Mimi 尚未就绪，请稍后重试" });
-      const notes = await readMimiChatNotes(join(sessionsRoot(), sessionId, "transcript.jsonl"));
-      result = { sessionId, notes };
-    } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/mimi/reply") {
-      // Fallback for a phone whose view of Mimi's Session failed: the final
-      // text of its own accepted message, once that turn has completed.
-      result = mimiReplies.lookup(url.searchParams.get("clientMessageId"));
+    } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/mimi/chat") {
+      // Rows written after this read reach the phone as `mimi/chat.changed` lines.
+      const input = mimiChatPageRequest(url.searchParams);
+      if (!input) return json(400, { error: "无效的分页参数" });
+      try {
+        result = await options.chatLog(input);
+      } catch {
+        return json(503, { error: "Mimi 尚未就绪，请稍后重试" });
+      }
     } else if (req.method === "POST" && url.pathname.endsWith("/mimi")) {
       let size = 0;
       const chunks: Buffer[] = [];
@@ -165,7 +166,7 @@ export function mobileWorkbench(options: {
         if (size > 32768) return json(413, { error: "消息太长" });
         chunks.push(Buffer.from(chunk));
       }
-      let body: { message?: unknown; ack?: unknown; clientMessageId?: unknown } = {};
+      let body: { message?: unknown; clientMessageId?: unknown } = {};
       try {
         body = JSON.parse(Buffer.concat(chunks).toString()) ?? {};
       } catch {}
@@ -175,12 +176,10 @@ export function mobileWorkbench(options: {
       if (!(await ctx.isAuthorized())) return json(401, { error: "连接已失效" });
       try {
         result = await sendMobileMimiMessage(
-          { message, ack: body.ack, clientMessageId: body.clientMessageId },
+          { message, clientMessageId: body.clientMessageId },
           {
             chat: options.chat,
-            mimiSessionId,
             onLateFailure: (error) => console.warn("[mobile-workbench] Mimi turn failed", error),
-            replies: mimiReplies,
             ...(options.notifyPhone &&
               typeof body.clientMessageId === "string" && {
                 settled: (outcome: "mimiReply" | "mimiFailed") =>

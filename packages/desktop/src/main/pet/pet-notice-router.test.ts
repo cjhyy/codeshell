@@ -499,7 +499,7 @@ describe("PetNoticeRouter.submit", () => {
     expect(h.im).toHaveLength(1);
   });
 
-  test("an IM failure shows the desktop and queues; replay revokes resolved decisions", async () => {
+  test("an IM failure shows the desktop and queues; the next message resends it, revoking resolved decisions", async () => {
     const h = harness();
     h.state.imResult = () => ({ accepted: false, error: "gateway down" });
     h.state.pending.add("s-open/req-open");
@@ -533,18 +533,24 @@ describe("PetNoticeRouter.submit", () => {
       "queued",
     ]);
 
-    const replay = await h.router.replayPending("lark", DM);
-    const kept = only(replay);
-    expect(Object.keys(kept).sort()).toEqual(["body", "id", "kind", "sessionId", "title"]);
-    expect(kept).toMatchObject({ kind: "session.blocked", sessionId: "s-open", title: "Deploy" });
-    expect(kept.body).toBe("「Deploy」需要你决定：Which region?\n1. us\n2. eu（推荐）");
-    // The resolved one is revoked; the kept one stays queued until markReplayed.
-    expect(only(h.ledger.queued()).id).toBe(kept.id);
-    expect(await h.router.replayPending("telegram", DM)).toEqual([]);
-    // A second inbound message meanwhile does not get the same notice again.
-    expect(await h.router.replayPending("lark", DM)).toEqual([]);
-    await h.router.markReplayed([kept.id]);
+    h.state.imResult = () => ({ accepted: true });
+    // Another channel's message does not resend it.
+    await h.router.resendMissed("telegram", DM);
+    expect(h.im).toHaveLength(2);
+    await h.router.resendMissed("lark", DM);
+    // The resolved one is revoked; the open one goes out again word for word,
+    // under the time it was first meant to go out (12:00 at UTC+8).
+    expect(h.im).toHaveLength(3);
+    expect(h.im[2]!.body).toBe(`补发 · 12:00\n${h.im[1]!.body}`);
+    expect(h.im[1]!.body).toContain("「Deploy」需要你决定：Which region?\n1. us\n2. eu（推荐）");
+    expect(h.im[2]!.key).toBe(h.im[1]!.key);
     expect(h.ledger.queued()).toEqual([]);
+    expect(
+      h.ledger
+        .changedSince(0)
+        .map((record) => record.delivery?.status)
+        .sort(),
+    ).toEqual(["accepted", "revoked"]);
   });
 
   test("replay revokes done notices already viewed on the desktop", async () => {
@@ -561,7 +567,40 @@ describe("PetNoticeRouter.submit", () => {
       wasSessionViewedSince: () => true,
       log: () => {},
     });
-    expect(await viewed.replayPending("lark", DM)).toEqual([]);
+    await viewed.resendMissed("lark", DM);
+    expect(h.ledger.queued()).toEqual([]);
+    expect(only(h.ledger.changedSince(0)).delivery).toMatchObject({
+      status: "revoked",
+      error: "viewed",
+    });
+  });
+
+  test("an answer the owner asked for waits for them past a day, even once they looked", async () => {
+    const h = harness();
+    h.state.channels.lark = "unavailable";
+    await h.router.submit(notice({ channel: "lark", reply: true, facts: { title: "Asked" } }));
+    await h.router.submit(notice({ channel: "lark", facts: { title: "Told" } }));
+    expect(h.ledger.queued()).toHaveLength(2);
+    h.clock.advance(3 * 24 * HOUR);
+    h.state.channels.lark = "ready";
+    const viewed = new PetNoticeRouter({
+      ledger: h.ledger,
+      now: () => h.clock.now,
+      wasSessionViewedSince: () => true,
+      timezoneOffsetMin: () => 480,
+      outlets: {
+        desktop: () => {},
+        im: async (channel, target, body, key, payload) => {
+          h.im.push({ channel, target, body, key, payload });
+          return { accepted: true };
+        },
+      },
+      log: () => {},
+    });
+    await viewed.resendMissed("lark", DM);
+    // The plain notice expired after a day; the answer went out, dated.
+    expect(only(h.im).body).toMatch(/^补发 · 11月9日 12:00\n/u);
+    expect(only(h.im).body).toContain("Asked");
     expect(h.ledger.queued()).toEqual([]);
   });
 
@@ -589,7 +628,7 @@ describe("PetNoticeRouter.submit", () => {
       outlets: { desktop: () => {}, im: async () => ({ accepted: true }) },
       log: () => {},
     });
-    expect(await cancelled.replayPending("lark", DM)).toEqual([]);
+    await cancelled.resendMissed("lark", DM);
     h.clock.advance(HOUR);
     await cancelled.flushDigest();
     expect(h.ledger.queued()).toEqual([]);
@@ -767,19 +806,26 @@ describe("PetNoticeRouter.submit", () => {
     expect(only(file.records).delivery).toMatchObject({ status: "unknown", error: "timeout" });
   });
 
-  test("replayed notices are released automatically after the hold", async () => {
+  test("queued notices go out again oldest first, dated when they are from another day", async () => {
     const h = harness();
     h.state.channels.lark = "unavailable";
-    await h.router.submit(notice({ facts: { title: "Owner" }, channel: "lark" }));
-    expect((await h.router.replayPending("lark", DM)).map((entry) => entry.title)).toEqual([
-      "Owner",
+    await h.router.submit(notice({ facts: { title: "First" }, channel: "lark" }));
+    h.clock.advance(2 * HOUR);
+    await h.router.submit(notice({ facts: { title: "Second" }, channel: "lark" }));
+    // 09:00 the next morning (UTC+8), within a day of both.
+    h.clock.advance(19 * HOUR);
+    h.state.channels.lark = "ready";
+    await h.router.resendMissed("lark", DM);
+    expect(h.im.map((call) => call.body.split("\n")[0])).toEqual([
+      "补发 · 11月9日 12:00",
+      "补发 · 11月9日 14:00",
     ]);
-    h.clock.advance(10 * MINUTE - 1);
-    expect(await h.router.replayPending("lark", DM)).toEqual([]);
-    h.clock.advance(1);
-    expect((await h.router.replayPending("lark", DM)).map((entry) => entry.title)).toEqual([
-      "Owner",
-    ]);
+    expect(h.im[0]!.body).toContain("First");
+    expect(h.im[1]!.body).toContain("Second");
+    expect(h.ledger.queued()).toEqual([]);
+    // Nothing is left for the next message.
+    await h.router.resendMissed("lark", DM);
+    expect(h.im).toHaveLength(2);
   });
 
   test("merging a named-channel notice spares only the IM", async () => {
@@ -819,14 +865,14 @@ describe("PetNoticeRouter.submit", () => {
     ]);
     await h.router.submit(notice({ facts: { title: "Owner" }, channel: "lark" }));
     expect(h.ledger.queued()).toHaveLength(1);
-    expect(await h.router.replayPending("lark", { target: "chat-A", senderId: "u1" })).toEqual([]);
-    const owner = await h.router.replayPending("lark", DM);
-    expect(owner.map((entry) => entry.title)).toEqual(["Owner"]);
-    expect(await h.router.replayPending("lark", DM)).toEqual([]);
-    h.router.releaseReplay(owner.map((entry) => entry.id));
-    expect((await h.router.replayPending("lark", DM)).map((entry) => entry.title)).toEqual([
-      "Owner",
-    ]);
+    h.state.channels.lark = "ready";
+    // A message in the group is not the owner's private chat: the owner notice keeps waiting.
+    await h.router.resendMissed("lark", { target: "chat-A", senderId: "u1" });
+    expect(h.im).toHaveLength(1);
+    await h.router.resendMissed("lark", DM);
+    expect(h.im).toHaveLength(2);
+    expect(h.im[1]!.body).toContain("Owner");
+    expect(h.ledger.queued()).toEqual([]);
   });
 
   test("a failed route publish is shown on the desktop and not queued for replay", async () => {
@@ -890,16 +936,14 @@ describe("PetNoticeRouter.submit", () => {
     });
   });
 
-  test("a queued owner notice with media is sent on the owner's next inbound, not replayed", async () => {
+  test("a queued owner notice with media goes out again with its media", async () => {
     const h = harness();
     h.state.channels.lark = "unavailable";
     const media = { button: { text: "打开", url: "https://example.com/r" } };
     await h.router.submit(notice({ channel: "lark", media, facts: { title: "M" } }));
     expect(h.im).toEqual([]);
     h.state.channels.lark = "ready";
-    expect(await h.router.replayPending("lark", DM)).toEqual([]);
-    // The resend runs in the background so it never delays the inbound turn.
-    await h.router.resendsSettled();
+    await h.router.resendMissed("lark", DM);
     expect(h.im).toHaveLength(1);
     expect(h.im[0]!.payload).toEqual({
       kind: "session.done",
@@ -909,7 +953,7 @@ describe("PetNoticeRouter.submit", () => {
     expect(h.ledger.queued()).toEqual([]);
   });
 
-  test("a slow media resend does not hold up the inbound turn and stays withheld until it settles", async () => {
+  test("a resend in flight is not sent again by a second message", async () => {
     const h = harness();
     h.state.channels.lark = "unavailable";
     const media = { button: { text: "打开", url: "https://example.com/r" } };
@@ -920,13 +964,12 @@ describe("PetNoticeRouter.submit", () => {
       new Promise<NoticeImSendResult>((resolve) => {
         release = resolve;
       });
-    expect(await h.router.replayPending("lark", DM)).toEqual([]);
-    await Promise.resolve();
-    // A second inbound message while the send is in flight does not resend it.
-    expect(await h.router.replayPending("lark", DM)).toEqual([]);
+    const first = h.router.resendMissed("lark", DM);
+    await until(() => h.im.length === 1);
+    await h.router.resendMissed("lark", DM);
     expect(h.im).toHaveLength(1);
     release({ accepted: true });
-    await h.router.resendsSettled();
+    await first;
     expect(h.ledger.queued()).toEqual([]);
   });
 
@@ -1158,8 +1201,7 @@ describe("PetNoticeRouter frozen media", () => {
       sent = await readFile(call.payload!.media!.attachments![0]!.path, "utf8");
       return { accepted: true };
     };
-    await h.router.replayPending("lark", DM);
-    await h.router.resendsSettled();
+    await h.router.resendMissed("lark", DM);
     const file = h.im[0]!.payload!.media!.attachments![0]!;
     expect(file).toMatchObject({
       path: join(root(), record!.id, "0.txt"),
@@ -1183,7 +1225,7 @@ describe("PetNoticeRouter frozen media", () => {
     await h.router.revokeDecision("s-q", "req-1");
     expect(await folders()).toHaveLength(1);
     h.clock.advance(25 * HOUR);
-    await h.router.replayPending("lark", DM);
+    await h.router.resendMissed("lark", DM);
     expect(await folders()).toEqual([]);
   });
 

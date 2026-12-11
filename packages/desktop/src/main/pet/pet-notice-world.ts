@@ -1,9 +1,4 @@
 import { PET_NOTICE_TEXT_MAX } from "@cjhyy/code-shell-pet/protocol";
-import {
-  PET_PENDING_NOTICE_BODY_MAX,
-  PET_PENDING_NOTICE_TITLE_MAX,
-  PET_PENDING_NOTICES_MAX,
-} from "@cjhyy/code-shell-pet";
 import type { PetDispatchCommand } from "./pet-dispatch-service.js";
 import type { MimiTurnOrigin, PetRecentProactiveNotice } from "./pet-mimi-notice-reads.js";
 
@@ -33,33 +28,20 @@ function turnOrigin(command: ChatCommand): MimiTurnOrigin | undefined {
 }
 
 /**
- * The runtime-context fields about the owner's notices for one chat turn
- * (design §8.7, §4.7): `pendingNotices` (what this IM conversation missed,
- * taken exactly once) and `recentProactive` (the briefs and heartbeat
- * messages Mimi herself sent this conversation in the last 12 hours, so she
- * knows what she said). Both are bounded data, never instructions.
+ * The runtime-context field about the owner's notices for one chat turn
+ * (design §4.7): `recentProactive`, the briefs and heartbeat messages Mimi
+ * herself sent this conversation in the last 12 hours (resends included), so
+ * she knows what she said. Bounded data, never instructions. What the
+ * conversation missed is not here: it is resent word for word before the
+ * turn (design: mimi-chat-log §7).
  */
 export async function petNoticeWorld(
   command: ChatCommand,
   recent?: PetRecentProactiveSource,
 ): Promise<Record<string, unknown>> {
   const origin = turnOrigin(command);
-  const [pending, proactive] = await Promise.all([
-    command.pendingNotices ? command.pendingNotices.take().catch(() => []) : [],
-    origin && recent ? recent(origin).catch(() => []) : [],
-  ]);
+  const proactive = origin && recent ? await recent(origin).catch(() => []) : [];
   return {
-    ...(pending.length
-      ? {
-          pendingNotices: pending
-            .slice(0, PET_PENDING_NOTICES_MAX)
-            .map(({ kind, title, body }) => ({
-              kind: kind.slice(0, 64),
-              ...(title ? { title: title.slice(0, PET_PENDING_NOTICE_TITLE_MAX) } : {}),
-              body: body.slice(0, PET_PENDING_NOTICE_BODY_MAX),
-            })),
-        }
-      : {}),
     ...(proactive.length
       ? {
           recentProactive: {

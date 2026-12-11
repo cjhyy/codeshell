@@ -12,7 +12,11 @@ import type {
   ChannelSendOptions,
   OutgoingMessage,
 } from "./channel.js";
-import { BUILTIN_CHANNEL_CAPABILITIES, NotDeliveredError } from "./channel.js";
+import {
+  BUILTIN_CHANNEL_CAPABILITIES,
+  NotDeliveredError,
+  type DeliveryFailureReason,
+} from "./channel.js";
 import { OutgoingDeliveryTracker, outgoingAttachments } from "./media.js";
 import {
   normalizeWechatAccountId,
@@ -473,11 +477,16 @@ export class WechatAdapter implements ChannelAdapter {
       const fallback = await this.postWechatMessageWithRateLimitRetry(target, item, clientId);
       if (!wechatResponseFailed(fallback)) return;
       // Refused again without a context: nothing was sent.
-      throw new NotDeliveredError(wechatSendFailure(fallback, true));
+      throw new NotDeliveredError(wechatSendFailure(fallback, true), {
+        reason: wechatRefusalReason(fallback, "stale_context"),
+      });
     }
 
     // iLink answered with an error code (stale context, expired login, …): nothing was sent.
-    throw new NotDeliveredError(wechatSendFailure(first, contextToken === undefined));
+    // Without a context, a refusal that names nothing else waits for the owner to write.
+    throw new NotDeliveredError(wechatSendFailure(first, contextToken === undefined), {
+      reason: wechatRefusalReason(first, contextToken === undefined ? "stale_context" : "rejected"),
+    });
   }
 
   private async postWechatMessage(
@@ -510,9 +519,13 @@ export class WechatAdapter implements ChannelAdapter {
       if (error instanceof WechatHttpError && error.status === 429) {
         return { ret: 429, errmsg: error.message };
       }
-      // Any other 4xx answer is a refusal too; a 5xx or a socket error may not be.
+      // Any other 4xx answer is a refusal too (a 401: the bot's login is no
+      // longer accepted); a 5xx or a socket error may not be.
       if (error instanceof WechatHttpError && error.status >= 400 && error.status < 500)
-        throw new NotDeliveredError(error.message, { cause: error });
+        throw new NotDeliveredError(error.message, {
+          cause: error,
+          reason: error.status === 401 ? "auth_expired" : "rejected",
+        });
       throw error;
     }
   }
@@ -551,7 +564,9 @@ export class WechatAdapter implements ChannelAdapter {
       return;
     }
     // Not even tried: the account is cooling down after a rate limit.
-    throw new NotDeliveredError(`微信发送暂时限流，冷却还剩 ${remaining}ms`);
+    throw new NotDeliveredError(`微信发送暂时限流，冷却还剩 ${remaining}ms`, {
+      reason: "rate_limited",
+    });
   }
 
   private async clearContextToken(target: string, failedToken: string): Promise<void> {
@@ -1049,6 +1064,16 @@ function isStaleWechatContextResponse(response: BasicResponse): boolean {
 function isExplicitWechatRateLimitResponse(response: BasicResponse): boolean {
   if (!wechatResponseFailed(response) || isStaleWechatContextResponse(response)) return false;
   return [response.ret, response.errcode].some((code) => code === -2 || code === 429);
+}
+
+/** Why iLink refused a send; `otherwise` when its answer names nothing more specific. */
+function wechatRefusalReason(
+  response: BasicResponse,
+  otherwise: DeliveryFailureReason = "rejected",
+): DeliveryFailureReason {
+  if (response.ret === -14 || response.errcode === -14) return "auth_expired";
+  if (isStaleWechatContextResponse(response)) return "stale_context";
+  return isExplicitWechatRateLimitResponse(response) ? "rate_limited" : otherwise;
 }
 
 function wechatResponseDetail(response: BasicResponse): string {

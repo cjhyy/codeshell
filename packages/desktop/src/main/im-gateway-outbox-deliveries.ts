@@ -14,6 +14,11 @@
  * channel without client ids (`unknown`), and expire at `expiresAt`.
  * Unbudgeted events (session replies, automations, tunnel status) keep the
  * old at-least-once promise: retried until delivered, only no longer in place.
+ *
+ * Mimi's own messages (`waitsForOwner`) are never retried against a
+ * conversation that must be written to first (`stale_context`) or a login
+ * that expired (`auth_expired`): they settle at once, with that reason, and
+ * her notice queue resends them when the owner writes again.
  */
 
 export type OutboxDeliveryOutcome =
@@ -33,12 +38,28 @@ export const OUTBOX_DELIVERY_OUTCOMES: readonly OutboxDeliveryOutcome[] = [
   "unauthorized",
 ];
 
+/** Why the platform refused a send (the relay's `reason`). */
+export type OutboxRefusalReason = "stale_context" | "auth_expired" | "rate_limited" | "rejected";
+
+export const OUTBOX_REFUSAL_REASONS: readonly OutboxRefusalReason[] = [
+  "stale_context",
+  "auth_expired",
+  "rate_limited",
+  "rejected",
+];
+
+/** Refusals only the owner can lift, by writing again (or logging the bot in again). */
+export function waitsForOwnerReason(reason: OutboxRefusalReason | undefined): boolean {
+  return reason === "stale_context" || reason === "auth_expired";
+}
+
 /** What the relay reports for one served event. */
 export interface OutboxRelayReport {
   outcome: "delivered" | "failed" | "expired" | "revoked" | "unauthorized";
   attempted?: boolean;
   idempotent?: boolean;
   error?: string;
+  reason?: OutboxRefusalReason;
 }
 
 /** The facts of one event copy the policy reads. */
@@ -47,10 +68,12 @@ export interface OutboxDeliveryFacts {
   attempt?: number;
   maxAttempts?: number;
   expiresAt?: number;
+  /** One of Mimi's messages: a refusal only the owner can lift settles at once. */
+  waitsForOwner?: boolean;
 }
 
 export type OutboxDeliveryDecision =
-  | { kind: "settle"; outcome: OutboxDeliveryOutcome; error?: string }
+  | { kind: "settle"; outcome: OutboxDeliveryOutcome; error?: string; reason?: OutboxRefusalReason }
   | { kind: "retry"; dueAt: number; attempt: number };
 
 /** A settled delivery, kept by key so a publisher can ask after a restart. */
@@ -58,6 +81,7 @@ export interface OutboxSettledDelivery {
   outcome: OutboxDeliveryOutcome;
   at: number;
   error?: string;
+  reason?: OutboxRefusalReason;
 }
 
 /** Final results the publishers hear about (keyed by the event's deliveryKey). */
@@ -65,6 +89,7 @@ export interface OutboxDeliveryResult {
   deliveryKey: string;
   outcome: OutboxDeliveryOutcome;
   error?: string;
+  reason?: OutboxRefusalReason;
 }
 
 export const MAX_OUTBOX_ATTEMPTS = 20;
@@ -83,8 +108,13 @@ export function decideOutboxResult(
   report: OutboxRelayReport,
   now: number,
 ): OutboxDeliveryDecision {
-  const error = report.error ? { error: report.error } : {};
+  const error = {
+    ...(report.error ? { error: report.error } : {}),
+    ...(report.reason ? { reason: report.reason } : {}),
+  };
   if (report.outcome !== "failed") return { kind: "settle", outcome: report.outcome, ...error };
+  if (event.waitsForOwner && waitsForOwnerReason(report.reason))
+    return { kind: "settle", outcome: "failed", ...error };
   const attempt = event.attempt ?? 1;
   const budgeted = event.maxAttempts !== undefined;
   // A send that may have reached the target, on a channel that cannot drop a
@@ -120,6 +150,10 @@ export function isOutboxDeliveryOutcome(value: unknown): value is OutboxDelivery
   return (OUTBOX_DELIVERY_OUTCOMES as readonly unknown[]).includes(value);
 }
 
+export function isOutboxRefusalReason(value: unknown): value is OutboxRefusalReason {
+  return (OUTBOX_REFUSAL_REASONS as readonly unknown[]).includes(value);
+}
+
 const DELIVERY_KEY_RE = /^[a-f0-9]{64}$/u;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -138,11 +172,12 @@ export function parseSettledDelivery(value: unknown): [string, OutboxSettledDeli
     typeof value[0] !== "string" ||
     !DELIVERY_KEY_RE.test(value[0]) ||
     !isPlainRecord(value[1]) ||
-    !hasOnlyKeys(value[1], ["outcome", "at", "error"]) ||
+    !hasOnlyKeys(value[1], ["outcome", "at", "error", "reason"]) ||
     !isOutboxDeliveryOutcome(value[1].outcome) ||
     !Number.isSafeInteger(value[1].at) ||
     (value[1].error !== undefined &&
-      (typeof value[1].error !== "string" || value[1].error.length > 500))
+      (typeof value[1].error !== "string" || value[1].error.length > 500)) ||
+    (value[1].reason !== undefined && !isOutboxRefusalReason(value[1].reason))
   )
     throw new Error("Invalid Gateway settled delivery");
   const entry = value[1];
@@ -152,6 +187,7 @@ export function parseSettledDelivery(value: unknown): [string, OutboxSettledDeli
       outcome: entry.outcome as OutboxDeliveryOutcome,
       at: entry.at as number,
       ...(typeof entry.error === "string" ? { error: entry.error } : {}),
+      ...(isOutboxRefusalReason(entry.reason) ? { reason: entry.reason } : {}),
     },
   ];
 }
@@ -164,6 +200,7 @@ const REPORT_KEYS = [
   "attempted",
   "idempotent",
   "error",
+  "reason",
 ];
 const REPORT_OUTCOMES: readonly string[] = [
   "delivered",
@@ -181,7 +218,8 @@ export function parseOutboxRelayReport(value: unknown): OutboxRelayReport | unde
     !REPORT_OUTCOMES.includes(String(value.outcome)) ||
     (value.attempted !== undefined && typeof value.attempted !== "boolean") ||
     (value.idempotent !== undefined && typeof value.idempotent !== "boolean") ||
-    (value.error !== undefined && typeof value.error !== "string")
+    (value.error !== undefined && typeof value.error !== "string") ||
+    (value.reason !== undefined && !isOutboxRefusalReason(value.reason))
   )
     return undefined;
   return {
@@ -189,5 +227,6 @@ export function parseOutboxRelayReport(value: unknown): OutboxRelayReport | unde
     ...(value.attempted !== undefined ? { attempted: value.attempted as boolean } : {}),
     ...(value.idempotent !== undefined ? { idempotent: value.idempotent as boolean } : {}),
     ...(typeof value.error === "string" ? { error: value.error.slice(0, 500) } : {}),
+    ...(isOutboxRefusalReason(value.reason) ? { reason: value.reason } : {}),
   };
 }

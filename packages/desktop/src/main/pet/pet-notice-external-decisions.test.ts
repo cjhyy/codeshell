@@ -483,7 +483,7 @@ describe("external runtime decision prompts", () => {
     expect(t.nativeAnswers).toEqual([]);
   });
 
-  test("a prompt queued for an unavailable channel replays while pending, never after", async () => {
+  test("a prompt queued for an unavailable channel goes out again while pending, never after", async () => {
     const t = setup();
     t.h.channels[1] = { id: "lark", label: "飞书", ready: "unavailable" };
     await current!.handler(
@@ -493,20 +493,29 @@ describe("external runtime decision prompts", () => {
     const origin = { channel: "lark", target: "dm-1", senderId: "owner", isDirectMessage: true };
     const first = t.ask(bash);
     await t.graceOver(() => t.promptOf(first.code) !== undefined);
-    expect(t.h.ownerSends).toEqual([]);
-    // Still pending in the runtime's router: the worker projection's silence says nothing.
-    const replay = t.h.wiring.inboundReplay(origin)!;
-    expect(await replay.take()).toEqual([expect.objectContaining({ kind: "session.blocked" })]);
-    replay.started();
-    replay.finish();
-
     const second = t.ask({ ...bash, args: { command: "make" } });
     await t.graceOver(() => t.promptOf(second.code) !== undefined);
+    expect(t.h.ownerSends).toEqual([]);
+    // The second is answered meanwhile; the first is still pending in the
+    // runtime's router: the worker projection's silence says nothing.
     expect(t.router.settle(second.requestId, { approved: true }, 1)).toBe(true);
     await settle(() => t.promptOf(second.code)?.phase === "answered");
-    const after = t.h.wiring.inboundReplay(origin)!;
-    expect(await after.take()).toEqual([]);
-    after.finish();
+    t.h.channels[1] = {
+      id: "lark",
+      label: "飞书",
+      ready: "ready",
+      targetId: "lark:owner",
+      isDirect: true,
+    };
+    await t.h.wiring.resendMissed(origin);
+    await t.h.idle();
+    expect(t.h.ownerSends).toHaveLength(1);
+    expect(t.h.ownerSends[0]!.text).toMatch(/^补发 · /u);
+    expect(t.h.ownerSends[0]!.text).toContain("rm -rf build");
+    // Nothing is left for the next message.
+    await t.h.wiring.resendMissed(origin);
+    await t.h.idle();
+    expect(t.h.ownerSends).toHaveLength(1);
   });
 
   test("while the worker is down an external prompt still ends as it really did", async () => {

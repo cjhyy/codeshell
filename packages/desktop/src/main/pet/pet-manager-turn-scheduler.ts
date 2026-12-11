@@ -15,6 +15,10 @@ import {
 interface PetQueuedSteer {
   id: string;
   injected: boolean;
+  /** The owner's message, a row of Mimi's chat. */
+  clientMessageId?: string;
+  /** Her chat already shows it merged into the running reply. */
+  shownMerged?: true;
   attachments?: InputAttachmentMeta[];
 }
 
@@ -91,7 +95,12 @@ export class PetManagerTurnScheduler {
   constructor(
     private readonly options: Pick<
       PetDispatchOptions,
-      "worker" | "metadata" | "managerModel" | "externalRuntime" | "attachmentContext"
+      | "worker"
+      | "metadata"
+      | "managerModel"
+      | "externalRuntime"
+      | "attachmentContext"
+      | "chatInputState"
     >,
     private readonly dispatchNow: (command: PetChatCommand) => Promise<PetDispatchResult>,
     private readonly rememberFollower: (command: PetChatCommand) => Promise<unknown>,
@@ -121,8 +130,21 @@ export class PetManagerTurnScheduler {
       if (steer && !steer.injected) {
         steer.injected = true;
         active.inputAttachments.push(...(steer.attachments ?? []));
+        // Shown now, while the reply it joined is still being written.
+        this.showMerged(steer);
       }
     });
+  }
+
+  /** Marks a follower's chat row as merged into the running reply, once. */
+  private showMerged(steer: PetQueuedSteer): void {
+    if (steer.shownMerged || !steer.clientMessageId) return;
+    steer.shownMerged = true;
+    try {
+      this.options.chatInputState?.(steer.clientMessageId, "merged");
+    } catch {
+      // Display state only; the turn itself goes on.
+    }
   }
 
   get current(): Readonly<PetActiveChatTurn> | undefined {
@@ -286,6 +308,14 @@ export class PetManagerTurnScheduler {
     const model = command.model ?? (await this.options.managerModel?.());
     command = { ...command, ...(model ? { model } : {}) };
     const executor = parseExternalRuntimeModelKey(model) ? "external" : "native";
+    const inputState = (state: "queued" | "merged" | null) => {
+      try {
+        this.options.chatInputState?.(command.clientMessageId!, state);
+      } catch {
+        // Display state only; the turn itself goes on.
+      }
+    };
+    let queued = false;
 
     for (;;) {
       const admission = await this.admission.run(() => {
@@ -313,6 +343,7 @@ export class PetManagerTurnScheduler {
           const steer: PetQueuedSteer = {
             id,
             injected: false,
+            ...(command.clientMessageId ? { clientMessageId: command.clientMessageId } : {}),
             ...(command.attachments?.length
               ? { attachments: structuredClone(command.attachments) }
               : {}),
@@ -330,6 +361,7 @@ export class PetManagerTurnScheduler {
       });
 
       if (admission.kind === "leader") {
+        if (queued) inputState(null);
         try {
           command.onAdmitted?.();
           const run = this.dispatchNow(command);
@@ -349,6 +381,10 @@ export class PetManagerTurnScheduler {
         }
       }
 
+      if (!queued) {
+        queued = true;
+        inputState("queued");
+      }
       if (admission.kind === "wait") {
         await admission.active.fullyDone;
         continue;
@@ -415,6 +451,8 @@ export class PetManagerTurnScheduler {
       });
 
       if (consumed) {
+        // Without a live injection event, the end of the turn confirms it.
+        this.showMerged(admission.steer);
         const leader = admission.active.leaderResult;
         if (command.entrance === "mobile-app" && command.clientMessageId && leader) {
           this.absorbed.delete(command.clientMessageId);

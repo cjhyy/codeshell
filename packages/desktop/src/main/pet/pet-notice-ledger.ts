@@ -117,7 +117,11 @@ export interface NoticeRecord {
   dedupeKey: string;
   sessionId?: string;
   requestId?: string;
-  /** Queued notices default to {@link NOTICE_QUEUED_TTL_MS} after they are queued. */
+  /**
+   * Queued notices default to {@link NOTICE_QUEUED_TTL_MS} after they are
+   * queued, except an answer to the owner (`reply` in its facts), which waits
+   * for their next message however long that takes.
+   */
   expiresAt?: number;
   ruleIds: string[];
   facts: unknown;
@@ -205,6 +209,11 @@ export const NOTICE_DEDUPE_RETENTION_MS = 7 * 24 * 60 * 60_000;
 export const NOTICE_RESEND_WINDOW_MS = 10 * 60_000;
 /** Default lifetime of a queued notice that has no `expiresAt` of its own. */
 export const NOTICE_QUEUED_TTL_MS = 24 * 60 * 60_000;
+
+/** How long a notice may wait in the queue: an answer to the owner waits for them. */
+function queuedExpiry(facts: unknown, at: number): number | undefined {
+  return isRecord(facts) && facts.reply === true ? undefined : at + NOTICE_QUEUED_TTL_MS;
+}
 const DEFAULT_MAX_DEDUPE_ENTRIES = 20_000;
 /** Overflow quarantine sidecars kept next to the ledger; older ones are deleted. */
 export const NOTICE_QUARANTINE_SIDECARS_KEPT = 5;
@@ -573,7 +582,7 @@ function normalizeInput(input: NoticeRecordInput, id: string, createdAt: number)
     throw new PetNoticeLedgerError("invalid_notice");
   const expiresAt =
     input.expiresAt ??
-    (initial?.status === "queued" ? createdAt + NOTICE_QUEUED_TTL_MS : undefined);
+    (initial?.status === "queued" ? queuedExpiry(input.facts, createdAt) : undefined);
   const prompt = initialPrompt(input.prompt);
   const record: NoticeRecord = {
     id,
@@ -1043,8 +1052,11 @@ export class PetNoticeLedger {
           ...(typeof error === "string" && error ? { error: error.slice(0, MAX_ERROR) } : {}),
         },
       };
-      if (status === "queued" && next.expiresAt === undefined)
-        next.expiresAt = at + NOTICE_QUEUED_TTL_MS;
+      const queuedUntil =
+        status === "queued" && next.expiresAt === undefined
+          ? queuedExpiry(next.facts, at)
+          : undefined;
+      if (queuedUntil !== undefined) next.expiresAt = queuedUntil;
       staged.records.set(id, next);
       touched.add(id);
       return undefined;

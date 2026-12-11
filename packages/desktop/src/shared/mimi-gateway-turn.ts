@@ -3,8 +3,6 @@ import type {
   PetChatControlRequest,
   PetChatControlResult,
 } from "../main/im-gateway-control-server.js";
-import type { PetChatEvent } from "../preload/pet-api.js";
-import type { PetHostActionReceiptRecorder } from "../main/pet/pet-host-action-completion.js";
 import type { enrichPetChatReplyWithHostActions } from "../main/pet/host-action-reply.js";
 
 export type MimiGatewayInput = Pick<PetChatControlRequest, "message" | "origin"> & {
@@ -22,10 +20,10 @@ export type MimiGatewayInput = Pick<PetChatControlRequest, "message" | "origin">
   clientMessageId?: string;
 };
 export interface MimiGatewayNative {
-  submitted(event: Extract<PetChatEvent, { kind: "user-submitted" }>): void;
+  /** The owner's message is in Mimi's chat and on its way to her. */
+  submitted(): void;
   dispatched(): void;
   attachmentsSent(): Promise<void>;
-  completed(event: Extract<PetChatEvent, { kind: "host-action-completed" }>): void;
 }
 export type MimiGatewayResult = PetChatControlResult;
 export type MimiReplyRender = {
@@ -37,9 +35,5 @@ export interface MimiReplyOperations {
   "mimi/renderReply": {
     input: MimiReplyRender;
     result: Awaited<ReturnType<typeof enrichPetChatReplyWithHostActions>>;
-  };
-  "mimi/recordReceipt": {
-    input: Parameters<PetHostActionReceiptRecorder["record"]>[0];
-    result: Awaited<ReturnType<PetHostActionReceiptRecorder["record"]>>;
   };
 }

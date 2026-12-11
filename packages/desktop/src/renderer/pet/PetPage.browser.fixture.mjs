@@ -24,8 +24,7 @@ import {createRoot} from 'react-dom/client';
 import {PetPage} from './pet/PetPage';
 import {PetWorldPane} from './pet/PetWorldPane';
 import {PetChatHost} from './pet/PetChatHost';
-import {PET_CHAT_BUCKET,PetStateProvider,usePetState} from './pet/PetStateProvider';
-import {INITIAL_STATE} from './types';
+import {PetStateProvider,usePetState} from './pet/PetStateProvider';
 import {I18nProvider} from './i18n/I18nProvider';
 import {saveUILanguage} from './uiLanguage';
 import {DialogProvider} from './ui/DialogProvider';
@@ -64,7 +63,15 @@ const api={
  setSessionBell:async (id,on)=>{bells.set(id,on);return {available:true,on,delegated:false}},
  getSnapshot:async()=>projection(),onProjectionEvent:()=>()=>{},
  getAttentionSnapshot:async()=>({surfaceablePendingCount:options.scenario==='empty'?0:1}),onAttentionEvent:()=>()=>{},
- onChatEvent:()=>()=>{},setActiveSession:async()=>({ok:true}),markAttentionReceipt:async()=>({ok:true}),setWidgetSurface:async()=>({ok:true}),
+ onChatEvent:()=>()=>{},
+ readChat:async()=>{
+  const text=labels();
+  return {petSessionId:'fixture-mimi-chat',hasMore:false,entries:options.scenario==='empty'?[]:[
+   {id:'fixture-user',who:'you',from:'desktop',kind:'text',text:text.user,at:stamp-60000,seq:1,rev:1},
+   {id:'reply:fixture-user',who:'mimi',kind:'text',text:text.reply,answers:'fixture-user',at:stamp-30000,seq:2,rev:2},
+  ]};
+ },
+ setActiveSession:async()=>({ok:true}),markAttentionReceipt:async()=>({ok:true}),setWidgetSurface:async()=>({ok:true}),
  getDismissedWorkItemIds:async()=>structuredClone(inbox),
  onDismissedWorkItemIdsChanged:listener=>{inboxListener=listener;return()=>{inboxListener=()=>{}}},
  updateDismissedWorkItemIds:async(update)=>{
@@ -90,33 +97,32 @@ api.getRecentSessions=async({sinceDays})=>({refreshedAt:stamp+30000,sinceDays,so
  {source:'claude',sessionId:'fixture-cc',cwd:'/work/mimi',title:options.lang==='zh'?'修复登录页的跳转问题':'Fix the login redirect',lastActiveAt:stamp-5*60000,status:'waiting',waitingFor:'permission prompt',latest:{role:'assistant',text:options.lang==='zh'?'改好了，要跑测试吗？':'Done. Run the tests?'}},
  {source:'codex',sessionId:'01a2302d-4af2-7b72-936e-fe9d5abd9fac',cwd:'/work/mimi',title:options.lang==='zh'?'更新 Codex 模型列表':'Refresh the Codex model list',lastActiveAt:stamp-40*60000,status:'running',latest:{role:'assistant',text:options.lang==='zh'?'已更新模型缓存，正在核对。':'Updated the cache; verifying.'}},
 ]});
-window.codeshell={pet:api,log:()=>{},openExternal:async url=>{calls.external.push(url)},revealInFinder:async()=>{},getSettings:async()=>({pet:{showExternalClaudeSessions:true,showExternalCodexSessions:true}}),updateSettings:async()=>{}};
+let streamListener=()=>{},runCount=0;
+function streamRun(event){
+ streamListener({sessionId:'fixture-mimi-chat',event:{runId:'fixture-run-'+runCount,...event}});
+}
+function setBusy(busy){
+ if(!busy){streamRun({type:'turn_complete',reason:'completed'});return}
+ runCount+=1;
+ streamRun({type:'session_started',sessionId:'fixture-mimi-chat',promptTokens:0,...(runCount>1&&{previousRunId:'fixture-run-'+(runCount-1)})});
+ streamRun({type:'stream_request_start',turnNumber:1});
+}
+window.codeshell={pet:api,log:()=>{},onStreamEvent:listener=>{streamListener=listener;return()=>{streamListener=()=>{}}},openExternal:async url=>{calls.external.push(url)},revealInFinder:async()=>{},getSettings:async()=>({pet:{showExternalClaudeSessions:true,showExternalCodexSessions:true}}),updateSettings:async()=>{}};
 function openFixtureSession(request){
  calls.opened.push(request);
  window.dispatchEvent(new CustomEvent('mimi-preview-session',{detail:request}));
 }
 function Surface(){
  latest=usePetState();
- const seeded=React.useRef(false);
- React.useEffect(()=>{
-  if(!latest.petSessionId||seeded.current)return;
-  seeded.current=true;
-  if(options.scenario==='empty')return;
-  const text=labels();
-  latest.chatDispatch({type:'hydrate',bucket:PET_CHAT_BUCKET,state:{...INITIAL_STATE,messages:[
-   {kind:'user',id:'fixture-user',text:text.user,clientMessageId:'fixture-user'},
-   {kind:'assistant',id:'fixture-reply',text:text.reply,done:true},
-  ]}});
- },[latest.petSessionId]);
  return <PetPage overview={latest.state}>
   <PetWorldPane projection={latest.state.projection} status={latest.state.status} focusPending={latest.state.overviewFocus==='pending'} now={stamp+30000} onNavigate={openFixtureSession}/>
   <PetChatHost defaultProjectPath={null} defaultModelKey='fixture-balanced' modelOptions={[{key:'fixture-balanced',label:'Balanced',provider:'Demo'},{key:'fixture-deep',label:'Deep thinking',provider:'Demo'}]} onOpenSession={openFixtureSession} onOpenSettings={()=>calls.settings++} onOpenMemory={()=>calls.memory++}/>
  </PetPage>;
 }
 const root=createRoot(document.getElementById('root'));
-window.fixture={calls,setTasks:tasks=>onTasks({revision:2,observedAt:stamp,tasks}),get latest(){return latest},get options(){return options},setBusy:busy=>latest.setChatBusy(busy),setDraft:draft=>latest.dispatch({type:'set-chat-draft',draft}),resetCalls:()=>{for(const key of ['sent','opened','archived','external'])calls[key].length=0}};
+window.fixture={calls,setTasks:tasks=>onTasks({revision:2,observedAt:stamp,tasks}),get latest(){return latest},get options(){return options},setBusy,setDraft:draft=>latest.dispatch({type:'set-chat-draft',draft}),resetCalls:()=>{for(const key of ['sent','opened','archived','external'])calls[key].length=0}};
 window.renderFixture=next=>{
- options={...options,...next};inbox={revision:0,dismissedIds:[]};
+ options={...options,...next};inbox={revision:0,dismissedIds:[]};runCount=0;
  saveUILanguage(options.lang);applyTheme(options.mode);
  root.render(<I18nProvider key={JSON.stringify(options)}><ToastProvider><DialogProvider><PetStateProvider api={api}><Surface/></PetStateProvider></DialogProvider></ToastProvider></I18nProvider>);
 };

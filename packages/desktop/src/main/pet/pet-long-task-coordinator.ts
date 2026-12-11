@@ -76,6 +76,8 @@ export interface PetLongTaskCoordinatorOptions {
    */
   onDelegationStarted?: (task: PetLongTask) => Promise<void>;
   onTaskWorkMemory?: (task: PetLongTask) => Promise<void>;
+  /** A closed task's result was corrected (shown in place, never re-sent). */
+  onResultUpdated?: (task: PetLongTask) => void;
   onBackgroundError?: (operation: string, error: unknown) => void;
 }
 
@@ -597,38 +599,51 @@ export class PetLongTaskCoordinator {
       this.options.store.transition(task.id, { ...runFence(task), ...input });
     if (task.status === "completed") {
       if (!task.runId) return;
+      const corrected = (updated: PetLongTask) => {
+        try {
+          this.options.onResultUpdated?.(updated);
+        } catch (error) {
+          this.options.onBackgroundError?.("resultUpdated", error);
+        }
+      };
       // An assistant_message may precede a Goal rejection or a steer backfill.
       // Only the finalized run payload is safe to publish as a result update.
       if (closing && isOrdinaryCompletion(closing)) {
         const summary = event.summary;
         if (task.verificationMode === "turn" || summary) {
+          corrected(
+            await transition({
+              kind: "result-updated",
+              at,
+              summary,
+              ...(task.verificationMode === "turn" ? { terminalStatus: "completed" as const } : {}),
+              attempt: task.attempt,
+              runId: task.runId,
+            }),
+          );
+        }
+      } else if (closing?.kind === "failed") {
+        corrected(
           await transition({
             kind: "result-updated",
             at,
-            summary,
-            ...(task.verificationMode === "turn" ? { terminalStatus: "completed" as const } : {}),
+            terminalStatus: "failed",
+            summary: closing.error,
             attempt: task.attempt,
-            runId: task.runId,
-          });
-        }
-      } else if (closing?.kind === "failed") {
-        await transition({
-          kind: "result-updated",
-          at,
-          terminalStatus: "failed",
-          summary: closing.error,
-          attempt: task.attempt,
-          runId: task.runId!,
-        });
+            runId: task.runId!,
+          }),
+        );
       } else if (running?.kind === "done") {
         // goal_progress(met): the Goal was verified after the task had closed.
-        await transition({
-          kind: "result-updated",
-          at,
-          terminalStatus: "completed",
-          attempt: task.attempt,
-          runId: task.runId!,
-        });
+        corrected(
+          await transition({
+            kind: "result-updated",
+            at,
+            terminalStatus: "completed",
+            attempt: task.attempt,
+            runId: task.runId!,
+          }),
+        );
       }
       return;
     }

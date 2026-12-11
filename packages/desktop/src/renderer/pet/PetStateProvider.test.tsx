@@ -5,6 +5,14 @@ import type {
   PetProjectionEvent,
   PetProjectionSnapshot,
 } from "../../preload/types";
+import type { PetChatEvent, PetDispatchCommand, PetDispatchResult } from "../../preload/pet-api";
+import {
+  mimiChatRows,
+  type MimiChatAddedEntry,
+  type MimiChatEntry,
+  type MimiChatLine,
+  type MimiChatPage,
+} from "../../shared/mimi-chat";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
@@ -445,790 +453,287 @@ describe("PetStateProvider", () => {
     await act(async () => root.unmount());
   });
 
-  test.each([false, true])(
-    "merges buffered Pet replies once when initial history overlaps: %s",
-    async (historyOverlaps) => {
-      ensureMiniDom();
-      let streamListener: ((envelope: any) => void) | undefined;
-      let resolveTranscript: ((items: any[]) => void) | undefined;
-      const testWindow = window as unknown as Record<string, unknown>;
-      const originalCodeshell = testWindow.codeshell;
-      testWindow.codeshell = {
-        getSessionTranscript: () =>
-          new Promise<any[]>((resolve) => {
-            resolveTranscript = resolve;
-          }),
-        onStreamEvent: (listener: (envelope: any) => void) => {
-          streamListener = listener;
-          return () => {
-            streamListener = undefined;
-          };
-        },
-      };
-      const api: PetApi = {
-        getSnapshot: async () => snapshot(),
-        onProjectionEvent: () => () => {},
-        openSession: async () => ({ status: "not-found" }),
-        dispatch: async (command) =>
-          command.type === "get_global_status"
-            ? {
-                ok: true,
-                type: "global_status",
-                version: 0,
-                generation: 0,
-                observedAt: 1,
-                workerState: "active",
-                petSessionId: "pet-buffered",
-                runningCount: 0,
-                queuedCount: 0,
-                pendingCount: 0,
-                sessions: [],
-              }
-            : { ok: false, code: "invalid-command" },
-        getAttentionSnapshot: async () => ({ surfaceablePendingCount: 0 }),
-        onAttentionEvent: () => () => {},
-        setActiveSession: async () => ({ ok: true }),
-        markAttentionReceipt: async () => ({ ok: true }),
-      };
-      let latest: ReturnType<typeof usePetState> | undefined;
-      function Consumer() {
-        latest = usePetState();
-        return null;
-      }
-      const root = createRoot(document.createElement("div"));
+  test("reads Mimi's chat and applies each write pushed after it, even during the read", async () => {
+    const chat = await mountChat();
+    try {
+      expect(chat.reads).toEqual([{}]);
       await act(async () => {
-        root.render(
-          <PetStateProvider api={api}>
-            <Consumer />
-          </PetStateProvider>,
-        );
-        await flushMicrotasks();
-      });
-
-      await act(async () => {
-        streamListener?.({
-          sessionId: "pet-buffered",
-          event: { type: "stream_request_start", messageId: "assistant-live" },
-        });
-        streamListener?.({
-          sessionId: "pet-buffered",
-          event: { type: "text_delta", text: "无需刷新" },
-        });
-        if (historyOverlaps) {
-          streamListener?.({
-            sessionId: "pet-buffered",
-            event: {
-              type: "assistant_message",
-              messageId: "assistant-live",
-              message: { role: "assistant", content: "无需刷新" },
-            },
-          });
-          streamListener?.({
-            sessionId: "pet-buffered",
-            event: { type: "turn_complete", reason: "completed" },
-          });
-        }
-        resolveTranscript?.(
-          historyOverlaps
-            ? [
-                { kind: "user", text: "我的请求" },
-                { kind: "stream", event: { type: "stream_request_start", turnNumber: 1 } },
-                { kind: "stream", event: { type: "text_delta", text: "无需刷新" } },
-                {
-                  kind: "stream",
-                  event: {
-                    type: "assistant_message",
-                    message: { role: "assistant", content: "无需刷新" },
-                  },
-                },
-                { kind: "stream", event: { type: "turn_complete", reason: "completed" } },
-              ]
-            : [],
-        );
-        await flushMicrotasks();
-      });
-
-      expect(latest?.chatState.messages).toContainEqual(
-        expect.objectContaining({ kind: "assistant", text: "无需刷新" }),
-      );
-      expect(
-        latest?.chatState.messages.filter(
-          (message) => message.kind === "assistant" && message.text === "无需刷新",
-        ),
-      ).toHaveLength(1);
-      expect(latest?.chatBusy).toBe(!historyOverlaps);
-      await act(async () => {
-        streamListener?.({ sessionId: "pet-buffered", event: { type: "turn_complete" } });
-      });
-      expect(latest?.chatBusy).toBe(false);
-
-      await act(async () => root.unmount());
-      if (originalCodeshell === undefined) delete testWindow.codeshell;
-      else testWindow.codeshell = originalCodeshell;
-    },
-  );
-
-  test("hydrates the durable pet transcript and routes only its main stream bucket", async () => {
-    ensureMiniDom();
-    let streamListener: ((envelope: any) => void) | undefined;
-    let chatListener: Parameters<NonNullable<PetApi["onChatEvent"]>>[0] | undefined;
-    const testWindow = window as unknown as Record<string, unknown>;
-    const originalCodeshell = testWindow.codeshell;
-    testWindow.codeshell = {
-      getSessionTranscript: async () => [{ kind: "user", text: "durable history" }],
-      onStreamEvent: (listener: (envelope: any) => void) => {
-        streamListener = listener;
-        return () => {
-          streamListener = undefined;
-        };
-      },
-    };
-    const api: PetApi = {
-      getSnapshot: async () => snapshot(),
-      onProjectionEvent: () => () => {},
-      openSession: async () => ({ status: "not-found" }),
-      onChatEvent: (listener) => {
-        chatListener = listener;
-        return () => {
-          if (chatListener === listener) chatListener = undefined;
-        };
-      },
-      dispatch: async (command) =>
-        command.type === "get_global_status"
-          ? {
-              ok: true,
-              type: "global_status",
-              version: 0,
-              generation: 0,
-              observedAt: 1,
-              workerState: "reclaimed",
-              petSessionId: "pet-one",
-              runningCount: 0,
-              queuedCount: 0,
-              pendingCount: 0,
-              sessions: [],
-            }
-          : { ok: false, code: "invalid-command" },
-      getAttentionSnapshot: async () => ({ surfaceablePendingCount: 0 }),
-      onAttentionEvent: () => () => {},
-      setActiveSession: async () => ({ ok: true }),
-      markAttentionReceipt: async () => ({ ok: true }),
-    };
-    let latest: ReturnType<typeof usePetState> | undefined;
-    function Consumer() {
-      latest = usePetState();
-      return null;
-    }
-    const root = createRoot(document.createElement("div"));
-    await act(async () => {
-      root.render(
-        <PetStateProvider api={api}>
-          <Consumer />
-        </PetStateProvider>,
-      );
-      await flushMicrotasks();
-      await flushMicrotasks();
-    });
-
-    expect(latest?.petSessionId).toBe("pet-one");
-    expect(latest?.chatState.messages[0]).toMatchObject({
-      kind: "user",
-      text: "durable history",
-    });
-    await act(async () => {
-      const event = {
-        kind: "user-submitted" as const,
-        clientMessageId: "shared-submit",
-        message: "visible in every Pet window",
-        attachments: [
-          {
-            kind: "image" as const,
-            path: ".code-shell/attachments/pet-one/photo.jpg",
-            absPath: "/work/.code-shell/attachments/pet-one/photo.jpg",
-            sessionId: "pet-one",
-            mime: "image/jpeg",
-          },
-        ],
-        createdAt: 3,
-      };
-      chatListener?.(event);
-      chatListener?.(event);
-    });
-    expect(
-      latest?.chatState.messages.filter(
-        (message) => message.kind === "user" && message.clientMessageId === "shared-submit",
-      ),
-    ).toHaveLength(1);
-    expect(
-      latest?.chatState.messages.find(
-        (message) => message.kind === "user" && message.clientMessageId === "shared-submit",
-      ),
-    ).toMatchObject({
-      attachments: [{ kind: "image", absPath: "/work/.code-shell/attachments/pet-one/photo.jpg" }],
-    });
-    await act(async () => {
-      const event = {
-        kind: "delegation-started" as const,
-        originClientMessageId: "shared-submit",
-        createdAt: 4,
-        delegations: [
-          {
-            clientMessageId: "shared-submit",
-            task: "run the work",
-            workspacePath: "/work/project",
-            sessionId: "work-session",
-            reusedSession: false,
-          },
-        ],
-      };
-      chatListener?.(event);
-      chatListener?.(event);
-    });
-    expect(latest?.delegationReceipts).toEqual([
-      expect.objectContaining({ originClientMessageId: "shared-submit" }),
-    ]);
-    await act(async () => {
-      streamListener?.({ sessionId: "work-one", event: { type: "stream_request_start" } });
-      streamListener?.({ sessionId: "pet-one", event: { type: "stream_request_start" } });
-    });
-    expect(latest?.chatBusy).toBe(true);
-    await act(async () => {
-      streamListener?.({ sessionId: "pet-one", event: { type: "turn_complete" } });
-    });
-    expect(latest?.chatBusy).toBe(false);
-
-    await act(async () => root.unmount());
-    if (originalCodeshell === undefined) delete testWindow.codeshell;
-    else testWindow.codeshell = originalCodeshell;
-  });
-
-  test("refreshes a completed delegated reply from durable history without duplicates", async () => {
-    ensureMiniDom();
-    let chatListener: Parameters<NonNullable<PetApi["onChatEvent"]>>[0] | undefined;
-    let transcriptVersion = 0;
-    let transcriptReads = 0;
-    const testWindow = window as unknown as Record<string, unknown>;
-    const originalCodeshell = testWindow.codeshell;
-    testWindow.codeshell = {
-      getSessionTranscript: async () => [],
-      getSessionTranscriptPage: async () => {
-        transcriptReads += 1;
-        return {
-          items:
-            transcriptVersion === 0
-              ? [
-                  { kind: "user", text: "检查额度" },
-                  {
-                    kind: "stream",
-                    event: {
-                      type: "assistant_message",
-                      messageId: "started",
-                      message: { role: "assistant", content: "任务已启动，正在处理。" },
-                    },
-                  },
-                ]
-              : [
-                  { kind: "user", text: "检查额度" },
-                  {
-                    kind: "stream",
-                    event: {
-                      type: "assistant_message",
-                      messageId: "started",
-                      message: { role: "assistant", content: "任务已启动，正在处理。" },
-                    },
-                  },
-                  {
-                    kind: "stream",
-                    event: {
-                      type: "assistant_message",
-                      messageId: "result",
-                      message: { role: "assistant", content: "额度检查结果出来了。" },
-                    },
-                  },
-                ],
-          loadedBytes: 512 * 1024,
+        // Pushed while the read is in flight: the read may or may not hold it.
+        chat.push(PET, [add(2, { id: "a", who: "you", text: "在吗", from: "desktop" })]);
+        chat.answer({
+          petSessionId: PET,
+          entries: [entry(1, { id: "m1", text: "早" })],
           hasMore: false,
-        };
-      },
-      onStreamEvent: () => () => {},
-      log: () => {},
-    };
-    const api: PetApi = {
-      getSnapshot: async () => snapshot(),
-      onProjectionEvent: () => () => {},
-      openSession: async () => ({ status: "not-found" }),
-      onChatEvent: (listener) => {
-        chatListener = listener;
-        return () => {
-          if (chatListener === listener) chatListener = undefined;
-        };
-      },
-      dispatch: async (command) =>
-        command.type === "get_global_status"
-          ? {
-              ok: true,
-              type: "global_status",
-              version: 0,
-              generation: 0,
-              observedAt: 1,
-              workerState: "active",
-              petSessionId: "pet-one",
-              runningCount: 0,
-              queuedCount: 0,
-              pendingCount: 0,
-              sessions: [],
-            }
-          : { ok: false, code: "invalid-command" },
-      getAttentionSnapshot: async () => ({ surfaceablePendingCount: 0 }),
-      onAttentionEvent: () => () => {},
-      setActiveSession: async () => ({ ok: true }),
-      markAttentionReceipt: async () => ({ ok: true }),
-    };
-    let latest: ReturnType<typeof usePetState> | undefined;
-    function Consumer() {
-      latest = usePetState();
-      return null;
-    }
-    const root = createRoot(document.createElement("div"));
-    await act(async () => {
-      root.render(
-        <PetStateProvider api={api}>
-          <Consumer />
-        </PetStateProvider>,
-      );
-      await flushMicrotasks();
-      await flushMicrotasks();
-      await flushMicrotasks();
-      await flushMicrotasks();
-    });
-
-    expect(latest?.petSessionId).toBe("pet-one");
-    expect(transcriptReads).toBe(1);
-    expect(latest?.chatState.messages.map((message) => message.text)).toEqual([
-      "检查额度",
-      "任务已启动，正在处理。",
-    ]);
-
-    transcriptVersion = 1;
-    await act(async () => {
-      chatListener?.({
-        kind: "transcript-updated",
-        source: "long-task-closure",
-        taskId: "pet-task-0123456789abcdef01234567",
-        createdAt: 42,
-      });
-      await flushMicrotasks();
-    });
-    expect(latest?.chatState.messages.map((message) => message.text)).toEqual([
-      "检查额度",
-      "任务已启动，正在处理。",
-      "额度检查结果出来了。",
-    ]);
-
-    await act(async () => {
-      chatListener?.({
-        kind: "transcript-updated",
-        source: "long-task-closure",
-        taskId: "pet-task-0123456789abcdef01234567",
-        createdAt: 43,
-      });
-      await flushMicrotasks();
-    });
-    expect(
-      latest?.chatState.messages.filter(
-        (message) => message.kind === "assistant" && message.text === "额度检查结果出来了。",
-      ),
-    ).toHaveLength(1);
-    expect(transcriptReads).toBe(3);
-
-    await act(async () => root.unmount());
-    if (originalCodeshell === undefined) delete testWindow.codeshell;
-    else testWindow.codeshell = originalCodeshell;
-  });
-
-  test("does not collapse expanded history when a narrower completion refresh settles last", async () => {
-    ensureMiniDom();
-    let chatListener: Parameters<NonNullable<PetApi["onChatEvent"]>>[0] | undefined;
-    const requestedBytes: number[] = [];
-    const pendingReads: Array<
-      (page: { items: unknown[]; loadedBytes: number; hasMore: boolean }) => void
-    > = [];
-    const testWindow = window as unknown as Record<string, unknown>;
-    const originalCodeshell = testWindow.codeshell;
-    testWindow.codeshell = {
-      getSessionTranscript: async () => [],
-      getSessionTranscriptPage: async (_sessionId: string, options?: { maxBytes?: number }) => {
-        requestedBytes.push(options?.maxBytes ?? 0);
-        if (requestedBytes.length === 1) {
-          return {
-            items: [{ kind: "user" as const, text: "recent" }],
-            loadedBytes: 512 * 1024,
-            hasMore: true,
-          };
-        }
-        return await new Promise((resolve) => pendingReads.push(resolve));
-      },
-      onStreamEvent: () => () => {},
-      log: () => {},
-    };
-    const api: PetApi = {
-      getSnapshot: async () => snapshot(),
-      onProjectionEvent: () => () => {},
-      openSession: async () => ({ status: "not-found" }),
-      onChatEvent: (listener) => {
-        chatListener = listener;
-        return () => {
-          if (chatListener === listener) chatListener = undefined;
-        };
-      },
-      dispatch: async (command) =>
-        command.type === "get_global_status"
-          ? {
-              ok: true,
-              type: "global_status",
-              version: 0,
-              generation: 0,
-              observedAt: 1,
-              workerState: "active",
-              petSessionId: "pet-race",
-              runningCount: 0,
-              queuedCount: 0,
-              pendingCount: 0,
-              sessions: [],
-            }
-          : { ok: false, code: "invalid-command" },
-      getAttentionSnapshot: async () => ({ surfaceablePendingCount: 0 }),
-      onAttentionEvent: () => () => {},
-      setActiveSession: async () => ({ ok: true }),
-      markAttentionReceipt: async () => ({ ok: true }),
-    };
-    let latest: ReturnType<typeof usePetState> | undefined;
-    function Consumer() {
-      latest = usePetState();
-      return null;
-    }
-    const root = createRoot(document.createElement("div"));
-    await act(async () => {
-      root.render(
-        <PetStateProvider api={api}>
-          <Consumer />
-        </PetStateProvider>,
-      );
-      await flushMicrotasks();
-      await flushMicrotasks();
-    });
-
-    await act(async () => {
-      chatListener?.({
-        kind: "transcript-updated",
-        source: "long-task-closure",
-        taskId: "pet-task-0123456789abcdef01234567",
-        createdAt: 42,
-      });
-      await flushMicrotasks();
-    });
-    expect(requestedBytes).toEqual([512 * 1024, 512 * 1024]);
-
-    let olderRead: Promise<boolean> | undefined;
-    await act(async () => {
-      olderRead = latest?.loadOlderChatHistory();
-      await flushMicrotasks();
-    });
-    expect(requestedBytes).toEqual([512 * 1024, 512 * 1024, 1024 * 1024]);
-
-    await act(async () => {
-      pendingReads[1]?.({
-        items: [
-          { kind: "user", text: "older" },
-          { kind: "user", text: "recent" },
-        ],
-        loadedBytes: 1024 * 1024,
-        hasMore: false,
-      });
-      await olderRead;
-      await flushMicrotasks();
-    });
-    expect(latest?.chatState.messages.map((message) => message.text)).toEqual(["older", "recent"]);
-
-    await act(async () => {
-      pendingReads[0]?.({
-        items: [
-          { kind: "user", text: "recent" },
-          {
-            kind: "stream",
-            event: {
-              type: "assistant_message",
-              messageId: "done",
-              message: { role: "assistant", content: "done" },
-            },
-          },
-        ],
-        loadedBytes: 512 * 1024,
-        hasMore: true,
-      });
-      await flushMicrotasks();
-    });
-    expect(requestedBytes).toEqual([512 * 1024, 512 * 1024, 1024 * 1024, 1024 * 1024]);
-
-    await act(async () => {
-      pendingReads[2]?.({
-        items: [
-          { kind: "user", text: "older" },
-          { kind: "user", text: "recent" },
-          {
-            kind: "stream",
-            event: {
-              type: "assistant_message",
-              messageId: "done",
-              message: { role: "assistant", content: "done" },
-            },
-          },
-        ],
-        loadedBytes: 1024 * 1024,
-        hasMore: false,
-      });
-      await flushMicrotasks();
-    });
-    expect(latest?.chatState.messages.map((message) => message.text)).toEqual([
-      "older",
-      "recent",
-      "done",
-    ]);
-    expect(latest?.chatHistoryLoadedBytes).toBe(1024 * 1024);
-
-    await act(async () => root.unmount());
-    if (originalCodeshell === undefined) delete testWindow.codeshell;
-    else testWindow.codeshell = originalCodeshell;
-  });
-
-  test.each(["refresh", "older"] as const)(
-    "keeps a repeated submitted message and its streaming reply during a %s history read",
-    async (readKind) => {
-      ensureMiniDom();
-      let chatListener: Parameters<NonNullable<PetApi["onChatEvent"]>>[0] | undefined;
-      let streamListener: ((envelope: any) => void) | undefined;
-      let resolvePage: ((page: any) => void) | undefined;
-      let reads = 0;
-      const initialItems = [
-        { kind: "user", text: "继续", clientMessageId: "pet-first" },
-        {
-          kind: "stream",
-          event: {
-            type: "assistant_message",
-            messageId: "old-reply",
-            message: { role: "assistant", content: "上一个任务完成了。" },
-          },
-        },
-      ];
-      const testWindow = window as unknown as Record<string, unknown>;
-      const originalCodeshell = testWindow.codeshell;
-      testWindow.codeshell = {
-        getSessionTranscript: async () => [],
-        getSessionTranscriptPage: async () => {
-          reads += 1;
-          if (reads === 1) {
-            return { items: initialItems, loadedBytes: 512 * 1024, hasMore: true };
-          }
-          return new Promise((resolve) => {
-            resolvePage = resolve;
-          });
-        },
-        onStreamEvent: (listener: (envelope: any) => void) => {
-          streamListener = listener;
-          return () => {
-            streamListener = undefined;
-          };
-        },
-        log: () => {},
-      };
-      const api: PetApi = {
-        getSnapshot: async () => snapshot(),
-        onProjectionEvent: () => () => {},
-        openSession: async () => ({ status: "not-found" }),
-        onChatEvent: (listener) => {
-          chatListener = listener;
-          return () => {
-            chatListener = undefined;
-          };
-        },
-        dispatch: async () => ({
-          ok: true,
-          type: "global_status",
-          version: 0,
-          generation: 0,
-          observedAt: 1,
-          workerState: "active",
-          petSessionId: "pet-refresh",
-          runningCount: 0,
-          queuedCount: 0,
-          pendingCount: 0,
-          sessions: [],
-        }),
-        getAttentionSnapshot: async () => ({ surfaceablePendingCount: 0 }),
-        onAttentionEvent: () => () => {},
-        setActiveSession: async () => ({ ok: true }),
-        markAttentionReceipt: async () => ({ ok: true }),
-      };
-      let latest: ReturnType<typeof usePetState> | undefined;
-      function Consumer() {
-        latest = usePetState();
-        return null;
-      }
-      const root = createRoot(document.createElement("div"));
-      try {
-        await act(async () => {
-          root.render(
-            <PetStateProvider api={api}>
-              <Consumer />
-            </PetStateProvider>,
-          );
-          await flushMicrotasks();
         });
-        let olderRead: Promise<boolean> | undefined;
-        await act(async () => {
-          if (readKind === "older") olderRead = latest?.loadOlderChatHistory();
-          else {
-            chatListener?.({
-              kind: "transcript-updated",
-              source: "long-task-closure",
-              taskId: "pet-task-0123456789abcdef01234567",
-              createdAt: 2,
-            });
-          }
-          await flushMicrotasks();
-        });
-        expect(reads).toBe(2);
-        await act(async () => {
-          chatListener?.({
-            kind: "user-submitted",
-            message: "继续",
-            clientMessageId: "pet-second",
-            createdAt: 3,
-          });
-          streamListener?.({
-            sessionId: "pet-refresh",
-            event: { type: "stream_request_start", messageId: "live-reply" },
-          });
-          streamListener?.({
-            sessionId: "pet-refresh",
-            event: { type: "text_delta", text: "新任务" },
-          });
-        });
-        await act(async () => {
-          resolvePage?.({
-            items: initialItems,
-            loadedBytes: readKind === "older" ? 1024 * 1024 : 512 * 1024,
-            hasMore: false,
-          });
-          await olderRead;
-          await flushMicrotasks();
-        });
-        expect(latest?.chatState.messages.map((message) => message.text)).toEqual([
-          "继续",
-          "上一个任务完成了。",
-          "继续",
-          "新任务",
+        await flushMicrotasks();
+      });
+      expect(ids(chat.state)).toEqual(["m1", "a"]);
+      await act(async () => {
+        chat.push(PET, [
+          add(3, { id: "reply:a", text: "在", answers: "a" }),
+          { seq: 4, op: "set", id: "a", at: 4, patch: { input: "merged" } },
         ]);
-        expect(latest?.chatState.streamingAssistantId).toBe("live-reply");
-        await act(async () => {
-          streamListener?.({
-            sessionId: "pet-refresh",
-            event: { type: "text_delta", text: "正在执行。" },
-          });
-        });
-        expect(latest?.chatState.messages.at(-1)?.text).toBe("新任务正在执行。");
-      } finally {
-        await act(async () => root.unmount());
-        if (originalCodeshell === undefined) delete testWindow.codeshell;
-        else testWindow.codeshell = originalCodeshell;
-      }
-    },
-  );
-
-  test("hydrates only the recent Mimi page and expands it on demand", async () => {
-    ensureMiniDom();
-    const requestedBytes: number[] = [];
-    const testWindow = window as unknown as Record<string, unknown>;
-    const originalCodeshell = testWindow.codeshell;
-    testWindow.codeshell = {
-      getSessionTranscript: async () => {
-        throw new Error("paged hydration should not use the legacy full reader");
-      },
-      getSessionTranscriptPage: async (_sessionId: string, options?: { maxBytes?: number }) => {
-        requestedBytes.push(options?.maxBytes ?? 0);
-        if (requestedBytes.length === 1) {
-          return {
-            items: [{ kind: "user", text: "recent" }],
-            loadedBytes: 512 * 1024,
-            hasMore: true,
-          };
-        }
-        return {
-          items: [
-            { kind: "user", text: "older" },
-            { kind: "user", text: "recent" },
-          ],
-          loadedBytes: 1024 * 1024,
-          hasMore: false,
-        };
-      },
-      onStreamEvent: () => () => {},
-      log: () => {},
-    };
-    const api: PetApi = {
-      getSnapshot: async () => snapshot(),
-      onProjectionEvent: () => () => {},
-      openSession: async () => ({ status: "not-found" }),
-      dispatch: async (command) =>
-        command.type === "get_global_status"
-          ? {
-              ok: true,
-              type: "global_status",
-              version: 0,
-              generation: 0,
-              observedAt: 1,
-              workerState: "active",
-              petSessionId: "pet-paged",
-              runningCount: 0,
-              queuedCount: 0,
-              pendingCount: 0,
-              sessions: [],
-            }
-          : { ok: false, code: "invalid-command" },
-      getAttentionSnapshot: async () => ({ surfaceablePendingCount: 0 }),
-      onAttentionEvent: () => () => {},
-      setActiveSession: async () => ({ ok: true }),
-      markAttentionReceipt: async () => ({ ok: true }),
-    };
-    let latest: ReturnType<typeof usePetState> | undefined;
-    function Consumer() {
-      latest = usePetState();
-      return null;
+        await flushMicrotasks();
+      });
+      expect(ids(chat.state)).toEqual(["m1", "a", "reply:a"]);
+      expect(chat.state.chatView.entries.get("a")?.input).toBe("merged");
+    } finally {
+      await chat.close();
     }
-    const root = createRoot(document.createElement("div"));
-    await act(async () => {
-      root.render(
-        <PetStateProvider api={api}>
-          <Consumer />
-        </PetStateProvider>,
-      );
-      await flushMicrotasks();
-      await flushMicrotasks();
-    });
+  });
 
-    expect(requestedBytes).toEqual([512 * 1024]);
-    expect(latest?.chatState.messages.map((message) => message.text)).toEqual(["recent"]);
-    expect(latest?.chatHistoryHasMore).toBe(true);
-    await act(async () => {
-      await latest?.loadOlderChatHistory();
-      await flushMicrotasks();
+  test("a send shows at once, keeps its error when it fails, and goes once her chat shows it", async () => {
+    const chat = await mountChat({
+      chat: async () => ({ ok: false, code: "offline", message: "断网了" }),
     });
-    expect(requestedBytes).toEqual([512 * 1024, 1024 * 1024]);
-    expect(latest?.chatState.messages.map((message) => message.text)).toEqual(["older", "recent"]);
-    expect(latest?.chatHistoryHasMore).toBe(false);
+    try {
+      await act(async () => {
+        chat.answer({ petSessionId: PET, entries: [], hasMore: false });
+        await flushMicrotasks();
+      });
+      let sent: Promise<void> | undefined;
+      await act(async () => {
+        sent = chat.state.submitChat({
+          clientMessageId: "pet-1",
+          message: "你好",
+          draft: "你好",
+          paths: [],
+        });
+      });
+      await act(async () => {
+        await sent;
+        await flushMicrotasks();
+      });
+      expect(chat.state.chatPending).toEqual([
+        {
+          clientMessageId: "pet-1",
+          message: "你好",
+          draft: "你好",
+          paths: [],
+          failure: { error: "断网了", retryable: true },
+        },
+      ]);
+      expect(chat.commands).toContainEqual({
+        type: "chat",
+        message: "你好",
+        clientMessageId: "pet-1",
+      });
+      // A retry that reached her chat: the row tells the rest.
+      await act(async () => {
+        chat.push(PET, [add(1, { id: "pet-1", who: "you", text: "你好", from: "desktop" })]);
+        await flushMicrotasks();
+      });
+      expect(chat.state.chatPending).toEqual([]);
+      expect(ids(chat.state)).toEqual(["pet-1"]);
 
-    await act(async () => root.unmount());
-    if (originalCodeshell === undefined) delete testWindow.codeshell;
-    else testWindow.codeshell = originalCodeshell;
+      await act(async () => {
+        sent = chat.state.submitChat({
+          clientMessageId: "pet-2",
+          message: "算了",
+          draft: "算了",
+          paths: [],
+        });
+        await sent;
+        await flushMicrotasks();
+      });
+      expect(chat.state.chatPending.map((send) => send.clientMessageId)).toEqual(["pet-2"]);
+      await act(async () => chat.state.dismissChatSend("pet-2"));
+      expect(chat.state.chatPending).toEqual([]);
+    } finally {
+      await chat.close();
+    }
+  });
+
+  test("Mimi starting over in a new Session shows her new chat", async () => {
+    const chat = await mountChat();
+    try {
+      await act(async () => {
+        chat.answer({
+          petSessionId: PET,
+          entries: [entry(1, { id: "old", text: "旧" })],
+          hasMore: false,
+        });
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        chat.push("pet-new", [add(1, { id: "new", text: "新" })]);
+        await flushMicrotasks();
+      });
+      expect(chat.reads).toHaveLength(2);
+      await act(async () => {
+        chat.answer({
+          petSessionId: "pet-new",
+          entries: [entry(1, { id: "new", text: "新" })],
+          hasMore: false,
+        });
+        await flushMicrotasks();
+      });
+      expect(ids(chat.state)).toEqual(["new"]);
+    } finally {
+      await chat.close();
+    }
+  });
+
+  test("loads older rows by seq and settles when none are left", async () => {
+    const chat = await mountChat();
+    try {
+      await act(async () => {
+        chat.answer({
+          petSessionId: PET,
+          entries: [entry(5, { id: "e5" }), entry(6, { id: "e6" })],
+          hasMore: true,
+        });
+        await flushMicrotasks();
+      });
+      let loaded: Promise<boolean> | undefined;
+      await act(async () => {
+        loaded = chat.state.loadOlderChat();
+        await flushMicrotasks();
+      });
+      expect(chat.state.chatLoadingOlder).toBe(true);
+      expect(chat.reads.at(-1)).toEqual({ beforeSeq: 5 });
+      await act(async () => {
+        chat.answer({
+          petSessionId: PET,
+          entries: [entry(3, { id: "e3" }), entry(4, { id: "e4" })],
+          hasMore: false,
+        });
+        expect(await loaded).toBe(true);
+        await flushMicrotasks();
+      });
+      expect(ids(chat.state)).toEqual(["e3", "e4", "e5", "e6"]);
+      expect(chat.state.chatView.hasMore).toBe(false);
+      expect(chat.state.chatLoadingOlder).toBe(false);
+      let again = true;
+      await act(async () => {
+        again = await chat.state.loadOlderChat();
+      });
+      expect(again).toBe(false);
+      expect(chat.reads).toHaveLength(2);
+    } finally {
+      await chat.close();
+    }
+  });
+
+  test("the work Mimi started comes from her chat", async () => {
+    const chat = await mountChat();
+    try {
+      await act(async () => {
+        chat.answer({
+          petSessionId: PET,
+          entries: [
+            entry(1, { id: "a", who: "you", text: "去修", from: "desktop" }),
+            entry(2, {
+              id: "work:d1",
+              kind: "work",
+              text: "修登录",
+              answers: "a",
+              work: { sessionId: "s-1", title: "修登录", taskId: "t1" },
+            }),
+          ],
+          hasMore: false,
+        });
+        await flushMicrotasks();
+      });
+      expect(chat.state.delegationReceipts).toMatchObject([
+        {
+          originClientMessageId: "a",
+          delegations: [{ clientMessageId: "work:d1", sessionId: "s-1", taskId: "t1" }],
+        },
+      ]);
+    } finally {
+      await chat.close();
+    }
   });
 });
+
+const PET = "pet-chat";
+
+function entry(
+  seq: number,
+  fields: Partial<MimiChatEntry> & Pick<MimiChatEntry, "id">,
+): MimiChatEntry {
+  return { who: "mimi", kind: "text", text: "", at: seq, seq, rev: seq, ...fields };
+}
+
+function add(
+  seq: number,
+  fields: Partial<MimiChatAddedEntry> & Pick<MimiChatAddedEntry, "id">,
+): MimiChatLine {
+  return { seq, op: "add", entry: { who: "mimi", kind: "text", text: "", at: seq, ...fields } };
+}
+
+function ids(state: ReturnType<typeof usePetState>): string[] {
+  return mimiChatRows(state.chatView).map((row) => row.id);
+}
+
+/** A provider whose chat reads wait for the test to answer them. */
+async function mountChat(
+  options: { chat?: (command: PetDispatchCommand) => Promise<PetDispatchResult> } = {},
+) {
+  ensureMiniDom();
+  let chatListener: ((event: PetChatEvent) => void) | undefined;
+  const reads: unknown[] = [];
+  const answers: Array<(page: MimiChatPage) => void> = [];
+  const commands: PetDispatchCommand[] = [];
+  const api: PetApi = {
+    getSnapshot: async () => snapshot(),
+    onProjectionEvent: () => () => {},
+    openSession: async () => ({ status: "not-found" }),
+    dispatch: async (command) => {
+      commands.push(command);
+      if (command.type === "chat" && options.chat) return options.chat(command);
+      if (command.type !== "get_global_status") return { ok: false, code: "invalid-command" };
+      return {
+        ok: true,
+        type: "global_status",
+        version: 0,
+        generation: 0,
+        observedAt: 1,
+        workerState: "active",
+        petSessionId: PET,
+        runningCount: 0,
+        queuedCount: 0,
+        pendingCount: 0,
+        sessions: [],
+      };
+    },
+    onChatEvent: (listener) => {
+      chatListener = listener;
+      return () => (chatListener = undefined);
+    },
+    readChat: (input) => {
+      reads.push(input);
+      return new Promise<MimiChatPage>((resolve) => answers.push(resolve));
+    },
+    getAttentionSnapshot: async () => ({ surfaceablePendingCount: 0 }),
+    onAttentionEvent: () => () => {},
+    setActiveSession: async () => ({ ok: true }),
+    markAttentionReceipt: async () => ({ ok: true }),
+  };
+  let latest: ReturnType<typeof usePetState> | undefined;
+  function Consumer() {
+    latest = usePetState();
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => {
+    root.render(
+      <PetStateProvider api={api} snapshotRetryDelay={() => 0}>
+        <Consumer />
+      </PetStateProvider>,
+    );
+    await flushMicrotasks();
+  });
+  return {
+    get state() {
+      return latest!;
+    },
+    reads,
+    commands,
+    answer: (page: MimiChatPage) => answers.shift()!(page),
+    push: (petSessionId: string, lines: MimiChatLine[]) =>
+      chatListener?.({ kind: "chat-lines", petSessionId, lines }),
+    close: () => act(async () => root.unmount()),
+  };
+}

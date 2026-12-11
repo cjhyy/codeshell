@@ -1,4 +1,4 @@
-import { runMimiGatewayTurn } from "./mimi-gateway-turn.js";
+import { mimiWorkerText, runMimiGatewayTurn } from "./mimi-gateway-turn.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
@@ -53,7 +53,7 @@ export class HostedMimiDispatch {
     private readonly projection: PetDispatchOptions["aggregator"],
     private readonly replies: Pick<
       Parameters<typeof runMimiGatewayTurn>[1],
-      "render" | "receipt" | "admitTyping"
+      "render" | "chat" | "admitTyping"
     >,
     private readonly runTask: (command: MimiTaskCommand, signal?: AbortSignal) => Promise<unknown>,
     private readonly runRecord: (command: MimiRecordCall, signal?: AbortSignal) => Promise<unknown>,
@@ -63,6 +63,39 @@ export class HostedMimiDispatch {
     ) => Promise<unknown>,
     private readonly externalWork?: PetDispatchOptions["externalWork"],
   ) {}
+  /** A message from a Desktop window: written, answered, and its answer written. */
+  private async desktopTurn(
+    manager: PetDispatchService,
+    command: Extract<PetDispatchCommand, { type: "chat" }>,
+  ) {
+    const chat = this.replies.chat;
+    const answers = command.clientMessageId!;
+    await chat.owner({ id: answers, text: command.message.trim(), from: "desktop" });
+    let result: Awaited<ReturnType<PetDispatchService["dispatch"]>>;
+    try {
+      result = await manager.dispatch(command);
+    } catch (thrown) {
+      await chat.finishTurn({
+        answers,
+        result: { thrown },
+        progress: false,
+        render: async () => ({ text: "" }),
+      });
+      throw thrown;
+    }
+    await chat.finishTurn({
+      answers,
+      result,
+      progress: true,
+      render: (turn) =>
+        this.replies.render({
+          baseText: turn.authoritativeReply ?? mimiWorkerText(turn.result),
+          executions: turn.hostActions,
+          options: { authoritativeBaseText: !!turn.authoritativeReply },
+        }),
+    });
+    return result;
+  }
   observe(envelope: { sessionId: string; event: unknown }) {
     const event = envelope.event as { type?: string; result?: { toolName?: string } } | null;
     if (
@@ -145,6 +178,7 @@ export class HostedMimiDispatch {
           const settings = await readSettings("user");
           return petChatModelKeyFromSettings(settings) ?? sessionModelKeyFromSettings(settings);
         },
+        chatInputState: (id, state) => void this.replies.chat.updateQuietly(id, { input: state }),
         voiceContext: async () => {
           const [settings, appearance] = await Promise.all([
             readSettings("user"),
@@ -313,42 +347,25 @@ export class HostedMimiDispatch {
             case "reportLongTaskClosure":
               return manager.reportLongTaskClosure(args[0]);
             case "gatewayTurn": {
-              const [input, token, replay] = args;
-              if (typeof token !== "string" || typeof replay !== "boolean")
-                throw Error("Invalid gateway turn");
+              const [input, token] = args;
+              if (typeof token !== "string") throw Error("Invalid gateway turn");
               return runMimiGatewayTurn(input, {
                 ...this.replies,
                 manager,
-                ...(replay && {
-                  pending: {
-                    take: () => native("takePending")(token),
-                    started: () => native("pendingStarted")(token),
-                  },
-                }),
                 native: {
-                  submitted: (event) => native("gatewaySubmitted")(token, event),
+                  submitted: () => native("gatewaySubmitted")(token),
                   dispatched: () => native("gatewayDispatched")(token),
-                  completed: (event) => native("gatewayCompleted")(token, event),
                   attachmentsSent: async () => {
                     await native("gatewayAttachmentsSent")(token);
                   },
                 },
-                onReceiptError: (e) =>
-                  console.warn("[Desktop Host] Mimi gateway receipt failed", e),
               });
             }
             case "dispatch": {
-              const cmd = args[0] as WiredMimiCommand;
-              if (cmd.type !== "chat" || !cmd.noticeSource) return manager.dispatch(cmd);
-              const { noticeSource, ...chat } = cmd;
-              const command: PetDispatchCommand = {
-                ...chat,
-                pendingNotices: {
-                  take: () => native("takePending")(noticeSource),
-                  started: () => native("pendingStarted")(noticeSource),
-                },
-              };
-              return manager.dispatch(command);
+              const command = args[0] as WiredMimiCommand;
+              if (command.type !== "chat" || command.hostWake || !command.clientMessageId)
+                return manager.dispatch(command);
+              return this.desktopTurn(manager, command);
             }
             default:
               throw Error("Unknown Mimi dispatcher operation");

@@ -32,6 +32,8 @@ export interface SessionReportDelivery {
    * validated GatewayReply draft (`enrichPetChatReplyWithHostActions`).
    */
   composed?: { text: string; button?: NoticeMedia["button"]; attachments?: readonly unknown[] };
+  /** The composed update's row in Mimi's chat: the origin's delivery is written there. */
+  chatRow?: string;
 }
 
 export interface PetSessionReportNoticeDeps {
@@ -83,6 +85,7 @@ export function createSessionReportNotices(
         target: entry.target,
         facts: { ...(title ? { title } : {}), ...(summary ? { summary } : {}) },
         ...(mimi ? { body: mimi } : {}),
+        ...(mimi && report.chatRow ? { chatRow: report.chatRow } : {}),
         ...(mimi && media ? { media } : {}),
       });
       // Not delivered (shutting down): the caller then does not mark the report

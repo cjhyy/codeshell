@@ -40,7 +40,10 @@ describe("App Pet lifecycle boundaries", () => {
     expect(petSource).not.toContain("PetSendDirection");
     expect(petSource).not.toContain("send_direction");
     expect(petSource).not.toContain("cleanupQuickChatSession");
-    expect(petSource).not.toContain('type: "evict"');
+    // Her chat is the Host's chat log, not this window's transcript. The one
+    // eviction empties the running turn's stream when the next run starts;
+    // nothing else (closing or hiding the Pet included) may evict it.
+    expect(petSource.match(/type: "evict"/g) ?? []).toHaveLength(1);
   });
 
   test("starts profile-bound project Sessions directly from the Digital Human Center", () => {

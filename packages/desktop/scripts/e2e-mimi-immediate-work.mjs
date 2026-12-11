@@ -28,6 +28,9 @@ const inspected = Promise.withResolvers();
 const workEntered = Promise.withResolvers();
 const releaseManager = Promise.withResolvers();
 const releaseWork = Promise.withResolvers();
+// What Mimi says once the work has ended, and the turn that asks her for it.
+const closureText = "MI7_CLOSURE: the fixture document has two pages.";
+const closureTurn = "A trusted delegated Work Session has reached a terminal state";
 let workRequests = 0;
 let model, app;
 let timer;
@@ -39,6 +42,16 @@ try {
         (row) => row.role === "tool" && row.tool_call_id === "mimi-stable-call",
       );
       const hasManager = body.tools?.some((tool) => tool.function?.name === "DelegateWork");
+      if (
+        hasManager &&
+        messages.some((row) =>
+          (typeof row.content === "string"
+            ? row.content
+            : JSON.stringify(row.content ?? "")
+          ).includes(closureTurn),
+        )
+      )
+        return { text: closureText };
       if (
         hasManager &&
         messages.some((row) => row.role === "user" && row.content === nextMessage)
@@ -160,6 +173,13 @@ try {
     mainEntry: fixture.mainEntry,
   });
   const win = await findCodeShellWindow(app);
+  // Every Mimi window, the main one included, is sent each row written to her chat.
+  await win.evaluate(() => {
+    window.__mimiChatLines = [];
+    window.codeshell.pet.onChatEvent((event) => {
+      if (event.kind === "chat-lines") window.__mimiChatLines.push(...event.lines);
+    });
+  });
   const dispatch = () =>
     win.evaluate(
       ({ message, clientMessageId }) =>
@@ -227,8 +247,38 @@ try {
   assert.equal(laterReply.result?.reason, "completed", JSON.stringify(laterReply).slice(-1500));
   releaseWork.resolve();
   await Promise.race([appended.promise, deadline]);
+  // The finished work's closure is one row of Mimi's chat: the window is sent
+  // it as it is written, and a later read finds it in the same place.
+  const closureLine = await waitFor(
+    async () =>
+      (await win.evaluate(() => window.__mimiChatLines)).find(
+        (line) => line.op === "add" && line.entry.id.startsWith(`closure:${task.id}:`),
+      ),
+    60_000,
+    async () =>
+      "Mimi's closure never reached the window; rows sent: " +
+      JSON.stringify(
+        (await win.evaluate(() => window.__mimiChatLines)).map((line) => line.entry?.id ?? line.id),
+      ),
+  );
+  const closure = closureLine.entry;
+  assert.equal(closure.who, "mimi");
+  assert.equal(closure.kind, "text");
+  assert.equal(closure.text, closureText);
+  assert.equal(closure.answers, clientMessageId);
+  assert.equal(closure.work?.taskId, task.id);
+  assert.equal(closure.work?.sessionId, task.sessionId);
+  const page = await win.evaluate(() => window.codeshell.pet.readChat());
+  const stored = page.entries.find((entry) => entry.id === closure.id);
+  assert.equal(stored?.text, closureText, JSON.stringify(page.entries.map((entry) => entry.id)));
+  assert.equal(stored.seq, closureLine.seq);
+  // It answers the owner's message, which the same chat holds once, before it.
+  const asked = page.entries.filter((entry) => entry.id === clientMessageId);
+  assert.equal(asked.length, 1, JSON.stringify(page.entries.map((entry) => entry.id)));
+  assert.equal(asked[0].who, "you");
+  assert.ok(asked[0].seq < stored.seq);
   console.log(
-    "PASS: real Work Session began before Mimi's reply; retry recovered the original task, a new manager turn inspected it, and its queued follow-up reached the same session.",
+    "PASS: real Work Session began before Mimi's reply; retry recovered the original task, a new manager turn inspected it, its queued follow-up reached the same session, and her closure reached the window as a chat row answering the owner's message.",
   );
 } catch (error) {
   console.error(
@@ -247,5 +297,16 @@ try {
   } finally {
     await model?.close();
     await isolated.cleanup();
+  }
+}
+
+/** Polls `probe` until it returns a value; `failure` explains a timeout. */
+async function waitFor(probe, ms, failure) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = await probe();
+    if (value) return value;
+    if (Date.now() > end) throw Error(await failure());
+    await new Promise((resolve) => setTimeout(resolve, 250));
   }
 }

@@ -28,14 +28,7 @@ export {
   type NoticeRuleHostRequester,
   type PetReportToMimiSink,
 } from "./session-mimi-tools.js";
-export {
-  PET_PENDING_NOTICE_BODY_MAX,
-  PET_PENDING_NOTICE_TITLE_MAX,
-  PET_PENDING_NOTICES_MAX,
-  petRunOptionsFrom,
-  validatePetRunParams,
-  type PetRunOptions,
-} from "./run-params.js";
+export { petRunOptionsFrom, validatePetRunParams, type PetRunOptions } from "./run-params.js";
 export { SessionIndex } from "./session-index.js";
 export { PendingDecisionIndex, safePendingTitle } from "./pending-decision-index.js";
 export {

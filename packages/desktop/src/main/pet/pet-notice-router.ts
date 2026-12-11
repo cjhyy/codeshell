@@ -1,6 +1,13 @@
+import type { MimiChatDeliveryUpdate } from "../../shared/mimi-chat.js";
 import { dlog } from "../desktop-logger.js";
 import type { NoticeActions } from "./pet-notice-action-codes.js";
-import { composeNoticeBody, MAX_NOTICE_BODY, noticeLine } from "./pet-notice-compose.js";
+import {
+  chatDeliveryFailure,
+  noticeChatRowId,
+  resendLabel,
+  waitsForOwnerAfter,
+} from "./pet-notice-chat.js";
+import { composeNoticeBody } from "./pet-notice-compose.js";
 import type { NoticeDeferResult } from "./pet-notice-actions.js";
 import { deferNotice, isDeferrableKind } from "./pet-notice-defer.js";
 import { NoticeDigest } from "./pet-notice-digest.js";
@@ -32,6 +39,7 @@ import {
   noticeDeliveryKey,
   noticeFromRecord,
   normalizeSettings,
+  packFacts,
   pinToRoute,
   IM_SEND_TIMEOUT,
   sendWithTimeout,
@@ -42,20 +50,22 @@ import {
   type NoticeConversation,
   type NoticeDecisionPrompts,
   type NoticeImPayload,
+  type NoticeMedia,
   type NoticeOutboxOutcome,
   type NoticeOutboxState,
+  type NoticeRefusalReason,
   type NoticeSubmitResult,
   type NoticeRouterSettings,
   type NoticeSubmission,
   type NoticeTarget,
   type PetNoticeRouterOptions,
-  type ReplayedNotice,
 } from "./pet-notice-types.js";
 
 export type * from "./pet-notice-types.js";
 
 const DEFAULT_IM_TIMEOUT_MS = 30_000;
-const DEFAULT_REPLAY_HOLD_MS = 10 * 60_000;
+/** A chat write that has not answered by then is given up (the send goes on). */
+const CHAT_WRITE_TIMEOUT_MS = 5_000;
 const MAX_RULE_IDS = 100;
 const NO_KEYS: DedupeLookup = { has: () => false };
 const DISPOSED: RouteDecision = { outlet: "drop", reason: "disposed" };
@@ -125,12 +135,14 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
   /** Outbox results that arrived before their send was recorded as enqueued (by delivery key). */
   private readonly earlyResults = new Map<
     string,
-    { outcome: NoticeOutboxOutcome; error: string | undefined }
+    {
+      outcome: NoticeOutboxOutcome;
+      error: string | undefined;
+      reason: NoticeRefusalReason | undefined;
+    }
   >();
-  /** Records handed to a turn by replayPending (→ when), not yet marked or released. */
-  private readonly replaying = new Map<string, number>();
-  /** Background media resends started by replayPending, not yet settled. */
-  private readonly resends = new Set<Promise<void>>();
+  /** Queued records resendMissed is sending right now (another inbound message skips them). */
+  private readonly replaying = new Set<string>();
   /** Records whose files are being frozen or submitted; the startup sweep keeps them. */
   private readonly freezing = new Set<string>();
   private readonly judging = new Map<string, Promise<boolean | undefined>>();
@@ -237,6 +249,52 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
     } finally {
       if (judgement && this.judging.get(notice.dedupeKey) === judgement)
         this.judging.delete(notice.dedupeKey);
+      if (frozen.id !== undefined) {
+        this.freezing.delete(frozen.id);
+        await this.releaseMediaIfDone(frozen.id);
+      }
+    }
+  }
+
+  /**
+   * One of Mimi's own messages (SendMessage) to the owner target she picked.
+   * Not a notice: no routing policy and no desktop copy. Only its IM send,
+   * which is recorded, shown in her chat, settled and resent like any other
+   * (design: mimi-chat-log §7). Accepted = in the gateway outbox.
+   */
+  async sendMessage(message: {
+    channel: string;
+    targetId: string;
+    text: string;
+    media?: NoticeMedia;
+  }): Promise<"accepted" | "failed" | "unknown"> {
+    if (!this.disposed && this.recovered) await this.recovered;
+    if (this.disposed) throw Error("Mimi message router is closed");
+    const notice: NoticeSubmission = {
+      kind: "mimi.message",
+      priority: "P1",
+      dedupeKey: `message:${newNoticeRecordId()}`,
+      ruleIds: [],
+      facts: {},
+      attention: "always",
+      channel: message.channel,
+      target: { kind: "owner", targetId: message.targetId },
+      body: message.text,
+      reply: true,
+      ...(message.media && { media: message.media }),
+    };
+    const frozen = await this.freezeMedia(notice);
+    try {
+      const plan = await this.serially(() =>
+        this.plan(frozen.notice, message.text, frozen.id, undefined, undefined, {
+          outlet: "im",
+          im: message.channel,
+          reason: "mimi-message",
+        }),
+      );
+      if (!plan.claim || plan.ledgerFailed) throw Error("Mimi message could not be recorded");
+      return (await this.deliver(frozen.notice, message.text, plan)) ?? "failed";
+    } finally {
       if (frozen.id !== undefined) {
         this.freezing.delete(frozen.id);
         await this.releaseMediaIfDone(frozen.id);
@@ -453,81 +511,45 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
   }
 
   /**
-   * Queued notices for the owner's next inbound message on `channel` in
-   * `conversation`. Stale ones (decision resolved, expired, already seen on
-   * the desktop) are revoked. The rest stay queued and are withheld from
-   * other calls for `replayHoldMs` (default 10 min).
-   *
-   * Contract: once the notices are in Mimi's turn the caller calls
-   * {@link markReplayed} with their ids (they are revoked for good); if the
-   * turn did not take them it calls {@link releaseReplay} so the next inbound
-   * message gets them. A caller that does neither (it crashed, the turn was
-   * lost) has its hold expire, so a notice is never stuck behind it.
+   * The owner wrote on `channel` in `conversation`, so it can be written to
+   * again: every notice queued for it is sent now, oldest first, word for
+   * word under a "补发 · HH:MM" line (design: mimi-chat-log §7). Stale ones
+   * (decision resolved, expired, already seen on the desktop) are revoked
+   * instead. Resolves once each resend is in the gateway outbox (or failed),
+   * so the resends go out ahead of Mimi's answer to that message.
    */
-  async replayPending(
-    channel: string,
-    conversation: NoticeConversation,
-  ): Promise<ReplayedNotice[]> {
+  async resendMissed(channel: string, conversation: NoticeConversation): Promise<void> {
     const ledger = this.options.ledger;
-    if (!ledger || this.disposed) return [];
+    if (!ledger || this.disposed) return;
     if (this.recovered) await this.recovered;
     const now = this.now();
     await this.expireQueued(now);
-    const holdMs = this.options.replayHoldMs ?? DEFAULT_REPLAY_HOLD_MS;
-    for (const [id, at] of this.replaying) if (now - at >= holdMs) this.replaying.delete(id);
-    const replay: ReplayedNotice[] = [];
-    const resend: NoticeRecord[] = [];
+    const due: NoticeRecord[] = [];
     for (const record of await ledger.queued()) {
       if (record.delivery?.channel !== channel || this.replaying.has(record.id)) continue;
-      const { facts, target, media } = unpackFacts(record.facts);
-      // Route notices live in the gateway outbox, never in this queue's replay.
-      if (target.kind === "route") continue;
-      if (!matchesConversation(target, channel, conversation)) continue;
+      if (!matchesConversation(unpackFacts(record.facts).target, channel, conversation)) continue;
       const stale = await staleReason(record, now, this.options);
       if (stale) {
         await this.settleQuietly(record.id, "revoked", stale);
+        await this.chatResult(record, { state: "failed", reason: "revoked", detail: stale });
         continue;
       }
-      if (media) {
-        // Files cannot ride a turn's text context: the owner is back on this
-        // channel, so send the notice itself.
-        this.replaying.set(record.id, now);
-        resend.push(record);
-        continue;
+      this.replaying.add(record.id);
+      due.push(record);
+    }
+    due.sort((a, b) => a.createdAt - b.createdAt);
+    try {
+      for (const record of due) {
+        if (this.disposed) return;
+        await this.resendQueued(record, channel, now);
       }
-      this.replaying.set(record.id, now);
-      const title = noticeLine(facts.title);
-      replay.push({
-        id: record.id,
-        kind: record.kind,
-        ...(record.sessionId !== undefined ? { sessionId: record.sessionId } : {}),
-        ...(title !== undefined ? { title } : {}),
-        body: (record.body ?? composeNoticeBody(record.kind, facts)).slice(0, MAX_NOTICE_BODY),
-      });
+    } finally {
+      for (const record of due) this.replaying.delete(record.id);
     }
-    if (resend.length > 0) {
-      // In the background: a slow IM send (up to the IM timeout) must not hold
-      // up the start of the owner's Mimi turn. The records stay withheld from
-      // other replays until their send has settled the ledger.
-      const sends = (async () => {
-        for (const record of resend) {
-          await this.resendQueued(record, channel);
-          this.replaying.delete(record.id);
-        }
-      })();
-      this.resends.add(sends);
-      void sends.finally(() => this.resends.delete(sends));
-    }
-    return replay;
   }
 
-  /** Resolves once every media resend that replayPending started has settled. */
-  async resendsSettled(): Promise<void> {
-    while (this.resends.size > 0) await Promise.all([...this.resends]);
-  }
-
-  /** Send one queued notice now (same record, so the same key and payload). */
-  private async resendQueued(record: NoticeRecord, channel: string): Promise<void> {
+  /** Send one queued notice again: same record, so the same key and payload, under a resend line. */
+  private async resendQueued(record: NoticeRecord, channel: string, now: number): Promise<void> {
     const ledger = this.options.ledger!;
     const notice = noticeFromRecord(record);
     const body = record.body ?? composeNoticeBody(notice.kind, notice.facts);
@@ -535,26 +557,19 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
     try {
       const { key } = await ledger.claim(record.id, channel, body);
       const target = imTarget(notice.target, channel);
+      await this.showInChat(record.id, notice, body, channel, noticeDeliveryKey(key, target));
       const outcome = await this.sendIm(
         record.id,
         channel,
         key,
         target,
-        body,
+        `${resendLabel(record.createdAt, now, (ms) => this.offset(ms))}\n${body}`,
         payloadOf(notice, this.outboxExpiry(notice, target)),
       );
       if (outcome !== "accepted") this.log("pet.notice.resend_failed", { kind: record.kind });
     } catch (error) {
       this.sending.delete(record.id);
       this.log("pet.notice.resend_failed", { kind: record.kind, error: errorText(error) });
-    }
-  }
-
-  /** The replayed notices reached Mimi's turn; settle them for good. */
-  async markReplayed(ids: readonly string[]): Promise<void> {
-    for (const id of ids) {
-      await this.settleQuietly(id, "revoked", "replayed-in-turn");
-      this.replaying.delete(id);
     }
   }
 
@@ -633,6 +648,7 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
         }
       }
       await this.settleQuietly(record.id, "revoked", reason);
+      await this.chatResult(record, { state: "failed", reason: "revoked", detail: reason });
     }
   }
 
@@ -702,6 +718,7 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
     deliveryKey: string,
     outcome: NoticeOutboxOutcome,
     error?: string,
+    reason?: NoticeRefusalReason,
   ): Promise<void> {
     const ledger = this.options.ledger;
     if (!ledger || this.disposed) return;
@@ -710,7 +727,7 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
       (candidate) => this.deliveryKeyOf(candidate) === deliveryKey,
     );
     if (record) {
-      await this.settleFromOutbox(record, outcome, error);
+      await this.settleFromOutbox(record, outcome, error, reason);
       return;
     }
     // Expired into the digest while the relay was still sending it, then
@@ -721,6 +738,7 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
       );
       if (held) {
         await this.settleQuietly(held.id, "accepted");
+        await this.chatResult(held, { state: "sent" });
         return;
       }
     }
@@ -728,14 +746,21 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
     for (const id of this.sending) {
       const sending = await ledger.get(id);
       if (sending && this.deliveryKeyOf(sending) === deliveryKey)
-        this.earlyResults.set(deliveryKey, { outcome, error });
+        this.earlyResults.set(deliveryKey, { outcome, error, reason });
     }
   }
 
+  /**
+   * A failed owner notice waits for the owner's next message on its channel
+   * unless the channel refused it outright; a reply in an IM conversation
+   * waits only when the conversation (or the bot's login) must be refreshed
+   * first. Its chat row says which.
+   */
   private async settleFromOutbox(
     record: NoticeRecord,
     outcome: NoticeOutboxOutcome,
     error?: string,
+    reason?: NoticeRefusalReason,
   ): Promise<void> {
     const notice = noticeFromRecord(record);
     const body = record.body ?? composeNoticeBody(notice.kind, notice.facts);
@@ -746,17 +771,25 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
     switch (outcome) {
       case "delivered":
         await this.settleQuietly(record.id, "accepted");
+        // A second claim is a resend: the row says when it finally went out.
+        await this.chatResult(record, {
+          state: "sent",
+          ...((record.delivery?.attempts ?? 1) > 1 && { sentAt: this.now() }),
+        });
         return;
       case "revoked":
         await this.settleQuietly(record.id, "revoked", error ?? "revoked");
+        await this.chatResult(record, chatDeliveryFailure({ outcome, waiting: false, error }));
         return;
       case "unknown":
         await this.settleQuietly(record.id, "unknown", error);
+        await this.chatResult(record, chatDeliveryFailure({ outcome, waiting: false, error }));
         if (!shown) this.showOutcome(notice, body, "unknown");
         return;
       case "expired":
         if (!usesP0Budget(notice) && !immediate && owner && this.digest) {
           await this.settleQuietly(record.id, "held", "outbox-expired");
+          await this.chatResult(record, chatDeliveryFailure({ outcome, waiting: false, error }));
           await this.digest.schedule();
           return;
         }
@@ -765,15 +798,16 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
       case "unauthorized":
         break;
     }
-    this.log("pet.notice.outbox_failed", { kind: record.kind, outcome });
+    this.log("pet.notice.outbox_failed", { kind: record.kind, outcome, ...(reason && { reason }) });
     await this.settleQuietly(record.id, "failed", error ?? outcome);
-    if (owner) await this.settleQuietly(record.id, "queued", error ?? outcome);
+    // An owner notice the outbox gave up on in time waits for the owner too.
+    const waiting = outcome === "expired" ? owner : waitsForOwnerAfter(owner, reason);
+    if (waiting) await this.settleQuietly(record.id, "queued", error ?? outcome);
+    await this.chatResult(
+      record,
+      chatDeliveryFailure({ outcome, ...(reason && { reason }), waiting, error }),
+    );
     if (!shown) this.showOutcome(notice, body, "failed");
-  }
-
-  /** The turn did not take them after all; let the next inbound message replay them. */
-  releaseReplay(ids: readonly string[]): void {
-    for (const id of ids) this.replaying.delete(id);
   }
 
   /** Send the held notices as digests if sending is allowed now; otherwise re-arm. */
@@ -812,7 +846,10 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
   private async expireQueued(now: number): Promise<void> {
     try {
       const expired = await this.options.ledger!.expireQueued(now);
-      for (const record of expired) await this.releaseMediaIfDone(record.id);
+      for (const record of expired) {
+        await this.releaseMediaIfDone(record.id);
+        await this.chatResult(record, { state: "failed", reason: "expired" });
+      }
     } catch (error) {
       this.log("pet.notice.expire_failed", { error: errorText(error) });
     }
@@ -837,12 +874,14 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
     return (this.options.timezoneOffsetMin ?? hostTimezoneOffsetMin)(ms);
   }
 
+  /** `forced`: a decision made without the policy (one of Mimi's own messages). */
   private async plan(
     notice: NoticeSubmission,
     body: string,
     id?: string,
     actions?: NoticeActions,
     importance?: boolean,
+    forced?: RouteDecision,
   ): Promise<NoticePlan> {
     const now = this.now();
     const ledger = this.options.ledger;
@@ -860,7 +899,9 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
         this.log("pet.notice.ledger_read_failed", { error: errorText(error) });
       }
     }
-    const { decision, alsoDesktop } = this.decide(notice, counts, seen, now, importance);
+    const { decision, alsoDesktop } = forced
+      ? { decision: forced, alsoDesktop: false }
+      : this.decide(notice, counts, seen, now, importance);
     const plan: NoticePlan = { decision, alsoDesktop, ledgerFailed: true };
     if (!ledger || !ledgerReady) {
       if (notice.claimedChatReply) throw Error("Mimi task reply ledger is unavailable");
@@ -884,13 +925,7 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
           ...(notice.requestId !== undefined ? { requestId: notice.requestId } : {}),
           ...(notice.expiresAt !== undefined ? { expiresAt: notice.expiresAt } : {}),
           ruleIds: notice.ruleIds.slice(0, MAX_RULE_IDS),
-          facts: {
-            ...notice.facts,
-            target: notice.target,
-            // A held notice keeps the channel it asked for, so its digest goes there too.
-            ...(notice.channel !== "auto" ? { channel: notice.channel } : {}),
-            ...(notice.media ? { media: notice.media } : {}),
-          },
+          facts: packFacts(notice),
           body,
           decision,
           // Only a request's own prompt carries its lifecycle.
@@ -1042,6 +1077,7 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
     if (desktopNow) this.showDesktop(notice, desktopBody);
     const { channel, key } = plan.claim;
     const target = imTarget(notice.target, channel);
+    await this.showInChat(plan.recordId!, notice, body, channel, noticeDeliveryKey(key, target));
     const outcome = await this.sendIm(
       plan.recordId!,
       channel,
@@ -1052,6 +1088,52 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
     );
     if (outcome !== "accepted" && !desktopNow) this.showOutcome(notice, desktopBody, outcome);
     return outcome;
+  }
+
+  /**
+   * An IM send is a row of Mimi's chat: the row its writer named, or the
+   * router's own. Written before the send, so every result finds its key.
+   */
+  private async showInChat(
+    recordId: string,
+    notice: NoticeSubmission,
+    body: string,
+    channel: string,
+    deliveryKey: string,
+  ): Promise<void> {
+    const chat = this.options.chat;
+    if (!chat) return;
+    const delivery = { channel, state: "sending" as const, key: deliveryKey };
+    await this.chatWrite(() =>
+      notice.chatRow
+        ? chat.setDelivery(notice.chatRow, delivery)
+        : chat.notice(noticeChatRowId(recordId), body, delivery),
+    );
+  }
+
+  /** Write a delivery result to the row of a record's (latest) send. */
+  private async chatResult(record: NoticeRecord, update: MimiChatDeliveryUpdate): Promise<void> {
+    const chat = this.options.chat;
+    if (!chat || !record.delivery?.key) return;
+    const key = this.deliveryKeyOf(record);
+    await this.chatWrite(() => chat.result(key, update));
+  }
+
+  /** A chat write never fails or holds up a notice: it is logged and given up after a while. */
+  private async chatWrite(write: () => Promise<unknown>): Promise<void> {
+    let timer: unknown;
+    try {
+      await Promise.race([
+        write(),
+        new Promise<void>((resolve) => {
+          timer = this.schedule(resolve, CHAT_WRITE_TIMEOUT_MS);
+        }),
+      ]);
+    } catch (error) {
+      this.log("pet.notice.chat_write_failed", { error: errorText(error) });
+    } finally {
+      if (timer !== undefined) this.cancel(timer);
+    }
   }
 
   /** A failed send shows the notice; a send that may have gone out says so. */
@@ -1094,7 +1176,7 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
           this.earlyResults.delete(noticeDeliveryKey(key, target));
           const landed = await this.options.ledger?.get(id);
           if (landed?.delivery?.status === "enqueued")
-            await this.settleFromOutbox(landed, early.outcome, early.error);
+            await this.settleFromOutbox(landed, early.outcome, early.error, early.reason);
         }
         const revoked = this.revokeOnLanding.get(id);
         if (revoked !== undefined && result.enqueued === true) {
@@ -1104,8 +1186,14 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
         return "accepted";
       }
       this.log("pet.notice.im_failed", { channel, error: result.error });
+      const failed = await this.options.ledger?.get(id);
       if (result.error === IM_SEND_TIMEOUT && !idempotent) {
         await this.settleQuietly(id, "unknown", result.error);
+        if (failed)
+          await this.chatResult(
+            failed,
+            chatDeliveryFailure({ outcome: "unknown", waiting: false, error: result.error }),
+          );
         return "unknown";
       }
       await this.settleQuietly(id, "failed", result.error);
@@ -1113,6 +1201,17 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
       // Revoked while it was being sent: it must not wait for the next message either.
       const revoked = this.revokeOnLanding.get(id);
       if (revoked !== undefined) await this.settleQuietly(id, "revoked", revoked);
+      if (failed)
+        await this.chatResult(
+          failed,
+          revoked !== undefined
+            ? { state: "failed", reason: "revoked" }
+            : chatDeliveryFailure({
+                outcome: "failed",
+                waiting: target.kind !== "route",
+                error: result.error,
+              }),
+        );
       return "failed";
     } finally {
       this.sending.delete(id);
@@ -1156,7 +1255,7 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
       }
       if (state !== "pending") {
         const current = await ledger.get(record.id);
-        if (current) await this.settleFromOutbox(current, state.outcome, state.error);
+        if (current) await this.settleFromOutbox(current, state.outcome, state.error, state.reason);
       }
       return;
     }
@@ -1204,7 +1303,7 @@ export class PetNoticeRouter implements NoticeDecisionPrompts {
       const state = await this.outboxState(record);
       // Still starting: nothing is known yet, so nothing is lost either.
       if (state === "pending" || state === "not-ready") continue;
-      if (state) await this.settleFromOutbox(record, state.outcome, state.error);
+      if (state) await this.settleFromOutbox(record, state.outcome, state.error, state.reason);
       else await this.settleFromOutbox(record, "unknown", "outbox-lost");
     }
   }

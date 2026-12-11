@@ -21,10 +21,7 @@ import {
 import type { PetMemoryEntry } from "./pet-memory-store.js";
 import type { PetJournalEntry } from "./pet-journal-store.js";
 import { randomUUID } from "node:crypto";
-import {
-  completePetHostActionReceipt,
-  type PetHostActionReceiptRecorder,
-} from "./pet-host-action-completion.js";
+import type { MimiChatPage, MimiChatReadInput } from "../../shared/mimi-chat.js";
 import { isPetChatModelKey } from "../../shared/pet-settings.js";
 import type { PetFollowUpControlRequest } from "../../shared/pet-follow-up-control.js";
 import type { PetFollowUpSummaryRow } from "./pet-follow-up-service.js";
@@ -40,6 +37,7 @@ export const PET_ATTENTION_EVENT_CHANNEL = "pet:attention-event";
 export const PET_ACTIVE_SESSION_CHANNEL = "pet:set-active-session";
 export const PET_ATTENTION_RECEIPT_CHANNEL = "pet:attention-receipt";
 export const PET_CHAT_EVENT_CHANNEL = "pet:chat-event";
+export const PET_CHAT_READ_CHANNEL = "pet:chat-read";
 export const PET_WORK_INBOX_SNAPSHOT_CHANNEL = "pet:work-inbox-dismissed-get";
 export const PET_WORK_INBOX_UPDATE_CHANNEL = "pet:work-inbox-dismissed-update";
 export const PET_WORK_INBOX_EVENT_CHANNEL = "pet:work-inbox-dismissed-changed";
@@ -78,27 +76,6 @@ export interface PetIpcMainLike {
 export interface PetIpcWindowLike {
   isDestroyed(): boolean;
   webContents: { send(channel: string, payload: unknown): void };
-}
-
-export function broadcastPetChatTranscriptUpdated(
-  windows: readonly PetIpcWindowLike[],
-  input: { taskId: string; createdAt?: number },
-): {
-  kind: "transcript-updated";
-  source: "long-task-closure";
-  taskId: string;
-  createdAt: number;
-} {
-  const event = {
-    kind: "transcript-updated" as const,
-    source: "long-task-closure" as const,
-    taskId: input.taskId,
-    createdAt: input.createdAt ?? Date.now(),
-  };
-  for (const window of windows) {
-    if (!window.isDestroyed()) window.webContents.send(PET_CHAT_EVENT_CHANNEL, event);
-  }
-  return event;
 }
 
 export interface PetIpcDispatcher {
@@ -205,7 +182,22 @@ export interface PetIpcSessionArchive {
   archive(sessionId: string): Promise<{ ok: true }>;
 }
 
-export type PetIpcHostActionReceipt = PetHostActionReceiptRecorder;
+function parseMimiChatRead(value: unknown): MimiChatReadInput {
+  if (value === undefined) return {};
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw Error("invalid Mimi chat read");
+  const { beforeSeq, limit, ...rest } = value as Record<string, unknown>;
+  if (
+    Object.keys(rest).length > 0 ||
+    (beforeSeq !== undefined && !Number.isSafeInteger(beforeSeq)) ||
+    (limit !== undefined && !Number.isSafeInteger(limit))
+  )
+    throw Error("invalid Mimi chat read");
+  return {
+    ...(typeof beforeSeq === "number" && { beforeSeq }),
+    ...(typeof limit === "number" && { limit }),
+  };
+}
 
 function afterReady<T>(ready: Promise<void> | undefined, callback: () => T): T | Promise<T> {
   return ready ? ready.then(callback) : callback();
@@ -413,7 +405,8 @@ export function registerPetIpc(options: {
   journal?: PetIpcJournal;
   preferences?: PetIpcPreferences;
   sessionArchive?: PetIpcSessionArchive;
-  hostActionReceipt?: PetIpcHostActionReceipt;
+  /** Mimi's chat log (pet:chat-read); new lines arrive on pet:chat-event. */
+  chat?: { read(input: MimiChatReadInput): Promise<MimiChatPage> };
   /** Session bell, system rule and notification settings state (pet:notices:*). */
   notices?: PetNoticeControls;
   /** Register handlers immediately while their backing indexes hydrate. */
@@ -443,65 +436,12 @@ export function registerPetIpc(options: {
       return afterReady(options.ready, async () => {
         signal?.throwIfAborted();
         if (parsed.type !== "chat") return options.dispatcher!.dispatch(parsed, signal);
-        const command = {
-          ...parsed,
-          clientMessageId: parsed.clientMessageId ?? `pet-${randomUUID()}`,
-        };
-        const event = {
-          kind: "user-submitted" as const,
-          clientMessageId: command.clientMessageId,
-          message: command.message.trim(),
-          createdAt: Date.now(),
-        };
-        for (const window of options.windows()) {
-          if (!window.isDestroyed()) window.webContents.send(PET_CHAT_EVENT_CHANNEL, event);
-        }
-        const result = await options.dispatcher!.dispatch(command, signal);
-        if (result.ok && result.type === "chat") {
-          const delegations = result.delegations ?? (result.delegation ? [result.delegation] : []);
-          if (delegations.length > 0) {
-            const delegationEvent = {
-              kind: "delegation-started" as const,
-              originClientMessageId:
-                command.clientMessageId ?? delegations[0]?.clientMessageId ?? randomUUID(),
-              delegations,
-              createdAt: Date.now(),
-            };
-            for (const window of options.windows()) {
-              if (!window.isDestroyed()) {
-                window.webContents.send(PET_CHAT_EVENT_CHANNEL, delegationEvent);
-              }
-            }
-          }
-          if (
-            (result.authoritativeReply || result.hostActions?.length) &&
-            options.hostActionReceipt
-          ) {
-            await completePetHostActionReceipt({
-              recorder: options.hostActionReceipt,
-              input: {
-                petSessionId: result.petSessionId,
-                clientMessageId: command.clientMessageId,
-                executions: result.hostActions ?? [],
-                ...(result.contextCleared ? { userMessage: command.message.trim() } : {}),
-                ...(result.authoritativeReply
-                  ? {
-                      baseMessage: result.authoritativeReply,
-                      replaceAssistant: true,
-                    }
-                  : {}),
-              },
-              publish: (receiptEvent) => {
-                for (const window of options.windows()) {
-                  if (!window.isDestroyed()) {
-                    window.webContents.send(PET_CHAT_EVENT_CHANNEL, receiptEvent);
-                  }
-                }
-              },
-            });
-          }
-        }
-        return result;
+        // The Desktop Host writes the message and Mimi's answer to her chat;
+        // every window shows them from there.
+        return options.dispatcher!.dispatch(
+          { ...parsed, clientMessageId: parsed.clientMessageId ?? `pet-${randomUUID()}` },
+          signal,
+        );
       });
     });
   }
@@ -672,6 +612,13 @@ export function registerPetIpc(options: {
       });
     }
   }
+  if (options.chat) {
+    options.ipcMain.handle(PET_CHAT_READ_CHANNEL, (_event, ...args) => {
+      if (args.length > 1) throw Error("invalid Mimi chat read");
+      const input = parseMimiChatRead(args[0]);
+      return afterReady(options.ready, () => options.chat!.read(input));
+    });
+  }
   if (options.journal) {
     options.ipcMain.handle(PET_JOURNAL_LIST_CHANNEL, (_event, ...args) => {
       if (args.length !== 0) throw new Error("pet:journal-get does not accept arguments");
@@ -799,6 +746,7 @@ export function registerPetIpc(options: {
     if (options.latestResult) options.ipcMain.removeHandler(PET_LATEST_RESULT_CHANNEL);
     if (options.summaries) options.ipcMain.removeHandler(PET_SUMMARIES_CHANNEL);
     if (options.summaries?.control) options.ipcMain.removeHandler(PET_FOLLOW_UP_CONTROL_CHANNEL);
+    if (options.chat) options.ipcMain.removeHandler(PET_CHAT_READ_CHANNEL);
     if (options.journal) {
       options.ipcMain.removeHandler(PET_JOURNAL_LIST_CHANNEL);
       options.ipcMain.removeHandler(PET_SEGMENT_TRANSCRIPT_CHANNEL);

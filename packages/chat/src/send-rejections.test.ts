@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { isNotDelivered, NotDeliveredError, type ChannelAdapter } from "./channel.js";
+import {
+  deliveryFailureReason,
+  isNotDelivered,
+  NotDeliveredError,
+  type ChannelAdapter,
+} from "./channel.js";
 import { LarkAdapter } from "./lark.js";
 import { createDesktopNotificationHandler } from "./notification-relay.js";
 import { SlackAdapter } from "./slack.js";
@@ -199,6 +204,80 @@ describe("adapters say when a send was refused", () => {
   });
 });
 
+describe("a refusal says why, so Desktop knows whether to wait for the owner", () => {
+  const reasonOf = async (send: () => Promise<void>) => deliveryFailureReason(await failure(send));
+  const telegramAnswer = (status: number, description: string) =>
+    telegram(async () => Response.json({ ok: false, error_code: status, description }, { status }));
+
+  test("Telegram: a 429 is a rate limit, any other refusal a plain rejection", async () => {
+    expect(
+      await reasonOf(() =>
+        telegramAnswer(429, "Too Many Requests: retry after 5").send("123", { text: "hi" }),
+      ),
+    ).toBe("rate_limited");
+    expect(
+      await reasonOf(() =>
+        telegramAnswer(400, "Bad Request: chat not found").send("123", { text: "hi" }),
+      ),
+    ).toBe("rejected");
+    // Not a refusal at all: no reason.
+    expect(
+      await reasonOf(() =>
+        telegram(async () => Promise.reject(timeout())).send("123", { text: "hi" }),
+      ),
+    ).toBeUndefined();
+  });
+
+  test("WeChat: an expired login, a conversation the owner must refresh, a throttle", async () => {
+    const send = (respond: () => Promise<Response>) =>
+      reasonOf(() => wechat(respond).send("owner", { text: "hi" }));
+    expect(await send(async () => Response.json({ ret: -14, errmsg: "session expired" }))).toBe(
+      "auth_expired",
+    );
+    expect(await send(async () => new Response("{}", { status: 401 }))).toBe("auth_expired");
+    // No stored context and iLink will not prepare the send: the owner must write first.
+    expect(await send(async () => Response.json({ ret: -1, errmsg: "prepare failed" }))).toBe(
+      "stale_context",
+    );
+    // Without a context even a refusal that names nothing else waits for the owner.
+    expect(await send(async () => Response.json({ ret: -3, errmsg: "busy" }))).toBe(
+      "stale_context",
+    );
+    expect(await send(async () => Response.json({ ret: -2, errmsg: "rate limited" }))).toBe(
+      "rate_limited",
+    );
+    expect(await send(async () => new Response("{}", { status: 400 }))).toBe("rejected");
+  });
+
+  test("WeChat: a context the platform no longer accepts, refused again without it", async () => {
+    let calls = 0;
+    const adapter = new WechatAdapter(
+      { accountId: `abc-im-bot-${(accounts += 1)}`, token: "bot-secret" },
+      {
+        stateStore: memoryStore({ cursor: "c", contextTokens: { owner: "ctx-old" } }),
+        sleep: async () => undefined,
+        fetch: (async () => {
+          calls += 1;
+          return Response.json({ ret: -1, errmsg: calls === 1 ? "prepare failed" : "denied" });
+        }) as typeof fetch,
+      },
+    );
+    expect(await reasonOf(() => adapter.send("owner", { text: "hi" }))).toBe("stale_context");
+    expect(calls).toBe(2);
+  });
+
+  test("the reason survives the relay's wrapping, through causes and aggregates", () => {
+    const refused = new NotDeliveredError("prepare failed", { reason: "stale_context" });
+    expect(deliveryFailureReason(new Error("wrapped", { cause: refused }))).toBe("stale_context");
+    expect(
+      deliveryFailureReason(new AggregateError([new Error("socket"), refused], "send failed")),
+    ).toBe("stale_context");
+    expect(deliveryFailureReason(new NotDeliveredError("no"))).toBe("rejected");
+    expect(deliveryFailureReason(new AggregateError([new Error("socket")], "x"))).toBeUndefined();
+    expect(deliveryFailureReason("text")).toBeUndefined();
+  });
+});
+
 describe("the relay reports a refusal as not attempted", () => {
   const event = {
     id: 1,
@@ -225,6 +304,13 @@ describe("the relay reports a refusal as not attempted", () => {
       attempted: false,
       idempotent: true,
     });
+  });
+
+  test("the refusal's reason rides along to Desktop", async () => {
+    const failed = await relay(
+      new NotDeliveredError("prepare failed", { reason: "stale_context" }),
+    );
+    expect(deliveryFailureReason(failed)).toBe("stale_context");
   });
 
   test("a timeout: attempted on a channel without client ids (unknown, never resent)", async () => {

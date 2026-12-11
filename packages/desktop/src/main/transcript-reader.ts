@@ -16,10 +16,6 @@ import { sessionsRoot, type ContentBlock, type TurnDiffSnapshot } from "@cjhyy/c
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { FoldItem } from "../preload/types";
-import {
-  markPetHostActionReplacementDisplay,
-  replacementReceiptDisplayMetadata,
-} from "../shared/pet-host-action-receipt.js";
 import { replayedGoalQuestionDetail, type GoalQuestionDetail } from "../shared/goal-questions.js";
 
 interface TranscriptEvent {
@@ -492,7 +488,6 @@ export function transcriptToFoldItems(jsonl: string): FoldItem[] {
           });
         } else if (role === "assistant") {
           const assistantText = textOf(d.content);
-          const replacement = replacementReceiptDisplayMetadata(d.clientMessageId, assistantText);
           items.push({
             kind: "stream",
             event: { type: "stream_request_start", turnNumber: ev.turnNumber },
@@ -502,13 +497,7 @@ export function transcriptToFoldItems(jsonl: string): FoldItem[] {
             kind: "stream",
             event: {
               type: "text_delta",
-              text: replacement
-                ? markPetHostActionReplacementDisplay(
-                    assistantText,
-                    replacement.sourceClientMessageId,
-                    replacement.deliveryChannel,
-                  )
-                : assistantText,
+              text: assistantText,
             },
             timestamp: ts,
           });
@@ -518,13 +507,7 @@ export function transcriptToFoldItems(jsonl: string): FoldItem[] {
               type: "assistant_message",
               message: {
                 role: "assistant",
-                content: replacement
-                  ? markPetHostActionReplacementDisplay(
-                      assistantText,
-                      replacement.sourceClientMessageId,
-                      replacement.deliveryChannel,
-                    )
-                  : (d.content as string | ContentBlock[]),
+                content: d.content as string | ContentBlock[],
               },
             },
             timestamp: ts,

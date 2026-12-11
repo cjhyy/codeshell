@@ -111,6 +111,29 @@ describe("the retry policy", () => {
     });
     expect(outboxRetryDelayMs(10, true)).toBe(60_000);
   });
+
+  test("Mimi's own messages settle at once on a refusal only the owner can lift", () => {
+    const refused = (reason: "stale_context" | "auth_expired" | "rate_limited" | "rejected") => ({
+      outcome: "failed" as const,
+      attempted: false,
+      idempotent: true,
+      error: "prepare failed",
+      reason,
+    });
+    for (const reason of ["stale_context", "auth_expired"] as const)
+      expect(
+        decideOutboxResult({ maxAttempts: 5, waitsForOwner: true }, refused(reason), 0),
+      ).toEqual({ kind: "settle", outcome: "failed", error: "prepare failed", reason });
+    // A throttle or a plain refusal is retried within the budget, as before.
+    for (const reason of ["rate_limited", "rejected"] as const)
+      expect(
+        decideOutboxResult({ maxAttempts: 5, waitsForOwner: true }, refused(reason), 0),
+      ).toMatchObject({ kind: "retry", attempt: 2 });
+    // Any other event keeps retrying a stale conversation.
+    expect(decideOutboxResult({ maxAttempts: 5 }, refused("stale_context"), 0)).toMatchObject({
+      kind: "retry",
+    });
+  });
 });
 
 describe("gateway outbox deliveries", () => {
@@ -239,6 +262,42 @@ describe("gateway outbox deliveries", () => {
     expect(o.results).toEqual([]);
   });
 
+  test("a stale conversation settles Mimi's message at once, with its reason", async () => {
+    const o = await outbox();
+    const event = await o.server.publish(owner({ waitsForOwner: true }));
+    // The relay never sees Desktop's policy.
+    expect((await o.page()).events).toEqual([
+      expect.not.objectContaining({ waitsForOwner: expect.anything() }),
+    ]);
+    await o.report(event.id, "failed", {
+      attempted: false,
+      idempotent: true,
+      error: "prepare failed",
+      reason: "stale_context",
+    });
+    expect(o.results).toEqual([
+      { deliveryKey: KEY_A, outcome: "failed", error: "prepare failed", reason: "stale_context" },
+    ]);
+    expect(o.server.deliveryState(KEY_A)).toMatchObject({
+      outcome: "failed",
+      reason: "stale_context",
+    });
+    // Settled: once the owner writes, the same delivery can go out again.
+    const again = await o.server.publish(
+      owner({ waitsForOwner: true, text: "补发 · 09:00\n做完了" }),
+    );
+    expect(again.id).toBeGreaterThan(event.id);
+    expect(o.server.deliveryState(KEY_A)).toBe("pending");
+  });
+
+  test("a report naming a reason the outbox does not know is refused", async () => {
+    const o = await outbox();
+    const event = await o.server.publish(owner({ waitsForOwner: true }));
+    await o.report(event.id, "failed", { attempted: false, idempotent: true, reason: "blocked" });
+    expect(o.results).toEqual([]);
+    expect(o.server.deliveryState(KEY_A)).toBe("pending");
+  });
+
   test("a definite rejection is retried within its budget, never settled unknown", async () => {
     const o = await outbox();
     const event = await o.server.publish(owner({ target: { channel: "telegram", target: "1" } }));
@@ -288,5 +347,21 @@ describe("gateway outbox deliveries", () => {
     again.clock.now += 2_000;
     await again.server.runDueDeliveries();
     expect((await again.page()).events).toMatchObject([{ deliveryKey: KEY_A, attempt: 2 }]);
+  });
+
+  test("a waiting message and its reason survive a restart", async () => {
+    const o = await outbox();
+    const event = await o.server.publish(owner({ waitsForOwner: true }));
+    await o.report(event.id, "failed", {
+      attempted: false,
+      idempotent: true,
+      reason: "auth_expired",
+    });
+    await o.server.stop();
+    const again = await outbox(o.dir);
+    expect(again.server.deliveryState(KEY_A)).toMatchObject({
+      outcome: "failed",
+      reason: "auth_expired",
+    });
   });
 });

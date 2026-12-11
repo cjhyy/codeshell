@@ -17,6 +17,7 @@ import {
   type PetChatResult,
 } from "./protocol.js";
 import { raceAbort } from "./lifecycle.js";
+import { deliveryFailureReason } from "./channel.js";
 
 type SpawnFn = (
   command: string,
@@ -61,14 +62,16 @@ interface DeliveryFailureFacts {
 
 function failureResult(
   error: unknown,
-): Pick<DesktopControlEventResult, "outcome" | "attempted" | "idempotent" | "error"> {
+): Pick<DesktopControlEventResult, "outcome" | "attempted" | "idempotent" | "error" | "reason"> {
   const facts = (error && typeof error === "object" ? error : {}) as DeliveryFailureFacts;
   const message = error instanceof Error ? error.message : String(error);
+  const reason = deliveryFailureReason(error);
   return {
     outcome: "failed",
     attempted: facts.attempted === true,
     idempotent: facts.idempotent === true,
     error: message.slice(0, 500),
+    ...(reason && { reason }),
   };
 }
 

@@ -300,6 +300,7 @@ export function createDesktopHost(
     im,
     setRemoteTerminals(client: NativeRemoteTerminals) { terminals = client; },
     mimiRecordListeners: supervisor.mimiRecordListeners,
+    mimiChatListeners: supervisor.mimiChatListeners,
     openExternalRuntimeControlPort(signal: AbortSignal) {
       const { port1, port2 } = new MessageChannelMain();
       // Calls may queue on port1 while the supervisor is starting this utility.

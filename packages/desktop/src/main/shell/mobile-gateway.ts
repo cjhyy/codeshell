@@ -155,6 +155,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
         externalSessions: (input) => desktopHost.callBusiness("mobile/externalSessionPage", input),
         recentSessions: () => desktopHost.callBusiness("mimi/recentSessions", { sinceDays: 1 }),
         chat: options.mimiChat,
+        chatLog: (input) => desktopHost.callBusiness("mimi/chat.read", input),
         notifyPhone: (deviceId, outcome, clientMessageId) =>
           mobileRemote.notifyPairedPhones(outcome, clientMessageId, deviceId),
         ...(options.mimiSessionId && { mimiSessionId: options.mimiSessionId }),

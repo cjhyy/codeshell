@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { dirname, join } from "node:path";
 import { dlog } from "../../main/desktop-logger.js";
 import { userHome } from "@cjhyy/code-shell-core";
-import type { OutgoingAttachment } from "@cjhyy/code-shell-chat";
+import { deliveryFailureReason, type OutgoingAttachment } from "@cjhyy/code-shell-chat";
 import { PrivateImNotices, type ImNoticeOwner } from "./private-notices.js";
 import { PrivateHostPeer, type PrivatePort } from "../native-peer.js";
 import {
@@ -155,12 +155,14 @@ export function bindImGateway(
           error: error instanceof Error ? error.name : "delivery-failed",
         });
         const failed = error as { attempted?: unknown; idempotent?: unknown };
+        const reason = deliveryFailureReason(error);
         if (typeof failed?.attempted === "boolean")
           await submit({
             outcome: "failed",
             attempted: failed.attempted,
             idempotent: failed.idempotent === true,
             error: String(error).slice(0, 500),
+            ...(reason && { reason }),
           }).catch(() => {});
       });
   }
