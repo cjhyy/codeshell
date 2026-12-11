@@ -374,6 +374,27 @@ test("directory and HEAD metadata recheck workspace authorization after final pa
   }
 });
 
+test("HTML grants, downloads and directory reads keep the same workspace root identity", async () => {
+  const f = await fixture();
+  writeFileSync(join(f.cwd, "page.html"), "<p>original</p>");
+  const mint = () =>
+    fetch(f.origin + "/api/v1/files/html-preview?path=page.html", {
+      headers: { authorization: "Bearer fixture" },
+    });
+  const granted = await mint();
+  expect(granted.status).toBe(200);
+  const { url } = (await granted.json()) as { url: string };
+  expect(await (await fetch(f.origin + url)).text()).toBe("<p>original</p>");
+
+  renameSync(f.cwd, join(f.root, "moved"));
+  mkdirSync(f.cwd);
+  writeFileSync(join(f.cwd, "page.html"), "<p>replacement</p>");
+  expect((await f.request("")).status).toBe(409);
+  expect((await f.request("page.html", "content")).status).toBe(409);
+  expect((await mint()).status).toBe(409);
+  expect((await fetch(f.origin + url)).status).toBe(409);
+});
+
 test("an .html page renders from a sandboxed capability scoped to its own directory", async () => {
   let allowed = true;
   const f = await fixture(() => allowed);
