@@ -898,23 +898,23 @@ try {
   const reply = await gatewayReply.json();
   assert.equal(reply.petSessionId, firstStatus.petSessionId);
   assert.ok(reply.text.length > 0);
-  const auditFile = join(
-    isolated.codeShellHome,
-    "sessions",
-    firstStatus.petSessionId,
-    "transcript.jsonl",
-  );
-  const renderedReceipt = (await readFile(auditFile, "utf8"))
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line))
-    .findLast(
-      (row) =>
-        row.data?.displayOnly && row.data?.role === "assistant" && row.data.content === reply.text,
-    );
-  assert(renderedReceipt, "Gateway response must match the durable display-only receipt");
+  // What the gateway was answered is a row of Mimi's chat, after the message it answers.
+  const readGatewayAnswer = () =>
+    main.evaluate(async (text) => {
+      const { entries } = await window.codeshell.pet.readChat();
+      const answer = entries.findLast(
+        (entry) => entry.who === "mimi" && entry.text === text && entry.answers,
+      );
+      const asked = answer && entries.find((entry) => entry.id === answer.answers);
+      return answer && asked ? { answer, asked } : undefined;
+    }, reply.text);
+  const gatewayAnswer = await readGatewayAnswer();
+  assert(gatewayAnswer, "Gateway response must be a row of Mimi's chat");
+  assert.equal(gatewayAnswer.asked.who, "you");
+  assert.equal(gatewayAnswer.asked.text, "/clear");
+  assert.ok(gatewayAnswer.asked.seq < gatewayAnswer.answer.seq);
   receipt.checks.push(
-    "a loopback gateway control turn records the Host-rendered response in the same Mimi Session",
+    "a loopback gateway control turn records the Host-rendered response in Mimi's chat",
   );
   receipt.providerRequests = model.requests.length;
   const isOwned = await app.evaluate(
@@ -960,6 +960,8 @@ try {
     };
   });
   assert.deepEqual(restoredRule, chosenRule);
+  // The restarted Host reads the same rows back from disk.
+  assert.deepEqual(await readGatewayAnswer(), gatewayAnswer);
   await main.evaluate(
     async (key) => window.codeshell.pet.markAttentionReceipt([key], "dismissed"),
     freshBell,
