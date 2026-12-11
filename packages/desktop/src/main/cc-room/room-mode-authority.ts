@@ -56,6 +56,12 @@ export interface RoomModeAuthorityDeps {
    */
   resolveSession: (target: Readonly<LinkedSessionTarget>) => LinkedSessionTarget | null | undefined;
   /**
+   * The directory the CLI itself files this session under, which can differ
+   * from the client's cwd for a Claude Code session moved by EnterWorktree.
+   * Only locates; the open authorizes whatever this returns.
+   */
+  locateSession?: (target: Readonly<LinkedSessionTarget>) => string | null | undefined;
+  /**
    * The mode the CLI itself last ran this session in, from its own on-disk
    * record. An open that names no mode starts a new room in it, and a session
    * the owner already ran in bypass is not asked about bypass again.
@@ -262,6 +268,28 @@ export class RoomModeAuthority {
       );
   }
 
+  /**
+   * The directory the CLI itself files this session under. A Claude Code
+   * session moved by EnterWorktree is listed by older clients under the
+   * directory it started in; the open adopts the CLI's directory and then
+   * authorizes that one, so a client-supplied cwd still never authorizes
+   * itself. An unknown session keeps the client's cwd and fails the identity
+   * check that follows.
+   */
+  private sessionDirectory(input: { sessionId: string; cwd: string; kind: RoomKind }): string {
+    let located: string | null | undefined;
+    try {
+      located = this.deps.locateSession?.({
+        externalSessionId: input.sessionId,
+        cwd: input.cwd,
+        kind: input.kind,
+      });
+    } catch {
+      located = undefined;
+    }
+    return typeof located === "string" ? located : input.cwd;
+  }
+
   /** Open (or switch) the room bound to an external CLI session under `mode`. */
   async openSession(input: {
     roomId?: string;
@@ -305,6 +333,7 @@ export class RoomModeAuthority {
           assertRequester();
         }
       }
+      input = { ...input, cwd: this.sessionDirectory(input) };
       const cwd = await this.deps.requireProjectPath(input.cwd);
       assertRequester();
       // The approval must name the CLI's real session, not the client's tuple.

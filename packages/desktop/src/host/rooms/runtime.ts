@@ -70,6 +70,9 @@ export function createOwnedRooms(
           command: "codex",
           resumeThreadId: room.claudeSessionId,
           onThreadId: (id) => manager.setRoomSessionId(room.id, id),
+          // The fork's output is this agent's own; stop following the
+          // original thread, which another Codex process keeps writing.
+          onFork: () => transcripts.endRoom(room.id),
         })
       : new ResidentAgentProcess({
           ...agentOptions,

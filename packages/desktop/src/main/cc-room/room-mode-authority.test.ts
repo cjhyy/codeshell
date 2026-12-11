@@ -67,6 +67,10 @@ function fixture(
         record.kind === target.kind &&
         resolve(record.cwd) === resolve(target.cwd),
     ) ?? null;
+  /** Where the CLI files a session, when it differs from the client's cwd. */
+  let locateSession: ((target: Readonly<LinkedSessionTarget>) => string | null) | undefined;
+  /** Every directory the open asked to authorize. */
+  const authorizedPaths: string[] = [];
   /** Awaited inside every project-path check, to pause one request there. */
   let pathGate: (() => Promise<void>) | undefined;
   /** While set, a stopped process exits only when the test resolves this. */
@@ -104,11 +108,13 @@ function fixture(
     roomManager: manager,
     validateModel: options.validateModel,
     requireProjectPath: async (cwd) => {
+      authorizedPaths.push(cwd);
       await pathGate?.();
       if (!projectAuthorized) throw new Error("project path is not registered with CodeShell");
       return realpathSync(cwd);
     },
     resolveSession: (target) => resolveSession(target),
+    locateSession: (target) => locateSession?.(target),
     sessionMode: () => recordedMode,
     trustedClaudeWorkspaces: async () => trusted,
     requestApproval: (approval, _requester, signal) => {
@@ -136,6 +142,8 @@ function fixture(
     requester,
     setSessions: (value: LinkedSessionTarget[]) => (sessions = value),
     setResolver: (value: typeof resolveSession) => (resolveSession = value),
+    setLocator: (value: typeof locateSession) => (locateSession = value),
+    authorizedPaths,
     setPathGate: (value: typeof pathGate) => (pathGate = value),
     holdExit: () => {
       let release!: (exited: boolean) => void;
@@ -169,6 +177,36 @@ function fixture(
 }
 
 describe("RoomModeAuthority", () => {
+  describe("a Claude Code session moved into a worktree", () => {
+    function moved() {
+      const f = fixture();
+      // The client lists the session under the directory it started in; the
+      // CLI now files (and resumes) it under the worktree.
+      const worktree = realpathSync(mkdtempSync(join(f.project, "..", "worktree-")));
+      f.setSessions([{ externalSessionId: "thread-1", kind: "claude-code", cwd: worktree }]);
+      f.setLocator((target) =>
+        target.externalSessionId === "thread-1" && target.kind === "claude-code" ? worktree : null,
+      );
+      return { f, worktree };
+    }
+
+    test("opens in the CLI's directory and authorizes that directory", async () => {
+      const { f, worktree } = moved();
+      const result = await f.open("default");
+      expect(result.status).toBe("running");
+      expect(f.starts).toEqual([{ roomId: result.roomId, mode: "default", cwd: worktree }]);
+      expect(f.authorizedPaths.length).toBeGreaterThan(0);
+      expect(new Set(f.authorizedPaths)).toEqual(new Set([worktree]));
+    });
+
+    test("an unauthorized worktree is refused, not opened under the client's cwd", async () => {
+      const { f } = moved();
+      f.setProjectAuthorized(false);
+      await expect(f.open("default")).rejects.toThrow("not registered");
+      expect(f.starts).toEqual([]);
+    });
+  });
+
   describe("an open that names no mode", () => {
     test("starts a new room in the mode the CLI last ran the session in", async () => {
       const f = fixture({ sessionMode: "acceptEdits" });

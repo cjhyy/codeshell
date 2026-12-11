@@ -281,6 +281,55 @@ describe("discoverRecentClaudeSessions", () => {
     expect(sessions.map((s) => s.sessionId)).toContain("sess-a");
   });
 
+  it("lists a session moved into a worktree under the worktree, where it is filed", () => {
+    const home = mkdtempSync(join(tmpdir(), "claude-home-"));
+    const main = "/Users/me/项目/repo";
+    const worktree = "/Users/me/项目/repo/.worktrees/feature";
+    // Claude re-files a session moved by EnterWorktree under the worktree's
+    // folder; its first records still name the directory it started in.
+    writeClaudeSession(home, worktree, "moved", [
+      { type: "user", cwd: main, sessionId: "moved", message: { role: "user", content: "start" } },
+      { type: "user", cwd: worktree, sessionId: "moved", message: { role: "user", content: "go" } },
+      {
+        type: "user",
+        cwd: `${worktree}/pkg`,
+        sessionId: "moved",
+        message: { role: "user", content: "x" },
+      },
+    ]);
+    // A session that only cd'd elsewhere stays filed under where it started.
+    writeClaudeSession(home, main, "stayed", [
+      { type: "user", cwd: main, sessionId: "stayed", message: { role: "user", content: "a" } },
+      {
+        type: "user",
+        cwd: "/tmp/other",
+        sessionId: "stayed",
+        message: { role: "user", content: "b" },
+      },
+    ]);
+
+    const sessions = discoverRecentClaudeSessions({}, home);
+    expect(sessions.find((s) => s.sessionId === "moved")).toMatchObject({
+      cwd: worktree,
+      firstMessage: "start",
+    });
+    expect(sessions.find((s) => s.sessionId === "stayed")?.cwd).toBe(main);
+  });
+
+  it("scopes a session moved into a sibling worktree by the project it started in", () => {
+    const home = mkdtempSync(join(tmpdir(), "claude-home-"));
+    const main = "/Users/me/repo";
+    const sibling = "/Users/me/repo-worktrees/feature";
+    writeClaudeSession(home, sibling, "moved", [
+      { type: "user", cwd: main, sessionId: "moved", message: { role: "user", content: "a" } },
+      { type: "user", cwd: sibling, sessionId: "moved", message: { role: "user", content: "b" } },
+    ]);
+    const enabled = { includeUnregistered: false, projectRoots: [{ cwd: main, enabled: true }] };
+    const disabled = { includeUnregistered: true, projectRoots: [{ cwd: main, enabled: false }] };
+    expect(discoverRecentClaudeSessions({}, home, enabled).map((s) => s.cwd)).toEqual([sibling]);
+    expect(discoverRecentClaudeSessions({}, home, disabled)).toEqual([]);
+  });
+
   it("reads the first real user message from a later line (first line is meta)", () => {
     const home = mkdtempSync(join(tmpdir(), "claude-home-"));
     // Realistic transcript: first line is a non-user meta record carrying cwd;

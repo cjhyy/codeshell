@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
+import { claudeSessionHomeCwd } from "./claude-session-home.js";
 import { encodeCwd } from "./claude-session-paths.js";
 import { parseRecentHistory } from "./session-history.js";
 import { cachedSessionTitle } from "./session-title-cache.js";
@@ -132,6 +133,24 @@ export function externalSessionCwdEnabled(
   return (
     externalSessionProjectRootFor(cwd, scope.projectRoots)?.enabled ?? scope.includeUnregistered
   );
+}
+
+/**
+ * Scope for a session listed under `cwd` that started in `recordedCwd`. A
+ * worktree outside every registered root (a sibling checkout) belongs to the
+ * project the session started in; a registered root decides for itself.
+ */
+function movedSessionEnabled(
+  cwd: string,
+  recordedCwd: string,
+  scope?: ExternalSessionDiscoveryScope,
+): boolean {
+  if (!scope) return true;
+  const root = externalSessionProjectRootFor(cwd, scope.projectRoots);
+  if (root) return root.enabled;
+  return cwd === recordedCwd
+    ? scope.includeUnregistered
+    : externalSessionCwdEnabled(recordedCwd, scope);
 }
 
 /**
@@ -585,8 +604,12 @@ export function discoverRecentClaudeSessions(
     } catch {
       continue;
     }
-    const cwd = identity?.cwd;
-    if (!cwd || !externalSessionCwdEnabled(cwd, scope)) continue;
+    const recordedCwd = identity?.cwd;
+    if (!recordedCwd) continue;
+    // A session that moved (EnterWorktree) is filed under its new folder;
+    // list it under that directory, the one opening it will look in.
+    const cwd = claudeSessionHomeCwd(s.file, s.sessionId, recordedCwd) ?? recordedCwd;
+    if (!movedSessionEnabled(cwd, recordedCwd, scope)) continue;
     const entrypoint = identity?.entrypoint;
     if (
       opts.include &&

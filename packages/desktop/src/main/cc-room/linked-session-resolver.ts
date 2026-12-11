@@ -1,7 +1,11 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { encodeCwd, findCodexRolloutFile } from "@cjhyy/code-shell-capability-coding/orchestration";
+import {
+  claudeSessionHomeCwd,
+  findClaudeSessionFile,
+  findCodexRolloutFile,
+} from "@cjhyy/code-shell-capability-coding/orchestration";
 import type {
   LinkedSessionTarget,
   RoomKind,
@@ -56,6 +60,30 @@ export function resolveLinkedSessionFromDisk(
 }
 
 /**
+ * The directory the CLI itself files this session under, or null when the
+ * session cannot be proven. A Claude Code session moved mid-way by
+ * EnterWorktree keeps its first cwd in its early records but lives, and
+ * resumes, in the worktree; clients that listed it under the first cwd get the
+ * worktree here. Codex rollouts are found by id and carry one cwd, so a Codex
+ * session's directory is the requested one when it resolves at all. This only
+ * locates: the caller must still authorize the returned directory.
+ */
+export function locateLinkedSessionDirectory(
+  target: Readonly<LinkedSessionTarget>,
+  options: LinkedSessionResolverOptions = {},
+): string | null {
+  if (!validTarget(target)) return null;
+  const requestedCwd = resolve(target.cwd);
+  if (target.kind === "codex") return resolveLinkedSessionFromDisk(target, options)?.cwd ?? null;
+  const home = claudeSessionDirectory(
+    target.externalSessionId,
+    requestedCwd,
+    options.claudeHome ?? join(homedir(), ".claude"),
+  );
+  return home ? resolve(home) : null;
+}
+
+/**
  * The permission mode the CLI itself last ran this session in, read from the
  * session's own record: Claude Code stamps `permissionMode` on every user
  * message, Codex writes a `turn_context` (with its sandbox) at every turn.
@@ -70,11 +98,10 @@ export function readLinkedSessionMode(
   const cwd = resolve(target.cwd);
   const file =
     target.kind === "claude-code"
-      ? join(
+      ? findClaudeSessionFile(
           options.claudeHome ?? join(homedir(), ".claude"),
-          "projects",
-          encodeCwd(cwd),
-          `${target.externalSessionId}.jsonl`,
+          target.externalSessionId,
+          cwd,
         )
       : findCodexRolloutFile(
           options.codexHome ?? join(homedir(), ".codex"),
@@ -166,8 +193,20 @@ function resolveClaudeIdentity(
   requestedCwd: string,
   claudeHome: string,
 ): SessionIdentity | null {
-  const file = join(claudeHome, "projects", encodeCwd(requestedCwd), `${externalSessionId}.jsonl`);
-  if (!isRegularFile(file)) return null;
+  const home = claudeSessionDirectory(externalSessionId, requestedCwd, claudeHome);
+  return home && resolve(home) === requestedCwd ? { externalSessionId, cwd: home } : null;
+}
+
+/** The directory Claude files the session under, proven by its own records. */
+function claudeSessionDirectory(
+  externalSessionId: string,
+  requestedCwd: string,
+  claudeHome: string,
+): string | null {
+  // The folder the requested cwd encodes to holds every session that never
+  // moved; a session moved by EnterWorktree is found by id in its new folder.
+  const file = findClaudeSessionFile(claudeHome, externalSessionId, requestedCwd);
+  if (!file) return null;
   const prefix = readBoundedPrefix(file, MAX_CLAUDE_IDENTITY_BYTES);
   if (prefix === null) return null;
 
@@ -179,15 +218,10 @@ function resolveClaudeIdentity(
   const record = firstRecordWithCwd(prefix, MAX_CLAUDE_IDENTITY_BYTES);
   if (!record) return null;
   const { cwd, sessionId } = record;
-  if (
-    typeof cwd !== "string" ||
-    sessionId !== externalSessionId ||
-    !isAbsolute(cwd) ||
-    resolve(cwd) !== requestedCwd
-  ) {
-    return null;
-  }
-  return { externalSessionId: sessionId, cwd };
+  if (typeof cwd !== "string" || sessionId !== externalSessionId || !isAbsolute(cwd)) return null;
+  // The session's directory is the recorded cwd its folder encodes: where
+  // Claude resumes it. For a session that never moved that is the first cwd.
+  return claudeSessionHomeCwd(file, externalSessionId, cwd) ?? null;
 }
 
 function resolveCodexIdentity(

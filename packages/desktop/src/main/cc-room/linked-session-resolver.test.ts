@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { encodeCwd } from "@cjhyy/code-shell-capability-coding/orchestration";
 import { RoomManager } from "@cjhyy/code-shell-server/mobile-remote";
-import { readLinkedSessionMode, resolveLinkedSessionFromDisk } from "./linked-session-resolver.js";
+import {
+  locateLinkedSessionDirectory,
+  readLinkedSessionMode,
+  resolveLinkedSessionFromDisk,
+} from "./linked-session-resolver.js";
 
 const roots: string[] = [];
 
@@ -156,6 +160,109 @@ describe("resolveLinkedSessionFromDisk", () => {
         { claudeHome },
       ),
     ).toBeNull();
+  });
+
+  describe("a Claude Code session moved into a worktree", () => {
+    const main = "/tmp/项目/codeshell";
+    const worktree = "/tmp/项目/codeshell/.worktrees/feature";
+
+    /** Started in `main`, moved by EnterWorktree, filed under the worktree. */
+    function writeMovedSession(claudeHome: string, sessionId: string, laterCwd = worktree): void {
+      const dir = join(claudeHome, "projects", encodeCwd(worktree));
+      mkdirSync(dir, { recursive: true });
+      const records = [
+        {
+          type: "user",
+          cwd: main,
+          sessionId,
+          permissionMode: "default",
+          message: { role: "user", content: "a" },
+        },
+        { type: "assistant", cwd: main, sessionId, message: { role: "assistant", content: "b" } },
+        {
+          type: "user",
+          cwd: laterCwd,
+          sessionId,
+          permissionMode: "acceptEdits",
+          message: { role: "user", content: "c" },
+        },
+        {
+          type: "assistant",
+          cwd: `${laterCwd}/packages/desktop`,
+          sessionId,
+          message: { role: "assistant", content: "d" },
+        },
+      ];
+      writeFileSync(
+        join(dir, `${sessionId}.jsonl`),
+        `${records.map((record) => JSON.stringify(record)).join("\n")}\n`,
+      );
+    }
+
+    test("resolves under the worktree it is filed under, not the directory it started in", () => {
+      const claudeHome = join(fixtureRoot(), "claude");
+      writeMovedSession(claudeHome, "moved");
+      expect(
+        resolveLinkedSessionFromDisk(
+          { externalSessionId: "moved", cwd: worktree, kind: "claude-code" },
+          { claudeHome },
+        ),
+      ).toEqual({ externalSessionId: "moved", cwd: worktree, kind: "claude-code" });
+      // The exact-tuple resolver still refuses the stale directory.
+      expect(
+        resolveLinkedSessionFromDisk(
+          { externalSessionId: "moved", cwd: main, kind: "claude-code" },
+          { claudeHome },
+        ),
+      ).toBeNull();
+    });
+
+    test("locates the worktree from either directory, and reads its mode there", () => {
+      const claudeHome = join(fixtureRoot(), "claude");
+      writeMovedSession(claudeHome, "moved");
+      for (const cwd of [main, worktree]) {
+        expect(
+          locateLinkedSessionDirectory(
+            { externalSessionId: "moved", cwd, kind: "claude-code" },
+            { claudeHome },
+          ),
+        ).toBe(worktree);
+        expect(
+          readLinkedSessionMode(
+            { externalSessionId: "moved", cwd, kind: "claude-code" },
+            { claudeHome },
+          ),
+        ).toBe("acceptEdits");
+      }
+    });
+
+    test("fails closed when no record names the folder's directory or the id is ambiguous", () => {
+      const claudeHome = join(fixtureRoot(), "claude");
+      // Filed under the worktree folder, but every record names other directories.
+      writeMovedSession(claudeHome, "unproven", "/tmp/elsewhere");
+      expect(
+        locateLinkedSessionDirectory(
+          { externalSessionId: "unproven", cwd: main, kind: "claude-code" },
+          { claudeHome },
+        ),
+      ).toBeNull();
+      // The same id filed in two folders other than the requested one.
+      writeClaudeSession(claudeHome, "/tmp/a", "twice");
+      writeClaudeSession(claudeHome, "/tmp/b", "twice");
+      expect(
+        locateLinkedSessionDirectory(
+          { externalSessionId: "twice", cwd: "/tmp/c", kind: "claude-code" },
+          { claudeHome },
+        ),
+      ).toBeNull();
+      // A session that never moved is located where it was asked for.
+      expect(
+        locateLinkedSessionDirectory(
+          { externalSessionId: "twice", cwd: "/tmp/a", kind: "claude-code" },
+          { claudeHome },
+        ),
+      ).toBe("/tmp/a");
+    });
   });
 
   test("maps codex to rollout metadata and rejects cwd or kind mismatches", () => {
