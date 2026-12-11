@@ -1,5 +1,12 @@
 import { describe, expect, it } from "bun:test";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import type { ChildProcess } from "node:child_process";
+import type { ResidentAgentEvent } from "./resident-agent.js";
 import {
+  CODEX_FORKED_NOTICE,
+  CodexRoomAgent,
+  codexResumeBlockedByWriter,
   codexArgsForTurn,
   sandboxForMode,
   codexStderrError,
@@ -74,13 +81,25 @@ describe("sealEventOnExit (#6 — never leave the room stuck on 'working')", () 
   it("returns null on a clean exit that already sealed via turn.completed", () => {
     // turnSealed=true: a turn_end already fired from turn.completed JSON.
     expect(
-      sealEventOnExit({ code: 0, signal: null, turnSealed: true, stopping: false, hasStderrError: false }),
+      sealEventOnExit({
+        code: 0,
+        signal: null,
+        turnSealed: true,
+        stopping: false,
+        hasStderrError: false,
+      }),
     ).toBeNull();
   });
 
   it("returns null when the user stopped the room (not a crash)", () => {
     expect(
-      sealEventOnExit({ code: null, signal: "SIGTERM", turnSealed: false, stopping: true, hasStderrError: false }),
+      sealEventOnExit({
+        code: null,
+        signal: "SIGTERM",
+        turnSealed: false,
+        stopping: true,
+        hasStderrError: false,
+      }),
     ).toBeNull();
   });
 
@@ -88,20 +107,38 @@ describe("sealEventOnExit (#6 — never leave the room stuck on 'working')", () 
     // The exit handler emits an `error` event from codexStderrError; that error
     // already seals the run in the reducer, so don't also emit a turn_end.
     expect(
-      sealEventOnExit({ code: 1, signal: null, turnSealed: false, stopping: false, hasStderrError: true }),
+      sealEventOnExit({
+        code: 1,
+        signal: null,
+        turnSealed: false,
+        stopping: false,
+        hasStderrError: true,
+      }),
     ).toBeNull();
   });
 
   it("emits a fallback turn_end when the process dies non-zero with NO stderr and NO turn JSON", () => {
     // The bug: codex crashes / is OOM-killed mid-turn, produces no turn.completed
     // and no stderr — the room would hang on 'working' forever. We must seal it.
-    const ev = sealEventOnExit({ code: 137, signal: null, turnSealed: false, stopping: false, hasStderrError: false });
+    const ev = sealEventOnExit({
+      code: 137,
+      signal: null,
+      turnSealed: false,
+      stopping: false,
+      hasStderrError: false,
+    });
     expect(ev).not.toBeNull();
     expect(ev!.type).toBe("turn_end");
   });
 
   it("emits a fallback turn_end when the process is killed by a signal with no seal", () => {
-    const ev = sealEventOnExit({ code: null, signal: "SIGKILL", turnSealed: false, stopping: false, hasStderrError: false });
+    const ev = sealEventOnExit({
+      code: null,
+      signal: "SIGKILL",
+      turnSealed: false,
+      stopping: false,
+      hasStderrError: false,
+    });
     expect(ev).not.toBeNull();
     expect(ev!.type).toBe("turn_end");
   });
@@ -110,8 +147,146 @@ describe("sealEventOnExit (#6 — never leave the room stuck on 'working')", () 
     // A zero exit means codex finished normally; even if we didn't see a
     // turn.completed line, don't manufacture a crash seal — but DO seal so the
     // UI doesn't hang. A turn_end with a benign reason is correct here.
-    const ev = sealEventOnExit({ code: 0, signal: null, turnSealed: false, stopping: false, hasStderrError: false });
+    const ev = sealEventOnExit({
+      code: 0,
+      signal: null,
+      turnSealed: false,
+      stopping: false,
+      hasStderrError: false,
+    });
     expect(ev).not.toBeNull();
     expect(ev!.type).toBe("turn_end");
+  });
+});
+
+describe("a thread another Codex process is writing", () => {
+  it("forks the thread with the same flags instead of resuming it", () => {
+    const args = codexArgsForTurn({ mode: "acceptEdits", threadId: "T-1", fork: true });
+    expect(args.slice(-3)).toEqual(["fork", "T-1", "-"]);
+    expect(args).not.toContain("resume");
+    expect(args[args.indexOf("--sandbox") + 1]).toBe("workspace-write");
+  });
+
+  it("recognizes only codex's active-writer refusal on a failed exit", () => {
+    const refused = [
+      "ERROR codex_core::session: Failed to create session: thread-store conflict: thread T-1 already has an active writer",
+    ];
+    expect(codexResumeBlockedByWriter(refused, 1)).toBe(true);
+    expect(codexResumeBlockedByWriter(refused, 0)).toBe(false);
+    expect(codexResumeBlockedByWriter(["Error: thread not found"], 1)).toBe(false);
+  });
+
+  /** A scripted `codex exec` per call: stdout lines, stderr lines, exit code. */
+  function scripted(turns: Array<{ stdout?: string[]; stderr?: string[]; code: number }>) {
+    const calls: Array<{ args: string[]; stdin: string }> = [];
+    const launch = (_command: string, args: string[]) => {
+      const turn = turns[calls.length];
+      if (!turn) throw new Error("unexpected codex call");
+      const call = { args, stdin: "" };
+      calls.push(call);
+      const child = new EventEmitter() as ChildProcess;
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      stdin.on("data", (chunk) => (call.stdin += chunk.toString()));
+      Object.assign(child, { stdin, stdout, stderr, pid: 4242 + calls.length });
+      setTimeout(() => {
+        for (const line of turn.stdout ?? []) stdout.write(`${line}\n`);
+        for (const line of turn.stderr ?? []) stderr.write(`${line}\n`);
+        stdout.end();
+        stderr.end();
+        setTimeout(() => {
+          child.emit("exit", turn.code, null);
+          child.emit("close", turn.code, null);
+        }, 5);
+      }, 5);
+      return child;
+    };
+    return { calls, launch };
+  }
+
+  async function settle(events: ResidentAgentEvent[]): Promise<void> {
+    for (let i = 0; i < 200; i++) {
+      if (events.some((event) => event.type === "turn_end" || event.type === "error")) return;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    throw new Error("turn never settled");
+  }
+
+  it("continues the same message in a fork, then resumes the fork on later turns", async () => {
+    const codex = scripted([
+      { stderr: ["ERROR thread-store conflict: thread T-1 already has an active writer"], code: 1 },
+      {
+        stdout: [
+          JSON.stringify({ type: "thread.started", thread_id: "T-fork" }),
+          JSON.stringify({
+            type: "item.completed",
+            item: { id: "i", type: "agent_message", text: "PONG" },
+          }),
+          JSON.stringify({ type: "turn.completed", usage: {} }),
+        ],
+        code: 0,
+      },
+      { stdout: [JSON.stringify({ type: "turn.completed", usage: {} })], code: 0 },
+    ]);
+    const events: ResidentAgentEvent[] = [];
+    const threads: string[] = [];
+    const forks: string[] = [];
+    const agent = new CodexRoomAgent({
+      launch: codex.launch,
+      command: "codex",
+      cwd: "/repo",
+      permissionMode: "default",
+      resumeThreadId: "T-1",
+      onEvent: (event) => events.push(event),
+      onThreadId: (id) => threads.push(id),
+      onFork: (from) => {
+        // The room stops following the original before the notice is shown.
+        expect(events).toEqual([]);
+        forks.push(from);
+      },
+    });
+    agent.start();
+    expect(agent.send("hello")).toBe(true);
+    await settle(events);
+
+    expect(codex.calls.map((call) => call.args.slice(-3))).toEqual([
+      ["resume", "T-1", "-"],
+      ["fork", "T-1", "-"],
+    ]);
+    expect(codex.calls.map((call) => call.stdin)).toEqual(["hello", "hello"]);
+    expect(forks).toEqual(["T-1"]);
+    expect(threads).toEqual(["T-fork"]);
+    expect(events.filter((event) => event.type === "error")).toEqual([]);
+    expect(events[0]).toEqual({ type: "text", text: CODEX_FORKED_NOTICE });
+    expect(events).toContainEqual({ type: "text", text: "PONG" });
+
+    events.length = 0;
+    for (let i = 0; i < 200 && agent.isBusy(); i++) await new Promise((r) => setTimeout(r, 5));
+    expect(agent.send("again")).toBe(true);
+    await settle(events);
+    expect(codex.calls[2]!.args.slice(-3)).toEqual(["resume", "T-fork", "-"]);
+  });
+
+  it("reports a fork that fails too instead of forking again", async () => {
+    const refusal = ["ERROR thread T-1 already has an active writer"];
+    const codex = scripted([
+      { stderr: refusal, code: 1 },
+      { stderr: ["Error: fork failed"], code: 1 },
+    ]);
+    const events: ResidentAgentEvent[] = [];
+    const agent = new CodexRoomAgent({
+      launch: codex.launch,
+      command: "codex",
+      cwd: "/repo",
+      permissionMode: "default",
+      resumeThreadId: "T-1",
+      onEvent: (event) => events.push(event),
+    });
+    agent.start();
+    agent.send("hello");
+    await settle(events);
+    expect(codex.calls).toHaveLength(2);
+    expect(events.at(-1)).toEqual({ type: "error", error: "Error: fork failed" });
   });
 });

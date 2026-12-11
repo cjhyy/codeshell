@@ -29,13 +29,15 @@ export function codexArgsForTurn(opts: {
   mode: RoomPermissionMode;
   threadId?: string;
   model?: string;
+  /** Continue `threadId` in a new thread forked from it instead of resuming it. */
+  fork?: boolean;
 }): string[] {
   const args = ["exec", "--json", "--color", "never", "--skip-git-repo-check"];
   const { bypass, sandbox } = sandboxForMode(opts.mode);
   if (bypass) args.push("--dangerously-bypass-approvals-and-sandbox");
   else if (sandbox) args.push("--sandbox", sandbox);
   if (opts.model) args.push("--model", opts.model);
-  if (opts.threadId) args.push("resume", opts.threadId, "-");
+  if (opts.threadId) args.push(opts.fork ? "fork" : "resume", opts.threadId, "-");
   else args.push("-");
   return args;
 }
@@ -58,6 +60,28 @@ export function codexStderrError(stderrLines: string[], exitCode: number | null)
   if (!text) return null;
   return text.slice(0, 800);
 }
+
+/**
+ * Codex lets one process write a thread at a time. Another writer (the Codex
+ * app, a terminal `codex`) holding the thread makes `exec resume` exit
+ * non-zero with this fixed error from codex's thread store, before any turn
+ * output. The wording is codex's own error string, not model prose.
+ */
+const CODEX_ACTIVE_WRITER_ERROR = "already has an active writer";
+
+/** True when a failed resume turn was refused only because another process writes the thread. */
+export function codexResumeBlockedByWriter(
+  stderrLines: string[],
+  exitCode: number | null,
+): boolean {
+  if (exitCode === 0 || exitCode === null) return false;
+  return stderrLines.some((line) => line.includes(CODEX_ACTIVE_WRITER_ERROR));
+}
+
+/** Shown in the room when a turn continues in a fork because the thread is in use elsewhere. */
+export const CODEX_FORKED_NOTICE =
+  "【CodeShell】这条 Codex 会话正被另一个 Codex 进程打开（例如 Codex 桌面端），无法同时写入。" +
+  "已复制出一个新会话（包含之前的全部上下文）继续这条消息，之后的消息也会在这个副本里进行；原会话不受影响。";
 
 /**
  * Decide whether a finished codex turn needs a FALLBACK seal event so the room
@@ -106,6 +130,12 @@ export interface CodexRoomAgentOptions {
   /** Surfaced when codex mints/confirms its thread id, so the room can persist
    *  it for resume on the next turn / after restart. */
   onThreadId?: (threadId: string) => void;
+  /**
+   * The thread is written by another process, so this turn continues in a
+   * fork of it. Runs before the fork starts: the room stops following the
+   * original thread's transcript and shows this agent's own output instead.
+   */
+  onFork?: (fromThreadId: string) => void;
 }
 
 /**
@@ -136,11 +166,19 @@ export class CodexRoomAgent implements RoomAgent {
   send(text: string): boolean {
     if (!this.started) return false;
     if (this.child) return false; // a turn is already running; one turn at a time
+    this.runTurn(text, false);
+    return true;
+  }
+
+  private runTurn(text: string, fork: boolean): void {
     let turnSealed = false; // This child owns only its own turn and callbacks.
+    const resumedThread = this.threadId;
+    let output = false;
     const args = codexArgsForTurn({
       mode: this.opts.permissionMode,
       threadId: this.threadId,
       model: this.opts.model,
+      fork,
     });
     const child = (this.opts.launch ?? spawn)(this.opts.command, args, {
       cwd: this.opts.cwd,
@@ -159,6 +197,7 @@ export class CodexRoomAgent implements RoomAgent {
         // Capture the thread id (parseCodexJsonLine intentionally drops
         // thread.started — it's resume-control info, not a render event) so we
         // can resume on the next turn and persist it across restarts.
+        output = true;
         const tid = extractThreadId(line);
         if (tid) {
           this.threadId = tid;
@@ -205,6 +244,21 @@ export class CodexRoomAgent implements RoomAgent {
     child.on("close", (code, signal) => {
       if (this.child !== child) return;
       this.child = undefined;
+      // Another process writes this thread: continue the same message in a
+      // fork of it (same context) instead of failing the turn. A fork is
+      // tried once per message; its own failure is reported as usual.
+      if (
+        !fork &&
+        !output &&
+        resumedThread &&
+        this.started &&
+        codexResumeBlockedByWriter(stderrLines, code)
+      ) {
+        this.opts.onFork?.(resumedThread);
+        this.opts.onEvent({ type: "text", text: CODEX_FORKED_NOTICE });
+        this.runTurn(text, true);
+        return;
+      }
       // The turn's process is done; the room stays "running" (ready for the next
       // turn). We do NOT emit `exit` here — that would tear the room down in the
       // UI after every turn. turn.completed already produced a `turn_end`.
@@ -231,7 +285,6 @@ export class CodexRoomAgent implements RoomAgent {
     // Register stdin's error owner before writing: early CLI exits fail writes
     // asynchronously even when end() itself returns successfully.
     child.stdin?.end(text);
-    return true;
   }
 
   /** The room is "running" once started — independent of whether a turn's
