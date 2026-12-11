@@ -6,8 +6,8 @@ import type { createExternalRuntimeModule } from "../external-runtime-module.js"
 import type { BrowserWindow } from "electron";
 import type { AppRendererNavigation } from "../app-renderer-navigation.js";
 import type { PetSegmentClosureService } from "../pet/pet-segment-closure-service.js";
-import type { PetHostActionReceiptRecorder } from "../pet/pet-host-action-completion.js";
 import type { MimiReplyRender } from "../../shared/mimi-gateway-turn.js";
+import type { MimiChatEntryInput, MimiChatPatch } from "../../shared/mimi-chat.js";
 import type { nativeMimiRecords } from "../desktop-host/mimi-records-client.js";
 import type { createPetFollowUpRules } from "../pet/pet-follow-up-rules.js";
 import type { NativeMimiScheduler } from "../desktop-host/mimi-scheduler-client.js";
@@ -58,6 +58,7 @@ export type NativeMimiHost = Pick<
   | "mimiAttention"
   | "mimiProjection"
   | "mimiRecordListeners"
+  | "mimiChatListeners"
   | "mimiRules"
   | "mimiTasks"
   | "setStreamView"
@@ -74,8 +75,10 @@ export interface MimiSegments {
 }
 export interface MimiReportEndpoints {
   readonly dispatcher: MimiDispatchService | null;
-  readonly receipts: PetHostActionReceiptRecorder | null;
-  windows(): BrowserWindow[];
+  /** Adds rows to Mimi's chat (through the Desktop Host, its only writer). */
+  chat(entries: MimiChatEntryInput[]): Promise<unknown>;
+  /** Patches one of her chat's rows. */
+  chatUpdate(id: string, patch: MimiChatPatch): Promise<unknown>;
   render(
     baseText: string,
     executions: MimiReplyRender["executions"],

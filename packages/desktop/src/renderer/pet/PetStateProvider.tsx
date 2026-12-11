@@ -11,13 +11,8 @@ import type {
   StreamEventEnvelope,
 } from "../../preload/types";
 import React from "react";
-import { foldTranscript } from "../automation/foldTranscript";
 import { writeSettings } from "../settingsBus";
-import {
-  transcriptsReducer,
-  type TranscriptsAction,
-  type TranscriptsMap,
-} from "../transcriptsReducer";
+import { transcriptsReducer, type TranscriptsMap } from "../transcriptsReducer";
 import { INITIAL_STATE, type MessagesReducerState } from "../types";
 import {
   initialPetState,
@@ -36,45 +31,50 @@ import { loadPetChatModelKey, savePetChatModelKey, type PetSettingsBridge } from
 import { useT } from "../i18n";
 import { snapshotHasUnfinishedTopLevelTurn } from "../snapshotReplay";
 import { petChatReplay, type PetChatBufferedEvent } from "./petChatReplay";
-import { isPetInternalChatTurn } from "./petChatRouting";
 import {
   petChatResultFailure,
   type PetChatFailure,
   type PetChatSubmission,
 } from "./petChatSubmission";
-import type { PetDispatchResult } from "../../preload/pet-api";
-
-type AcceptedChatInput = NonNullable<
-  Extract<PetDispatchResult, { type: "global_status" }>["chatInputs"]
->[number];
+import {
+  applyMimiChatLines,
+  EMPTY_MIMI_CHAT_VIEW,
+  mergeMimiChatPage,
+  type MimiChatChange,
+  type MimiChatView,
+} from "../../shared/mimi-chat";
+import {
+  mimiDelegationGroups,
+  petChatDraft,
+  type PetChatDraft,
+  type PetPendingSend,
+} from "./mimiChatView";
 
 export interface PetStateContextValue {
   state: PetState;
   dispatch: React.Dispatch<PetStateAction>;
   petSessionId: string | null;
+  /** Mimi's chat: every row written so far that this window has loaded. */
+  chatView: MimiChatView;
+  /** This window's sends her chat does not show yet (failed ones stay). */
+  chatPending: PetPendingSend[];
+  /** What she is saying in the turn still running. */
+  chatDraft: PetChatDraft | null;
+  /** The stream of the running turn only (for the live activity line). */
   chatState: MessagesReducerState;
-  chatDispatch: React.Dispatch<TranscriptsAction>;
   chatBusy: boolean;
-  setChatBusy: React.Dispatch<React.SetStateAction<boolean>>;
-  chatFailures: PetChatFailure[];
   submitChat: (submission: PetChatSubmission) => Promise<void>;
+  /** Forgets a failed send (its text went back to the composer). */
+  dismissChatSend: (clientMessageId: string) => void;
   stopChat: () => Promise<string | null>;
   chatStopping: boolean;
   chatCanStop: boolean;
   chatModelKey: string | null;
   setChatModelKey: React.Dispatch<React.SetStateAction<string | null>>;
+  /** The work Mimi started, from her chat. */
   delegationReceipts: PetDelegationReceiptGroup[];
-  hostActionReceipts: Array<{
-    clientMessageId: string;
-    message: string;
-    createdAt: number;
-    replaceAssistant?: boolean;
-    deliveryChannel?: string;
-  }>;
-  chatHistoryLoadedBytes: number;
-  chatHistoryHasMore: boolean;
-  chatHistoryLoading: boolean;
-  loadOlderChatHistory: () => Promise<boolean>;
+  chatLoadingOlder: boolean;
+  loadOlderChat: () => Promise<boolean>;
   longTasks: PetLongTaskSnapshot;
   longTaskBusyIds: ReadonlySet<string>;
   longTaskCleanupBusy: boolean;
@@ -93,8 +93,8 @@ export interface PetStateContextValue {
 export const PET_CHAT_BUCKET = "__codeshell_pet_chat__";
 /** Max simultaneously-stacked peeks; older ones drop off the bottom. */
 const PET_PEEK_LIMIT = 12;
-const INITIAL_PET_HISTORY_BYTES = 512 * 1024;
-const MAX_PET_HISTORY_BYTES = 128 * 1024 * 1024;
+/** Lines kept while the first page is read; a longer burst reads again. */
+const PET_CHAT_LINE_BUFFER = 2_000;
 
 export const PetStateContext = React.createContext<PetStateContextValue | null>(null);
 
@@ -129,7 +129,6 @@ export function PetStateProvider({
   const [chatStreamBusy, setChatBusy] = React.useState(false);
   const [pendingChatIds, setPendingChatIds] = React.useState<Set<string>>(() => new Set());
   const pendingChatRequestsRef = React.useRef(new Map<string, Promise<void>>());
-  const [chatFailures, setChatFailures] = React.useState<PetChatFailure[]>([]);
   const [chatStopping, setChatStopping] = React.useState(false);
   const activeChatIdentityRef = React.useRef<{ runId?: string; clientMessageId?: string }>({});
   const stoppedChatIdsRef = React.useRef(new Set<string>());
@@ -151,18 +150,15 @@ export function PetStateProvider({
     },
     [],
   );
-  const [delegationReceipts, setDelegationReceipts] = React.useState<PetDelegationReceiptGroup[]>(
-    [],
-  );
-  const [hostActionReceipts, setHostActionReceipts] = React.useState<
-    Array<{
-      clientMessageId: string;
-      message: string;
-      createdAt: number;
-      replaceAssistant?: boolean;
-      deliveryChannel?: string;
-    }>
-  >([]);
+  const [chatView, setChatView] = React.useState<MimiChatView>(EMPTY_MIMI_CHAT_VIEW);
+  const chatViewRef = React.useRef(chatView);
+  chatViewRef.current = chatView;
+  /** The Mimi Session whose chat the view holds. */
+  const chatShownSessionRef = React.useRef<string | null>(null);
+  const [chatPending, setChatPending] = React.useState<PetPendingSend[]>([]);
+  const [chatTurnId, setChatTurnId] = React.useState<string | null>(null);
+  const [chatLoadingOlder, setChatLoadingOlder] = React.useState(false);
+  const chatLoadingOlderRef = React.useRef(false);
   const [longTasks, setLongTasks] = React.useState<PetLongTaskSnapshot>({
     revision: 0,
     observedAt: 0,
@@ -173,17 +169,11 @@ export function PetStateProvider({
   const [longTaskError, setLongTaskError] = React.useState<string | null>(null);
   const [surfaceablePendingCount, setSurfaceablePendingCount] = React.useState(0);
   const [peeks, setPeeks] = React.useState<PetPeek[]>([]);
+  // Only the running turn's stream: the chat itself comes from Mimi's chat.
   const [chatTranscripts, chatDispatch] = React.useReducer(
     transcriptsReducer,
     {} as TranscriptsMap,
   );
-  const [chatHistoryLoadedBytes, setChatHistoryLoadedBytes] = React.useState(0);
-  const [chatHistoryHasMore, setChatHistoryHasMore] = React.useState(false);
-  const [chatHistoryLoading, setChatHistoryLoading] = React.useState(false);
-  const chatHistoryLoadingRef = React.useRef(false);
-  const chatHistoryRequestedBytesRef = React.useRef(0);
-  const chatHistoryRefreshInFlightRef = React.useRef(false);
-  const chatHistoryRefreshQueuedRef = React.useRef(false);
 
   const submitChat = React.useCallback(
     (submission: PetChatSubmission): Promise<void> => {
@@ -192,18 +182,29 @@ export function PetStateProvider({
       const queued = chatStreamBusy || pendingChatRequestsRef.current.size > 0;
       stoppedChatIdsRef.current.delete(submission.clientMessageId);
       setPendingChatIds((current) => new Set(current).add(submission.clientMessageId));
-      setChatFailures((current) =>
-        current.filter((item) => item.clientMessageId !== submission.clientMessageId),
-      );
-      chatDispatch({
-        type: "user_message",
-        bucket: PET_CHAT_BUCKET,
-        text: submission.message,
-        clientMessageId: submission.clientMessageId,
-        ...(queued ? { steerId: submission.clientMessageId, pending: true } : {}),
-      });
+      // A retry passes the failed send back in: keep only what was sent.
+      const { clientMessageId, message, draft, paths, model, preferredProjectPath } = submission;
+      setChatPending((current) => [
+        ...current.filter((send) => send.clientMessageId !== clientMessageId),
+        {
+          clientMessageId,
+          message,
+          draft,
+          paths,
+          ...(model && { model }),
+          ...(preferredProjectPath && { preferredProjectPath }),
+          ...(queued && { queued: true }),
+        },
+      ]);
+      // Once her chat shows the message, its rows tell how the turn went;
+      // a failure stays on a send her chat never received.
+      const markFailed = (failure: Pick<PetChatFailure, "error" | "retryable">): void =>
+        setChatPending((current) =>
+          current.map((send) =>
+            send.clientMessageId === submission.clientMessageId ? { ...send, failure } : send,
+          ),
+        );
       const operation = Promise.resolve().then(async () => {
-        let failure: Pick<PetChatFailure, "error" | "retryable"> | null = null;
         let confirmedRunEnded = false;
         try {
           const result = await api.dispatch({
@@ -215,7 +216,8 @@ export function PetStateProvider({
               ? { preferredProjectPath: submission.preferredProjectPath }
               : {}),
           });
-          failure = petChatResultFailure(result, t);
+          const failure = petChatResultFailure(result, t);
+          if (failure) markFailed(failure);
           if (
             result.ok &&
             result.type === "chat" &&
@@ -226,25 +228,11 @@ export function PetStateProvider({
             confirmedRunEnded = typeof reason === "string" && reason !== "steered";
           }
         } catch (error) {
-          failure = {
+          markFailed({
             error: error instanceof Error ? error.message : t("pet.chat.failed"),
             retryable: true,
-          };
-        } finally {
-          if (failure)
-            setChatFailures((current) =>
-              [
-                ...current.filter((item) => item.clientMessageId !== submission.clientMessageId),
-                { ...submission, ...failure! },
-              ].slice(-100),
-            );
-          chatDispatch({
-            type: "user_message",
-            bucket: PET_CHAT_BUCKET,
-            text: submission.message,
-            clientMessageId: submission.clientMessageId,
-            pending: false,
           });
+        } finally {
           pendingChatRequestsRef.current.delete(submission.clientMessageId);
           setPendingChatIds((current) => {
             const next = new Set(current);
@@ -264,6 +252,18 @@ export function PetStateProvider({
     },
     [api, chatStreamBusy, t],
   );
+
+  const dismissChatSend = React.useCallback((clientMessageId: string): void => {
+    setChatPending((current) => current.filter((send) => send.clientMessageId !== clientMessageId));
+  }, []);
+
+  // A send her chat now shows is hers to tell about.
+  React.useEffect(() => {
+    setChatPending((current) => {
+      const next = current.filter((send) => !chatView.entries.has(send.clientMessageId));
+      return next.length === current.length ? current : next;
+    });
+  }, [chatView]);
 
   const stopChat = React.useCallback(async (): Promise<string | null> => {
     if (chatStopping) return null;
@@ -391,29 +391,150 @@ export function PetStateProvider({
     };
   }, [api, snapshotRetryDelay, state.needsSnapshot, state.snapshotRetryRevision]);
 
+  // Mimi's chat: read the newest page, then apply each write pushed after it.
+  React.useEffect(() => {
+    const readChat = api.readChat?.bind(api);
+    if (!readChat) return;
+    let active = true;
+    let loaded = false;
+    let reading = false;
+    let readAgain = false;
+    let retryAttempt = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let buffered: MimiChatChange[] = [];
+    let bufferedLines = 0;
+    let overflowed = false;
+    const read = (): void => {
+      if (!active || retryTimer) return;
+      if (reading) {
+        readAgain = true;
+        return;
+      }
+      reading = true;
+      void readChat({})
+        .then(
+          (page) => {
+            if (!active) return;
+            retryAttempt = 0;
+            const held = buffered;
+            buffered = [];
+            bufferedLines = 0;
+            const fresh = chatShownSessionRef.current !== page.petSessionId;
+            chatShownSessionRef.current = page.petSessionId;
+            setChatView((view) => {
+              let next = mergeMimiChatPage(fresh ? EMPTY_MIMI_CHAT_VIEW : view, page);
+              for (const change of held)
+                if (change.petSessionId === page.petSessionId)
+                  next = applyMimiChatLines(next, change.lines);
+              return next;
+            });
+            loaded = true;
+            if (overflowed) {
+              overflowed = false;
+              readAgain = true;
+            }
+          },
+          (error) => {
+            if (!active) return;
+            window.codeshell?.log?.("pet.chat.read.failed", { error: String(error) });
+            retryTimer = setTimeout(() => {
+              retryTimer = null;
+              read();
+            }, snapshotRetryDelay(retryAttempt));
+            retryAttempt += 1;
+          },
+        )
+        .finally(() => {
+          reading = false;
+          if (active && readAgain && !retryTimer) {
+            readAgain = false;
+            read();
+          }
+        });
+    };
+    const unsubscribe = api.onChatEvent?.((event) => {
+      if (!active || event.kind !== "chat-lines") return;
+      if (!loaded) {
+        // The first read may or may not hold these lines; applying twice is harmless.
+        if (bufferedLines + event.lines.length > PET_CHAT_LINE_BUFFER) overflowed = true;
+        else {
+          buffered.push(event);
+          bufferedLines += event.lines.length;
+        }
+        return;
+      }
+      // Mimi started over in a new Session: show her new chat.
+      if (event.petSessionId !== chatShownSessionRef.current) {
+        read();
+        return;
+      }
+      setChatView((view) => applyMimiChatLines(view, event.lines));
+    });
+    // A window that was hidden may have missed a push; the newest page settles it.
+    const document = globalThis.document;
+    const onVisible = (): void => {
+      if (loaded && document?.visibilityState === "visible") read();
+    };
+    document?.addEventListener?.("visibilitychange", onVisible);
+    read();
+    return () => {
+      active = false;
+      if (retryTimer) clearTimeout(retryTimer);
+      buffered = [];
+      unsubscribe?.();
+      document?.removeEventListener?.("visibilitychange", onVisible);
+    };
+  }, [api, snapshotRetryDelay]);
+
+  const loadOlderChat = React.useCallback(async (): Promise<boolean> => {
+    const view = chatViewRef.current;
+    const shown = chatShownSessionRef.current;
+    if (
+      !api.readChat ||
+      !view.hasMore ||
+      view.oldestSeq === undefined ||
+      chatLoadingOlderRef.current
+    )
+      return false;
+    chatLoadingOlderRef.current = true;
+    setChatLoadingOlder(true);
+    try {
+      const page = await api.readChat({ beforeSeq: view.oldestSeq });
+      if (page.petSessionId !== shown || chatShownSessionRef.current !== shown) return false;
+      setChatView((current) =>
+        page.entries.length ? mergeMimiChatPage(current, page) : { ...current, hasMore: false },
+      );
+      return page.entries.length > 0;
+    } catch (error) {
+      window.codeshell?.log?.("pet.chat.history.page.failed", { error: String(error) });
+      return false;
+    } finally {
+      chatLoadingOlderRef.current = false;
+      setChatLoadingOlder(false);
+    }
+  }, [api]);
+
+  // The running turn's stream: busy, the live activity line, and what she is
+  // saying until her chat shows the rows that answer it.
   React.useEffect(() => {
     let active = true;
     let retryAttempt = 0;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let knownPetSessionId: string | null = null;
-    let transcriptHydrated = false;
+    let streamReady = false;
     let streamActive = false;
     const bufferedStream: PetChatBufferedEvent[] = [];
     const appliedSequences = new Map<string | undefined, number>();
-    const acceptedInputs = new Map<string, AcceptedChatInput>();
-    const startedInputIds = new Set<string>();
     const shell = globalThis.window?.codeshell;
 
     const applyWorkerExit = (): void => {
       // An explicit process exit is conclusive, unlike an expired RPC wait.
-      // Pending submissions still settle individually so their drafts and ids
-      // survive for retry, including inputs queued for the next worker.
       setChatBusy(false);
       if (streamActive)
         chatDispatch({ type: "turn_end", bucket: PET_CHAT_BUCKET, reason: "error" });
       streamActive = false;
     };
-    const applyStream = (envelope: StreamEventEnvelope, history?: MessagesReducerState): void => {
+    const applyStream = (envelope: StreamEventEnvelope): void => {
       if (envelope.seq !== undefined) {
         const previous = appliedSequences.get(envelope.epoch) ?? 0;
         if (envelope.seq <= previous) return;
@@ -435,6 +556,18 @@ export function PetStateProvider({
             runId: event.runId,
             clientMessageId: event.clientMessageId,
           };
+          // Each run starts its own stream; earlier runs are in her chat.
+          chatDispatch({ type: "evict", bucket: PET_CHAT_BUCKET });
+          if (event.clientMessageId)
+            chatDispatch({
+              type: "user_message",
+              bucket: PET_CHAT_BUCKET,
+              text: "",
+              clientMessageId: event.clientMessageId,
+              injected: true,
+              pending: false,
+            });
+          setChatTurnId(event.clientMessageId ?? null);
         } else if (identity.runId) {
           // An injected message belongs to the leader run, but carries the follower's input id.
           const follower =
@@ -447,63 +580,6 @@ export function PetStateProvider({
             (!follower && event.clientMessageId !== identity.clientMessageId)
           )
             return;
-        }
-      }
-      if (!child && event.type === "session_started" && event.clientMessageId) {
-        startedInputIds.add(event.clientMessageId);
-        const accepted = acceptedInputs.get(event.clientMessageId);
-        const user = history?.messages.find(
-          (message) => message.kind === "user" && message.clientMessageId === event.clientMessageId,
-        );
-        if (user?.kind === "user" || accepted) {
-          // A queued input can begin after reload, without another submission
-          // event. Main's accepted input supplies its original intent anchor.
-          chatDispatch({
-            type: "user_message",
-            bucket: PET_CHAT_BUCKET,
-            text: user?.kind === "user" ? user.text : accepted!.message,
-            clientMessageId: event.clientMessageId,
-            attachments: user?.kind === "user" ? user.attachments : accepted?.attachments,
-            injected: user?.kind === "user" ? user.injected : undefined,
-            pending: false,
-          });
-        } else if (isPetInternalChatTurn(event.clientMessageId)) {
-          // Host completion/report runs have no user-submitted bubble. Give
-          // the reducer the same hidden owner restored by transcript replay
-          // before it sees this run's events, otherwise it discards the reply
-          // as output without a matching user intent.
-          chatDispatch({
-            type: "user_message",
-            bucket: PET_CHAT_BUCKET,
-            text: "",
-            clientMessageId: event.clientMessageId,
-            injected: true,
-            pending: false,
-          });
-        }
-      }
-      if (!child && event.type === "steer_injected" && event.id) {
-        startedInputIds.add(event.id);
-        const accepted = acceptedInputs.get(event.id);
-        const user = history?.messages.find(
-          (message) =>
-            message.kind === "user" &&
-            (message.steerId === event.id || message.clientMessageId === event.id),
-        );
-        if (user?.kind === "user" || accepted) {
-          // Injection can race the history read before its queued bubble is
-          // restored, or replay after Main has retired the accepted input.
-          // Restore the original identity before folding its reply.
-          chatDispatch({
-            type: "user_message",
-            bucket: PET_CHAT_BUCKET,
-            text: user?.kind === "user" ? user.text : accepted!.message,
-            clientMessageId:
-              user?.kind === "user" ? user.clientMessageId : accepted!.clientMessageId,
-            steerId: event.id,
-            pending: false,
-            attachments: user?.kind === "user" ? user.attachments : accepted?.attachments,
-          });
         }
       }
       chatDispatch({ type: "stream", bucket: PET_CHAT_BUCKET, event: envelope.event });
@@ -522,7 +598,7 @@ export function PetStateProvider({
     };
     const receiveStream = (envelope: StreamEventEnvelope): void => {
       if (!active) return;
-      if (!knownPetSessionId || !transcriptHydrated) {
+      if (!knownPetSessionId || !streamReady) {
         pushBoundedPetEvent(bufferedStream, envelope, PET_STREAM_BUFFER_LIMIT);
         return;
       }
@@ -531,23 +607,17 @@ export function PetStateProvider({
     const unsubscribeStream = shell?.onStreamEvent?.(receiveStream);
     const unsubscribeLifecycle = shell?.onAgentLifecycle?.((event) => {
       if (!active || (event.type !== "exited" && event.type !== "gave_up")) return;
-      if (!knownPetSessionId || !transcriptHydrated) {
-        // Preserve ordering with buffered starts: history loading after a
-        // crash must not resurrect the dead worker's busy indicator.
+      if (!knownPetSessionId || !streamReady) {
+        // Preserve ordering with buffered starts: a replay after a crash must
+        // not resurrect the dead worker's busy indicator.
         pushBoundedPetEvent(bufferedStream, { workerExited: true }, PET_STREAM_BUFFER_LIMIT);
       }
       applyWorkerExit();
     });
 
-    const finishHydration = (
-      sessionId: string,
-      history?: MessagesReducerState,
-      snapshot?: SessionSnapshot,
-    ): void => {
+    const startStream = (sessionId: string, snapshot?: SessionSnapshot): void => {
       if (!active || knownPetSessionId !== sessionId) return;
-      // Fold the buffered live turn first, then merge the disk snapshot into it.
-      // Replaying this buffer on top of history duplicates the same assistant
-      // when the disk read already included its streamed reply.
+      // The retained prefix holds the run still going when this window opened.
       for (const envelope of petChatReplay(sessionId, snapshot, bufferedStream.splice(0))) {
         if ("snapshot" in envelope) {
           const clientMessageId = activeChatIdentityRef.current.clientMessageId;
@@ -560,38 +630,9 @@ export function PetStateProvider({
             setChatBusy(true);
           }
         } else if ("workerExited" in envelope) applyWorkerExit();
-        else if (envelope.sessionId === sessionId) applyStream(envelope, history);
+        else if (envelope.sessionId === sessionId) applyStream(envelope);
       }
-      if (history)
-        chatDispatch({
-          type: "hydrate_history",
-          bucket: PET_CHAT_BUCKET,
-          state: history,
-          history,
-          goalAtStart: null,
-        });
-      const durableInputs = new Set(
-        history?.messages.flatMap((message) =>
-          message.kind === "user" && message.clientMessageId ? [message.clientMessageId] : [],
-        ),
-      );
-      // Restore waiting inputs after the current run's replay so a held reply
-      // keeps its own user anchor. Starts/injections observed during the reads
-      // supersede the earlier pending snapshot; never re-queue those inputs.
-      for (const input of acceptedInputs.values()) {
-        if (startedInputIds.has(input.clientMessageId) || durableInputs.has(input.clientMessageId))
-          continue;
-        chatDispatch({
-          type: "user_message",
-          bucket: PET_CHAT_BUCKET,
-          text: input.message,
-          clientMessageId: input.clientMessageId,
-          steerId: input.clientMessageId,
-          pending: input.pending,
-          attachments: input.attachments,
-        });
-      }
-      transcriptHydrated = true;
+      streamReady = true;
     };
 
     const requestGlobalStatus = (): void => {
@@ -605,44 +646,15 @@ export function PetStateProvider({
             return;
           }
           const sessionId = result.petSessionId;
-          for (const input of result.chatInputs ?? [])
-            acceptedInputs.set(input.clientMessageId, input);
           knownPetSessionId = sessionId;
           setPetSessionId(sessionId);
-          setChatHistoryLoadedBytes(0);
-          setChatHistoryHasMore(false);
-          chatHistoryRequestedBytesRef.current = INITIAL_PET_HISTORY_BYTES;
           let snapshot: SessionSnapshot | undefined;
           try {
             snapshot = await shell?.subscribeSession?.(sessionId, 0);
           } catch {
-            // Older or starting bridges can still hydrate the durable history.
+            // Older or starting bridges still deliver the live stream.
           }
-          if (!active) return;
-          if (!shell?.getSessionTranscript) {
-            finishHydration(sessionId, undefined, snapshot);
-            return;
-          }
-          let history: MessagesReducerState | undefined;
-          try {
-            const page = shell.getSessionTranscriptPage
-              ? await shell.getSessionTranscriptPage(sessionId, {
-                  maxBytes: INITIAL_PET_HISTORY_BYTES,
-                })
-              : null;
-            const transcript = page?.items ?? (await shell.getSessionTranscript(sessionId));
-            if (active && knownPetSessionId === sessionId) {
-              history = foldTranscript(transcript);
-              setChatHistoryLoadedBytes(page?.loadedBytes ?? 0);
-              setChatHistoryHasMore(
-                Boolean(page?.hasMore && page.loadedBytes < MAX_PET_HISTORY_BYTES),
-              );
-            }
-          } catch {
-            // A new Pet has no transcript yet; the first chat turn creates it.
-          } finally {
-            finishHydration(sessionId, history, snapshot);
-          }
+          startStream(sessionId, snapshot);
         })
         .catch(() => {
           if (!active) return;
@@ -659,143 +671,6 @@ export function PetStateProvider({
       unsubscribeLifecycle?.();
     };
   }, [api, snapshotRetryDelay]);
-
-  const loadOlderChatHistory = React.useCallback(async (): Promise<boolean> => {
-    const shell = globalThis.window?.codeshell;
-    if (
-      !petSessionId ||
-      !shell?.getSessionTranscriptPage ||
-      !chatHistoryHasMore ||
-      chatHistoryLoadingRef.current
-    ) {
-      return false;
-    }
-    const previousBytes = chatHistoryLoadedBytes;
-    const nextBytes = Math.min(
-      MAX_PET_HISTORY_BYTES,
-      Math.max(INITIAL_PET_HISTORY_BYTES, previousBytes * 2),
-    );
-    if (nextBytes <= previousBytes) return false;
-    // Publish the larger requested window before awaiting it. A simultaneous
-    // completion refresh must not apply a smaller recent-only page after this
-    // request settles and collapse history the user has already expanded.
-    chatHistoryRequestedBytesRef.current = Math.max(
-      chatHistoryRequestedBytesRef.current,
-      nextBytes,
-    );
-    chatHistoryLoadingRef.current = true;
-    setChatHistoryLoading(true);
-    try {
-      const page = await shell.getSessionTranscriptPage(petSessionId, { maxBytes: nextBytes });
-      const history = foldTranscript(page.items);
-      chatDispatch({
-        type: "hydrate_history",
-        bucket: PET_CHAT_BUCKET,
-        state: history,
-        history,
-        goalAtStart: null,
-      });
-      setChatHistoryLoadedBytes(page.loadedBytes);
-      setChatHistoryHasMore(page.hasMore && page.loadedBytes < MAX_PET_HISTORY_BYTES);
-      return page.loadedBytes > previousBytes;
-    } catch (error) {
-      window.codeshell.log("pet.chat.history.page.failed", { error: String(error) });
-      return false;
-    } finally {
-      chatHistoryLoadingRef.current = false;
-      setChatHistoryLoading(false);
-    }
-  }, [chatHistoryHasMore, chatHistoryLoadedBytes, petSessionId]);
-
-  const refreshRecentChatHistory = React.useCallback((): void => {
-    const shell = globalThis.window?.codeshell;
-    if (!petSessionId || !shell?.getSessionTranscript) return;
-    chatHistoryRefreshQueuedRef.current = true;
-    if (chatHistoryRefreshInFlightRef.current) return;
-    chatHistoryRefreshInFlightRef.current = true;
-    const sessionId = petSessionId;
-    void (async () => {
-      try {
-        while (chatHistoryRefreshQueuedRef.current) {
-          chatHistoryRefreshQueuedRef.current = false;
-          const maxBytes = Math.max(
-            INITIAL_PET_HISTORY_BYTES,
-            chatHistoryLoadedBytes,
-            chatHistoryRequestedBytesRef.current,
-          );
-          chatHistoryRequestedBytesRef.current = maxBytes;
-          const page = shell.getSessionTranscriptPage
-            ? await shell.getSessionTranscriptPage(sessionId, { maxBytes })
-            : null;
-          const transcript = page?.items ?? (await shell.getSessionTranscript(sessionId));
-          if (chatHistoryRequestedBytesRef.current > maxBytes) {
-            // An older-history request widened the desired window while this
-            // read was in flight. Discard the stale narrow page and refresh at
-            // the new watermark instead of temporarily deleting older bubbles.
-            chatHistoryRefreshQueuedRef.current = true;
-            continue;
-          }
-          // A reply can stream while this disk read is pending. Merge against
-          // the latest bucket so its text and continuation pointers survive.
-          const history = foldTranscript(transcript);
-          chatDispatch({
-            type: "hydrate_history",
-            bucket: PET_CHAT_BUCKET,
-            state: history,
-            history,
-            goalAtStart: null,
-          });
-          if (page) {
-            setChatHistoryLoadedBytes(page.loadedBytes);
-            setChatHistoryHasMore(
-              Boolean(page.hasMore && page.loadedBytes < MAX_PET_HISTORY_BYTES),
-            );
-          }
-        }
-      } catch (error) {
-        window.codeshell.log("pet.chat.history.refresh.failed", { error: String(error) });
-      } finally {
-        chatHistoryRefreshInFlightRef.current = false;
-      }
-    })();
-  }, [chatHistoryLoadedBytes, petSessionId]);
-
-  React.useEffect(() => {
-    if (!api.onChatEvent) return;
-    return api.onChatEvent((event) => {
-      if (event.kind === "user-submitted") {
-        chatDispatch({
-          type: "user_message",
-          bucket: PET_CHAT_BUCKET,
-          text: event.message,
-          clientMessageId: event.clientMessageId,
-          attachments: event.attachments,
-        });
-        return;
-      }
-      if (event.kind === "transcript-updated") {
-        refreshRecentChatHistory();
-        return;
-      }
-      if (event.kind === "host-action-completed") {
-        setHostActionReceipts((current) => {
-          const next = current.filter(
-            (receipt) => receipt.clientMessageId !== event.clientMessageId,
-          );
-          next.push(event);
-          return next.slice(-100);
-        });
-        return;
-      }
-      setDelegationReceipts((current) => {
-        const next = current.filter(
-          (receipt) => receipt.originClientMessageId !== event.originClientMessageId,
-        );
-        next.push(event);
-        return next.slice(-100);
-      });
-    });
-  }, [api, refreshRecentChatHistory]);
 
   React.useEffect(() => {
     if (!api.getLongTasks || !api.onLongTasksChanged) return;
@@ -975,17 +850,23 @@ export function PetStateProvider({
   }, [api, snapshotRetryDelay]);
 
   const chatState = chatTranscripts[PET_CHAT_BUCKET] ?? INITIAL_STATE;
+  const chatDraft = React.useMemo(
+    () => petChatDraft(chatTurnId ?? undefined, chatState.messages),
+    [chatTurnId, chatState.messages],
+  );
+  const delegationReceipts = React.useMemo(() => mimiDelegationGroups(chatView), [chatView]);
   const value = React.useMemo(
     () => ({
       state,
       dispatch,
       petSessionId,
+      chatView,
+      chatPending,
+      chatDraft,
       chatState,
-      chatDispatch,
       chatBusy,
-      setChatBusy,
-      chatFailures,
       submitChat,
+      dismissChatSend,
       stopChat,
       chatStopping,
       chatCanStop:
@@ -993,11 +874,8 @@ export function PetStateProvider({
       chatModelKey,
       setChatModelKey,
       delegationReceipts,
-      hostActionReceipts,
-      chatHistoryLoadedBytes,
-      chatHistoryHasMore,
-      chatHistoryLoading,
-      loadOlderChatHistory,
+      chatLoadingOlder,
+      loadOlderChat,
       longTasks,
       longTaskBusyIds,
       longTaskCleanupBusy,
@@ -1012,20 +890,20 @@ export function PetStateProvider({
     [
       state,
       petSessionId,
+      chatView,
+      chatPending,
+      chatDraft,
       chatState,
       chatBusy,
-      chatFailures,
       submitChat,
+      dismissChatSend,
       stopChat,
       chatStopping,
       pendingChatIds,
       chatModelKey,
       delegationReceipts,
-      hostActionReceipts,
-      chatHistoryLoadedBytes,
-      chatHistoryHasMore,
-      chatHistoryLoading,
-      loadOlderChatHistory,
+      chatLoadingOlder,
+      loadOlderChat,
       longTasks,
       longTaskBusyIds,
       longTaskCleanupBusy,
@@ -1055,23 +933,21 @@ export const INERT_PET_CONTEXT: PetStateContextValue = {
   state: initialPetState,
   dispatch: () => {},
   petSessionId: null,
+  chatView: EMPTY_MIMI_CHAT_VIEW,
+  chatPending: [],
+  chatDraft: null,
   chatState: INITIAL_STATE,
-  chatDispatch: () => {},
   chatBusy: false,
-  setChatBusy: () => {},
-  chatFailures: [],
   submitChat: async () => {},
+  dismissChatSend: () => {},
   stopChat: async () => null,
   chatStopping: false,
   chatCanStop: false,
   chatModelKey: null,
   setChatModelKey: () => {},
   delegationReceipts: [],
-  hostActionReceipts: [],
-  chatHistoryLoadedBytes: 0,
-  chatHistoryHasMore: false,
-  chatHistoryLoading: false,
-  loadOlderChatHistory: async () => false,
+  chatLoadingOlder: false,
+  loadOlderChat: async () => false,
   longTasks: { revision: 0, observedAt: 0, tasks: [] },
   longTaskBusyIds: new Set(),
   longTaskCleanupBusy: false,

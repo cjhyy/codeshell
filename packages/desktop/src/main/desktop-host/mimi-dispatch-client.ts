@@ -97,12 +97,9 @@ function reverseMethods(
     roots: services.replyAttachmentRoots,
     workspaces: services.listWorkspaces,
     remoteContext: services.remoteContext,
-    gatewaySubmitted: (id: string, event: Parameters<MimiGatewayNative["submitted"]>[0]) =>
-      turn(id).submitted(event),
+    gatewaySubmitted: (id: string) => turn(id).submitted(),
     gatewayDispatched: (id: string) => turn(id).dispatched(),
     gatewayAttachmentsSent: (id: string) => turn(id).attachmentsSent(),
-    gatewayCompleted: (id: string, event: Parameters<MimiGatewayNative["completed"]>[0]) =>
-      turn(id).completed(event),
     takePending: (id: string) => notices.get(id)?.take() ?? [],
     pendingStarted: (id: string) => notices.get(id)?.started(),
   };

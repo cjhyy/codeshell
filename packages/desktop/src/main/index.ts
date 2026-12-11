@@ -438,7 +438,7 @@ const mobileMimiChat = (
               dispatcher: () => mimiRuntime.dispatcher,
               decisions: () => mimiRuntime.decisions,
               notices: () => mimiRuntime.notices,
-              windows: mimiEventWindows,
+              chat: (entries) => desktopHost.callBusiness("mimi/chat.append", { entries }),
             },
             request,
             mobileApp,

@@ -17,9 +17,9 @@ import { app, BrowserWindow, ipcMain, powerMonitor } from "electron";
 import { SettingsManager, SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import { AgentBridge, resolveNoRepoCwd } from "../agent-bridge.js";
 import { nativeMimiFollowUps } from "../desktop-host/mimi-follow-ups-client.js";
-import { broadcastPetChatTranscriptUpdated, registerPetIpc } from "../pet/pet-ipc.js";
+import { registerPetIpc } from "../pet/pet-ipc.js";
+import { connectMimiChatBroadcast } from "../pet/mimi-chat-broadcast.js";
 import { join } from "node:path";
-import { type PetHostActionReceiptRecorder } from "../pet/pet-host-action-completion.js";
 import { nativeMimiNoticeLedger } from "../desktop-host/mimi-notice-ledger-client.js";
 import { currentMimiRuleDocument } from "../desktop-host/mimi-rules-client.js";
 import type { MimiReplyRender } from "../../shared/mimi-gateway-turn.js";
@@ -84,7 +84,6 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
   // The dispatcher exists before its worker and durable stores finish loading.
   // IM delivery shares the same completed initialization boundary as Pet IPC.
   let petRuntimeReady = false;
-  let petHostActionReceiptService: PetHostActionReceiptRecorder | null = null;
   let readNotice: ReturnType<typeof wireMimiNoticeTools>["readNotice"] | undefined;
   let petNoticeControls: PetNoticeControls | undefined;
   let petNotices: PetNoticeWiring | null = null;
@@ -325,10 +324,8 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       get dispatcher() {
         return petDispatchService;
       },
-      get receipts() {
-        return petHostActionReceiptService;
-      },
-      windows: options.windows,
+      chat: (entries) => desktopHost.callBusiness("mimi/chat.append", { entries }),
+      chatUpdate: (id, patch) => desktopHost.callBusiness("mimi/chat.update", { id, patch }),
       render: renderMimiReply,
     };
     const currentSession = () => mimiSessionId;
@@ -381,10 +378,6 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     // so the directory Mimi reads and the one selectors resolve against can
     // never drift apart.
     const petSessionsRootDir = sessionsRoot();
-    const hostActionReceiptService: PetHostActionReceiptRecorder = {
-      record: (input) => desktopHost.callBusiness("mimi/recordReceipt", input),
-    };
-    petHostActionReceiptService = hostActionReceiptService;
     // Briefs, the heartbeat and the daily Focus organize are system schedule rules on the
     // same scheduler, which starts only after Mimi has (`startRules`).
     const { focusOrganizer } = options;
@@ -404,23 +397,23 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       projection: () => aggregator.getSnapshot(),
       summariesFile: join(app.getPath("userData"), "pet", "summaries.json"),
       recentExternal: (sinceDays) => desktopHost.callBusiness("mimi/recentSessions", { sinceDays }),
-      // A brief that went out by IM (or as a notification) also stays in Mimi's
-      // chat as a display-only message; the open Mimi windows reload it.
+      // A brief that went out by IM (or as a notification) is also a row of
+      // Mimi's chat, so the desktop and phone show what the owner was sent.
       showInChat: async ({ key, text }) => {
-        const petSessionId = mimiSessionId ?? (await petMetadata.ensure()).petSessionId;
-        await hostActionReceiptService.record({
-          petSessionId,
-          clientMessageId: key,
-          executions: [],
-          authoritativeMessage: text,
-          replaceAssistant: false,
+        await desktopHost.callBusiness("mimi/chat.append", {
+          entries: [{ id: key, who: "mimi", kind: "notice", text }],
         });
-        broadcastPetChatTranscriptUpdated(options.windows(), { taskId: key });
       },
       log: (event, data) => dlog("main", event, data),
     });
     // Follow-ups are schedule rules; the old follow-ups.json is deleted, not migrated.
     subscriptions.push(() => petProactive.dispose());
+    subscriptions.push(
+      connectMimiChatBroadcast(desktopHost.mimiChatListeners, {
+        windows: options.windows,
+        phones: options.mobileRemote,
+      }),
+    );
     const followUpRuntime = createPetFollowUpRules({
       fireSystem: () => petProactive.fire,
       rules: notices.ruleStore,
@@ -622,7 +615,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
           return { ok: true };
         },
       },
-      hostActionReceipt: hostActionReceiptService,
+      chat: { read: (input) => desktopHost.callBusiness("mimi/chat.read", input) },
       windows: options.windows,
       ready: petInitialization,
     });
@@ -648,7 +641,6 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     petDispatchService = null;
     petRuleScheduler?.stop();
     petRuleScheduler = null;
-    petHostActionReceiptService = null;
     petImDecisions?.stop();
     petImDecisions = null;
     unsubscribePetLongTaskStream?.();

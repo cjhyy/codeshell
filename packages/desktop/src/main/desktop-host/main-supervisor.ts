@@ -53,6 +53,10 @@ export class DesktopHostSupervisor {
   readonly mimiRecordListeners = new Set<
     (domain: import("../../shared/mimi-records.js").MimiRecordDomain) => void
   >();
+  /** Lines the Host has written to Mimi's chat, in write order. */
+  readonly mimiChatListeners = new Set<
+    (change: import("../../shared/mimi-chat.js").MimiChatChange) => void
+  >();
   readonly knownGitRoots = new Set<string>();
   readonly automationListeners = new Set<(notice: AutomationRunNotice) => void>();
   readonly catalogListeners = new Set<(snapshot: SessionCatalogSnapshot) => void>();
@@ -179,6 +183,13 @@ export class DesktopHostSupervisor {
             [...this.projectRegistryListeners].map((notify) => notify(message.projects)),
           );
         });
+      } else if (
+        message?.type === "mimi-chat-changed" &&
+        this.ready &&
+        typeof message.change?.petSessionId === "string" &&
+        Array.isArray(message.change.lines)
+      ) {
+        for (const listener of this.mimiChatListeners) listener(message.change);
       } else if (message?.type === "mimi-rules-changed" && this.ready) {
         this.mimiRulesChanged?.();
       } else if (message?.type === "task-refresh-due" && this.ready) {

@@ -52,12 +52,14 @@ export interface MimiChatDelivery {
   sentAt?: number;
 }
 
-/** A Work Session Mimi started, shown as a card. */
+/** The Work Session a row is about: work Mimi started, or the result she reported. */
 export interface MimiChatWork {
   sessionId: string;
   title: string;
   taskId?: string;
   workspace?: string;
+  /** The work continued in a Session that already existed. */
+  resumed?: true;
 }
 
 /** A row as a writer submits it. */
@@ -122,7 +124,6 @@ export interface MimiChatChange {
 }
 
 export interface MimiChatReadInput {
-  petSessionId?: string;
   /** Only rows added before this seq (paging toward older rows). */
   beforeSeq?: number;
   limit?: number;
@@ -131,22 +132,39 @@ export interface MimiChatReadInput {
 export type MimiChatDeliveryUpdate = Pick<MimiChatDelivery, "state"> &
   Partial<Pick<MimiChatDelivery, "reason" | "detail" | "sentAt">>;
 
-/** Desktop Host business methods; only the Host writes the file. */
+/**
+ * Desktop Host business methods. The Host writes to and reads from the current
+ * Mimi Session's chat; nothing else writes the file.
+ */
 export interface MimiChatOperations {
   "mimi/chat.append": {
-    input: { petSessionId: string; entries: MimiChatEntryInput[] };
+    input: { entries: MimiChatEntryInput[] };
     result: { lines: MimiChatLine[] };
   };
   "mimi/chat.update": {
-    input: { petSessionId: string; id: string; patch: MimiChatPatch };
+    input: { id: string; patch: MimiChatPatch };
     result: { lines: MimiChatLine[] };
   };
   "mimi/chat.delivery": {
-    input: { petSessionId: string; key: string; update: MimiChatDeliveryUpdate };
+    input: { key: string; update: MimiChatDeliveryUpdate };
     result: { lines: MimiChatLine[] };
   };
   "mimi/chat.read": { input: MimiChatReadInput; result: MimiChatPage };
 }
+
+/** The same operations inside the Host, addressed to one Mimi Session. */
+export type MimiChatWorkerOperations = {
+  [K in keyof MimiChatOperations]: {
+    input: MimiChatOperations[K]["input"] & { petSessionId: string };
+    result: MimiChatOperations[K]["result"];
+  };
+} & {
+  /** What Mimi said during the run she finished for this owner message. */
+  "mimi/chat.turnProgress": {
+    input: { petSessionId: string; clientMessageId: string };
+    result: { progress: string[]; trailing?: string } | null;
+  };
+};
 
 const WHO: ReadonlySet<string> = new Set<MimiChatWho>(["you", "mimi", "system"]);
 const KINDS: ReadonlySet<string> = new Set<MimiChatKind>([
@@ -245,6 +263,7 @@ function normalizeWork(value: unknown): MimiChatWork | undefined {
     title: value.title.slice(0, 2_000),
     ...(taskId && { taskId }),
     ...(workspace && { workspace }),
+    ...(value.resumed === true && { resumed: true as const }),
   };
 }
 

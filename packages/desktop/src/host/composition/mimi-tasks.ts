@@ -31,6 +31,7 @@ export class HostedMimiTasks {
     projection: PetLongTaskCoordinatorOptions["projection"],
     externalWork?: PetLongTaskCoordinatorOptions["externalWork"],
     onChanged?: () => void,
+    onResultUpdated?: PetLongTaskCoordinatorOptions["onResultUpdated"],
   ) {
     this.store = new PetLongTaskStore(
       join(directory, "long-tasks.json"),
@@ -87,6 +88,7 @@ export class HostedMimiTasks {
       onDelegationStarted: callback("delegationStarted"),
       onTaskClosed: callback("closed"),
       onTaskWorkMemory: callback("workMemory"),
+      ...(onResultUpdated && { onResultUpdated }),
       onBackgroundError: (operation, error) =>
         dlog("main", `pet.longTask.${operation}.failed`, { error: String(error) }),
     });

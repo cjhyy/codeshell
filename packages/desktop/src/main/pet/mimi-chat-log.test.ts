@@ -169,6 +169,50 @@ describe("MimiChatLog", () => {
     });
   });
 
+  test("an empty chat opens with its first rows, once, for a reader or the first write", async () => {
+    const asked: string[] = [];
+    const note = row("divider:history", { who: "system", kind: "divider" });
+    const seeded = (first: MimiChatEntryInput[]) =>
+      new MimiChatLog({
+        sessionsRootDir: root,
+        now: () => ++clock,
+        firstRows: async (petSessionId) => {
+          asked.push(petSessionId);
+          return first;
+        },
+      });
+
+    // A reader of the empty chat gets the note, and it is on disk.
+    const chat = seeded([note]);
+    expect((await chat.read(SESSION)).entries.map((entry) => entry.id)).toEqual([
+      "divider:history",
+    ]);
+    const lines = await chat.append(SESSION, [row("you-1", { who: "you" })]);
+    expect(lines.map((line) => line.seq)).toEqual([2]);
+    expect((await seeded([note]).read(SESSION)).entries.map((entry) => entry.id)).toEqual([
+      "divider:history",
+      "you-1",
+    ]);
+    expect(asked).toEqual([SESSION]);
+
+    // The first write carries the note in the same append, so its readers get both.
+    const other = "pet-other";
+    const first = await seeded([note]).append(other, [row("you-2", { who: "you" })]);
+    expect(first.map((line) => (line.op === "add" ? line.entry.id : line.id))).toEqual([
+      "divider:history",
+      "you-2",
+    ]);
+
+    // Nothing to say first: the chat stays empty and is not asked again.
+    asked.length = 0;
+    const quiet = seeded([]);
+    expect((await quiet.read("pet-new")).entries).toEqual([]);
+    await quiet.read("pet-new");
+    await quiet.append("pet-new", [row("you-3", { who: "you" })]);
+    expect(asked).toEqual(["pet-new"]);
+    expect((await quiet.read("pet-new")).entries.map((entry) => entry.id)).toEqual(["you-3"]);
+  });
+
   test("what readers see live is exactly what they read after a reload", async () => {
     const chat = log();
     const pushed: MimiChatLine[] = [];

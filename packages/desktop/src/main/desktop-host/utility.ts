@@ -22,6 +22,8 @@ import type { MimiRecords } from "../../shared/mimi-records.js";
 import { hostedMimiFollowUps } from "../../host/composition/mimi-follow-ups.js";
 import { gitOperations } from "../../host/composition/git.js";
 import { HostedMimiDispatch } from "../../host/composition/mimi-dispatch.js";
+import { HostedMimiChat, mimiSegmentDivider } from "../../host/composition/mimi-chat.js";
+import { mimiClosureRowId, mimiCorrectedResult } from "../pet/mimi-chat-turn-rows.js";
 import { randomUUID } from "node:crypto";
 import { labFiles } from "../../host/composition/optimization-lab.js";
 import {hostedMarketplace} from "../../host/composition/marketplace.js";
@@ -63,8 +65,7 @@ import { HostAutomationRuns } from "../../host/composition/automation-run.js";
 import { externalRuntimeCatalogOperations } from "../../host/composition/external-runtime-catalog.js";
 import { MessageChannel, Worker } from "node:worker_threads";
 import { SessionTranscriptCache } from "../session-transcript-cache.js";
-import type { MimiReplyOperations } from "../../shared/mimi-gateway-turn.js";
-import type { BusinessGrant, BusinessMethods } from "../../host/composition/business-calls.js";
+import type { BusinessMethods } from "../../host/composition/business-calls.js";
 import { RunKeyClient } from "./run-key-client.js";
 import { HostRunOperations } from "../../host/composition/run-operations.js";
 import { nativeOperations } from "../../host/composition/operations.js";
@@ -241,6 +242,11 @@ const mimiTasks = new HostedMimiTasks(
   },
   externalWork,
   () => taskChanges.mark(["mimi-delegation"]),
+  // A corrected result replaces the closure's text in place; it is not re-sent.
+  (task) => {
+    const text = mimiCorrectedResult(task);
+    if (text) void mimiChat.updateQuietly(mimiClosureRowId(task), { text, edited: true });
+  },
 );
 const segments = hostedMimiSegments(storage, historyWorker, (domain) =>
   parent.postMessage({ type: "mimi-records-changed", domain }),
@@ -280,15 +286,12 @@ const followUps = hostedMimiFollowUps({
         Promise<ReturnType<MimiRecords["inboxClaim"]>>,
   }),
 });
-async function recordMimiReceipt(
-  input: MimiReplyOperations["mimi/recordReceipt"]["input"],
-  grant?: BusinessGrant,
-) {
-  const { petSessionId } = await readMimiList(storage, "metadata");
-  grant?.assertCurrent();
-  if (input.petSessionId !== petSessionId) throw Error("Mimi receipt Session changed");
-  return historyWorker.mimiReply("mimi/recordReceipt", input, grant?.permit);
-}
+const mimiChat = new HostedMimiChat({
+  worker: historyWorker,
+  sessionId: async () => (await readMimiList(storage, "metadata")).petSessionId,
+  changed: (change) => parent.postMessage({ type: "mimi-chat-changed", change }),
+  warn: (message, error) => console.warn("[Desktop Host]", message, error),
+});
 const mimiDispatch = new HostedMimiDispatch(
   storage,
   sessionsRoot(),
@@ -308,7 +311,7 @@ const mimiDispatch = new HostedMimiDispatch(
   {
     admitTyping: (id, origin) => im?.admitTyping(id, origin),
     render: (input) => historyWorker.mimiReply("mimi/renderReply", input),
-    receipt: { record: recordMimiReceipt },
+    chat: mimiChat,
   },
   (cmd, signal) => mimiBusiness("mimi/tasks", cmd, signal),
   (cmd, signal) => mimiBusiness("mimi/records", cmd, signal),
@@ -411,7 +414,7 @@ const business = new HostBusinessCalls({
   },
   "mimi/renderReply": (input, grant) =>
     historyWorker.mimiReply("mimi/renderReply", input, grant.permit),
-  "mimi/recordReceipt": recordMimiReceipt,
+  ...mimiChat.methods(),
   ...followUps.methods,
   ...projection.methods,
   "rooms/messages": (p) => historyWorker.roomHistory("rooms/messages", p),
@@ -428,7 +431,11 @@ const business = new HostBusinessCalls({
   ...mimiRecordsOperations(
     storage,
     (domain) => parent.postMessage({ type: "mimi-records-changed", domain }),
-    (row) => projection.applyMemory(row),
+    (row, command) => {
+      projection.applyMemory(row);
+      // A turn that opened a new topic gets its divider in Mimi's chat.
+      void mimiChat.appendQuietly(mimiSegmentDivider(row, command));
+    },
   ),
   ...mediaProtocol.methods,
   ...activities.operations,

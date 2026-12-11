@@ -3,7 +3,7 @@ import type {
   DesktopPetProjectionEvent,
   DesktopPetProjectionSnapshot,
 } from "./pet-state-aggregator";
-import { broadcastPetChatTranscriptUpdated, registerPetIpc } from "./pet-ipc";
+import { registerPetIpc } from "./pet-ipc";
 
 function snapshot(): DesktopPetProjectionSnapshot {
   return {
@@ -95,30 +95,6 @@ describe("registerPetIpc", () => {
     expect(sent).toEqual(["pet:follow-ups-changed"]);
     dispose();
     expect(unsubscribed).toBe(true);
-  });
-  test("broadcasts durable Mimi transcript invalidations to every live window", () => {
-    const sent: Array<[string, unknown]> = [];
-    const event = broadcastPetChatTranscriptUpdated(
-      [
-        {
-          isDestroyed: () => false,
-          webContents: { send: (channel, payload) => sent.push([channel, payload]) },
-        },
-        {
-          isDestroyed: () => true,
-          webContents: { send: (channel, payload) => sent.push([channel, payload]) },
-        },
-      ],
-      { taskId: "pet-task-0123456789abcdef01234567", createdAt: 42 },
-    );
-
-    expect(event).toEqual({
-      kind: "transcript-updated",
-      source: "long-task-closure",
-      taskId: "pet-task-0123456789abcdef01234567",
-      createdAt: 42,
-    });
-    expect(sent).toEqual([["pet:chat-event", event]]);
   });
 
   test("exposes validated memory CRUD and broadcasts persisted snapshots", async () => {
@@ -354,7 +330,7 @@ describe("registerPetIpc", () => {
     expect({ removed, unsubscribed }).toEqual({ removed: true, unsubscribed: true });
   });
 
-  test("broadcasts a Pet user message to every window before running the manager turn", async () => {
+  test("hands a Pet message to the dispatcher and leaves its chat rows to the Desktop Host", async () => {
     const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
     const sent: Array<[string, unknown]> = [];
     let received: unknown;
@@ -371,7 +347,20 @@ describe("registerPetIpc", () => {
       dispatcher: {
         dispatch: async (command) => {
           received = command;
-          return { ok: true, type: "chat", petSessionId: "pet-one", result: {} };
+          return {
+            ok: true,
+            type: "chat",
+            petSessionId: "pet-one",
+            result: {},
+            authoritativeReply: "任务已启动，正在处理。",
+            delegation: {
+              clientMessageId: "client-one",
+              task: "continue downloading",
+              workspacePath: "/work/project",
+              sessionId: "work-session",
+              reusedSession: false,
+            },
+          };
         },
       },
       windows: () => [
@@ -393,316 +382,47 @@ describe("registerPetIpc", () => {
       message: "  organize this  ",
       clientMessageId: "client-one",
     });
-    expect(sent).toEqual([
-      [
-        "pet:chat-event",
-        expect.objectContaining({
-          kind: "user-submitted",
-          clientMessageId: "client-one",
-          message: "organize this",
-        }),
-      ],
-    ]);
+    // The owner's message, the work that started and Mimi's reply are rows the
+    // Desktop Host writes to her chat; windows get them from there, not here.
+    expect(sent).toEqual([]);
+    await handlers.get("pet:dispatch")?.({}, { type: "chat", message: "again" });
+    expect((received as { clientMessageId?: string }).clientMessageId).toMatch(/^pet-/);
     expect(() => handlers.get("pet:dispatch")?.({}, { type: "chat", message: "   " })).toThrow(
       "invalid pet command",
     );
   });
 
-  test("persists /clear as a host-handled control turn", async () => {
+  test("serves pages of Mimi's chat over pet:chat-read and never lets a window pick the session", async () => {
     const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
-    const receiptInputs: unknown[] = [];
-    registerPetIpc({
+    const reads: unknown[] = [];
+    const removed: string[] = [];
+    const dispose = registerPetIpc({
       ipcMain: {
         handle: (channel, handler) => handlers.set(channel, handler),
-        removeHandler: () => {},
+        removeHandler: (channel) => removed.push(channel),
       },
       aggregator: {
         getSnapshot: snapshot,
         subscribe: () => () => {},
         resolveNavigation: async () => ({ status: "not-found" }),
       },
-      dispatcher: {
-        dispatch: async () => ({
-          ok: true,
-          type: "chat",
-          petSessionId: "pet-one",
-          result: { reason: "context_cleared" },
-          authoritativeReply: "上下文已清空。有什么新活要干？",
-          contextCleared: true,
-        }),
-      },
-      hostActionReceipt: {
-        record: async (input) => {
-          receiptInputs.push(input);
-          return { message: "上下文已清空。有什么新活要干？", replaceAssistant: true };
+      chat: {
+        read: async (input) => {
+          reads.push(input);
+          return { petSessionId: "pet-one", entries: [], hasMore: false };
         },
       },
       windows: () => [],
     });
-
-    await handlers.get("pet:dispatch")?.(
-      {},
-      { type: "chat", message: " /clear ", clientMessageId: "clear-one" },
-    );
-
-    expect(receiptInputs).toEqual([
-      expect.objectContaining({
-        petSessionId: "pet-one",
-        clientMessageId: "clear-one",
-        userMessage: "/clear",
-        baseMessage: "上下文已清空。有什么新活要干？",
-        replaceAssistant: true,
-      }),
-    ]);
-  });
-
-  test("broadcasts a structured Session receipt after delegated work starts", async () => {
-    const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
-    const sent: Array<[string, unknown]> = [];
-    registerPetIpc({
-      ipcMain: {
-        handle: (channel, handler) => handlers.set(channel, handler),
-        removeHandler: () => {},
-      },
-      aggregator: {
-        getSnapshot: snapshot,
-        subscribe: () => () => {},
-        resolveNavigation: async () => ({ status: "not-found" }),
-      },
-      dispatcher: {
-        dispatch: async () => ({
-          ok: true,
-          type: "chat",
-          petSessionId: "pet-one",
-          result: {},
-          delegation: {
-            clientMessageId: "client-one",
-            task: "continue downloading",
-            workspacePath: "/work/project",
-            sessionId: "work-session",
-            reusedSession: false,
-          },
-        }),
-      },
-      windows: () => [
-        {
-          isDestroyed: () => false,
-          webContents: { send: (channel, payload) => sent.push([channel, payload]) },
-        },
-      ],
-    });
-
-    await handlers.get("pet:dispatch")?.(
-      {},
-      { type: "chat", message: "continue", clientMessageId: "client-one" },
-    );
-
-    expect(sent).toHaveLength(2);
-    expect(sent[0]).toEqual([
-      "pet:chat-event",
-      expect.objectContaining({ kind: "user-submitted", clientMessageId: "client-one" }),
-    ]);
-    expect(sent[1]).toEqual([
-      "pet:chat-event",
-      expect.objectContaining({
-        kind: "delegation-started",
-        originClientMessageId: "client-one",
-        delegations: [expect.objectContaining({ sessionId: "work-session" })],
-      }),
-    ]);
-  });
-
-  test("replaces Mimi's stale post-tool text with the host-confirmed delegation launch", async () => {
-    const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
-    const sent: Array<[string, unknown]> = [];
-    let recorded: unknown;
-    registerPetIpc({
-      ipcMain: {
-        handle: (channel, handler) => handlers.set(channel, handler),
-        removeHandler: () => {},
-      },
-      aggregator: {
-        getSnapshot: snapshot,
-        subscribe: () => () => {},
-        resolveNavigation: async () => ({ status: "not-found" }),
-      },
-      dispatcher: {
-        dispatch: async () => ({
-          ok: true,
-          type: "chat",
-          petSessionId: "pet-one",
-          result: { text: "任务已启动，正在处理。" },
-          authoritativeReply: "任务已启动，正在处理。",
-          delegation: {
-            clientMessageId: "client-one",
-            task: "download video",
-            workspacePath: "/work/project",
-            sessionId: "work-session",
-            reusedSession: false,
-          },
-        }),
-      },
-      hostActionReceipt: {
-        record: async (input) => {
-          recorded = input;
-          return {
-            message: "任务已启动，正在处理。",
-            replaceAssistant: true,
-          };
-        },
-      },
-      windows: () => [
-        {
-          isDestroyed: () => false,
-          webContents: { send: (channel, payload) => sent.push([channel, payload]) },
-        },
-      ],
-    });
-
-    await handlers.get("pet:dispatch")?.(
-      {},
-      { type: "chat", message: "download", clientMessageId: "client-one" },
-    );
-
-    expect(recorded).toMatchObject({
-      petSessionId: "pet-one",
-      clientMessageId: "client-one",
-      executions: [],
-      baseMessage: "任务已启动，正在处理。",
-      replaceAssistant: true,
-    });
-    expect(sent.at(-1)).toEqual([
-      "pet:chat-event",
-      expect.objectContaining({
-        kind: "host-action-completed",
-        clientMessageId: "client-one",
-        message: "任务已启动，正在处理。",
-        replaceAssistant: true,
-      }),
-    ]);
-  });
-
-  test("persists and broadcasts the authoritative host-action receipt after chat", async () => {
-    const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
-    const sent: Array<[string, unknown]> = [];
-    let recorded: unknown;
-    registerPetIpc({
-      ipcMain: {
-        handle: (channel, handler) => handlers.set(channel, handler),
-        removeHandler: () => {},
-      },
-      aggregator: {
-        getSnapshot: snapshot,
-        subscribe: () => () => {},
-        resolveNavigation: async () => ({ status: "not-found" }),
-      },
-      dispatcher: {
-        dispatch: async () => ({
-          ok: true,
-          type: "chat",
-          petSessionId: "pet-one",
-          result: {},
-          hostActions: [
-            {
-              kind: "followUpMutation",
-              payload: { action: "complete", followUpId: "followup-one" },
-              ok: true,
-              result: { title: "发布准备" },
-            },
-          ],
-        }),
-      },
-      hostActionReceipt: {
-        record: async (input) => {
-          recorded = input;
-          return { message: "跟进项已处理。" };
-        },
-      },
-      windows: () => [
-        {
-          isDestroyed: () => false,
-          webContents: { send: (channel, payload) => sent.push([channel, payload]) },
-        },
-      ],
-    });
-
-    await handlers.get("pet:dispatch")?.(
-      {},
-      { type: "chat", message: "完成它", clientMessageId: "client-one" },
-    );
-
-    expect(recorded).toMatchObject({
-      petSessionId: "pet-one",
-      clientMessageId: "client-one",
-      executions: [expect.objectContaining({ kind: "followUpMutation", ok: true })],
-    });
-    expect(sent.at(-1)).toEqual([
-      "pet:chat-event",
-      expect.objectContaining({
-        kind: "host-action-completed",
-        clientMessageId: "client-one",
-        message: "跟进项已处理。",
-      }),
-    ]);
-  });
-
-  test("marks outbound delivery receipts as replacements for Mimi's untrusted claim", async () => {
-    const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
-    const sent: Array<[string, unknown]> = [];
-    registerPetIpc({
-      ipcMain: {
-        handle: (channel, handler) => handlers.set(channel, handler),
-        removeHandler: () => {},
-      },
-      aggregator: {
-        getSnapshot: snapshot,
-        subscribe: () => () => {},
-        resolveNavigation: async () => ({ status: "not-found" }),
-      },
-      dispatcher: {
-        dispatch: async () => ({
-          ok: true,
-          type: "chat",
-          petSessionId: "pet-one",
-          result: {},
-          hostActions: [
-            {
-              kind: "outboundMessage",
-              payload: { targetId: "owner-one", text: "测试" },
-              ok: false,
-              error: "微信发送准备失败",
-            },
-          ],
-        }),
-      },
-      hostActionReceipt: {
-        record: async () => ({
-          message: "主动消息操作失败：微信发送准备失败",
-          replaceAssistant: true,
-        }),
-      },
-      windows: () => [
-        {
-          isDestroyed: () => false,
-          webContents: { send: (channel, payload) => sent.push([channel, payload]) },
-        },
-      ],
-    });
-
-    await handlers.get("pet:dispatch")?.(
-      {},
-      { type: "chat", message: "发测试消息", clientMessageId: "client-send" },
-    );
-
-    expect(sent.at(-1)).toEqual([
-      "pet:chat-event",
-      expect.objectContaining({
-        kind: "host-action-completed",
-        clientMessageId: "client-send",
-        message: "主动消息操作失败：微信发送准备失败",
-        replaceAssistant: true,
-      }),
-    ]);
+    const read = handlers.get("pet:chat-read")!;
+    expect(await read({})).toEqual({ petSessionId: "pet-one", entries: [], hasMore: false });
+    await read({}, { beforeSeq: 40, limit: 20 });
+    expect(reads).toEqual([{}, { beforeSeq: 40, limit: 20 }]);
+    for (const bad of [null, [], { beforeSeq: "40" }, { limit: 1.5 }, { petSessionId: "pet-two" }])
+      expect(() => read({}, bad)).toThrow("invalid Mimi chat read");
+    expect(() => read({}, {}, {})).toThrow("invalid Mimi chat read");
+    dispose();
+    expect(removed).toContain("pet:chat-read");
   });
 
   test("exposes recoverable Session archive over its own validated IPC call", async () => {

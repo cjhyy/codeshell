@@ -96,6 +96,7 @@ async function harness(
   const launches: Array<Record<string, unknown>> = [];
   const workerRequests: Array<{ method: string; params: Record<string, unknown> }> = [];
   const closed: Array<{ id: string; status: string }> = [];
+  const corrected: Array<{ id: string; status: string; resultSummary?: string }> = [];
   const backgroundErrors: Array<{ operation: string; error: unknown }> = [];
   const coordinator = new PetLongTaskCoordinator({
     store,
@@ -139,6 +140,13 @@ async function harness(
     onTaskClosed: async (task) => {
       closed.push({ id: task.id, status: task.status });
     },
+    onResultUpdated: (task) => {
+      corrected.push({
+        id: task.id,
+        status: task.status,
+        ...(task.resultSummary !== undefined && { resultSummary: task.resultSummary }),
+      });
+    },
     ...(hooks.onDelegationStarted ? { onDelegationStarted: hooks.onDelegationStarted } : {}),
     onBackgroundError: (operation, error) => backgroundErrors.push({ operation, error }),
   });
@@ -146,6 +154,7 @@ async function harness(
   return {
     root,
     backgroundErrors,
+    corrected,
     store,
     projection,
     coordinator,
@@ -804,6 +813,10 @@ describe("PetLongTaskCoordinator", () => {
       attempt: 1,
     });
     expect(h.store.get(launch.taskId)?.events.at(-1)?.kind).toBe("result-updated");
+    // The corrected task is handed on, so the closure row can show it in place.
+    expect(h.corrected).toEqual([
+      { id: launch.taskId, status: "completed", resultSummary: summary },
+    ]);
     await observeSessionEvent(h.coordinator, launch.sessionId, resultEvent);
     await observeSessionEvent(h.coordinator, launch.sessionId, terminalEvent);
     expect(revisions).toHaveLength(1);
@@ -861,6 +874,9 @@ describe("PetLongTaskCoordinator", () => {
         runId: h.identity(launch.sessionId).runId,
         attempt: 1,
       });
+      expect(h.corrected.map((task) => task.status)).toEqual([
+        reason === "completed" ? "completed" : "failed",
+      ]);
     },
   );
 

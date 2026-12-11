@@ -1,11 +1,13 @@
 import React from "react";
 import {
+  AlertCircle,
   Archive,
   ArrowUp,
   ArrowUpRight,
   ArrowDown,
   Brain,
   CheckCircle2,
+  Clock,
   FileText,
   FolderKanban,
   ImageIcon,
@@ -17,23 +19,18 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
 import type {
+  ImGatewayChannel,
   PetDelegationReceipt,
-  PetDelegationReceiptGroup,
-  PetLongTask,
   PetOpenSessionRequest,
   PetSessionProjection,
 } from "../../preload/types";
+import type { MimiChatDelivery } from "../../shared/mimi-chat";
 import { usePetSprite } from "../petSprite";
 import { Markdown } from "../Markdown";
-import type { Message } from "../types";
-import { useT } from "../i18n";
-import {
-  IM_GATEWAY_CHANNEL_NAMES,
-  imGatewayChannelFromClientMessageId,
-} from "../imGatewayChannels";
-import { visiblePetAssistantText } from "./petChatRouting";
-import { parsePetHostActionReplacementDisplay } from "../../shared/pet-host-action-receipt";
+import { useT, type TFunction } from "../i18n";
+import { IM_GATEWAY_CHANNEL_NAMES } from "../imGatewayChannels";
 import { usePetState } from "./PetStateProvider";
 import { ModelPill, type ModelOption } from "../chat/ModelPill";
 import { Lightbox } from "../chat/Lightbox";
@@ -46,7 +43,7 @@ import {
   pathForRendererFile,
 } from "../chat/localFilePaths";
 import { describePetChatActivity } from "./petChatActivity";
-import type { PetChatFailure } from "./petChatSubmission";
+import { selectMimiChatRows, type PetChatImage, type PetChatRow } from "./mimiChatView";
 
 export const MAX_PET_PATH_ATTACHMENTS = MAX_LOCAL_FILE_PATHS;
 
@@ -70,377 +67,25 @@ function petPathBasename(path: string): string {
   return localFileBasename(path);
 }
 
-export interface PetChatRow {
-  id: string;
-  role:
-    | "user"
-    | "assistant"
-    | "delegation"
-    | "segment-divider"
-    | "work-memory"
-    | "history-boundary";
-  text: string;
-  source?: string;
-  before?: number;
-  after?: number;
-  delegation?: PetDelegationReceipt;
-  deliveryLabel?: string;
-  images?: PetChatImage[];
-  inputStatus?: "queued" | "merged";
-  failure?: PetChatFailure;
-  updatedResult?: { sessionId: string };
+/** A new send id; her chat shows the message under this id. */
+export function newPetClientMessageId(): string {
+  // randomUUID exists only in secure contexts; a page served over plain http
+  // still has getRandomValues.
+  const random = Array.from(crypto.getRandomValues(new Uint8Array(4)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  return `pet-${Date.now().toString(36)}-${random}`;
 }
 
-export interface PetChatImage {
-  path: string;
-  name: string;
-  mime?: string;
-  cwd: string | null;
-  sessionId?: string;
+function channelName(channel: string): string {
+  return IM_GATEWAY_CHANNEL_NAMES[channel as ImGatewayChannel] ?? channel;
 }
 
-const ATTACHED_FILE_BLOCK = /<attached-file\b[^>]*>[\s\S]*?<\/attached-file>/giu;
-
-function isAbsoluteLocalPath(path: string): boolean {
-  return /^(?:\/|[a-z]:[\\/]|\\\\)/iu.test(path);
-}
-
-function attachmentPathContext(path: string): { cwd: string | null; sessionId?: string } {
-  const match = /^(.*)[\\/]\.code-shell[\\/]attachments[\\/]([^\\/]+)[\\/]/u.exec(path);
-  if (!match) return { cwd: null };
-  return {
-    cwd: match[1] || (path.startsWith("/") ? "/" : null),
-    ...(match[2] ? { sessionId: match[2] } : {}),
-  };
-}
-
-function attachmentBasename(path: string): string {
-  return path.split(/[\\/]/u).at(-1) || path;
-}
-
-function attachmentMetadataValue(block: string, field: string): string | undefined {
-  const match = new RegExp(`^${field}:\\s*([^\\r\\n]+)$`, "imu").exec(block);
-  return match?.[1]?.trim();
-}
-
-function imageFromTranscriptAttachmentBlock(block: string): PetChatImage | null {
-  const path = attachmentMetadataValue(block, "absolutePath");
-  const mime = attachmentMetadataValue(block, "mime");
-  if (!path || !isAbsoluteLocalPath(path) || !mime?.toLowerCase().startsWith("image/")) {
-    return null;
-  }
-  const context = attachmentPathContext(path);
-  return {
-    path,
-    name: attachmentMetadataValue(block, "originalName") ?? attachmentBasename(path),
-    mime,
-    cwd: context.cwd,
-    ...(context.sessionId ? { sessionId: context.sessionId } : {}),
-  };
-}
-
-/**
- * Build the visible user bubble from both live structured attachments and the
- * durable `<attached-file>` metadata persisted in older/current transcripts.
- * Image metadata is hidden from the bubble once it becomes a thumbnail.
- */
-export function parsePetUserContent(message: Extract<Message, { kind: "user" }>): {
-  text: string;
-  images: PetChatImage[];
-} {
-  const images: PetChatImage[] = [];
-  const seen = new Set<string>();
-  const addImage = (image: PetChatImage): void => {
-    if (seen.has(image.path)) return;
-    seen.add(image.path);
-    images.push(image);
-  };
-
-  for (const attachment of message.attachments ?? []) {
-    if (attachment.kind !== "image" || !isAbsoluteLocalPath(attachment.absPath)) continue;
-    const context = attachmentPathContext(attachment.absPath);
-    addImage({
-      path: attachment.absPath,
-      name: attachment.originalName ?? attachmentBasename(attachment.absPath),
-      ...(attachment.mime ? { mime: attachment.mime } : {}),
-      cwd: context.cwd,
-      sessionId: attachment.sessionId || context.sessionId,
-    });
-  }
-
-  const text = message.text
-    .replace(ATTACHED_FILE_BLOCK, (block) => {
-      const image = imageFromTranscriptAttachmentBlock(block);
-      if (!image) return block;
-      addImage(image);
-      return "";
-    })
-    .replace(/\n[\t ]*\n(?:[\t ]*\n)+/gu, "\n\n")
-    .trim();
-  return { text, images };
-}
-
-/**
- * A topic-segment boundary supplied by main: the id of the first chat message
- * of a new segment, plus the optional carryover brief distilled from the
- * closed segment's work memory. A boundary whose message id is absent from the
- * current transcript is silently skipped (no divider, no card).
- *
- * `boundaryBeforeMessageId` is matched against a message's cross-process
- * `clientMessageId` first (the only turn identity main can observe) and falls
- * back to the renderer-local `id`.
- */
-export interface PetChatSegmentBoundary {
-  boundaryBeforeMessageId: string;
-  brief?: string;
-}
-
-export interface PetHostActionReceiptRow {
-  clientMessageId: string;
-  message: string;
-  createdAt: number;
-  replaceAssistant?: boolean;
-  deliveryChannel?: string;
-  updatedResult?: { sessionId: string };
-}
-
-const PET_AUTHORITATIVE_REPLY_TOOLS = new Set([
-  "DelegateWork",
-  "GatewayReply",
-  "SendMessage",
-  "BindConversationSession",
-]);
-
-export function selectPetChatRows(
-  messages: readonly Message[],
-  segments: readonly PetChatSegmentBoundary[] = [],
-  delegationReceipts: readonly PetDelegationReceiptGroup[] = [],
-  hostActionReceipts: readonly PetHostActionReceiptRow[] = [],
-  failures: readonly PetChatFailure[] = [],
-  longTasks: readonly PetLongTask[] = [],
-): PetChatRow[] {
-  const failuresById = new Map(failures.map((failure) => [failure.clientMessageId, failure]));
-  const boundaries = new Map(segments.map((segment) => [segment.boundaryBeforeMessageId, segment]));
-  const receiptsByMessageId = new Map(
-    delegationReceipts.map((receipt) => [receipt.originClientMessageId, receipt]),
-  );
-  const hostReceiptsByMessageId = new Map<string, PetHostActionReceiptRow>();
-  const persistedReplacementMessageIds = new Set<string>();
-  const userClientMessageIds = new Set<string>();
-  let persistedTurnClientMessageId: string | undefined;
-  for (const message of messages) {
-    if (message.kind === "user") {
-      persistedTurnClientMessageId = message.clientMessageId;
-      if (message.clientMessageId) userClientMessageIds.add(message.clientMessageId);
-      continue;
-    }
-    if (message.kind !== "assistant") continue;
-    const parsed = parsePetHostActionReplacementDisplay(message.text);
-    if (!parsed.replacesAssistant || !parsed.text.trim()) continue;
-    const sourceClientMessageId = parsed.sourceClientMessageId ?? persistedTurnClientMessageId;
-    if (!sourceClientMessageId) continue;
-    persistedReplacementMessageIds.add(message.id);
-    hostReceiptsByMessageId.set(sourceClientMessageId, {
-      clientMessageId: sourceClientMessageId,
-      message: parsed.text,
-      createdAt: message.createdAt ?? 0,
-      replaceAssistant: true,
-      ...(parsed.deliveryChannel ? { deliveryChannel: parsed.deliveryChannel } : {}),
-    });
-  }
-  for (const receipt of hostActionReceipts) {
-    hostReceiptsByMessageId.set(receipt.clientMessageId, receipt);
-  }
-  // The task store is durable and can receive a corrected final body after the
-  // one-time closure receipt. Project it locally without claiming a new IM send.
-  for (const task of longTasks) {
-    if (task.status !== "completed" && task.status !== "failed") continue;
-    const summary =
-      task.status === "failed" ? (task.lastError ?? task.resultSummary) : task.resultSummary;
-    if (!summary?.trim()) continue;
-    const update = [...task.events]
-      .reverse()
-      .find((event) => event.kind === "result-updated" && event.attempt === task.attempt);
-    if (!update) continue;
-    hostReceiptsByMessageId.set(task.originClientMessageId, {
-      clientMessageId: task.originClientMessageId,
-      message: summary,
-      createdAt: update.at,
-      replaceAssistant: true,
-      updatedResult: { sessionId: task.sessionId },
-    });
-  }
-  const emittedDelegationReceipts = new Set<string>();
-  const emittedHostReceipts = new Set<string>();
-  const hostReceiptRowIds = new Set<string>();
-  const turnsWithSuppressedAssistant = new Set<string>();
-  const rows: PetChatRow[] = [];
-  let activeClientMessageId: string | undefined;
-  let activeTurnAwaitsAuthoritativeReply = false;
-  const turnRowStarts = new Map<string, number>();
-  const appendDelegationReceipts = (): void => {
-    if (!activeClientMessageId || emittedDelegationReceipts.has(activeClientMessageId)) return;
-    const delegationReceipt = receiptsByMessageId.get(activeClientMessageId);
-    if (!delegationReceipt) return;
-    emittedDelegationReceipts.add(activeClientMessageId);
-    for (const delegation of delegationReceipt.delegations) {
-      rows.push({
-        id: `delegation:${activeClientMessageId}:${delegation.sessionId}`,
-        role: "delegation",
-        text: delegation.task,
-        delegation,
-      });
-      if (
-        delegation.clientMessageId !== activeClientMessageId &&
-        hostReceiptsByMessageId.get(delegation.clientMessageId)?.updatedResult
-      ) {
-        appendHostReceipt(delegation.clientMessageId);
-      }
-    }
-  };
-  const appendHostReceipt = (clientMessageId = activeClientMessageId): void => {
-    if (!clientMessageId || emittedHostReceipts.has(clientMessageId)) return;
-    const hostReceipt = hostReceiptsByMessageId.get(clientMessageId);
-    if (!hostReceipt?.message.trim()) return;
-    const turnStart = turnRowStarts.get(clientMessageId);
-    // A paged snapshot can retain a receipt while hydration restores its user
-    // bubble at the tail. Wait for that user instead of replacing the previous
-    // turn's answer. If the source is outside loaded history, keep the receipt
-    // at its persisted position without replacing an unrelated answer.
-    if (turnStart === undefined && userClientMessageIds.has(clientMessageId)) return;
-    emittedHostReceipts.add(clientMessageId);
-    let turnEnd = rows.length;
-    for (let index = (turnStart ?? rows.length) + 1; index < rows.length; index += 1) {
-      if (rows[index]?.role !== "user") continue;
-      turnEnd = index;
-      break;
-    }
-    if (
-      turnStart !== undefined &&
-      hostReceipt.replaceAssistant &&
-      !turnsWithSuppressedAssistant.has(clientMessageId)
-    ) {
-      for (let index = turnEnd - 1; index >= turnStart; index -= 1) {
-        const row = rows[index];
-        if (row?.role !== "assistant" || hostReceiptRowIds.has(row.id)) continue;
-        rows.splice(index, 1);
-        turnEnd -= 1;
-        break;
-      }
-    }
-    if (hostReceipt?.message.trim()) {
-      const deliveryChannel = hostReceipt.updatedResult
-        ? undefined
-        : (hostReceipt.deliveryChannel ?? imGatewayChannelFromClientMessageId(clientMessageId));
-      const deliveryLabel =
-        deliveryChannel && deliveryChannel in IM_GATEWAY_CHANNEL_NAMES
-          ? IM_GATEWAY_CHANNEL_NAMES[deliveryChannel as keyof typeof IM_GATEWAY_CHANNEL_NAMES]
-          : undefined;
-      const receiptRowId = `host-action:${clientMessageId}:${hostReceipt.createdAt}`;
-      hostReceiptRowIds.add(receiptRowId);
-      rows.splice(turnEnd, 0, {
-        id: receiptRowId,
-        role: "assistant",
-        text: hostReceipt.message.trim(),
-        ...(hostReceipt.updatedResult ? { updatedResult: hostReceipt.updatedResult } : {}),
-        ...(deliveryLabel ? { deliveryLabel } : {}),
-      });
-    }
-  };
-
-  for (const message of messages) {
-    if (message.kind === "user") {
-      const content = parsePetUserContent(message);
-      const internalRun = message.injected && message.clientMessageId && !message.text;
-      if (!content.text && content.images.length === 0 && !internalRun) continue;
-      appendDelegationReceipts();
-      appendHostReceipt();
-      activeClientMessageId = message.clientMessageId;
-      activeTurnAwaitsAuthoritativeReply = false;
-      // Internal completion/report turns own their replies even though their
-      // machine prompt is hidden. Do not inherit the preceding delegation's
-      // post-tool suppression, or insert its receipts after this new reply.
-      if (internalRun) {
-        turnRowStarts.set(message.clientMessageId!, rows.length);
-        continue;
-      }
-      const channel = imGatewayChannelFromClientMessageId(message.clientMessageId);
-      const userRow: PetChatRow = {
-        id: message.id,
-        role: "user" as const,
-        text: content.text,
-        ...(content.images.length > 0 ? { images: content.images } : {}),
-        ...(channel ? { source: IM_GATEWAY_CHANNEL_NAMES[channel] } : {}),
-        ...(message.pending
-          ? { inputStatus: "queued" as const }
-          : message.injected && message.steerId
-            ? { inputStatus: "merged" as const }
-            : {}),
-        ...(message.clientMessageId && failuresById.has(message.clientMessageId)
-          ? { failure: failuresById.get(message.clientMessageId)! }
-          : {}),
-      };
-      const boundary =
-        (message.clientMessageId ? boundaries.get(message.clientMessageId) : undefined) ??
-        boundaries.get(message.id);
-      if (boundary) {
-        rows.push({ id: `divider:${message.id}`, role: "segment-divider" as const, text: "" });
-        if (boundary.brief) {
-          rows.push({
-            id: `memory:${message.id}`,
-            role: "work-memory" as const,
-            text: boundary.brief,
-          });
-        }
-      }
-      if (activeClientMessageId) turnRowStarts.set(activeClientMessageId, rows.length);
-      rows.push(userRow);
-      continue;
-    }
-    if (
-      message.kind === "tool" &&
-      message.status === "succeeded" &&
-      PET_AUTHORITATIVE_REPLY_TOOLS.has(message.toolName)
-    ) {
-      activeTurnAwaitsAuthoritativeReply = true;
-      continue;
-    }
-    if (message.kind === "assistant") {
-      if (persistedReplacementMessageIds.has(message.id)) {
-        const replacement = parsePetHostActionReplacementDisplay(message.text);
-        const sourceClientMessageId = replacement.sourceClientMessageId ?? activeClientMessageId;
-        appendHostReceipt(sourceClientMessageId);
-        continue;
-      }
-      const text = visiblePetAssistantText(message.text);
-      // Delegation, message delivery and Session binding complete at a trusted host boundary
-      // after the model turn. Suppress the model's post-tool acknowledgement so
-      // stale claims such as "sent" or "no active task" never flash before the
-      // authoritative receipt arrives. Pre-tool reasoning remains visible.
-      if (text && !activeTurnAwaitsAuthoritativeReply) {
-        rows.push({ id: message.id, role: "assistant" as const, text });
-      } else if (text && activeClientMessageId) {
-        turnsWithSuppressedAssistant.add(activeClientMessageId);
-      }
-      if (message.done) appendDelegationReceipts();
-      continue;
-    }
-    if (message.kind === "context_boundary") {
-      rows.push({
-        id: message.id,
-        role: "history-boundary" as const,
-        text: "",
-        before: message.before,
-        after: message.after,
-      });
-    }
-  }
-  // A successful delegation need not produce a final assistant message (for
-  // example when the turn ends with a tool result). The host receipt itself
-  // is sufficient proof that the new Session can be opened.
-  appendDelegationReceipts();
-  appendHostReceipt();
-  return rows;
+/** Where an owner message came from, shown over its bubble; none for this desktop. */
+export function petChatSourceLabel(from: string, t: TFunction): string | undefined {
+  if (from === "desktop") return undefined;
+  if (from === "phone") return t("pet.chat.sourcePhone");
+  return channelName(from);
 }
 
 function PetChatImagePreview({ image }: { image: PetChatImage }) {
@@ -646,15 +291,82 @@ export function PetChatMarkdown({ text, compact = false }: { text: string; compa
   );
 }
 
-export function PetDeliveryStatusTip({ label }: { label: string }) {
+function clockTime(at: number): string {
+  return new Date(at).toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+/** How her message to an IM channel went, under the bubble. */
+export function PetDeliveryStatusTip({ delivery }: { delivery: MimiChatDelivery }) {
   const { t } = useT();
+  const channel = channelName(delivery.channel);
+  const reason = t(`pet.chat.deliveryReason.${delivery.reason ?? "unknown"}`);
+  const text =
+    delivery.state === "sent"
+      ? delivery.sentAt !== undefined
+        ? t("pet.chat.deliveryResent", { channel, time: clockTime(delivery.sentAt) })
+        : t("pet.chat.deliverySent", { channel })
+      : delivery.state === "sending"
+        ? t("pet.chat.deliverySending", { channel })
+        : delivery.state === "waiting"
+          ? t("pet.chat.deliveryWaiting", { channel, reason })
+          : t("pet.chat.deliveryFailed", { channel, reason });
+  const Icon =
+    delivery.state === "sent"
+      ? CheckCircle2
+      : delivery.state === "sending"
+        ? LoaderCircle
+        : delivery.state === "waiting"
+          ? Clock
+          : AlertCircle;
   return (
     <div
-      className="mt-2 flex items-center gap-1.5 border-t border-border/50 pt-2 text-[11px] font-medium leading-4 text-status-ok"
+      className={cn(
+        "mt-2 flex items-center gap-1.5 border-t border-border/50 pt-2 text-[11px] font-medium leading-4",
+        delivery.state === "sent"
+          ? "text-status-ok"
+          : delivery.state === "failed"
+            ? "text-status-err"
+            : delivery.state === "waiting"
+              ? "text-status-warn"
+              : "text-muted-foreground",
+      )}
       role="status"
+      data-pet-delivery={delivery.state}
+      {...(delivery.detail && { title: delivery.detail })}
     >
-      <CheckCircle2 size={12} className="shrink-0" aria-hidden="true" />
-      <span>{t("pet.chat.deliverySent", { channel: label })}</span>
+      <Icon
+        size={12}
+        className={cn(
+          "shrink-0",
+          delivery.state === "sending" && "animate-spin motion-reduce:animate-none",
+        )}
+        aria-hidden="true"
+      />
+      <span>{text}</span>
+    </div>
+  );
+}
+
+function PetChatFiles({ files, mine }: { files: NonNullable<PetChatRow["files"]>; mine: boolean }) {
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5" data-pet-chat-files="true">
+      {files.map((file) => (
+        <span
+          key={file.path}
+          title={file.path}
+          className={cn(
+            "inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-[11px]",
+            mine ? "bg-primary-foreground/15" : "bg-muted text-muted-foreground",
+          )}
+        >
+          <FileText size={11} className="shrink-0" aria-hidden="true" />
+          <span className="truncate">{file.name}</span>
+        </span>
+      ))}
     </div>
   );
 }
@@ -666,6 +378,7 @@ function PetChatRowView({
   dogIcon,
   onRetry,
   onRestore,
+  onSendAgain,
 }: {
   row: PetChatRow;
   session?: PetSessionProjection;
@@ -675,49 +388,80 @@ function PetChatRowView({
   dogIcon: string;
   onRetry?: () => void;
   onRestore?: () => void;
+  onSendAgain?: () => void;
 }) {
   const { t } = useT();
-  if (row.role === "history-boundary") {
-    return (
-      <div
-        data-pet-chat-history="compacted"
-        className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground"
-        role="note"
-      >
-        <Archive size={13} className="shrink-0 text-primary" aria-hidden="true" />
-        <span>{t("pet.chat.historyCompacted")}</span>
-      </div>
-    );
-  }
   if (row.role === "delegation" && row.delegation) {
     return (
       <PetDelegationCard delegation={row.delegation} session={session} onOpen={onOpenDelegation} />
     );
   }
   if (row.role === "segment-divider") {
+    if (!row.topic) {
+      return (
+        <div
+          data-pet-chat-history="earlier"
+          className="flex items-center justify-center gap-2 px-3 py-2 text-xs text-muted-foreground"
+          role="note"
+        >
+          <Archive size={13} className="shrink-0 text-primary" aria-hidden="true" />
+          <span>{row.text}</span>
+        </div>
+      );
+    }
     return (
-      <div className="flex items-center gap-3 py-1" aria-hidden="false">
-        <span className="h-px flex-1 bg-border/60" />
-        <span className="shrink-0 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-          {t("pet.chat.segmentDivider")}
-        </span>
-        <span className="h-px flex-1 bg-border/60" />
+      <div className="space-y-3" data-pet-chat-divider="topic">
+        <div className="flex items-center gap-3 py-1">
+          <span className="h-px flex-1 bg-border/60" />
+          <span className="shrink-0 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+            {t("pet.chat.segmentDivider")}
+          </span>
+          <span className="h-px flex-1 bg-border/60" />
+        </div>
+        {row.text && (
+          <Card className="bg-muted/40" role="note" aria-label={t("pet.chat.workMemoryTitle")}>
+            <CardHeader className="p-3 pb-1.5">
+              <CardTitle className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <Sparkles size={12} className="shrink-0 text-primary" aria-hidden="true" />
+                {t("pet.chat.workMemoryTitle")}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="p-3 pt-0">
+              <PetChatMarkdown text={row.text} compact />
+            </CardContent>
+          </Card>
+        )}
       </div>
     );
   }
-  if (row.role === "work-memory") {
+  if (row.role === "system") {
     return (
-      <Card className="bg-muted/40" role="note" aria-label={t("pet.chat.workMemoryTitle")}>
-        <CardHeader className="p-3 pb-1.5">
-          <CardTitle className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-            <Sparkles size={12} className="shrink-0 text-primary" aria-hidden="true" />
-            {t("pet.chat.workMemoryTitle")}
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="p-3 pt-0">
-          <PetChatMarkdown text={row.text} compact />
-        </CardContent>
-      </Card>
+      <div
+        className="flex flex-col items-center gap-1 px-3 py-1 text-center"
+        role="status"
+        data-pet-chat-system={row.error ? "error" : "note"}
+      >
+        <p
+          className={cn(
+            "whitespace-pre-wrap text-xs leading-5",
+            row.error ? "text-status-err" : "text-muted-foreground",
+          )}
+          {...(row.error && { title: row.error })}
+        >
+          {row.text}
+        </p>
+        {row.retry && onSendAgain && (
+          <Button
+            type="button"
+            variant="link"
+            size="sm"
+            className="h-auto p-0 text-xs"
+            onClick={onSendAgain}
+          >
+            {t("pet.chat.sendAgain")}
+          </Button>
+        )}
+      </div>
     );
   }
   if (row.role === "user") {
@@ -739,7 +483,8 @@ function PetChatRowView({
               {row.text}
             </div>
           )}
-          {row.inputStatus && (
+          {row.files && row.files.length > 0 && <PetChatFiles files={row.files} mine />}
+          {row.inputStatus && !row.failure && (
             <div className="mt-1.5 text-[10px] leading-4 text-primary-foreground/70">
               {t(row.inputStatus === "merged" ? "pet.chat.inputMerged" : "pet.chat.inputQueued")}
             </div>
@@ -775,7 +520,10 @@ function PetChatRowView({
     );
   }
   return (
-    <div className="flex items-start gap-2.5 pr-6">
+    <div
+      className="flex items-start gap-2.5 pr-6"
+      {...(row.draft && { "data-pet-chat-draft": "true" })}
+    >
       <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-primary/10">
         <img
           src={dogIcon}
@@ -784,8 +532,14 @@ function PetChatRowView({
           className="h-6 w-6 select-none object-contain"
         />
       </span>
-      <div className="max-w-[88%] rounded-2xl rounded-tl-md border border-border/60 bg-background px-3.5 py-2.5 text-sm leading-6 shadow-sm">
-        {row.updatedResult && (
+      <div
+        className={cn(
+          "max-w-[88%] rounded-2xl rounded-tl-md border border-border/60 bg-background px-3.5 py-2.5 text-sm leading-6 shadow-sm",
+          row.progress && "border-dashed bg-muted/30 text-muted-foreground shadow-none",
+        )}
+        {...(row.progress && { "data-pet-chat-progress": "true" })}
+      >
+        {row.edited && (
           <div className="mb-2 flex items-center gap-2 text-xs text-primary" role="status">
             <span>{t("pet.chat.resultUpdated")}</span>
             {onOpenDelegation && (
@@ -799,8 +553,14 @@ function PetChatRowView({
             )}
           </div>
         )}
-        <PetChatMarkdown text={row.text} />
-        {row.deliveryLabel && <PetDeliveryStatusTip label={row.deliveryLabel} />}
+        {row.images && row.images.length > 0 && (
+          <div className="mb-2">
+            <PetChatImageGrid images={row.images} />
+          </div>
+        )}
+        {row.text && <PetChatMarkdown text={row.text} compact={row.progress} />}
+        {row.files && row.files.length > 0 && <PetChatFiles files={row.files} mine={false} />}
+        {row.delivery && <PetDeliveryStatusTip delivery={row.delivery} />}
       </div>
     </div>
   );
@@ -827,22 +587,20 @@ export function PetChatHost({
     state,
     dispatch,
     petSessionId,
+    chatView,
+    chatPending,
+    chatDraft,
     chatState,
     chatBusy,
-    chatFailures,
     submitChat,
+    dismissChatSend,
     stopChat,
     chatStopping,
     chatCanStop,
     chatModelKey,
     setChatModelKey,
-    delegationReceipts,
-    hostActionReceipts,
-    longTasks,
-    chatHistoryLoadedBytes,
-    chatHistoryHasMore,
-    chatHistoryLoading,
-    loadOlderChatHistory,
+    chatLoadingOlder,
+    loadOlderChat,
   } = usePetState();
   const [error, setError] = React.useState<string | null>(null);
   const [dragOver, setDragOver] = React.useState(false);
@@ -859,35 +617,25 @@ export function PetChatHost({
   const [showLatest, setShowLatest] = React.useState(false);
   const historyRequestPendingRef = React.useRef(false);
   const pendingHistoryAnchorRef = React.useRef<{
-    loadedBytes: number;
+    oldestSeq: number;
     scrollHeight: number;
     scrollTop: number;
   } | null>(null);
   const skipAutoScrollRef = React.useRef(false);
   const effectiveModelKey = chatModelKey ?? defaultModelKey;
-  const segments = state.projection?.workMemorySegments;
   const rows = React.useMemo(
     () =>
-      selectPetChatRows(
-        chatState.messages,
-        segments,
-        delegationReceipts,
-        hostActionReceipts,
-        chatFailures,
-        longTasks.tasks,
-      ),
-    [
-      chatState.messages,
-      delegationReceipts,
-      hostActionReceipts,
-      segments,
-      chatFailures,
-      longTasks.tasks,
-    ],
+      selectMimiChatRows({
+        view: chatView,
+        pending: chatPending,
+        draft: chatDraft,
+        sourceLabel: (from) => petChatSourceLabel(from, t),
+      }),
+    [chatView, chatPending, chatDraft, t],
   );
   const chatActivity = React.useMemo(
-    () => describePetChatActivity(chatState.messages, t),
-    [chatState.messages, t],
+    () => describePetChatActivity(chatState.messages, t, { confirming: chatDraft?.confirming }),
+    [chatState.messages, chatDraft?.confirming, t],
   );
   const rowSession = (row: PetChatRow): PetSessionProjection | undefined =>
     row.delegation
@@ -896,7 +644,7 @@ export function PetChatHost({
         )
       : undefined;
   const openRowDelegation = (row: PetChatRow): (() => void) | undefined => {
-    const sessionId = row.updatedResult?.sessionId ?? row.delegation?.sessionId;
+    const sessionId = row.delegation?.sessionId ?? (row.edited ? row.work?.sessionId : undefined);
     if (!sessionId || !state.projection || !onOpenSession) return undefined;
     return () =>
       onOpenSession({
@@ -910,40 +658,41 @@ export function PetChatHost({
     const scroller = scrollRef.current;
     if (
       !scroller ||
-      !chatHistoryHasMore ||
-      chatBusy ||
-      chatHistoryLoading ||
+      !chatView.hasMore ||
+      chatView.oldestSeq === undefined ||
+      chatLoadingOlder ||
       historyRequestPendingRef.current
     ) {
       return;
     }
     historyRequestPendingRef.current = true;
     pendingHistoryAnchorRef.current = {
-      loadedBytes: chatHistoryLoadedBytes,
+      oldestSeq: chatView.oldestSeq,
       scrollHeight: scroller.scrollHeight,
       scrollTop: scroller.scrollTop,
     };
-    void loadOlderChatHistory().then((loaded) => {
+    void loadOlderChat().then((loaded) => {
       historyRequestPendingRef.current = false;
       if (!loaded) pendingHistoryAnchorRef.current = null;
     });
-  }, [
-    chatBusy,
-    chatHistoryHasMore,
-    chatHistoryLoadedBytes,
-    chatHistoryLoading,
-    loadOlderChatHistory,
-  ]);
+  }, [chatLoadingOlder, chatView.hasMore, chatView.oldestSeq, loadOlderChat]);
 
+  // Older rows were added above: keep the rows the owner was reading in place.
   React.useLayoutEffect(() => {
     const pending = pendingHistoryAnchorRef.current;
     const scroller = scrollRef.current;
-    if (!pending || !scroller || chatHistoryLoadedBytes <= pending.loadedBytes) return;
+    if (
+      !pending ||
+      !scroller ||
+      chatView.oldestSeq === undefined ||
+      chatView.oldestSeq >= pending.oldestSeq
+    )
+      return;
     scroller.scrollTop =
       pending.scrollTop + Math.max(0, scroller.scrollHeight - pending.scrollHeight);
     pendingHistoryAnchorRef.current = null;
     skipAutoScrollRef.current = true;
-  }, [chatHistoryLoadedBytes, rows.length]);
+  }, [chatView.oldestSeq, rows.length]);
 
   React.useEffect(() => {
     if (skipAutoScrollRef.current) {
@@ -1041,7 +790,7 @@ export function PetChatHost({
       t("pet.chat.localFilePaths"),
     );
     if (!message || !petSessionId) return;
-    const clientMessageId = `pet-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
+    const clientMessageId = newPetClientMessageId();
     const submission = {
       clientMessageId,
       message,
@@ -1158,18 +907,18 @@ export function PetChatHost({
           if (scroller.scrollTop <= 72) requestOlderHistory();
         }}
       >
-        {(chatHistoryHasMore || chatHistoryLoading) && (
+        {(chatView.hasMore || chatLoadingOlder) && (
           <div className="mb-3.5 flex justify-center" data-pet-chat-history-page="true">
             <button
               type="button"
               className="inline-flex items-center gap-1.5 rounded-full border border-border/60 bg-background/80 px-3 py-1.5 text-[11px] text-muted-foreground shadow-sm transition hover:bg-muted disabled:cursor-wait disabled:opacity-70"
-              disabled={chatBusy || chatHistoryLoading}
+              disabled={chatLoadingOlder}
               onClick={requestOlderHistory}
             >
-              {chatHistoryLoading && (
+              {chatLoadingOlder && (
                 <LoaderCircle size={12} className="animate-spin" aria-hidden="true" />
               )}
-              {chatHistoryLoading
+              {chatLoadingOlder
                 ? t("pet.chat.loadingOlderHistory")
                 : t("pet.chat.loadOlderHistory")}
             </button>
@@ -1240,12 +989,32 @@ export function PetChatHost({
                 }
                 onRestore={
                   row.failure
-                    ? () =>
+                    ? () => {
                         dispatch({
                           type: "restore-chat-draft",
                           draft: row.failure!.draft,
                           paths: row.failure!.paths,
-                        })
+                        });
+                        dismissChatSend(row.failure!.clientMessageId);
+                      }
+                    : undefined
+                }
+                onSendAgain={
+                  row.retry && petSessionId
+                    ? () => {
+                        followLatestRef.current = true;
+                        setShowLatest(false);
+                        void submitChat({
+                          clientMessageId: newPetClientMessageId(),
+                          message: row.retry!.text,
+                          draft: row.retry!.text,
+                          paths: [],
+                          ...(effectiveModelKey ? { model: effectiveModelKey } : {}),
+                          ...(defaultProjectPath
+                            ? { preferredProjectPath: defaultProjectPath }
+                            : {}),
+                        });
+                      }
                     : undefined
                 }
               />

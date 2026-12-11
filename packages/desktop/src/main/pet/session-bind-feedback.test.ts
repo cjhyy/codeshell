@@ -1,18 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Transcript } from "@cjhyy/code-shell-core";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
-import { replacementReceiptDisplayMetadata } from "../../shared/pet-host-action-receipt.js";
 import { ConversationSessionRouteStore } from "./conversation-session-route-store.js";
 import { enrichPetChatReplyWithHostActions } from "./host-action-reply.js";
 import { PetDispatchService } from "./pet-dispatch-service.js";
-import {
-  completePetHostActionReceipt,
-  PetHostActionReceiptService,
-  type PetHostActionCompletedEvent,
-} from "./pet-host-action-completion.js";
 import { PetHostActionReceiptStore } from "./pet-host-action-receipts.js";
 import type { DesktopPetProjectionSnapshot } from "./pet-state-aggregator.js";
 import { createReusableSessionResolver } from "./reusable-session-resolver.js";
@@ -160,8 +154,6 @@ async function harness(options: { missingWorkspace?: boolean } = {}) {
     hostActions: { sessionBind: wiring.sessionBindExecutor },
     hostActionReceipts: new PetHostActionReceiptStore(join(root, "pet", "host-actions.json")),
   });
-  const recorder = new PetHostActionReceiptService({ sessionsRootDir, qrDir: join(root, "qr") });
-  const events: PetHostActionCompletedEvent[] = [];
 
   async function controlTurn(action: "enter" | "leave", expectedMessage: string) {
     requestedAction = action;
@@ -194,34 +186,6 @@ async function harness(options: { missingWorkspace?: boolean } = {}) {
     );
     expect(enriched.text).toBe(expectedMessage);
     expect(enriched.text).not.toContain("由宿主校验后给出结果");
-    const receipt = await completePetHostActionReceipt({
-      recorder,
-      input: {
-        petSessionId: result.petSessionId,
-        clientMessageId,
-        executions: result.hostActions ?? [],
-        authoritativeMessage: enriched.text,
-      },
-      publish: (event) => events.push(event),
-    });
-    expect(receipt).toEqual({ message: expectedMessage, replaceAssistant: true });
-    expect(events.at(-1)).toMatchObject({
-      kind: "host-action-completed",
-      clientMessageId,
-      message: expectedMessage,
-      replaceAssistant: true,
-    });
-    const rows = (await readFile(transcriptPath, "utf8"))
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    const persisted = rows.at(-1).data;
-    expect(persisted).toMatchObject({ role: "assistant", content: expectedMessage });
-    expect(replacementReceiptDisplayMetadata(persisted.clientMessageId, persisted.content)).toEqual(
-      {
-        sourceClientMessageId: clientMessageId,
-      },
-    );
     return result.hostActions![0]!;
   }
 

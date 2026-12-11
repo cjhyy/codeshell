@@ -368,6 +368,11 @@ export interface PetDispatchOptions {
   sessionsRootDir?: string;
   /** Mimi manager model used when a channel does not provide an explicit override. */
   managerModel?(): Promise<string | null>;
+  /**
+   * An owner message waits behind a running reply (queued), joined it
+   * (merged), or started its own turn after waiting (null).
+   */
+  chatInputState?(clientMessageId: string, state: "queued" | "merged" | null): void;
   /** Owner-authored settings applied only to Mimi manager turns. */
   personalization?(): Promise<PetPersonalization> | PetPersonalization;
   voiceContext?(): Promise<string>;

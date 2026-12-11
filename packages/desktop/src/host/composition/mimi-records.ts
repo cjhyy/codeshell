@@ -122,7 +122,10 @@ export class StoredMimiRecords {
 export function mimiRecordsOperations(
   storage: Promise<StateStorage>,
   announce: (domain: MimiRecordDomain) => void,
-  workCommitted?: (row:import("../../shared/mimi-work-memory.js").MimiWorkSnapshot) => void,
+  workCommitted?: (
+    row: import("../../shared/mimi-work-memory.js").MimiWorkSnapshot,
+    command: import("../../shared/mimi-work-memory.js").MimiWorkCommand,
+  ) => void,
 ) {
   return {
     async "mimi/turnStorage"(command, grant) {
@@ -141,7 +144,7 @@ export function mimiRecordsOperations(
         input,
       );
       if (!row) throw Error("Mimi work memory unavailable");
-      workCommitted?.(row);
+      workCommitted?.(row, input);
       return row;
     },
     async "mimi/records"(call, grant) {

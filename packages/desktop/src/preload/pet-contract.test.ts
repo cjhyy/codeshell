@@ -18,6 +18,8 @@ describe("Pet preload contract", () => {
       invoke: async (channel: string, payload?: unknown) => {
         invoked.push({ channel, payload });
         if (channel === "pet:get-snapshot") return snapshot;
+        if (channel === "pet:chat-read")
+          return { petSessionId: "pet-one", entries: [], hasMore: false };
         if (channel === "pet:get-attention") return { surfaceablePendingCount: 2 };
         if (channel === "pet:set-active-session") return { ok: true };
         if (channel === "pet:attention-receipt") return { ok: true };
@@ -82,7 +84,8 @@ describe("Pet preload contract", () => {
     const offFirst = api.onProjectionEvent((event) => first.push(event));
     api.onProjectionEvent((event) => second.push(event));
     const offChat = api.onChatEvent?.((event) => {
-      if (event.kind === "user-submitted") chatMessages.push(event.message);
+      if (event.kind !== "chat-lines") return;
+      for (const line of event.lines) if (line.op === "add") chatMessages.push(line.entry.text);
     });
     const delta: PetProjectionEvent = {
       kind: "reset",
@@ -100,16 +103,31 @@ describe("Pet preload contract", () => {
       handler(
         {},
         {
-          kind: "user-submitted",
-          clientMessageId: "client-one",
-          message: "delegate this",
-          createdAt: 3,
+          kind: "chat-lines",
+          petSessionId: "pet-one",
+          lines: [
+            {
+              seq: 1,
+              op: "add",
+              entry: { id: "client-one", who: "you", kind: "text", text: "delegate this", at: 3 },
+            },
+          ],
         },
       );
     }
     offChat?.();
 
     expect(await api.getSnapshot()).toEqual(snapshot);
+    expect(await api.readChat?.()).toEqual({
+      petSessionId: "pet-one",
+      entries: [],
+      hasMore: false,
+    });
+    await api.readChat?.({ beforeSeq: 9 });
+    expect(invoked.filter((call) => call.channel === "pet:chat-read")).toEqual([
+      { channel: "pet:chat-read", payload: {} },
+      { channel: "pet:chat-read", payload: { beforeSeq: 9 } },
+    ]);
     expect(
       await api.openSession({ agentSessionId: "work-a", snapshotVersion: 1, generation: 0 }),
     ).toEqual({ status: "not-found" });

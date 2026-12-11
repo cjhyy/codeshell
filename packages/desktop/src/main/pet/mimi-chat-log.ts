@@ -33,6 +33,8 @@ interface KnownRow {
 interface SessionLog {
   file: string;
   lastSeq: number;
+  /** `firstRows` was asked and had nothing: an empty log stays empty. */
+  nothingFirst?: true;
   endsWithNewline: boolean;
   /** Rows in the indexed tail plus every row added since. */
   known: Map<string, KnownRow>;
@@ -43,6 +45,12 @@ interface SessionLog {
 export interface MimiChatLogOptions {
   sessionsRootDir: string;
   now?: () => number;
+  /**
+   * Rows a Session's chat starts with, written once before anything else when
+   * its log is first used and still empty (the note that older conversation
+   * is not shown here). A reader of an empty chat gets them too.
+   */
+  firstRows?: (petSessionId: string) => Promise<readonly unknown[]>;
   /** Tests only. */
   indexWindowBytes?: number;
   /** Tests only. */
@@ -64,28 +72,49 @@ export class MimiChatLog {
 
   constructor(private readonly options: MimiChatLogOptions) {}
 
-  /** Adds rows whose ids are new; returns the lines written. */
-  append(petSessionId: string, entries: readonly unknown[]): Promise<MimiChatLine[]> {
+  /**
+   * Adds rows whose ids are new; returns the lines written. `commit` runs once,
+   * just before anything is written, and may still refuse the write by throwing.
+   */
+  append(
+    petSessionId: string,
+    entries: readonly unknown[],
+    commit?: () => void,
+  ): Promise<MimiChatLine[]> {
     return this.serial(petSessionId, async (log) => {
       const now = this.now();
       const lines: AddLine[] = [];
       const added = new Set<string>();
       let seq = log.lastSeq;
-      for (const raw of entries) {
+      // The first rows only explain the chat; failing to compute them is not
+      // a reason to lose the write that asked.
+      const first =
+        log.lastSeq === 0 && !log.nothingFirst && this.options.firstRows
+          ? await this.options.firstRows(petSessionId).catch(() => [])
+          : [];
+      if (log.lastSeq === 0 && !first.length) log.nothingFirst = true;
+      for (const raw of [...first, ...entries]) {
         const entry = normalizeMimiChatEntryInput(raw);
         if (!entry || log.known.has(entry.id) || added.has(entry.id)) continue;
         added.add(entry.id);
         lines.push({ seq: ++seq, op: "add", entry: { ...entry, at: entry.at ?? now } });
       }
-      await this.write(log, lines);
+      await this.write(log, lines, commit);
       for (const line of lines) remember(log, line.entry.id, line.entry.delivery);
       return lines;
     });
   }
 
   /** Patches a known row; returns the line written, if any. */
-  update(petSessionId: string, id: string, patch: unknown): Promise<MimiChatLine[]> {
-    return this.serial(petSessionId, (log) => this.patch(log, id, normalizeMimiChatPatch(patch)));
+  update(
+    petSessionId: string,
+    id: string,
+    patch: unknown,
+    commit?: () => void,
+  ): Promise<MimiChatLine[]> {
+    return this.serial(petSessionId, (log) =>
+      this.patch(log, id, normalizeMimiChatPatch(patch), commit),
+    );
   }
 
   /** Updates the delivery of the row that carries `key`; unknown keys change nothing. */
@@ -93,6 +122,7 @@ export class MimiChatLog {
     petSessionId: string,
     key: string,
     update: MimiChatDeliveryUpdate,
+    commit?: () => void,
   ): Promise<MimiChatLine[]> {
     return this.serial(petSessionId, async (log) => {
       const id = log.byKey.get(key);
@@ -106,8 +136,13 @@ export class MimiChatLog {
         detail: update.detail,
         sentAt: update.sentAt ?? current.sentAt,
       });
-      return next ? this.patch(log, id, { delivery: next }) : [];
+      return next ? this.patch(log, id, { delivery: next }, commit) : [];
     });
+  }
+
+  /** Resolves once every write queued so far has settled. */
+  async flush(): Promise<void> {
+    await this.queue;
   }
 
   /** Rows added before `beforeSeq` (newest page when absent), oldest first. */
@@ -124,11 +159,17 @@ export class MimiChatLog {
       options.beforeSeq !== undefined && Number.isFinite(options.beforeSeq)
         ? options.beforeSeq
         : undefined;
-    const page = await readPage(file, {
-      beforeSeq,
-      limit,
-      chunkBytes: this.options.readChunkBytes ?? READ_CHUNK_BYTES,
-    });
+    const readOnce = () =>
+      readPage(file, {
+        beforeSeq,
+        limit,
+        chunkBytes: this.options.readChunkBytes ?? READ_CHUNK_BYTES,
+      });
+    let page = await readOnce();
+    // An empty chat is where the first rows go: a reader never sees it bare.
+    if (!page.entries.length && beforeSeq === undefined && this.options.firstRows) {
+      if ((await this.append(petSessionId, [])).length) page = await readOnce();
+    }
     return { petSessionId, ...page };
   }
 
@@ -136,13 +177,14 @@ export class MimiChatLog {
     log: SessionLog,
     id: string,
     patch: MimiChatPatch | undefined,
+    commit?: () => void,
   ): Promise<MimiChatLine[]> {
     const known = log.known.get(id);
     if (!known || !patch) return [];
     const kept = keepSentFinal(known, patch);
     if (!kept) return [];
     const line: SetLine = { seq: log.lastSeq + 1, op: "set", id, at: this.now(), patch: kept };
-    await this.write(log, [line]);
+    await this.write(log, [line], commit);
     if ("delivery" in kept) remember(log, id, kept.delivery ?? undefined);
     return [line];
   }
@@ -164,8 +206,13 @@ export class MimiChatLog {
     return log;
   }
 
-  private async write(log: SessionLog, lines: readonly MimiChatLine[]): Promise<void> {
+  private async write(
+    log: SessionLog,
+    lines: readonly MimiChatLine[],
+    commit?: () => void,
+  ): Promise<void> {
     if (!lines.length) return;
+    commit?.();
     await mkdir(dirname(log.file), { recursive: true });
     const body = `${log.endsWithNewline ? "" : "\n"}${lines
       .map((line) => JSON.stringify(line))

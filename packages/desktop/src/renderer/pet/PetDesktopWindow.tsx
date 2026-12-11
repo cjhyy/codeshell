@@ -1,17 +1,12 @@
-import type { PetDelegationReceiptGroup, PetLongTaskSnapshot } from "../../preload/types";
-import type { PetWorkMemorySegment } from "../../preload/pet-api";
+import type { PetLongTaskSnapshot } from "../../preload/types";
 import React from "react";
+import { cn } from "@/lib/utils";
 import { Markdown } from "../Markdown";
 import { useT } from "../i18n";
-import type { Message } from "../types";
 import { PetActivityPreview } from "./PetActivityPreview";
-import {
-  PetDelegationCard,
-  selectPetChatRows,
-  type PetChatRow,
-  type PetHostActionReceiptRow,
-} from "./PetChatHost";
-import { PET_CHAT_BUCKET, usePetState } from "./PetStateProvider";
+import { newPetClientMessageId, PetDelegationCard, petChatSourceLabel } from "./PetChatHost";
+import { selectMimiChatRows, type PetChatRow } from "./mimiChatView";
+import { usePetState } from "./PetStateProvider";
 import type { MimiAppearance } from "../../shared/mimi-companion";
 import { PetWidget } from "./PetWidget";
 import { usePetBubbleMouse } from "./usePetBubbleMouse";
@@ -29,59 +24,39 @@ import {
 
 type PetMiniPanel = "chat" | "activity" | null;
 
-export interface MiniChatMessage {
-  id: string;
-  role: "user" | "assistant";
-  text: string;
-  source?: string;
-}
-
-export function selectMiniChatMessages(messages: readonly Message[]): MiniChatMessage[] {
-  return selectMiniChatRows(messages).flatMap<MiniChatMessage>((row) =>
-    row.role === "user" || row.role === "assistant"
-      ? [
-          {
-            id: row.id,
-            role: row.role,
-            text: row.text,
-            ...(row.source ? { source: row.source } : {}),
-          },
-        ]
-      : [],
-  );
-}
-
+/**
+ * The mini chat: the rows after the latest divider, and after the last
+ * completion the owner already saw (its result is in the full chat).
+ */
 export function selectMiniChatRows(
-  messages: readonly Message[],
-  delegationReceipts: readonly PetDelegationReceiptGroup[] = [],
-  segments: readonly PetWorkMemorySegment[] = [],
+  rows: readonly PetChatRow[],
   longTasks: PetLongTaskSnapshot | null = null,
   workReceipts: PetWidgetReceiptState | null = null,
-  hostActionReceipts: readonly PetHostActionReceiptRow[] = [],
 ): PetChatRow[] {
-  const visibleMessages = messagesAfterSeenCompletion(messages, longTasks, workReceipts);
-  const rows = selectPetChatRows(visibleMessages, segments, delegationReceipts, hostActionReceipts);
+  const visible = rowsAfterSeenCompletion(rows, longTasks, workReceipts);
   let latestBoundary = -1;
-  for (let index = rows.length - 1; index >= 0; index -= 1) {
-    // Model-context compaction does not end the visible conversation. In
-    // particular a boundary appended after a reply must not empty mini chat.
-    if (rows[index]?.role !== "segment-divider") {
-      continue;
-    }
+  for (let index = visible.length - 1; index >= 0; index -= 1) {
+    if (visible[index]?.role !== "segment-divider") continue;
     latestBoundary = index;
     break;
   }
-  return rows
+  return visible
     .slice(latestBoundary + 1)
-    .filter((row) => row.role === "user" || row.role === "assistant" || row.role === "delegation");
+    .filter(
+      (row) =>
+        row.role === "user" ||
+        row.role === "assistant" ||
+        row.role === "delegation" ||
+        row.role === "system",
+    );
 }
 
-function messagesAfterSeenCompletion(
-  messages: readonly Message[],
+function rowsAfterSeenCompletion(
+  rows: readonly PetChatRow[],
   longTasks: PetLongTaskSnapshot | null,
   workReceipts: PetWidgetReceiptState | null,
-): readonly Message[] {
-  if (!longTasks || !workReceipts) return messages;
+): readonly PetChatRow[] {
+  if (!longTasks || !workReceipts) return rows;
   const seenKeys = new Set(workReceipts.seenCompletionKeys);
   const seenTaskIds = new Set(
     longTasks.tasks.flatMap((task) => {
@@ -91,19 +66,19 @@ function messagesAfterSeenCompletion(
       return completedAt <= workReceipts.baselineAt || seenKeys.has(completionKey) ? [task.id] : [];
     }),
   );
-  if (seenTaskIds.size === 0) return messages;
+  if (seenTaskIds.size === 0) return rows;
 
+  // A completion is Mimi's message about the task's result.
   let latestSeenClosure = -1;
-  for (let index = 0; index < messages.length; index += 1) {
-    const message = messages[index];
-    if (message?.kind !== "user") continue;
-    const taskId = /^pet-closure:([^:]+):/u.exec(message.clientMessageId ?? "")?.[1];
-    if (taskId && seenTaskIds.has(taskId)) latestSeenClosure = index;
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index];
+    if (row?.role !== "assistant" || !row.work?.taskId) continue;
+    if (seenTaskIds.has(row.work.taskId)) latestSeenClosure = index;
   }
-  if (latestSeenClosure < 0) return messages;
+  if (latestSeenClosure < 0) return rows;
 
-  for (let index = latestSeenClosure + 1; index < messages.length; index += 1) {
-    if (messages[index]?.kind === "user") return messages.slice(index);
+  for (let index = latestSeenClosure + 1; index < rows.length; index += 1) {
+    if (rows[index]?.role === "user") return rows.slice(index);
   }
   return [];
 }
@@ -158,17 +133,8 @@ export function PetDesktopWindow({ variant = "docked" }: { variant?: PetDesktopW
       off?.();
     };
   }, [api, bubble]);
-  const {
-    state,
-    petSessionId,
-    chatState,
-    chatDispatch,
-    chatBusy,
-    setChatBusy,
-    delegationReceipts,
-    hostActionReceipts,
-    longTasks,
-  } = usePetState();
+  const { state, petSessionId, chatView, chatPending, chatDraft, chatBusy, submitChat, longTasks } =
+    usePetState();
   // The provider already runs the projection subscription + snapshot fetch, so
   // its `state` is reused here rather than opening a second projection
   // subscription in the widget window (which meant two getSnapshot IPCs, two
@@ -184,28 +150,21 @@ export function PetDesktopWindow({ variant = "docked" }: { variant?: PetDesktopW
   const bubbleContentRef = usePetBubbleMouse(bubble, panel, api.reportBubbleInteractive);
   const [activityListExpanded, setActivityListExpanded] = React.useState(false);
   const [draft, setDraft] = React.useState("");
-  const [chatError, setChatError] = React.useState<string | null>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const conversationEndRef = React.useRef<HTMLDivElement>(null);
-  const pendingDispatchesRef = React.useRef(0);
   const chatRows = React.useMemo(
     () =>
       selectMiniChatRows(
-        chatState.messages,
-        delegationReceipts,
-        state.projection?.workMemorySegments ?? [],
+        selectMimiChatRows({
+          view: chatView,
+          pending: chatPending,
+          draft: chatDraft,
+          sourceLabel: (from) => petChatSourceLabel(from, t),
+        }),
         longTasks,
         workReceipts,
-        hostActionReceipts,
       ),
-    [
-      chatState.messages,
-      delegationReceipts,
-      hostActionReceipts,
-      longTasks,
-      state.projection,
-      workReceipts,
-    ],
+    [chatView, chatPending, chatDraft, longTasks, workReceipts, t],
   );
 
   React.useEffect(() => {
@@ -235,38 +194,14 @@ export function PetDesktopWindow({ variant = "docked" }: { variant?: PetDesktopW
   const sendChat = async (): Promise<void> => {
     const message = draft.trim();
     if (!message || !petSessionId) return;
-    const clientMessageId = `pet-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
-    const queued = chatBusy || pendingDispatchesRef.current > 0;
-    pendingDispatchesRef.current += 1;
     setDraft("");
-    setChatError(null);
-    chatDispatch({
-      type: "user_message",
-      bucket: PET_CHAT_BUCKET,
-      text: message,
-      clientMessageId,
-      ...(queued ? { steerId: clientMessageId, pending: true } : {}),
+    // Her chat shows the message (and how the turn went) in every window.
+    await submitChat({
+      clientMessageId: newPetClientMessageId(),
+      message,
+      draft: message,
+      paths: [],
     });
-    setChatBusy(true);
-    try {
-      const result = await api.dispatch({ type: "chat", message, clientMessageId });
-      if (!result.ok) throw new Error(result.message ?? t("pet.chat.failed"));
-      if (result.type === "chat" && result.delegationError) {
-        throw new Error(result.delegationError);
-      }
-    } catch (error) {
-      setChatError(error instanceof Error ? error.message : t("pet.chat.failed"));
-    } finally {
-      chatDispatch({
-        type: "user_message",
-        bucket: PET_CHAT_BUCKET,
-        text: message,
-        clientMessageId,
-        pending: false,
-      });
-      pendingDispatchesRef.current = Math.max(0, pendingDispatchesRef.current - 1);
-      if (pendingDispatchesRef.current === 0) setChatBusy(false);
-    }
   };
 
   const workActivity = React.useMemo(
@@ -476,14 +411,29 @@ export function PetDesktopWindow({ variant = "docked" }: { variant?: PetDesktopW
                   )}
                   onOpen={() => openDelegation(row.delegation!.sessionId)}
                 />
+              ) : row.role === "system" ? (
+                <p
+                  key={row.id}
+                  className={cn(
+                    "px-1 text-center text-[10px]",
+                    row.error ? "text-status-err" : "text-muted-foreground",
+                  )}
+                  {...(row.error && { title: row.error })}
+                >
+                  {row.text}
+                </p>
               ) : (
                 <div
                   key={row.id}
                   className={
                     row.role === "user"
                       ? "ml-6 rounded-lg bg-primary px-2.5 py-1.5 text-primary-foreground"
-                      : "mr-6 rounded-lg bg-muted px-2.5 py-1.5"
+                      : cn(
+                          "mr-6 rounded-lg bg-muted px-2.5 py-1.5",
+                          row.progress && "bg-muted/50 text-muted-foreground",
+                        )
                   }
+                  {...(row.draft && { "data-pet-chat-draft": "true" })}
                 >
                   {row.source && (
                     <div className="mb-0.5 text-[9px] font-medium opacity-70">{row.source}</div>
@@ -493,7 +443,7 @@ export function PetDesktopWindow({ variant = "docked" }: { variant?: PetDesktopW
                   ) : (
                     <>
                       <p>{row.text}</p>
-                      {row.inputStatus && (
+                      {row.inputStatus && !row.failure && (
                         <p className="mt-1 text-[9px] opacity-70">
                           {t(
                             row.inputStatus === "merged"
@@ -502,13 +452,17 @@ export function PetDesktopWindow({ variant = "docked" }: { variant?: PetDesktopW
                           )}
                         </p>
                       )}
+                      {row.failure && (
+                        <p className="mt-1 text-[9px]" role="status">
+                          {row.failure.error}
+                        </p>
+                      )}
                     </>
                   )}
                 </div>
               ),
             )}
             {chatBusy && <p className="text-muted-foreground">{t("pet.widget.replying")}</p>}
-            {chatError && <p className="text-status-err">{chatError}</p>}
             <div ref={conversationEndRef} />
           </div>
 

@@ -14,6 +14,7 @@ import type {
   PetLongTaskSnapshot,
 } from "@cjhyy/code-shell-pet";
 import type { PetChatAttachment } from "../shared/pet-chat-attachments";
+import type { MimiChatChange, MimiChatPage, MimiChatReadInput } from "../shared/mimi-chat";
 import type {
   MimiBubbleOpenRequest,
   MimiPresencePatch,
@@ -67,38 +68,8 @@ export interface PetDelegationReceiptGroup {
   createdAt: number;
 }
 
-export type PetChatEvent =
-  | {
-      kind: "user-submitted";
-      clientMessageId: string;
-      message: string;
-      /** Attachments shown in the Mimi chat bubble; bytes remain on disk. */
-      attachments?: PetChatAttachment[];
-      createdAt: number;
-      origin?: {
-        channel: string;
-        target: string;
-        senderId: string;
-        messageId?: string;
-      };
-    }
-  | ({ kind: "delegation-started" } & PetDelegationReceiptGroup)
-  | {
-      kind: "transcript-updated";
-      source: "long-task-closure";
-      taskId: string;
-      createdAt: number;
-    }
-  | {
-      kind: "host-action-completed";
-      clientMessageId: string;
-      message: string;
-      createdAt: number;
-      /** The host receipt is the only user-facing truth for this turn. */
-      replaceAssistant?: boolean;
-      /** Channel shown in the separate delivery-status tip. */
-      deliveryChannel?: string;
-    };
+/** Lines just written to Mimi's chat (only after they are on disk). */
+export type PetChatEvent = { kind: "chat-lines" } & MimiChatChange;
 
 export type PetSessionRunState = "dormant" | "idle" | "queued" | "running" | "terminal" | "unknown";
 
@@ -409,6 +380,8 @@ export interface PetApi {
   openSession(request: PetOpenSessionRequest): Promise<PetOpenSessionResult>;
   dispatch(command: PetDispatchCommand): Promise<PetDispatchResult>;
   onChatEvent?(listener: (event: PetChatEvent) => void): () => void;
+  /** A page of Mimi's chat: the newest rows, or those before `beforeSeq`. */
+  readChat?(input?: MimiChatReadInput): Promise<MimiChatPage>;
   getAttentionSnapshot(): Promise<PetAttentionSnapshot>;
   onAttentionEvent(listener: (event: PetAttentionEvent) => void): () => void;
   setActiveSession(sessionId: string | null): Promise<{ ok: true }>;
@@ -516,6 +489,8 @@ export function createPetApi(
       ipcRenderer.on("pet:chat-event", handler);
       return () => ipcRenderer.removeListener("pet:chat-event", handler);
     },
+    readChat: (input) =>
+      ipcRenderer.invoke("pet:chat-read", input ?? {}) as Promise<MimiChatPage>,
     onProjectionEvent: (listener) => {
       const handler = (_event: unknown, payload: unknown): void =>
         listener(payload as PetProjectionEvent);

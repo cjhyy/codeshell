@@ -1,4 +1,5 @@
 import type { MimiReplyOperations } from "../shared/mimi-gateway-turn.js";
+import type { MimiChatWorkerOperations } from "../shared/mimi-chat.js";
 import type { ProfileWorkerReads } from "../shared/profile-library.js";
 import type { AgentDefinitionReads } from "../shared/agent-definitions.js";
 type WorkerViews = ActivityReads & ProfileWorkerReads & AgentDefinitionReads;
@@ -28,6 +29,7 @@ export interface ActivityHistoryWorkerRequest {
     | "externalHistory"
     | "externalMemoryIndex"
     | keyof MimiReplyOperations
+    | keyof MimiChatWorkerOperations
     | "mimiSummaryInput"
     | "mimiSegmentWindow"
     | "mimiSegmentMessages"
@@ -93,6 +95,14 @@ export class ActivityHistoryWorker {
     input: MimiReplyOperations[K]["input"],
     permit?: Int32Array,
   ): Promise<MimiReplyOperations[K]["result"]> {
+    return this.request(method, input, permit);
+  }
+  /** Mimi's chat log; runs beside, not behind, this worker's FIFO. */
+  mimiChat<K extends keyof MimiChatWorkerOperations>(
+    method: K,
+    input: MimiChatWorkerOperations[K]["input"],
+    permit?: Int32Array,
+  ): Promise<MimiChatWorkerOperations[K]["result"]> {
     return this.request(method, input, permit);
   }
   mimiSummaryInput(sessionId: string): Promise<string | null> {
@@ -190,6 +200,8 @@ export class ActivityHistoryWorker {
         method === "mimiExternalActivity" ||
         method === "mimiRecentSessions" ||
         method === "focusDigests" ||
+        method === "mimi/chat.read" ||
+        method === "mimi/chat.turnProgress" ||
         method === "externalMemoryIndex" ||
         method === "activity/runs" ||
         method === "profiles/list",
