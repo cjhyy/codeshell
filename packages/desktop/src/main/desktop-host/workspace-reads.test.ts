@@ -1,12 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
-import { execFile, execFileSync } from "node:child_process";
-import { EventEmitter, once } from "node:events";
+import { execFileSync } from "node:child_process";
 import {
   chmod,
   mkdir,
   mkdtemp,
   open,
-  readFile,
   readdir,
   realpath,
   rm,
@@ -17,13 +15,13 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { createHubFiles } from "../../../../server/src/hub/files.js";
-import { DesktopHostErrors, type RpcResponse } from "../../shared/desktop-host-protocol.js";
+import { DesktopHostErrors } from "../../shared/desktop-host-protocol.js";
 import { getProjectStore } from "../project-store.js";
 import type { HostRequestContext } from "./authority.js";
-import { DesktopHostServer } from "./server.js";
-import { readCurrentWorkspace, workspaceReads } from "./workspace-reads.js";
+import { desktopFileRpc, FileRpcPort } from "./__fixtures__/workspace-file-rpc.js";
+import { runWindowsWorkspaceAclFixture } from "./__fixtures__/workspace-windows-acl.js";
+import { readCurrentWorkspace } from "./workspace-reads.js";
 
 const context: HostRequestContext = {
   documentSignal: new AbortController().signal,
@@ -42,39 +40,6 @@ test("an in-flight file read cannot return after a project root is unmounted and
     }),
   ).rejects.toThrow("revoked");
 });
-
-class FileRpcPort extends EventEmitter {
-  start() {}
-
-  close() {
-    this.emit("close");
-  }
-
-  postMessage(message: RpcResponse) {
-    this.emit("response", message);
-  }
-}
-
-function desktopFileRpc(port: FileRpcPort, signal?: AbortSignal) {
-  let id = 0;
-  async function rpc(method: string, params: Record<string, unknown>): Promise<RpcResponse> {
-    const response = once(port, "response", { signal });
-    port.emit("message", { data: { jsonrpc: "2.0", id: ++id, method, params }, ports: [] });
-    const [reply] = await response;
-    return reply;
-  }
-  const host = new DesktopHostServer(
-    "test",
-    new Map(
-      workspaceReads(
-        async () => [],
-        () => {},
-      ),
-    ),
-  );
-  host.bind(context.identity, port);
-  return { rpc };
-}
 
 test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   "Desktop file RPC traverses POSIX search-only ancestors without enumerating them",
@@ -119,100 +84,7 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
 
 test.skipIf(process.platform !== "win32")(
   "Desktop file RPC traverses a Windows ACL that denies listing the parent",
-  async () => {
-    const temporary = await mkdtemp(join(tmpdir(), "cs-workspace-windows-acl-"));
-    const cwd = join(await realpath(temporary), "workspace");
-    const parentName = "search-only";
-    const parent = join(cwd, parentName);
-    const directory = join(parent, "readable");
-    const file = join(directory, "notes.txt");
-    const savedAcl = join(temporary, "original.acl");
-    const restoredAcl = join(temporary, "restored.acl");
-    const probe = join(temporary, "probe.cjs");
-    const port = new FileRpcPort();
-    const exec = promisify(execFile);
-    let originalAcl: Buffer | undefined;
-    async function run(stage: string, executable: string, args: string[]) {
-      try {
-        // Seven native calls and the RPC deadline fit inside the shard's 30s
-        // test budget, with time left for filesystem cleanup on failure.
-        return (await exec(executable, args, { cwd, windowsHide: true, timeout: 3_000 })).stdout;
-      } catch (error) {
-        throw new Error("Windows ACL fixture: " + stage + " failed", { cause: error });
-      }
-    }
-    try {
-      await mkdir(directory, { recursive: true });
-      await run("initialize repository", "git", ["init", "-q"]);
-      await writeFile(file, "known entry");
-      const project = await getProjectStore().createFromPath(cwd);
-      const root = { owner: { projectId: project.id }, rootId: project.primaryRootId };
-      await writeFile(
-        probe,
-        `
-          const assert = require("node:assert/strict");
-          const fs = require("node:fs");
-          const [parent, child, file] = process.argv.slice(2);
-          assert.throws(() => fs.readdirSync(parent), { code: "EACCES" });
-          assert.ok(fs.lstatSync(parent).isDirectory());
-          assert.ok(fs.statSync(fs.realpathSync(file)).isFile());
-          assert.equal(fs.readFileSync(file, "utf8"), "known entry");
-          assert.deepEqual(fs.readdirSync(child), ["notes.txt"]);
-          fs.promises.realpath(file).catch((error) => {
-            console.error(error);
-            process.exitCode = 1;
-          });
-        `,
-      );
-      const user = await run("get current user SID", "whoami.exe", ["/user", "/fo", "csv", "/nh"]);
-      const sid = user.trim().match(/,"(S-1-(?:\d+-)+\d+)"$/)?.[1];
-      if (!sid) throw new Error("Windows ACL fixture: whoami did not report a user SID");
-
-      // Save by relative name so /restore targets just this entry under cwd.
-      // RD is ListDirectory. Omitting inheritance flags keeps the deny on the
-      // parent, so the runner's user can still reach the child by name.
-      await run("save parent DACL", "icacls.exe", [parentName, "/save", savedAcl]);
-      const backup = await readFile(savedAcl);
-      expect(backup.toString("utf16le")).toMatch(/^\uFEFF?search-only\r?\nD:/);
-      originalAcl = backup;
-      console.info("Windows ACL fixture: applying parent enumeration deny");
-      await run("deny parent enumeration", "icacls.exe", [
-        parentName,
-        "/deny",
-        "*" + sid + ":(RD)",
-      ]);
-
-      // Check the baseline primitives with Node as well as Bun's actual RPC path.
-      await run("probe Node filesystem access", "node", [probe, parent, directory, file]);
-      await expect(readdir(parent)).rejects.toMatchObject({ code: "EACCES" });
-      console.info(
-        "Windows ACL fixture: Node and Bun confirmed access policy; exercising Desktop RPC",
-      );
-      const { rpc } = desktopFileRpc(port, AbortSignal.timeout(4_000));
-      expect(await rpc("initialize", { protocolVersions: ["2.0"] })).toHaveProperty("result");
-      expect([
-        await rpc("files/exists", { ...root, path: file }),
-        await rpc("files/read", { ...root, path: file }),
-        await rpc("files/list", { ...root, dir: directory }),
-        await rpc("files/list", { ...root, dir: parent }),
-      ]).toMatchObject([
-        { result: true },
-        { result: { path: file, text: "known entry" } },
-        { result: [{ path: file, name: "notes.txt", isDirectory: false }] },
-        { error: { code: -32603 } },
-      ]);
-    } finally {
-      port.close();
-      if (originalAcl) {
-        console.info("Windows ACL fixture: restoring parent DACL");
-        await run("restore parent DACL", "icacls.exe", [cwd, "/restore", savedAcl]);
-        await run("verify restored parent DACL", "icacls.exe", [parentName, "/save", restoredAcl]);
-        expect(await readFile(restoredAcl)).toEqual(originalAcl);
-      }
-      await rm(temporary, { recursive: true, force: true });
-    }
-    console.info("Windows ACL fixture: Desktop RPC assertions passed and parent DACL was restored");
-  },
+  runWindowsWorkspaceAclFixture,
 );
 
 test("Desktop file RPC and Hub HTTP enforce their own grants on the same workspace", async () => {
