@@ -3843,6 +3843,71 @@ describe("PetDispatchService", () => {
     expect(calls).toEqual(["agent/run", "agent/steer"]);
   });
 
+  test("shows a follower as merged once the running turn takes it in, not when it ends", async () => {
+    const firstRun = deferred<{ ok: true; result: { text: string } }>();
+    const runStarted = deferred<void>();
+    const steerRequested = deferred<void>();
+    let outbound:
+      | ((line: string, snapshotEntry?: { sessionId: string; event: unknown }) => void)
+      | undefined;
+    const states: Array<[string, string | null]> = [];
+    const service = new PetDispatchService({
+      metadata: { ensure: async () => ({ petSessionId: "pet-one" }) },
+      aggregator: {
+        getSnapshot: () => snapshot,
+        resolveNavigation: async () => ({ status: "not-found" }),
+      },
+      chatInputState: (id, state) => states.push([id, state]),
+      worker: {
+        subscribeOutbound: (listener) => {
+          outbound = listener;
+          return () => undefined;
+        },
+        requestWorker: async (method, params, lifecycle) => {
+          if (method === "agent/run") {
+            lifecycle.onSteerReady?.();
+            runStarted.resolve();
+            return firstRun.promise;
+          }
+          if (method === "agent/steer") {
+            steerRequested.resolve(undefined);
+            outbound?.("", {
+              sessionId: "pet-one",
+              event: { type: "steer_injected", id: params.id, text: params.text },
+            });
+            return { ok: true, result: { accepted: true } };
+          }
+          throw new Error(`unexpected worker method: ${method}`);
+        },
+      },
+      hostCwd: "/safe/pet",
+    });
+
+    const leader = service.dispatch({
+      type: "chat",
+      message: "first",
+      clientMessageId: "wechat-1",
+      source: imSource("user-one"),
+    });
+    await runStarted.promise;
+    const follower = service.dispatch({
+      type: "chat",
+      message: "and also this",
+      clientMessageId: "wechat-2",
+      source: imSource("user-one"),
+    });
+    await steerRequested.promise;
+    // Her turn is still running, and her chat already shows the message in it.
+    expect(states).toEqual([
+      ["wechat-2", "queued"],
+      ["wechat-2", "merged"],
+    ]);
+    firstRun.resolve({ ok: true, result: { text: "combined reply" } });
+    await leader;
+    expect(await follower).toMatchObject({ inputDisposition: "steered" });
+    expect(states).toHaveLength(2);
+  });
+
   type MergeRunResult = { ok: true; result: { text: string } };
 
   /** Fake worker for turns whose follow-ups arrive while Mimi prepares or runs. */
