@@ -13,7 +13,14 @@ export interface DiskSessionMeta {
   provider?: string;
   /** Explicit configured text connection persisted by the Session's last native run. */
   modelConnectionId?: string;
+  /**
+   * Catalog position: the directory's mtime (or, with orderBy "activity", the
+   * last run activity). A directory's mtime moves on bookkeeping writes too,
+   * so it is not when the Session was last worked on: see activityAt.
+   */
   updatedAt: number;
+  /** When the Session's latest run or status change happened (state runActivityAt, else startedAt). */
+  activityAt?: number;
   /** Durable creation time, when supplied by the engine's state schema. */
   createdAt?: number;
   /** Sub-agents require an explicit parent query or the host's includeSubagents scan. */
@@ -133,6 +140,7 @@ export function projectDiskSessionState(
   const timestamp = (value: unknown) =>
     typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
   const createdAt = timestamp(state.startedAt);
+  const activityAt = timestamp(state.runActivityAt) ?? createdAt;
   const description = origin === "subagent" ? subagentDescription(state) : undefined;
   return {
     id,
@@ -160,6 +168,7 @@ export function projectDiskSessionState(
       (typeof state.title === "string" && state.title ? state.title : undefined) ??
       (typeof state.summary === "string" && state.summary ? state.summary : id),
     updatedAt: orderBy === "activity" ? (timestamp(state.runActivityAt) ?? createdAt ?? 0) : mtime,
+    ...(activityAt !== undefined ? { activityAt } : {}),
     ...(createdAt !== undefined ? { createdAt } : {}),
     origin,
     ...(typeof childParentId === "string" && childParentId

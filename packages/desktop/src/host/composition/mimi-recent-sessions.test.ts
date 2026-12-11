@@ -443,3 +443,51 @@ test("the mobile drawer pages older CLI sessions across identical activity times
     f.done();
   }
 });
+
+test("Claude sessions show their last message time and still page by file time", async () => {
+  const f = fixture();
+  const scopes = { claude: everywhere, codex: null };
+  const said = (i: number) => NOW - 3 * 86_400_000 + i * 1_000;
+  try {
+    // Idle terminal sessions: the CLI keeps rewriting bookkeeping, so every
+    // file was touched within the hour although nobody spoke for days.
+    for (let i = 0; i < 42; i++) {
+      const id = "bbbbbbbb-bbbb-4bbb-8bbb-" + String(i).padStart(12, "0");
+      write(
+        join(f.claudeHome, "projects", "-work-app", `${id}.jsonl`),
+        lines(
+          {
+            type: "user",
+            cwd: "/work/app",
+            sessionId: id,
+            entrypoint: "cli",
+            timestamp: new Date(said(i)).toISOString(),
+            message: { role: "user", content: `task ${i}` },
+          },
+          { type: "cost-state", sessionId: id, totalCostUSD: 0 },
+        ),
+        // File times run against message times: paging must follow the files.
+        NOW - i * 60_000,
+      );
+    }
+    const first = externalSessionPage({ source: "claude" }, scopes, f);
+    const rest = externalSessionPage(first.next!, scopes, f);
+    const rows = [...first.sessions, ...rest.sessions];
+    expect(rest.next).toBeNull();
+    expect(new Set(rows.map((row) => row.sessionId)).size).toBe(42);
+    for (const row of rows) expect(row.lastActiveAt).toBe(said(Number(row.sessionId.slice(-12))));
+
+    const snapshot = await readMimiRecentSessions({
+      scopes,
+      sinceDays: 7,
+      now: NOW,
+      claudeHome: f.claudeHome,
+      codexHome: f.codexHome,
+      claudeAgents: async () => "[]",
+    });
+    expect(snapshot.sessions.length).toBeGreaterThan(0);
+    for (const row of snapshot.sessions) expect(row.lastActiveAt).toBeLessThan(NOW - 86_400_000);
+  } finally {
+    f.done();
+  }
+});

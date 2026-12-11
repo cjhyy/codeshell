@@ -3,6 +3,7 @@ import {
   type RendererProjectPathOptions,
 } from "../renderer-project-path.js";
 import {
+  readLinkedSessionMode,
   resolveLinkedSessionFromDisk,
   type LinkedSessionResolverOptions,
 } from "./linked-session-resolver.js";
@@ -18,12 +19,14 @@ import type { RoomModeAuthorityDeps } from "./room-mode-authority.js";
  *   client-supplied cwd never authorizes itself.
  * - The session must exist in the CLI's own on-disk records under exactly the
  *   requested id, kind and cwd.
+ * - The mode the CLI last ran it in comes from that same record.
  */
 export function desktopRoomModeHostBoundary(
   options: { paths?: RendererProjectPathOptions; sessions?: LinkedSessionResolverOptions } = {},
-): Pick<RoomModeAuthorityDeps, "requireProjectPath" | "resolveSession"> {
+): Pick<RoomModeAuthorityDeps, "requireProjectPath" | "resolveSession" | "sessionMode"> {
   return {
     requireProjectPath: (cwd) => requireRendererLinkedSessionPath(cwd, options.paths),
     resolveSession: (target) => resolveLinkedSessionFromDisk(target, options.sessions),
+    sessionMode: (target) => readLinkedSessionMode(target, options.sessions),
   };
 }

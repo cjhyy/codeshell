@@ -37,6 +37,8 @@ function fixture(
     decide?: (approval: RoomModeApproval, signal: AbortSignal) => Promise<Decision>;
     approvalTimeoutMs?: number;
     validateModel?: (key: string, kind: string) => Promise<void>;
+    /** The mode the CLI's own record says it last ran the session in. */
+    sessionMode?: "default" | "acceptEdits" | "bypassPermissions";
   } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "room-mode-authority-"));
@@ -47,6 +49,7 @@ function fixture(
   const stateChanges: string[] = [];
   let projectAuthorized = true;
   let trusted: unknown[] = options.trusted ?? [];
+  let recordedMode = options.sessionMode;
   let decide = options.decide ?? (async (): Promise<Decision> => ({ approved: true }));
   /** The CLI's on-disk session records (what the Host resolver would find). */
   let sessions: LinkedSessionTarget[] = ["thread-1", "thread-codex", "thread-stored"].flatMap(
@@ -106,6 +109,7 @@ function fixture(
       return realpathSync(cwd);
     },
     resolveSession: (target) => resolveSession(target),
+    sessionMode: () => recordedMode,
     trustedClaudeWorkspaces: async () => trusted,
     requestApproval: (approval, _requester, signal) => {
       approvals.push(approval);
@@ -147,16 +151,81 @@ function fixture(
     setOnline: (value: boolean) => (online = value),
     setProjectAuthorized: (value: boolean) => (projectAuthorized = value),
     setTrusted: (value: unknown[]) => (trusted = value),
+    setRecordedMode: (value: typeof recordedMode) => (recordedMode = value),
     setDecide: (value: typeof decide) => (decide = value),
     open: (
-      mode: "default" | "acceptEdits" | "bypassPermissions",
+      mode: "default" | "acceptEdits" | "bypassPermissions" | undefined,
       kind: "claude-code" | "codex" = "claude-code",
       who = requester(),
-    ) => authority.openSession({ sessionId: "thread-1", cwd: project, kind, mode, requester: who }),
+    ) =>
+      authority.openSession({
+        sessionId: "thread-1",
+        cwd: project,
+        kind,
+        ...(mode ? { mode } : {}),
+        requester: who,
+      }),
   };
 }
 
 describe("RoomModeAuthority", () => {
+  describe("an open that names no mode", () => {
+    test("starts a new room in the mode the CLI last ran the session in", async () => {
+      const f = fixture({ sessionMode: "acceptEdits" });
+      const result = await f.open(undefined);
+      expect(result).toMatchObject({ mode: "acceptEdits", requestedMode: "acceptEdits" });
+      expect(f.starts).toEqual([{ roomId: result.roomId, mode: "acceptEdits", cwd: f.project }]);
+    });
+
+    test("starts in default when the CLI recorded no mode", async () => {
+      const f = fixture();
+      const result = await f.open(undefined);
+      expect(result.mode).toBe("default");
+      expect(f.approvals).toEqual([]);
+    });
+
+    for (const kind of ["claude-code", "codex"] as const)
+      test(`${kind}: a session the CLI already ran in bypass resumes in bypass without a card`, async () => {
+        const f = fixture({ sessionMode: "bypassPermissions" });
+        const result = await f.open(undefined, kind);
+        expect(result).toMatchObject({ mode: "bypassPermissions", approved: false });
+        expect(f.approvals).toEqual([]);
+        expect(f.starts).toEqual([
+          { roomId: result.roomId, mode: "bypassPermissions", cwd: f.project },
+        ]);
+      });
+
+    test("keeps a running room's mode instead of switching it", async () => {
+      const f = fixture();
+      const running = await f.open("acceptEdits");
+      // The CLI's record now says something else; the process is not restarted.
+      f.setRecordedMode("default");
+      const reopened = await f.open(undefined);
+      expect(reopened).toMatchObject({ roomId: running.roomId, mode: "acceptEdits" });
+      expect(reopened.changed).toBe(false);
+      expect(f.starts).toHaveLength(1);
+    });
+
+    test("a stopped room resumes in the mode the CLI last ran the session in", async () => {
+      const f = fixture();
+      // An older phone opened this session in default; since then the owner
+      // ran it in bypass in a terminal.
+      const room = await f.open("default");
+      f.manager.close(room.roomId);
+      f.setRecordedMode("bypassPermissions");
+      const reopened = await f.open(undefined);
+      expect(reopened).toMatchObject({ roomId: room.roomId, mode: "bypassPermissions" });
+      expect(f.approvals).toEqual([]);
+    });
+  });
+
+  test("an explicit bypass for a session the CLI already ran in bypass needs no card", async () => {
+    const f = fixture({ sessionMode: "bypassPermissions" });
+    const result = await f.open("bypassPermissions");
+    expect(result).toMatchObject({ mode: "bypassPermissions", approved: false });
+    expect(f.approvals).toEqual([]);
+  });
+
   for (const kind of ["claude-code", "codex"] as const)
     for (const mode of ["default", "acceptEdits"] as const)
       test(`${kind} ${mode} is applied as chosen without a Host card`, async () => {

@@ -261,7 +261,8 @@ export interface RemoteApp {
   /** Selected CC CLI (Claude Code / Codex). Switching re-probes + re-lists. */
   ccCliKind: CcCliKind;
   setCcCliKind: (kind: CcCliKind) => void;
-  openCcSession: (sessionId: string, cwd: string, mode: PermissionMode, kind?: CcCliKind) => void;
+  /** Without `mode` the Host keeps the room's mode, else the mode the CLI last ran the session in. */
+  openCcSession: (sessionId: string, cwd: string, mode?: PermissionMode, kind?: CcCliKind) => void;
   /** Start a new Host-hosted CLI conversation (roomCreate capability), then view it. */
   createCcRoom?: (cwd: string, kind: CcCliKind, mode?: PermissionMode) => void;
   ccRoomCreateSupported?: boolean;
@@ -271,7 +272,8 @@ export interface RemoteApp {
   setCcRoomPermissionMode?: (mode: PermissionMode) => void;
   /** This tab's in-flight CLI open / mode switch, until the Host answers. */
   ccModeRequest?: {
-    mode: PermissionMode;
+    /** Absent: an open that keeps the Host's mode. */
+    mode?: PermissionMode;
     switching: boolean;
     modelKey?: string | null;
     takeOver?: true;
@@ -2946,7 +2948,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   );
 
   const openCcSession = useCallback(
-    (sessionId: string, cwd: string, mode: PermissionMode, kind = ccCliKindRef.current) => {
+    (sessionId: string, cwd: string, mode?: PermissionMode, kind = ccCliKindRef.current) => {
       if (optionsRef.current.externalCliSessions === false) return;
       if (!socketOnlineRef.current) {
         setNotice(t("mobile.connection.offlineTitle"));
@@ -2961,16 +2963,16 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         requestId,
         sessionId,
         cwd,
-        mode,
+        ...(mode ? { mode } : {}),
         revision: conversationRevisionRef.current,
         switching: false,
       };
-      setCcModeRequest({ mode, switching: false });
+      setCcModeRequest({ ...(mode ? { mode } : {}), switching: false });
       const sent = socket.send({
         type: "ccRoom.openSession",
         sessionId,
         cwd,
-        mode,
+        ...(mode ? { mode } : {}),
         kind,
         requestId,
         // View only (the CLI starts on the first send) + backlog in the reply.

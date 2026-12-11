@@ -1218,6 +1218,10 @@ export class RoomManager extends RoomHistoryReader {
    * Plan opening an external session's room under `mode` without changing
    * anything. Throws for a cwd that differs from the room's bound directory,
    * an occupied external session, or a busy room whose mode would change.
+   *
+   * Without `mode` the session continues as it last ran: a running process
+   * keeps its mode; otherwise `inheritedMode` (the mode the CLI last ran this
+   * session in) applies, else the room's stored mode, else default.
    */
   planSessionOpen(input: {
     roomId?: string;
@@ -1225,13 +1229,14 @@ export class RoomManager extends RoomHistoryReader {
     sessionId: string;
     cwd: string;
     kind: RoomKind;
-    mode: RoomPermissionMode;
+    mode?: RoomPermissionMode;
+    inheritedMode?: RoomPermissionMode;
     /** See RoomSessionOpenPlan.view. Not combinable with a model change. */
     view?: boolean;
   }): RoomSessionOpenPlan {
     const { sessionId, kind } = input;
     const view = input.view === true;
-    let mode = input.mode;
+    let mode = input.mode ?? input.inheritedMode ?? "default";
     if (view && input.modelKey !== undefined) throw new Error("查看 CLI 会话时不能切换模型。");
     if (
       input.modelKey !== undefined &&
@@ -1268,6 +1273,11 @@ export class RoomManager extends RoomHistoryReader {
       throw new Error("该 CLI 会话已绑定到另一个目录，不能在当前目录打开。");
     const liveMode = this.liveMode(existing.id);
     const observing = existing.linkedSessionMode === "observe-only";
+    // No mode asked for: a running process keeps its mode; otherwise the mode
+    // the CLI last ran the session in (it may have run elsewhere since), else
+    // the room's stored one.
+    if (input.mode === undefined)
+      mode = liveMode ?? input.inheritedMode ?? existing.permissionMode;
     // A model-only request must never apply an old client's permission snapshot.
     if (input.modelKey !== undefined) {
       if (observing) throw new Error("此 CLI 会话仅供查看，无法切换模型。");

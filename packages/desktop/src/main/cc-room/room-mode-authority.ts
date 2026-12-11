@@ -56,6 +56,12 @@ export interface RoomModeAuthorityDeps {
    */
   resolveSession: (target: Readonly<LinkedSessionTarget>) => LinkedSessionTarget | null | undefined;
   /**
+   * The mode the CLI itself last ran this session in, from its own on-disk
+   * record. An open that names no mode starts a new room in it, and a session
+   * the owner already ran in bypass is not asked about bypass again.
+   */
+  sessionMode?: (target: Readonly<LinkedSessionTarget>) => RoomPermissionMode | undefined;
+  /**
    * Host-managed Claude Code allowlist (user settings only). Project files
    * are deliberately not consulted: a repository cannot grant itself bypass.
    */
@@ -136,8 +142,11 @@ export function modeTakesEffect(kind: RoomKind): string {
  * Host decision for an external CLI room's spawn-time permission mode.
  *
  * - default / acceptEdits are applied as chosen.
+ * - An open that names no mode keeps the room's mode, or starts a new room in
+ *   the mode the CLI last ran the session in (see sessionMode).
  * - bypassPermissions is applied when the cwd is on the Host-managed Claude
- *   Code allowlist (Codex has none), or after a one-time high-risk approval
+ *   Code allowlist (Codex has none), when the CLI's own record shows the
+ *   session already ran in bypass, or after a one-time high-risk approval
  *   minted here and bound to the exact room, session, cwd, kind, old/new mode,
  *   requester and room revision. A denial, timeout, cancellation or delivery
  *   failure leaves the room untouched and is reported, never downgraded.
@@ -260,7 +269,8 @@ export class RoomModeAuthority {
     sessionId: string;
     cwd: string;
     kind: RoomKind;
-    mode: RoomPermissionMode;
+    /** Omitted: keep the room's mode, else the mode the CLI last ran it in. */
+    mode?: RoomPermissionMode;
     /** View-only open: never starts or replaces a CLI process (see planSessionOpen). */
     view?: boolean;
     requester: RoomModeRequester;
@@ -303,13 +313,15 @@ export class RoomModeAuthority {
       // still alive refuses it before any card is shown.
       await this.deps.roomManager.settleSessionRoom(input.sessionId, input.kind);
       assertRequester();
+      const recorded = this.recordedMode(input);
       const plan = this.deps.roomManager.planSessionOpen({
         roomId: input.roomId,
         modelKey: input.modelKey,
         sessionId: input.sessionId,
         cwd,
         kind: input.kind,
-        mode: input.mode,
+        ...(input.mode ? { mode: input.mode } : {}),
+        ...(recorded ? { inheritedMode: recorded } : {}),
         ...(input.view ? { view: true } : {}),
       });
       const bypass = !plan.observing && plan.toMode === "bypassPermissions";
@@ -325,7 +337,8 @@ export class RoomModeAuthority {
         if (previousGrant && grantCovers(previousGrant, target)) {
           grant = previousGrant;
         } else {
-          if (!(await this.isTrusted(plan.kind, plan.cwd))) {
+          // The owner already runs this session in bypass: no second ask.
+          if (recorded !== "bypassPermissions" && !(await this.isTrusted(plan.kind, plan.cwd))) {
             await this.approve(plan, requester);
             approved = true;
           }
@@ -373,7 +386,7 @@ export class RoomModeAuthority {
         // a grant installed by another operation since is not ours to remove.
         if (result.mode !== "bypassPermissions" && this.grants.get(plan.roomId) === previousGrant)
           this.grants.delete(plan.roomId);
-        return { ...result, requestedMode: input.mode, approved };
+        return { ...result, requestedMode: input.mode ?? plan.toMode, approved };
       } catch (error) {
         // Roll back only this operation's own grant, and only if it is still
         // the installed one.
@@ -385,6 +398,22 @@ export class RoomModeAuthority {
       }
     } finally {
       if (this.latest.get(requester.key) === token) this.latest.delete(requester.key);
+    }
+  }
+
+  private recordedMode(input: {
+    sessionId: string;
+    cwd: string;
+    kind: RoomKind;
+  }): RoomPermissionMode | undefined {
+    try {
+      return this.deps.sessionMode?.({
+        externalSessionId: input.sessionId,
+        cwd: input.cwd,
+        kind: input.kind,
+      });
+    } catch {
+      return undefined;
     }
   }
 

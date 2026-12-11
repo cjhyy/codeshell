@@ -2,9 +2,15 @@ import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { encodeCwd, findCodexRolloutFile } from "@cjhyy/code-shell-capability-coding/orchestration";
-import type { LinkedSessionTarget, RoomKind } from "@cjhyy/code-shell-server/mobile-remote";
+import type {
+  LinkedSessionTarget,
+  RoomKind,
+  RoomPermissionMode,
+} from "@cjhyy/code-shell-server/mobile-remote";
 
 const MAX_CLAUDE_IDENTITY_BYTES = 256 * 1024;
+/** How far back from a transcript's end the last recorded mode is looked for. */
+const MAX_MODE_TAIL_BYTES = 2 * 1024 * 1024;
 const SAFE_EXTERNAL_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
 
 export interface LinkedSessionResolverOptions {
@@ -47,6 +53,98 @@ export function resolveLinkedSessionFromDisk(
     cwd: resolve(identity.cwd),
     kind: target.kind,
   };
+}
+
+/**
+ * The permission mode the CLI itself last ran this session in, read from the
+ * session's own record: Claude Code stamps `permissionMode` on every user
+ * message, Codex writes a `turn_context` (with its sandbox) at every turn.
+ * Undefined when the session is unknown or has no such record yet (only
+ * `/clear`, say). Modes CodeShell does not run (plan, auto) read as default.
+ */
+export function readLinkedSessionMode(
+  target: Readonly<LinkedSessionTarget>,
+  options: LinkedSessionResolverOptions = {},
+): RoomPermissionMode | undefined {
+  if (!validTarget(target)) return undefined;
+  const cwd = resolve(target.cwd);
+  const file =
+    target.kind === "claude-code"
+      ? join(
+          options.claudeHome ?? join(homedir(), ".claude"),
+          "projects",
+          encodeCwd(cwd),
+          `${target.externalSessionId}.jsonl`,
+        )
+      : findCodexRolloutFile(
+          options.codexHome ?? join(homedir(), ".codex"),
+          cwd,
+          target.externalSessionId,
+        );
+  if (!file || !isRegularFile(file)) return undefined;
+  const lines = readBoundedTail(file, MAX_MODE_TAIL_BYTES);
+  if (!lines) return undefined;
+  const marker = target.kind === "claude-code" ? '"permissionMode"' : '"turn_context"';
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index]!;
+    if (!line.includes(marker)) continue;
+    let record: unknown;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const mode = target.kind === "claude-code" ? claudeRecordMode(record) : codexRecordMode(record);
+    if (mode) return mode;
+  }
+  return undefined;
+}
+
+function claudeRecordMode(record: unknown): RoomPermissionMode | undefined {
+  if (!record || typeof record !== "object" || Array.isArray(record)) return undefined;
+  const value = (record as { permissionMode?: unknown }).permissionMode;
+  if (typeof value !== "string") return undefined;
+  return value === "bypassPermissions" || value === "acceptEdits" ? value : "default";
+}
+
+/** Inverse of the room's spawn mapping (codex-room-agent sandboxForMode). */
+function codexRecordMode(record: unknown): RoomPermissionMode | undefined {
+  if (!record || typeof record !== "object" || Array.isArray(record)) return undefined;
+  const { type, payload } = record as { type?: unknown; payload?: unknown };
+  if (type !== "turn_context" || !payload || typeof payload !== "object") return undefined;
+  const { sandbox_policy: sandbox, permission_profile: profile } = payload as {
+    sandbox_policy?: { type?: unknown };
+    permission_profile?: { type?: unknown };
+  };
+  const kind = sandbox?.type;
+  if (kind === "danger-full-access") return "bypassPermissions";
+  if (kind === "workspace-write") return "acceptEdits";
+  if (kind === "read-only") return "default";
+  return profile?.type === "disabled" ? "bypassPermissions" : undefined;
+}
+
+/** The complete lines in a file's last `maximum` bytes. */
+function readBoundedTail(file: string, maximum: number): string[] | null {
+  let fd: number;
+  try {
+    fd = openSync(file, "r");
+  } catch {
+    return null;
+  }
+  try {
+    const size = statSync(file).size;
+    const start = Math.max(0, size - maximum);
+    const buffer = Buffer.alloc(size - start);
+    const count = readSync(fd, buffer, 0, buffer.length, start);
+    const lines = buffer.toString("utf-8", 0, count).split("\n");
+    // A tail that starts mid-file starts mid-line.
+    if (start > 0) lines.shift();
+    return lines;
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function validTarget(target: Readonly<LinkedSessionTarget>): boolean {

@@ -33,7 +33,8 @@ export type WorkbenchRoomCall =
       sessionId: string;
       cwd: string;
       kind?: RoomKind;
-      mode: MobilePermissionMode;
+      /** Omitted: keep the room's mode, else the mode the CLI last ran it in. */
+      mode?: MobilePermissionMode;
       settings?: CcRoomSettingsRequest;
     }
   | { op: "linked"; sessionId: string; cwd: string; kind: RoomKind; source?: unknown }
@@ -168,12 +169,24 @@ export function workbenchRoomActions(
           } catch {
             doc.assertCurrent();
             if (call.recoverySource) {
-              const restored = await access.open(doc.key, call.recoverySource, target, (verified) => {
-                doc.assertCurrent();
-                if (!rooms.matches(call.roomId, verified.cwd, verified.externalSessionId, verified.kind))
-                  throw Error("cc-room transcript recovery does not match the opened room");
-                return { roomId: call.roomId, cwd: verified.cwd };
-              });
+              const restored = await access.open(
+                doc.key,
+                call.recoverySource,
+                target,
+                (verified) => {
+                  doc.assertCurrent();
+                  if (
+                    !rooms.matches(
+                      call.roomId,
+                      verified.cwd,
+                      verified.externalSessionId,
+                      verified.kind,
+                    )
+                  )
+                    throw Error("cc-room transcript recovery does not match the opened room");
+                  return { roomId: call.roomId, cwd: verified.cwd };
+                },
+              );
               path = restored.cwd;
             } else {
               path = await access.requireSubscription(doc.key, call.roomId, target);

@@ -134,13 +134,18 @@ export function workbenchRoomMethods(owner: () => Owner): [string, DesktopHostMe
         const { kind, mode, settings } = params;
         if (kind !== undefined && kind !== "claude-code" && kind !== "codex")
           throw new InvalidParams("Invalid CLI kind");
-        if (mode !== "default" && mode !== "acceptEdits" && mode !== "bypassPermissions")
+        if (
+          mode !== undefined &&
+          mode !== "default" &&
+          mode !== "acceptEdits" &&
+          mode !== "bypassPermissions"
+        )
           throw new InvalidParams("Invalid permission mode");
         return action(rooms, context, {
           op: "openSession",
           sessionId: textArgument(params.sessionId),
           cwd: textArgument(params.cwd),
-          mode,
+          ...(mode ? { mode } : {}),
           kind,
           settings: settings as WorkbenchRoomEdits["rooms/openSession"]["input"]["settings"],
         });

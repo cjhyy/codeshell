@@ -16,6 +16,8 @@ interface SessionIndexReader {
 
 interface IndexPosition extends DiskSessionPosition {
   metadata?: string | null;
+  /** The row's last_activity_at column (the state's runActivityAt, else startedAt). */
+  activity?: number | null;
 }
 
 class IndexUnavailable extends Error {}
@@ -108,7 +110,7 @@ export async function listIndexedDiskSessions(
       const range =
         ceiling === undefined ? "" : inclusive ? `AND ${clock} <= ?` : `AND ${clock} < ?`;
       const fetched = read<IndexPosition>(
-        `id, ${clock} AS mtime, metadata_json AS metadata`,
+        `id, ${clock} AS mtime, metadata_json AS metadata, last_activity_at AS activity`,
         `${range} ORDER BY ${clock} DESC, id LIMIT ?`,
         [...(ceiling === undefined ? [] : [ceiling]), batchSize + 1],
         visible,
@@ -134,14 +136,15 @@ export async function listIndexedDiskSessions(
     }
   }
   function metadata(row: IndexPosition) {
-    const json =
+    const stored =
       row.metadata === undefined
-        ? read<{ metadata: string | null }>(
-            "metadata_json AS metadata",
+        ? read<{ metadata: string | null; activity: number | null }>(
+            "metadata_json AS metadata, last_activity_at AS activity",
             `AND id = ? AND ${clock} = ?`,
             [row.id, row.mtime],
-          )[0]?.metadata
-        : row.metadata;
+          )[0]
+        : row;
+    const json = stored?.metadata;
     if (json == null) return null;
     let data: Record<string, unknown>;
     try {
@@ -169,6 +172,8 @@ export async function listIndexedDiskSessions(
       lastModelStop: data.modelStop,
       // The index stores the projection, so map the description back to its state form.
       subAgentContinuation: { description: data.subagentDescription },
+      // Rows indexed before activityAt existed still carry the activity column.
+      runActivityAt: data.activityAt ?? stored?.activity ?? undefined,
     });
     if (!projected) throw new IndexUnavailable();
     return projected;

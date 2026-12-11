@@ -328,7 +328,7 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
       valid =
         boundedString(event.sessionId, MAX_ID_LENGTH) &&
         boundedPath(event.cwd) &&
-        member(event.mode, PERMISSION_MODES) &&
+        optionalMember(event.mode, PERMISSION_MODES) &&
         optionalMember(event.kind, KINDS) &&
         optionalBoundedString(event.roomId, MAX_ID_LENGTH) &&
         (event.modelKey === undefined ||

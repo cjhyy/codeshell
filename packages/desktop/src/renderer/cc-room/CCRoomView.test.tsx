@@ -81,7 +81,7 @@ afterEach(async () => {
 describe("CCRoomView DriveAgent deep links", () => {
   test("opens a listed delegated session with that session's own cwd", async () => {
     ensureMiniDom();
-    const opened: Array<[string, string, string, string]> = [];
+    const opened: Array<[string, string, string | undefined, string]> = [];
     Object.assign(window, {
       codeshell: {
         ccRoom: {
@@ -100,7 +100,12 @@ describe("CCRoomView DriveAgent deep links", () => {
             total: 1,
           }),
           listCodexSessions: async () => ({ sessions: [], total: 0 }),
-          openSession: async (sessionId: string, cwd: string, mode: string, kind: string) => {
+          openSession: async (
+            sessionId: string,
+            cwd: string,
+            mode: string | undefined,
+            kind: string,
+          ) => {
             opened.push([sessionId, cwd, mode, kind]);
             return {
               roomId: "room_delegated",
@@ -131,17 +136,15 @@ describe("CCRoomView DriveAgent deep links", () => {
       await flushMicrotasks();
     });
 
-    const defaultButton = findElements(document.body, "BUTTON").find(
-      (node) => childText(reactPropsOf(node).children) === "逐次确认",
-    );
-    expect(defaultButton).toBeDefined();
-    await act(async () => {
-      reactPropsOf(defaultButton).onClick();
-      await flushMicrotasks();
-    });
-
+    // An existing session opens straight away in the mode it already runs in:
+    // no mode picker, and no mode sent (the Host keeps the CLI's own).
+    expect(
+      findElements(document.body, "BUTTON").some(
+        (node) => childText(reactPropsOf(node).children) === "逐次确认",
+      ),
+    ).toBe(false);
     expect(opened).toEqual([
-      ["delegated-session", "/repo/.worktrees/delegated", "default", "claude-code"],
+      ["delegated-session", "/repo/.worktrees/delegated", undefined, "claude-code"],
     ]);
     expect(conversationProps).toMatchObject({
       cwd: "/canonical/delegated",

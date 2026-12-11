@@ -43,6 +43,7 @@ interface DiscoveredSession {
   cwd?: string;
   firstMessage: string;
   lastModified: number;
+  lastMessageAt?: number;
   messageCount?: number;
 }
 
@@ -291,9 +292,13 @@ function CliRoomBrowser({
     setProbeRevision((revision) => revision + 1);
   }, []);
 
+  /** No mode: an existing session opens in the mode it already runs (or last ran) in. */
   const openWithMode = useCallback(
-    async (mode: "default" | "acceptEdits" | "bypassPermissions") => {
-      if (!cwd || !picking || openingRequestRef.current) return;
+    async (
+      mode: "default" | "acceptEdits" | "bypassPermissions" | undefined,
+      target: { sessionId: string; cwd: string } | null = picking,
+    ) => {
+      if (!cwd || !target || openingRequestRef.current) return;
       const request = {};
       openingRequestRef.current = request;
       setOpening(true);
@@ -304,21 +309,16 @@ function CliRoomBrowser({
           permissionMode,
           modelKey,
           cwd: canonicalCwd,
-        } = await window.codeshell.ccRoom.openSession(
-          picking.sessionId,
-          picking.cwd,
-          mode,
-          cliKind,
-        );
+        } = await window.codeshell.ccRoom.openSession(target.sessionId, target.cwd, mode, cliKind);
         if (openingRequestRef.current !== request) return;
         if (status === "missing") throw new Error(tRef.current("panels.room.sessionNotRunning"));
         setConv({
           roomId,
-          sessionId: picking.sessionId,
+          sessionId: target.sessionId,
           // The mode Main actually started the CLI with, not just the request.
-          mode: permissionMode ?? mode,
+          mode: permissionMode ?? mode ?? "default",
           modelKey,
-          cwd: canonicalCwd ?? picking.cwd,
+          cwd: canonicalCwd ?? target.cwd,
           cliKind,
           status: status === "observing" ? "observing" : "running",
         });
@@ -570,13 +570,15 @@ function CliRoomBrowser({
             <Card
               key={s.sessionId}
               className="flex cursor-pointer items-center justify-between gap-3 p-3 hover:bg-accent"
-              onClick={() => setPicking({ sessionId: s.sessionId, cwd: s.cwd || cwd || "" })}
+              onClick={() =>
+                void openWithMode(undefined, { sessionId: s.sessionId, cwd: s.cwd || cwd || "" })
+              }
             >
               <div className="min-w-0">
                 <div className="truncate font-medium">{s.firstMessage || "(无消息)"}</div>
                 <div className="text-xs text-muted-foreground">
                   {s.messageCount !== undefined && <span>{s.messageCount} 条消息 · </span>}
-                  {new Date(s.lastModified).toLocaleString()}
+                  {new Date(s.lastMessageAt ?? s.lastModified).toLocaleString()}
                 </div>
                 {s.cwd && s.cwd !== cwd && (
                   <div className="truncate text-xs text-muted-foreground" title={s.cwd}>

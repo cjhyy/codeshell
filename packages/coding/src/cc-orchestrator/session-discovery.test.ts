@@ -23,6 +23,7 @@ import {
   DISCOVERED_TITLE_MAX,
   externalSessionCwdEnabled,
   externalSessionProjectRootFor,
+  lastMessageAt,
 } from "./session-discovery.js";
 
 function writeClaudeSession(
@@ -549,3 +550,66 @@ it.skipIf(process.platform === "win32")(
     }
   },
 );
+
+describe("last message time (not the file mtime)", () => {
+  const LAST = "2026-12-10T08:36:22.015Z";
+  /** What an idle Claude Code process leaves: old messages, then rewritten bookkeeping. */
+  const transcript = (cwd: string) => [
+    {
+      type: "user",
+      cwd,
+      timestamp: "2026-12-10T08:30:00.000Z",
+      message: { role: "user", content: "hi" },
+    },
+    { type: "assistant", cwd, timestamp: LAST, message: { role: "assistant", content: "done" } },
+    { type: "system", subtype: "local_command", timestamp: "2026-12-11T01:00:00.000Z" },
+    { type: "atis-latch", atis: "" },
+    { type: "cost-state", totalCostUSD: 0 },
+  ];
+
+  it("reads the newest user/assistant timestamp and skips bookkeeping and bad lines", () => {
+    const lines = transcript("/w").map((line) => JSON.stringify(line));
+    expect(lastMessageAt([...lines, "{not json"])).toBe(Date.parse(LAST));
+    expect(lastMessageAt([JSON.stringify({ type: "cost-state" })])).toBeUndefined();
+  });
+
+  it("both listings report it beside the mtime they still order by", () => {
+    const home = mkdtempSync(join(tmpdir(), "claude-home-"));
+    const file = writeClaudeSession(
+      home,
+      "/Users/me/idle",
+      "sess-idle",
+      transcript("/Users/me/idle"),
+    );
+    const touched = new Date("2026-12-11T02:07:46.000Z");
+    utimesSync(file, touched, touched);
+
+    const [listed] = discoverSessions("/Users/me/idle", home);
+    expect(listed).toMatchObject({
+      lastModified: touched.getTime(),
+      lastMessageAt: Date.parse(LAST),
+    });
+    const recent = discoverRecentClaudeSessions({}, home).find((s) => s.sessionId === "sess-idle");
+    expect(recent).toMatchObject({
+      lastModified: touched.getTime(),
+      lastMessageAt: Date.parse(LAST),
+    });
+
+    // A new message is seen on the next scan (the tail cache follows the file).
+    appendFileSync(
+      file,
+      JSON.stringify({
+        type: "user",
+        timestamp: "2026-12-11T03:00:00.000Z",
+        message: { role: "user", content: "again" },
+      }) + "\n",
+    );
+    const later = new Date("2026-12-11T03:00:01.000Z");
+    utimesSync(file, later, later);
+    expect(
+      discoverRecentClaudeSessions({}, home).find((s) => s.sessionId === "sess-idle")
+        ?.lastMessageAt,
+    ).toBe(Date.parse("2026-12-11T03:00:00.000Z"));
+    rmSync(home, { recursive: true, force: true });
+  });
+});

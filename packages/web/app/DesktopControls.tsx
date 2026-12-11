@@ -256,7 +256,8 @@ export function DesktopCliSessionActions({ app }: { app: RemoteApp }) {
 export function openAttentionRoom(app: RemoteApp, room: RoomAttention): boolean {
   if (!room.sessionId) return false;
   app.setCcCliKind(room.kind);
-  app.openCcSession(room.sessionId, room.cwd, room.permissionMode, room.kind);
+  // No mode: reopening never switches the room's mode.
+  app.openCcSession(room.sessionId, room.cwd, undefined, room.kind);
   return true;
 }
 
@@ -451,8 +452,8 @@ export function DesktopSidebar({
                 {session.messageCount !== undefined ? (
                   <span>{session.messageCount} 条消息</span>
                 ) : null}
-                {Number.isFinite(session.lastModified) ? (
-                  <span>{relativeTime(session.lastModified)}</span>
+                {Number.isFinite(session.lastMessageAt ?? session.lastModified) ? (
+                  <span>{relativeTime(session.lastMessageAt ?? session.lastModified)}</span>
                 ) : null}
               </span>
             </button>

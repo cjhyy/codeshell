@@ -10,7 +10,8 @@ export interface CcRoomModeApi {
   openSession(
     claudeSessionId: string,
     cwd: string,
-    mode: string,
+    /** Undefined: keep the room's mode, else the mode the CLI last ran it in. */
+    mode: string | undefined,
     kind?: "claude-code" | "codex",
     settings?: CcRoomSettingsRequest,
   ): Promise<CcRoomOpenResult>;

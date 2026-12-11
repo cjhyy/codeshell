@@ -338,7 +338,7 @@ async function readClaude(
       sessionId: session.sessionId,
       cwd: session.cwd,
       title: bounded(claudeTitleText(session.firstMessage) || session.sessionId, TITLE_MAX),
-      lastActiveAt: session.lastModified,
+      lastActiveAt: activeAt(session),
       ...(state ? { status: state.status } : {}),
       ...(state?.waitingFor ? { waitingFor: state.waitingFor } : {}),
       ...(tail.latest ? { latest: tail.latest } : {}),
@@ -382,6 +382,15 @@ function readCodex(
     });
   }
   return rows;
+}
+
+/**
+ * When a session was last worked on: its last message (Claude Code records
+ * one), else the file mtime. An idle Claude Code process keeps rewriting
+ * bookkeeping at the file's end, so its mtime is not that.
+ */
+function activeAt(session: { lastModified: number; lastMessageAt?: number }): number {
+  return session.lastMessageAt ?? session.lastModified;
 }
 
 /** One on-demand read. Nothing here keeps a watcher, timer or file handle open. */
@@ -449,11 +458,12 @@ export function externalSessionPage(
           scope,
         );
   const names = source === "codex" && found.length ? readCodexThreadNames(codexHome) : undefined;
-  const sessions = found.slice(0, size).map((s) => ({
+  const page = found.slice(0, size);
+  const sessions = page.map((s) => ({
     source,
     sessionId: s.sessionId,
     cwd: s.cwd,
-    lastActiveAt: s.lastModified,
+    lastActiveAt: activeAt(s),
     title: bounded(
       names?.get(s.sessionId) ||
         (source === "codex" ? codexTitleText : claudeTitleText)(s.firstMessage) ||
@@ -461,15 +471,16 @@ export function externalSessionPage(
       TITLE_MAX,
     ),
   }));
-  const last = sessions.at(-1)?.lastActiveAt;
+  // The page position is the file mtime the discovery orders by, never the
+  // displayed message time (the two disagree while a CLI rewrites bookkeeping).
+  const last = page.at(-1)?.lastModified;
   const next =
     found.length > size && last !== undefined
       ? {
           source,
           before: last,
           skipped:
-            (last === before ? skipped : 0) +
-            sessions.filter((s) => s.lastActiveAt === last).length,
+            (last === before ? skipped : 0) + page.filter((s) => s.lastModified === last).length,
         }
       : null;
   return { sessions, enabled: true, next };
