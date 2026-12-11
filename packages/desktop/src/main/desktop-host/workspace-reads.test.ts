@@ -115,6 +115,98 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   },
 );
 
+test.skipIf(process.platform !== "win32")(
+  "Desktop file RPC traverses a Windows ACL that denies listing the parent",
+  async () => {
+    const temporary = await mkdtemp(join(tmpdir(), "cs-workspace-windows-acl-"));
+    const cwd = join(await realpath(temporary), "workspace");
+    const parent = join(cwd, "search-only");
+    const directory = join(parent, "readable");
+    const file = join(directory, "notes.txt");
+    const port = new FileRpcPort();
+    let originalAcl: string | undefined;
+    const accessSection = "[System.Security.AccessControl.AccessControlSections]::Access";
+    function runAcl(script: string) {
+      return execFileSync(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; " + script],
+        {
+          encoding: "utf8",
+          windowsHide: true,
+          env: { ...process.env, CS_ACL_FIXTURE: parent, CS_ACL_ORIGINAL: originalAcl },
+        },
+      ).trim();
+    }
+    try {
+      await mkdir(directory, { recursive: true });
+      execFileSync("git", ["init", "-q", cwd]);
+      await writeFile(file, "known entry");
+      const project = await getProjectStore().createFromPath(cwd);
+      const root = { owner: { projectId: project.id }, rootId: project.primaryRootId };
+
+      originalAcl = runAcl(
+        `(Get-Acl -LiteralPath $env:CS_ACL_FIXTURE).GetSecurityDescriptorSddlForm(${accessSection})`,
+      );
+      expect(originalAcl).toMatch(/^D:/);
+      // Deny only enumeration to this process's user on this temporary parent.
+      // The non-inheriting ACE leaves traversal, metadata and child access intact.
+      runAcl(`
+        $acl = Get-Acl -LiteralPath $env:CS_ACL_FIXTURE
+        $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+          $sid, 'ListDirectory', 'None', 'None', 'Deny')
+        $acl.AddAccessRule($rule)
+        Set-Acl -LiteralPath $env:CS_ACL_FIXTURE -AclObject $acl
+      `);
+      // Check the baseline primitives with Node as well as Bun's actual RPC path.
+      execFileSync(
+        "node",
+        [
+          "-e",
+          `
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+          const [parent, child, file] = process.argv.slice(1);
+          assert.throws(() => fs.readdirSync(parent), { code: "EACCES" });
+          assert.ok(fs.lstatSync(parent).isDirectory());
+          assert.ok(fs.statSync(fs.realpathSync(file)).isFile());
+          assert.equal(fs.readFileSync(file, "utf8"), "known entry");
+          assert.deepEqual(fs.readdirSync(child), ["notes.txt"]);
+        `,
+          parent,
+          directory,
+          file,
+        ],
+        { windowsHide: true },
+      );
+      await expect(readdir(parent)).rejects.toMatchObject({ code: "EACCES" });
+      const { rpc } = desktopFileRpc(port);
+      expect(await rpc("initialize", { protocolVersions: ["2.0"] })).toHaveProperty("result");
+      expect([
+        await rpc("files/exists", { ...root, path: file }),
+        await rpc("files/read", { ...root, path: file }),
+        await rpc("files/list", { ...root, dir: directory }),
+        await rpc("files/list", { ...root, dir: parent }),
+      ]).toMatchObject([
+        { result: true },
+        { result: { path: file, text: "known entry" } },
+        { result: [{ path: file, name: "notes.txt", isDirectory: false }] },
+        { error: { code: -32603 } },
+      ]);
+    } finally {
+      port.close();
+      if (originalAcl?.startsWith("D:")) {
+        runAcl(`
+          $acl = Get-Acl -LiteralPath $env:CS_ACL_FIXTURE
+          $acl.SetSecurityDescriptorSddlForm($env:CS_ACL_ORIGINAL, ${accessSection})
+          Set-Acl -LiteralPath $env:CS_ACL_FIXTURE -AclObject $acl
+        `);
+      }
+      await rm(temporary, { recursive: true, force: true });
+    }
+  },
+);
+
 test("Desktop file RPC and Hub HTTP enforce their own grants on the same workspace", async () => {
   const temporary = await mkdtemp(join(tmpdir(), "cs-workspace-read-"));
   const cwd = join(await realpath(temporary), "workspace");

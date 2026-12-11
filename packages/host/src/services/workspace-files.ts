@@ -70,6 +70,10 @@ export function createWorkspaceFileScope(
   const ancestorAccess = options.searchOnlyAncestors
     ? (searchAccess[process.platform] ?? constants.O_RDONLY)
     : constants.O_RDONLY;
+  // Windows O_RDONLY on a directory requests enumeration rights. Desktop can
+  // traverse known names using path metadata, and only opens the target file
+  // or enumerates the target directory, as in its original filesystem reads.
+  const windowsPathAccess = options.searchOnlyAncestors && process.platform === "win32";
   const lexicalRoot = resolve(cwd);
   let canonicalRoot: Promise<string> | undefined;
   let rootIdentity: Identity | undefined;
@@ -83,8 +87,14 @@ export function createWorkspaceFileScope(
     }));
   }
 
+  function checkRootIdentity(info: Identity) {
+    if (rootIdentity && !sameIdentity(info, rootIdentity))
+      throw new WorkspaceFileError("root-changed");
+  }
+
   async function openLocation(snapshots: Snapshots, kind: EntryKind) {
     const held: fs.FileHandle[] = [];
+    const listings = new Set<() => Promise<unknown>>();
     let active = 0;
     let drained: (() => void) | undefined;
     let closing: Promise<void> | undefined;
@@ -113,22 +123,37 @@ export function createWorkspaceFileScope(
               drained = resolve;
             })
           : Promise.resolve();
-        closing = idle.then(async () => {
-          await Promise.all(held.map((handle) => handle.close().catch(() => undefined)));
+        closing = Promise.resolve().then(async () => {
+          try {
+            // Generator return() queues behind any next() already doing I/O.
+            await Promise.all([...listings].map((end) => end()));
+          } finally {
+            await idle;
+            await Promise.all(held.map((handle) => handle.close().catch(() => undefined)));
+          }
         });
       }
       return closing;
     }
     try {
-      for (const [index, { path, info: before }] of snapshots.entries()) {
+      const root = snapshots[0]!;
+      const target = snapshots.at(-1)!;
+      if (windowsPathAccess) {
+        checkRootIdentity(root.info);
+        if (kind === "directory" && !target.info.isDirectory())
+          throw new WorkspaceFileError("not-directory");
+      }
+      const toOpen = windowsPathAccess ? (kind === "file" ? [target] : []) : snapshots;
+      for (const snapshot of toOpen) {
+        const { path, info: before } = snapshot;
         const parent = held.at(-1);
-        // Linux can open each child relative to its retained parent. Other
-        // Node hosts retain the same descriptors and recheck the visible paths.
+        // Linux opens each child relative to its retained parent. The path
+        // checks below revalidate identities even when using visible paths.
         const openPath =
           process.platform === "linux" && parent
             ? `/proc/self/fd/${parent.fd}/${basename(path)}`
             : path;
-        const ancestor = index < snapshots.length - 1;
+        const ancestor = snapshot !== target;
         const directory = ancestor || kind === "directory";
         if (!directory && !before.isFile()) throw new WorkspaceFileError("not-file");
         const handle = await fs.open(
@@ -142,17 +167,16 @@ export function createWorkspaceFileScope(
         const info = await handle.stat();
         if (directory ? !info.isDirectory() : !info.isFile())
           throw new WorkspaceFileError(directory ? "not-directory" : "not-file");
-        if (index === 0) {
-          if (rootIdentity && !sameIdentity(info, rootIdentity))
-            throw new WorkspaceFileError("root-changed");
-        }
+        if (snapshot === root) checkRootIdentity(info);
         if (!sameIdentity(info, before)) throw new WorkspaceFileError("entry-changed");
-        if (index === 0) rootIdentity ??= info;
+        if (snapshot === root) rootIdentity ??= info;
       }
-      const handle = held.at(-1)!;
+      const handle = held.at(-1);
       await verifySnapshots(snapshots);
+      checkRootIdentity(root.info);
+      rootIdentity ??= root.info;
       const readPath =
-        process.platform === "linux" ? `/proc/self/fd/${handle.fd}` : snapshots.at(-1)!.path;
+        process.platform === "linux" && handle ? `/proc/self/fd/${handle.fd}` : target.path;
       return {
         close,
         verify: () => use(() => verifySnapshots(snapshots)),
@@ -162,23 +186,46 @@ export function createWorkspaceFileScope(
          */
         withFile<T>(read: (file: fs.FileHandle) => Promise<T>): Promise<T> {
           return use(async () => {
-            if (kind !== "file") throw new WorkspaceFileError("not-file");
+            if (kind !== "file" || !handle) throw new WorkspaceFileError("not-file");
             return read(handle);
           });
         },
         /**
-         * The iterator owns the directory handle and its lease from the first
-         * next() until exhaustion or return(). Always finish or return it before
-         * awaiting close(). A for-await loop does this even on break or throw.
+         * The iterator starts on next() and is released on exhaustion, early
+         * exit, or close(). The opened entry retains custody while it is idle.
          */
-        async *entries(bufferSize = 32) {
-          const release = retain();
-          try {
-            if (kind !== "directory") throw new WorkspaceFileError("not-directory");
-            yield* await fs.opendir(readPath, { bufferSize });
-          } finally {
-            release();
-          }
+        entries(bufferSize = 32) {
+          const listing = (async function* () {
+            const release = retain();
+            const end = () => listing.return(undefined);
+            listings.add(end);
+            try {
+              if (kind !== "directory") throw new WorkspaceFileError("not-directory");
+              if (windowsPathAccess) {
+                const entries = await fs.readdir(readPath, { withFileTypes: true });
+                await verifySnapshots(snapshots);
+                for (const entry of entries) {
+                  if (closing) return;
+                  yield entry;
+                }
+                return;
+              }
+              const directory = await fs.opendir(readPath, { bufferSize });
+              try {
+                while (!closing) {
+                  const entry = await directory.read();
+                  if (entry === null) break;
+                  yield entry;
+                }
+              } finally {
+                await directory.close();
+              }
+            } finally {
+              listings.delete(end);
+              release();
+            }
+          })();
+          return listing;
         },
         lstatChild(name: string) {
           return use(async () => {
@@ -212,8 +259,7 @@ export function createWorkspaceFileScope(
       parts: parts as readonly string[],
       open: (kind: EntryKind) => openLocation(snapshots, kind),
       async isFile() {
-        if (rootIdentity && !sameIdentity(snapshots[0]!.info, rootIdentity))
-          throw new WorkspaceFileError("root-changed");
+        checkRootIdentity(snapshots[0]!.info);
         await verifySnapshots(snapshots);
         return entry.info.isFile();
       },
