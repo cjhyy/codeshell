@@ -115,7 +115,7 @@ export async function handleCcRoomEvent(
           ...(event.modelKey !== undefined ? { modelKey: event.modelKey } : {}),
           cwd: event.cwd,
           kind: event.kind ?? "claude-code",
-          mode: event.mode,
+          ...(event.mode ? { mode: event.mode } : {}),
           ...(event.view ? { view: true } : {}),
           requester: {
             key: mobileRoomModeRequesterKey(viewerId ?? `device:${deviceId ?? ""}`),

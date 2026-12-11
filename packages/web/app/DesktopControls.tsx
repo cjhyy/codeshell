@@ -256,7 +256,8 @@ export function DesktopCliSessionActions({ app }: { app: RemoteApp }) {
 export function openAttentionRoom(app: RemoteApp, room: RoomAttention): boolean {
   if (!room.sessionId) return false;
   app.setCcCliKind(room.kind);
-  app.openCcSession(room.sessionId, room.cwd, room.permissionMode, room.kind);
+  // No mode: reopening never switches the room's mode.
+  app.openCcSession(room.sessionId, room.cwd, undefined, room.kind);
   return true;
 }
 

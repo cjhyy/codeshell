@@ -39,14 +39,20 @@ export async function openRoomSettings(
     sessionId: string;
     cwd: string;
     kind?: "claude-code" | "codex";
-    mode: MobilePermissionMode;
+    /** Omitted: keep the room's mode, else the mode the CLI last ran it in. */
+    mode?: MobilePermissionMode;
     settings?: CcRoomSettingsRequest;
   },
   requester: RoomModeRequester,
 ) {
   const { sessionId, cwd, kind, mode, settings } = input;
   if (typeof sessionId !== "string" || !sessionId) throw new Error("CLI session id is required");
-  if (mode !== "default" && mode !== "acceptEdits" && mode !== "bypassPermissions")
+  if (
+    mode !== undefined &&
+    mode !== "default" &&
+    mode !== "acceptEdits" &&
+    mode !== "bypassPermissions"
+  )
     throw new Error("invalid permission mode");
   if (kind !== undefined && kind !== "claude-code" && kind !== "codex")
     throw new Error("invalid CLI kind");
@@ -69,7 +75,7 @@ export async function openRoomSettings(
     sessionId,
     cwd,
     kind: kind ?? "claude-code",
-    mode,
+    ...(mode ? { mode } : {}),
     ...(settings ? { roomId: settings.roomId, modelKey: settings.modelKey } : {}),
     requester,
   });

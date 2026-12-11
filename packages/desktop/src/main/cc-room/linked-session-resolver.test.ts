@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { encodeCwd } from "@cjhyy/code-shell-capability-coding/orchestration";
 import { RoomManager } from "@cjhyy/code-shell-server/mobile-remote";
-import { resolveLinkedSessionFromDisk } from "./linked-session-resolver.js";
+import { readLinkedSessionMode, resolveLinkedSessionFromDisk } from "./linked-session-resolver.js";
 
 const roots: string[] = [];
 
@@ -275,5 +275,82 @@ describe("resolveLinkedSessionFromDisk", () => {
     ).resolves.toMatchObject({ status: "running", mode: "default" });
     expect(manager.getRoom(room.id)?.permissionMode).toBe("default");
     expect(starts).toBe(1);
+  });
+});
+
+describe("readLinkedSessionMode", () => {
+  function writeLines(file: string, records: unknown[]): void {
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, records.map((record) => JSON.stringify(record)).join("\n") + "\n");
+  }
+
+  test("reads the mode Claude Code stamped on the session's last user message", () => {
+    const root = fixtureRoot();
+    const claudeHome = join(root, "claude");
+    const file = join(claudeHome, "projects", encodeCwd("/tmp/project"), "claude-1.jsonl");
+    const target = {
+      externalSessionId: "claude-1",
+      cwd: "/tmp/project",
+      kind: "claude-code",
+    } as const;
+    const read = () => readLinkedSessionMode(target, { claudeHome });
+
+    writeLines(file, [
+      { type: "user", cwd: "/tmp/project", sessionId: "claude-1", permissionMode: "default" },
+      {
+        type: "user",
+        cwd: "/tmp/project",
+        sessionId: "claude-1",
+        permissionMode: "bypassPermissions",
+      },
+      // Bookkeeping lines the CLI appends after the conversation carry no mode.
+      { type: "cost-state", sessionId: "claude-1", totalCostUSD: 0 },
+    ]);
+    expect(read()).toBe("bypassPermissions");
+
+    writeLines(file, [{ type: "user", sessionId: "claude-1", permissionMode: "acceptEdits" }]);
+    expect(read()).toBe("acceptEdits");
+    // Modes a room does not run read as default.
+    writeLines(file, [{ type: "user", sessionId: "claude-1", permissionMode: "plan" }]);
+    expect(read()).toBe("default");
+    // Only `/clear` so far: nothing recorded.
+    writeLines(file, [
+      { type: "system", sessionId: "claude-1", content: "<local-command-stdout>" },
+    ]);
+    expect(read()).toBeUndefined();
+    expect(
+      readLinkedSessionMode({ ...target, externalSessionId: "missing" }, { claudeHome }),
+    ).toBeUndefined();
+  });
+
+  test("maps the sandbox of Codex's last turn back to a room mode", () => {
+    const root = fixtureRoot();
+    const codexHome = join(root, "codex");
+    const id = "019a0000-0000-7000-8000-000000000001";
+    const file = join(
+      codexHome,
+      "sessions",
+      "2026",
+      "07",
+      "22",
+      `rollout-2026-07-22T00-00-00-${id}.jsonl`,
+    );
+    const target = { externalSessionId: id, cwd: "/tmp/project", kind: "codex" } as const;
+    const turn = (sandbox: string) => ({
+      type: "turn_context",
+      payload: { approval_policy: "never", sandbox_policy: { type: sandbox } },
+    });
+    const meta = { type: "session_meta", payload: { id, cwd: "/tmp/project" } };
+
+    for (const [sandbox, mode] of [
+      ["danger-full-access", "bypassPermissions"],
+      ["workspace-write", "acceptEdits"],
+      ["read-only", "default"],
+    ] as const) {
+      writeLines(file, [meta, turn("read-only"), turn(sandbox)]);
+      expect(readLinkedSessionMode(target, { codexHome })).toBe(mode);
+    }
+    writeLines(file, [meta]);
+    expect(readLinkedSessionMode(target, { codexHome })).toBeUndefined();
   });
 });

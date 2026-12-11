@@ -12,7 +12,8 @@ export interface CcRoomOpenRequest {
   modelKey?: string | null;
   sessionId: string;
   cwd: string;
-  mode: PermissionMode;
+  /** Absent: an open that keeps the Host's mode. */
+  mode?: PermissionMode;
   revision: number;
   switching: boolean;
   /** Taking over an observe-only room (Desktop's "继续对话 / 接管"). */

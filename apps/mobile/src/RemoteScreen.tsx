@@ -1032,10 +1032,11 @@ export function RemoteScreen({
                   if (app.status !== "online" || app.ccModeRequest) return;
                   setRoomRoute({ drawer: true });
                   setSheet(null);
+                  // No mode: the Host keeps the room's, else the CLI's own last one.
                   app.openCcSession(
                     row.sessionId,
                     row.cwd,
-                    "default",
+                    undefined,
                     row.source === "codex" ? "codex" : "claude-code",
                   );
                 }}

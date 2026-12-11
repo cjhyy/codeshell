@@ -2730,7 +2730,8 @@ test("CLI rooms needing attention show badges, a jump list and a cross-room appr
       hook.result.current.selectSession(target!.sessionId!);
     });
     expect(kinds).toEqual(["codex"]);
-    expect(opened).toEqual([["known", "/repo", "acceptEdits", "codex"]]);
+    // Reopening names no mode: the Host keeps the room's own.
+    expect(opened).toEqual([["known", "/repo", undefined, "codex"]]);
   } finally {
     await hook.unmount();
   }

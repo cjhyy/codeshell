@@ -72,7 +72,8 @@ export interface WorkbenchRoomEdits {
       sessionId: string;
       cwd: string;
       kind?: RoomKind;
-      mode: string;
+      /** Omitted: keep the room's mode, else the mode the CLI last ran it in. */
+      mode?: string;
       settings?: CcRoomSettingsRequest;
     };
     result: CcRoomOpenResult;

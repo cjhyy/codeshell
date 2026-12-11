@@ -362,7 +362,9 @@ export type MobileClientEvent =
       modelKey?: string | null;
       sessionId: string;
       cwd: string;
-      mode: PermissionMode;
+      /** Omitted: the Host keeps the room's current mode, or for a session no
+       * room holds yet, the mode the CLI itself last ran it in. */
+      mode?: PermissionMode;
       kind?: "claude-code" | "codex";
       /** Client correlation id, echoed on ccRoom.opened / room.error and on a
        * Host mode-approval card for this open. Never an authorization input. */
