@@ -44,6 +44,16 @@ async function checkSegments(root: string, parts: readonly string[]) {
   return snapshots;
 }
 
+type Snapshots = Awaited<ReturnType<typeof checkSegments>>;
+
+async function verifySnapshots(snapshots: Snapshots) {
+  for (const { path, info } of snapshots) {
+    const current = await fs.lstat(path);
+    if (current.isSymbolicLink() || !sameIdentity(current, info))
+      throw new WorkspaceFileError("entry-changed");
+  }
+}
+
 /** A read-only filesystem scope owned by one workspace instance. */
 export function createWorkspaceFileScope(cwd: string) {
   const lexicalRoot = resolve(cwd);
@@ -59,10 +69,7 @@ export function createWorkspaceFileScope(cwd: string) {
     }));
   }
 
-  async function openLocation(
-    snapshots: Awaited<ReturnType<typeof checkSegments>>,
-    kind: EntryKind,
-  ) {
+  async function openLocation(snapshots: Snapshots, kind: EntryKind) {
     const held: fs.FileHandle[] = [];
     let closing: Promise<void> | undefined;
     function close() {
@@ -80,6 +87,7 @@ export function createWorkspaceFileScope(cwd: string) {
             ? `/proc/self/fd/${parent.fd}/${basename(path)}`
             : path;
         const directory = index < snapshots.length - 1 || kind === "directory";
+        if (!directory && !before.isFile()) throw new WorkspaceFileError("not-file");
         const handle = await fs.open(
           openPath,
           constants.O_RDONLY |
@@ -99,13 +107,7 @@ export function createWorkspaceFileScope(cwd: string) {
         if (index === 0) rootIdentity ??= info;
       }
       const handle = held.at(-1)!;
-      async function verify() {
-        for (const { path, info } of snapshots) {
-          const current = await fs.lstat(path);
-          if (current.isSymbolicLink() || !sameIdentity(current, info))
-            throw new WorkspaceFileError("entry-changed");
-        }
-      }
+      const verify = () => verifySnapshots(snapshots);
       await verify();
       const readPath =
         process.platform === "linux" ? `/proc/self/fd/${handle.fd}` : snapshots.at(-1)!.path;
@@ -136,11 +138,18 @@ export function createWorkspaceFileScope(cwd: string) {
     const parts = rel.split(sep).filter(Boolean);
     checkPath?.(parts);
     const snapshots = await checkSegments(root, parts);
+    const entry = snapshots.at(-1)!;
     return {
-      path: snapshots.at(-1)!.path,
+      path: entry.path,
       relativePath: parts.join("/"),
       parts: parts as readonly string[],
       open: (kind: EntryKind) => openLocation(snapshots, kind),
+      async isFile() {
+        if (rootIdentity && !sameIdentity(snapshots[0]!.info, rootIdentity))
+          throw new WorkspaceFileError("root-changed");
+        await verifySnapshots(snapshots);
+        return entry.info.isFile();
+      },
     };
   }
 
