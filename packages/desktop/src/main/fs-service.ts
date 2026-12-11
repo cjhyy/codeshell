@@ -73,7 +73,7 @@ async function resolveWithin(
 }
 
 async function resolveWorkspaceEntry(root: string, requestedPath: string) {
-  const workspace = createWorkspaceFileScope(root);
+  const workspace = createWorkspaceFileScope(root, { searchOnlyAncestors: true });
   const path = await resolveWithin(root, requestedPath, workspace.realRoot);
   return {
     workspace,
@@ -95,8 +95,7 @@ export async function readDirectory(root: string, dir: string): Promise<FsEntry[
   try {
     const realRoot = await entry.workspace.realRoot();
     const entries: FsEntry[] = [];
-    const listing = await opened.openDirectory();
-    for await (const d of listing) {
+    for await (const d of opened.entries()) {
       if (SKIP.has(d.name)) continue;
       const full = join(dir, d.name);
       let isDirectory = d.isDirectory();
@@ -167,29 +166,30 @@ export async function readFile(root: string, path: string): Promise<FileContent>
     const location = await entry.workspace.locate(entry.path);
     const opened = await location.open("file");
     release = opened.close;
-    const { handle } = opened;
-    const stat = await handle.stat();
-    await entry.verifyTarget();
-    await opened.verify();
-    if (stat.size > MAX_FILE_BYTES)
-      return { path: entry.path, text: null, reason: "too-large", size: stat.size };
-    // Fixed allocation also bounds growth after fstat. Read only through the
-    // authorized descriptor, never reopen the pathname after validation.
-    const buffer = Buffer.alloc(MAX_FILE_BYTES + 1);
-    let offset = 0;
-    while (offset < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
-      if (!bytesRead) break;
-      offset += bytesRead;
-    }
-    await entry.verifyTarget();
-    await opened.verify();
-    if (offset > MAX_FILE_BYTES)
-      return { path: entry.path, text: null, reason: "too-large", size: offset };
-    const buf = buffer.subarray(0, offset);
-    if (buf.subarray(0, 8192).includes(0))
-      return { path: entry.path, text: null, reason: "binary", size: offset };
-    return { path: entry.path, text: buf.toString("utf8"), size: offset };
+    return await opened.withFile(async (handle) => {
+      const stat = await handle.stat();
+      await entry.verifyTarget();
+      await opened.verify();
+      if (stat.size > MAX_FILE_BYTES)
+        return { path: entry.path, text: null, reason: "too-large", size: stat.size };
+      // Fixed allocation also bounds growth after fstat. Read only through the
+      // authorized descriptor, never reopen the pathname after validation.
+      const buffer = Buffer.alloc(MAX_FILE_BYTES + 1);
+      let offset = 0;
+      while (offset < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+        if (!bytesRead) break;
+        offset += bytesRead;
+      }
+      await entry.verifyTarget();
+      await opened.verify();
+      if (offset > MAX_FILE_BYTES)
+        return { path: entry.path, text: null, reason: "too-large", size: offset };
+      const buf = buffer.subarray(0, offset);
+      if (buf.subarray(0, 8192).includes(0))
+        return { path: entry.path, text: null, reason: "binary", size: offset };
+      return { path: entry.path, text: buf.toString("utf8"), size: offset };
+    });
   } catch (error) {
     if (
       ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "") ||

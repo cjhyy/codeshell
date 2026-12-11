@@ -247,10 +247,11 @@ export function createHubFiles(options: {
         throw new FileRequestError(403, "只能读取页面所在目录里的文件。");
       const opened = await location.open("file");
       release = opened.close;
-      const info = await opened.handle.stat();
+      const info = await opened.withFile((handle) => handle.stat());
       if (info.size > MAX_PREVIEW_ASSET_BYTES)
         throw new FileRequestError(413, "文件超过页面预览的大小上限。");
-      const bytes = req.method === "HEAD" ? undefined : await opened.handle.readFile();
+      const bytes =
+        req.method === "HEAD" ? undefined : await opened.withFile((handle) => handle.readFile());
       await opened.verify();
       if (!(await grant.isAuthorized())) {
         previews.delete(token);
@@ -291,8 +292,7 @@ export function createHubFiles(options: {
     let examined = 0;
     let truncated = false;
     try {
-      const listing = await opened.openDirectory(32);
-      for await (const entry of listing) {
+      for await (const entry of opened.entries(32)) {
         if (examined >= budget) {
           truncated = true;
           break;
@@ -361,9 +361,7 @@ export function createHubFiles(options: {
       const directory = url.pathname === "/api/v1/files";
       if (!directory && !location.parts.length) throw new FileRequestError(400, "请选择一个文件。");
       const opened = await location.open(directory ? "directory" : "file");
-      const { handle } = opened;
       release = opened.close;
-      const info = await handle.stat();
       if (directory) {
         const files: Array<{
           name: string;
@@ -374,8 +372,7 @@ export function createHubFiles(options: {
         }> = [];
         let examined = 0;
         let truncated = false;
-        const listing = await opened.openDirectory(64);
-        for await (const entry of listing) {
+        for await (const entry of opened.entries(64)) {
           if (++examined > 4096) {
             truncated = true;
             break;
@@ -413,6 +410,7 @@ export function createHubFiles(options: {
         if (!(await options.isAuthorized(req))) throw new FileRequestError(401, "请重新登录。");
         hubJson(res, 200, { path: location.relativePath, files, truncated });
       } else {
+        const info = await opened.withFile((handle) => handle.stat());
         if (!(await options.isAuthorized(req))) throw new FileRequestError(401, "请重新登录。");
         await opened.verify();
         if (!(await options.isAuthorized(req))) throw new FileRequestError(401, "请重新登录。");
@@ -420,7 +418,9 @@ export function createHubFiles(options: {
         const preview = url.searchParams.get("preview") === "true";
         if (preview) {
           const buffer = Buffer.alloc(Math.min(info.size, MAX_PREVIEW_BYTES));
-          const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+          const { bytesRead } = await opened.withFile((handle) =>
+            handle.read(buffer, 0, buffer.length, 0),
+          );
           const bytes = buffer.subarray(0, bytesRead);
           const binary = bytes.includes(0) || !!imageType;
           await opened.verify();
@@ -476,12 +476,17 @@ export function createHubFiles(options: {
           });
           if (req.method === "HEAD" || info.size === 0) res.end();
           else {
-            const input = handle.createReadStream({ autoClose: false, ...bounds });
             const authorize = async () => {
               if (closed || res.destroyed || !(await options.isAuthorized(req)))
                 throw new FileRequestError(401, "下载授权已失效。");
             };
-            await streamAuthorizedDownload(input, res, authorize);
+            await opened.withFile((handle) =>
+              streamAuthorizedDownload(
+                handle.createReadStream({ autoClose: false, ...bounds }),
+                res,
+                authorize,
+              ),
+            );
           }
         }
       }

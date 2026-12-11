@@ -11,7 +11,8 @@ type WorkspaceFileFailure =
   | "not-file"
   | "not-directory"
   | "root-changed"
-  | "entry-changed";
+  | "entry-changed"
+  | "closed";
 
 export class WorkspaceFileError extends Error {
   constructor(readonly reason: WorkspaceFileFailure) {
@@ -54,8 +55,21 @@ async function verifySnapshots(snapshots: Snapshots) {
   }
 }
 
+// Node does not expose these platform open flags in fs.constants. They let us
+// retain an ancestor descriptor without asking to enumerate its entries.
+const searchAccess: Partial<Record<NodeJS.Platform, number>> = {
+  darwin: 0x40000000, // O_EXEC with O_DIRECTORY is O_SEARCH (sys/fcntl.h).
+  linux: 0x200000, // O_PATH (asm-generic/fcntl.h).
+};
+
 /** A read-only filesystem scope owned by one workspace instance. */
-export function createWorkspaceFileScope(cwd: string) {
+export function createWorkspaceFileScope(
+  cwd: string,
+  options: { searchOnlyAncestors?: boolean } = {},
+) {
+  const ancestorAccess = options.searchOnlyAncestors
+    ? (searchAccess[process.platform] ?? constants.O_RDONLY)
+    : constants.O_RDONLY;
   const lexicalRoot = resolve(cwd);
   let canonicalRoot: Promise<string> | undefined;
   let rootIdentity: Identity | undefined;
@@ -71,11 +85,39 @@ export function createWorkspaceFileScope(cwd: string) {
 
   async function openLocation(snapshots: Snapshots, kind: EntryKind) {
     const held: fs.FileHandle[] = [];
+    let active = 0;
+    let drained: (() => void) | undefined;
     let closing: Promise<void> | undefined;
-    function close() {
-      return (closing ??= Promise.all(
-        held.map((handle) => handle.close().catch(() => undefined)),
-      ).then(() => undefined));
+
+    function retain(): () => void {
+      if (closing) throw new WorkspaceFileError("closed");
+      ++active;
+      return () => {
+        if (--active === 0) drained?.();
+      };
+    }
+
+    async function use<T>(operation: () => Promise<T>): Promise<T> {
+      const release = retain();
+      try {
+        return await operation();
+      } finally {
+        release();
+      }
+    }
+
+    function close(): Promise<void> {
+      if (!closing) {
+        const idle = active
+          ? new Promise<void>((resolve) => {
+              drained = resolve;
+            })
+          : Promise.resolve();
+        closing = idle.then(async () => {
+          await Promise.all(held.map((handle) => handle.close().catch(() => undefined)));
+        });
+      }
+      return closing;
     }
     try {
       for (const [index, { path, info: before }] of snapshots.entries()) {
@@ -86,11 +128,12 @@ export function createWorkspaceFileScope(cwd: string) {
           process.platform === "linux" && parent
             ? `/proc/self/fd/${parent.fd}/${basename(path)}`
             : path;
-        const directory = index < snapshots.length - 1 || kind === "directory";
+        const ancestor = index < snapshots.length - 1;
+        const directory = ancestor || kind === "directory";
         if (!directory && !before.isFile()) throw new WorkspaceFileError("not-file");
         const handle = await fs.open(
           openPath,
-          constants.O_RDONLY |
+          (ancestor ? ancestorAccess : constants.O_RDONLY) |
             (constants.O_NOFOLLOW ?? 0) |
             (constants.O_NONBLOCK ?? 0) |
             (directory ? (constants.O_DIRECTORY ?? 0) : 0),
@@ -107,19 +150,43 @@ export function createWorkspaceFileScope(cwd: string) {
         if (index === 0) rootIdentity ??= info;
       }
       const handle = held.at(-1)!;
-      const verify = () => verifySnapshots(snapshots);
-      await verify();
+      await verifySnapshots(snapshots);
       const readPath =
         process.platform === "linux" ? `/proc/self/fd/${handle.fd}` : snapshots.at(-1)!.path;
       return {
-        handle,
         close,
-        verify,
-        openDirectory: (bufferSize = 32) => fs.opendir(readPath, { bufferSize }),
+        verify: () => use(() => verifySnapshots(snapshots)),
+        /**
+         * Borrow the file handle until the callback settles. Await any stream
+         * use within the callback and leave handle cleanup to the scope.
+         */
+        withFile<T>(read: (file: fs.FileHandle) => Promise<T>): Promise<T> {
+          return use(async () => {
+            if (kind !== "file") throw new WorkspaceFileError("not-file");
+            return read(handle);
+          });
+        },
+        /**
+         * The iterator owns the directory handle and its lease from the first
+         * next() until exhaustion or return(). Always finish or return it before
+         * awaiting close(). A for-await loop does this even on break or throw.
+         */
+        async *entries(bufferSize = 32) {
+          const release = retain();
+          try {
+            if (kind !== "directory") throw new WorkspaceFileError("not-directory");
+            yield* await fs.opendir(readPath, { bufferSize });
+          } finally {
+            release();
+          }
+        },
         lstatChild(name: string) {
-          if (!name || name === "." || name === ".." || name !== basename(name))
-            throw new WorkspaceFileError("outside-root");
-          return fs.lstat(join(readPath, name));
+          return use(async () => {
+            if (kind !== "directory") throw new WorkspaceFileError("not-directory");
+            if (!name || name === "." || name === ".." || name !== basename(name))
+              throw new WorkspaceFileError("outside-root");
+            return fs.lstat(join(readPath, name));
+          });
         },
       };
     } catch (error) {

@@ -1,7 +1,17 @@
 import { expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, open, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -31,10 +41,85 @@ test("an in-flight file read cannot return after a project root is unmounted and
   ).rejects.toThrow("revoked");
 });
 
+class FileRpcPort extends EventEmitter {
+  start() {}
+
+  close() {
+    this.emit("close");
+  }
+
+  postMessage(message: RpcResponse) {
+    this.emit("response", message);
+  }
+}
+
+function desktopFileRpc(port: FileRpcPort) {
+  let id = 0;
+  function rpc(method: string, params: Record<string, unknown>) {
+    return new Promise<RpcResponse>((resolve) => {
+      port.once("response", resolve);
+      port.emit("message", { data: { jsonrpc: "2.0", id: ++id, method, params }, ports: [] });
+    });
+  }
+  const host = new DesktopHostServer(
+    "test",
+    new Map(
+      workspaceReads(
+        async () => [],
+        () => {},
+      ),
+    ),
+  );
+  host.bind(context.identity, port);
+  return { rpc };
+}
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "Desktop file RPC traverses POSIX search-only ancestors without enumerating them",
+  async () => {
+    const temporary = await mkdtemp(join(tmpdir(), "cs-workspace-search-only-"));
+    const cwd = join(await realpath(temporary), "workspace");
+    const parent = join(cwd, "search-only");
+    const directory = join(parent, "readable");
+    const file = join(directory, "notes.txt");
+    const port = new FileRpcPort();
+    try {
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      execFileSync("git", ["init", "-q", cwd]);
+      await writeFile(file, "known entry");
+      const project = await getProjectStore().createFromPath(cwd);
+      const root = { owner: { projectId: project.id }, rootId: project.primaryRootId };
+      await chmod(parent, 0o100);
+
+      // Owner can search by name, but cannot read this directory's entries.
+      await expect(readdir(parent)).rejects.toMatchObject({ code: "EACCES" });
+      const { rpc } = desktopFileRpc(port);
+      expect(await rpc("initialize", { protocolVersions: ["2.0"] })).toHaveProperty("result");
+      const replies = [
+        await rpc("files/exists", { ...root, path: file }),
+        await rpc("files/read", { ...root, path: file }),
+        await rpc("files/list", { ...root, dir: directory }),
+        await rpc("files/list", { ...root, dir: parent }),
+      ];
+      expect(replies).toMatchObject([
+        { result: true },
+        { result: { path: file, text: "known entry" } },
+        { result: [{ path: file, name: "notes.txt", isDirectory: false }] },
+        { error: { code: -32603 } },
+      ]);
+    } finally {
+      port.close();
+      await chmod(parent, 0o700).catch(() => {});
+      await rm(temporary, { recursive: true, force: true });
+    }
+  },
+);
+
 test("Desktop file RPC and Hub HTTP enforce their own grants on the same workspace", async () => {
   const temporary = await mkdtemp(join(tmpdir(), "cs-workspace-read-"));
   const cwd = join(await realpath(temporary), "workspace");
   const file = join(cwd, "docs", "notes.txt");
+  const hubPath = "docs/notes.txt";
   const outside = join(temporary, "outside.txt");
   const store = getProjectStore();
   let allowed = true;
@@ -45,22 +130,7 @@ test("Desktop file RPC and Hub HTTP enforce their own grants on the same workspa
   const http = createServer((req, res) => {
     void files.handle(req, res);
   });
-  const port = Object.assign(new EventEmitter(), {
-    start() {},
-    close() {
-      this.emit("close");
-    },
-    postMessage(message: RpcResponse) {
-      this.emit("response", message);
-    },
-  });
-  let id = 0;
-  function rpc(method: string, params: Record<string, unknown>) {
-    return new Promise<RpcResponse>((resolve) => {
-      port.once("response", resolve);
-      port.emit("message", { data: { jsonrpc: "2.0", id: ++id, method, params }, ports: [] });
-    });
-  }
+  const port = new FileRpcPort();
   try {
     await mkdir(join(cwd, "docs"), { recursive: true });
     execFileSync("git", ["init", "-q", cwd]);
@@ -74,16 +144,7 @@ test("Desktop file RPC and Hub HTTP enforce their own grants on the same workspa
     }
     const project = await store.createFromPath(cwd);
     const root = { owner: { projectId: project.id }, rootId: project.primaryRootId };
-    const host = new DesktopHostServer(
-      "test",
-      new Map(
-        workspaceReads(
-          async () => [],
-          () => {},
-        ),
-      ),
-    );
-    host.bind(context.identity, port);
+    const { rpc } = desktopFileRpc(port);
     expect(await rpc("initialize", { protocolVersions: ["2.0"] })).toHaveProperty("result");
     await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
     const origin = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
@@ -95,9 +156,15 @@ test("Desktop file RPC and Hub HTTP enforce their own grants on the same workspa
     const hubRead = (path: string) => request("/content", path);
 
     expect((await desktopRead(file)).result).toMatchObject({ path: file, text: "shared preview" });
-    expect(await (await hubRead(file)).json()).toMatchObject({ content: "shared preview" });
+    expect(await (await hubRead(hubPath)).json()).toMatchObject({ content: "shared preview" });
+    expect(await (await request("", "docs")).json()).toMatchObject({
+      files: [{ name: "notes.txt", kind: "file" }],
+    });
+    expect((await rpc("files/list", { ...root, dir: join(cwd, "docs") })).result).toMatchObject([
+      { path: file, name: "notes.txt", isDirectory: false },
+    ]);
     expect((await desktopRead(outside)).error?.code).toBe(-32603);
-    expect((await hubRead(outside)).status).toBe(403);
+    expect((await hubRead("../outside.txt")).status).toBe(403);
     expect((await desktopRead(join(cwd, ".env"))).result).toMatchObject({
       text: "EXAMPLE=fixture",
     });
@@ -145,7 +212,7 @@ test("Desktop file RPC and Hub HTTP enforce their own grants on the same workspa
       return result;
     });
     const desktop = desktopRead(file);
-    const hub = hubRead(file);
+    const hub = hubRead(hubPath);
     try {
       await Promise.race([
         bothReading.promise,
