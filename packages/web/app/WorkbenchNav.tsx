@@ -70,7 +70,7 @@ export function WorkbenchNav({
       )}
       {onHome && (
         <button title={translate("workspaceHome")} {...page(view === "home")} onClick={onHome}>
-          <WorkbenchIcon name="home" />
+          <WorkbenchIcon name={web ? "grid" : "home"} />
           <span>{translate("workspaceHome")}</span>
         </button>
       )}

@@ -1,6 +1,9 @@
 import React from "react";
 
 export type WorkbenchIconName =
+  | "time"
+  | "layers"
+  | "grid"
   | "detail"
   | "sort"
   | "arrow"
@@ -31,6 +34,21 @@ export type WorkbenchIconName =
 
 export function WorkbenchIcon({ name }: { name: WorkbenchIconName }) {
   const paths: Record<WorkbenchIconName, React.ReactNode> = {
+    grid: (
+      <>
+        <rect x="3" y="3" width="7" height="7" rx="1.5" />
+        <rect x="14" y="3" width="7" height="7" rx="1.5" />
+        <rect x="3" y="14" width="7" height="7" rx="1.5" />
+        <rect x="14" y="14" width="7" height="7" rx="1.5" />
+      </>
+    ),
+    time: (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v5l3 2" />
+      </>
+    ),
+    layers: <path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5" />,
     detail: (
       <path d="M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm11 0v16" />
     ),

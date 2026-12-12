@@ -1,4 +1,5 @@
 import React from "react";
+import { WorkspaceLandscape } from "./WorkspaceLandscape.js";
 import { basename, projectForCwd, relativeTime } from "../src/lib/format.js";
 import type { ChatItem } from "../src/lib/streamReducer.js";
 import { WorkbenchIcon } from "./workbench-icons.js";
@@ -106,60 +107,66 @@ export function WebSessionBrowser({
   return (
     <section className="web-catalog" aria-label={t("workspaceHome")}>
       <div className="web-index" ref={indexRef}>
-        <div className="web-index-title">
-          <h1>{t("webOverview")}</h1>
-          <button className="web-primary" onClick={newSession} disabled={!online}>
-            <WorkbenchIcon name="plus" />
-            {t("createConversation")}
-          </button>
-        </div>
-        <div className="web-filters">
-          <label className="web-field">
-            <WorkbenchIcon name="search" />
-            <input
-              type="search"
-              aria-label={t("webSearch")}
-              placeholder={t("webSearch")}
-              value={search}
-              onChange={(event) => {
-                setSearch(event.target.value);
-                setPage(0);
-              }}
-            />
-          </label>
-          <label className="web-field">
-            <WorkbenchIcon name="folder" />
-            <select
-              aria-label={t("allProjects")}
-              value={project}
-              onChange={(event) => {
-                setProject(event.target.value);
-                setPage(0);
-              }}
-            >
-              <option value="">{t("allProjects")}</option>
-              {projects.map((p) => (
-                <option key={p.id ?? p.path} value={p.id ?? p.path}>
-                  {p.name || p.path}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <div className="web-tabs" role="group" aria-label={t("webStatus")}>
-          {filters.map(([key, label]) => (
-            <button
-              key={key}
-              aria-pressed={filter === key}
-              onClick={() => {
-                setFilter(key);
-                setPage(0);
-              }}
-            >
-              {label}
-              <small>{matching.filter((item) => matches(key, item.id, item.state)).length}</small>
+        <div className="web-index-head">
+          <div className="web-index-title">
+            <h1>{t("webOverview")}</h1>
+            <div className="web-filters">
+              <label className="web-field">
+                <WorkbenchIcon name="search" />
+                <input
+                  type="search"
+                  aria-label={t("webSearch")}
+                  placeholder={t("webSearch")}
+                  value={search}
+                  onChange={(event) => {
+                    setSearch(event.target.value);
+                    setPage(0);
+                  }}
+                />
+              </label>
+            </div>
+            <button className="web-primary" onClick={newSession} disabled={!online}>
+              <WorkbenchIcon name="plus" />
+              {t("createConversation")}
             </button>
-          ))}
+          </div>
+          <div className="web-toolbar">
+            <div className="web-tabs" role="group" aria-label={t("webStatus")}>
+              {filters.map(([key, label]) => (
+                <button
+                  key={key}
+                  aria-pressed={filter === key}
+                  onClick={() => {
+                    setFilter(key);
+                    setPage(0);
+                  }}
+                >
+                  {label}
+                  <small>
+                    {matching.filter((item) => matches(key, item.id, item.state)).length}
+                  </small>
+                </button>
+              ))}
+            </div>
+            <label className="web-field web-project-filter">
+              <WorkbenchIcon name="folder" />
+              <select
+                aria-label={t("allProjects")}
+                value={project}
+                onChange={(event) => {
+                  setProject(event.target.value);
+                  setPage(0);
+                }}
+              >
+                <option value="">{t("allProjects")}</option>
+                {projects.map((p) => (
+                  <option key={p.id ?? p.path} value={p.id ?? p.path}>
+                    {p.name || p.path}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
         </div>
         <table className="web-threads">
           <thead>
@@ -199,7 +206,15 @@ export function WebSessionBrowser({
                     <span>{item.title}</span>
                   </button>
                 </td>
-                <td title={item.projectName}>{item.projectName}</td>
+                <td title={item.projectName}>
+                  <span
+                    className="web-project-label"
+                    data-tone={projects.findIndex((p) => (p.id ?? p.path) === item.projectId) % 5}
+                  >
+                    <WorkbenchIcon name="folder" />
+                    <span>{item.projectName}</span>
+                  </span>
+                </td>
                 <td>
                   <span className="web-state" data-state={item.state}>
                     {stateLabel(item.state)}
@@ -283,6 +298,7 @@ export function WebSessionBrowser({
       {selected && (
         <aside className="web-inspector" aria-label={t("sessionInspector")}>
           <header>
+            <WorkspaceLandscape />
             <h2>{t("sessionInspector")}</h2>
             <SessionPinButton
               pinned={sidebar.isPinned(selected.id)}
@@ -295,17 +311,26 @@ export function WebSessionBrowser({
             </span>
             <h3>{selected.title}</h3>
             <dl>
-              <dt>{t("webProject")}</dt>
+              <dt>
+                <WorkbenchIcon name="folder" />
+                {t("webProject")}
+              </dt>
               <dd>{selected.projectName}</dd>
               {selected.model && (
                 <>
-                  <dt>{t("webModel")}</dt>
+                  <dt>
+                    <WorkbenchIcon name="layers" />
+                    {t("webModel")}
+                  </dt>
                   <dd>{selected.model}</dd>
                 </>
               )}
               {!!selected.time && (
                 <>
-                  <dt>{t("webUpdated")}</dt>
+                  <dt>
+                    <WorkbenchIcon name="time" />
+                    {t("webUpdated")}
+                  </dt>
                   <dd>
                     {new Date(selected.time).toLocaleString(language === "en" ? "en-US" : "zh-CN", {
                       dateStyle: "short",

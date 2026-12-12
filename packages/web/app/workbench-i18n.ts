@@ -78,6 +78,7 @@ const messages = {
   sessionInspector: ["会话详情", "Session details"],
   messageOutline: ["对话目录", "Conversation outline"],
   webModel: ["模型", "Model"],
+  webTools: ["会话操作与 CLI", "Session and CLI actions"],
   webProject: ["所属项目", "Project"],
   webUpdated: ["最近活动", "Last activity"],
   webStatus: ["状态", "Status"],

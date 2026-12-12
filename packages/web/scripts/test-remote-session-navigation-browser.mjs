@@ -451,6 +451,7 @@ try {
   );
 
   await page.evaluate(() => window.fixture.releaseHistory());
+  await page.getByText("会话操作与 CLI", { exact: true }).click();
   await page.getByRole("button", { name: "无项目对话", exact: true }).click();
   await page.waitForFunction(
     () => window.fixture.current().workspaceCwd === null && !window.fixture.current().loading,

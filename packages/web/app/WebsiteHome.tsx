@@ -1,3 +1,4 @@
+import { WorkspaceLandscape } from "./WorkspaceLandscape.js";
 import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import React from "react";
 import { WorkbenchIcon } from "./workbench-icons.js";
@@ -474,6 +475,7 @@ function WorkspacePreview() {
       ];
   return (
     <figure className="public-studio" aria-label="网页工作台预览">
+      <WorkspaceLandscape />
       <div className="studio-window">
         <div className="studio-dock" aria-hidden="true">
           {(["brand", "home", "search", "chat", "folder", "settings"] as const).map((icon) => (

@@ -141,8 +141,6 @@
 .website-button:hover {
   background: var(--hover);
 }
-/* Desktop primary actions use the warm accent (--cs-primary), as the sign-in
-   button already does; near-black primaries read as a different product. */
 .website-button.primary {
   color: var(--accent-text);
   background: var(--accent);
@@ -815,15 +813,15 @@
 .account-access-panel {
   border-radius: 16px;
   padding: 28px;
-  background: #26302a;
-  color: #fffdf2;
+  background: #242540;
+  color: #fafaff;
 }
 .account-access-panel h2 {
   font-size: 24px;
   margin: 19px 0 12px;
 }
 .account-access-panel p {
-  color: #d8e0d5;
+  color: #ced1f2;
   line-height: 1.75;
 }
 .account-profile-initial {
@@ -832,8 +830,8 @@
   width: 48px;
   height: 48px;
   border-radius: 50%;
-  background: #eeccaf;
-  color: #31251b;
+  background: #dad8ff;
+  color: #312b73;
   font-size: 21px;
 }
 .account-access-panel .website-account-links {
@@ -843,9 +841,9 @@
 }
 .account-access-panel .website-button {
   text-align: left;
-  background: #344239;
-  border-color: #657568;
-  color: #fffdf2;
+  background: #35375b;
+  border-color: #60638a;
+  color: #fafaff;
 }
 @media (max-width: 820px) {
   .website-welcome {

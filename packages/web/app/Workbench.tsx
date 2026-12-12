@@ -22,6 +22,7 @@ import { HubLinks } from "./HubLinks.js";
 import { HubPanels } from "./HubPanels.js";
 import { PanelHost } from "./PanelHost.js";
 import { usePanelDock } from "./usePanelDock.js";
+import { WorkspaceLandscape } from "./WorkspaceLandscape.js";
 import { WebConversationFind } from "./WebConversationFind.js";
 import { WorkbenchNav } from "./WorkbenchNav.js";
 import { loadPage } from "./deferred-page.js";
@@ -818,6 +819,11 @@ export function Workbench({
     !controller.loading &&
     transcript.items.some((item) => item.kind === "user");
   const Home = web ? WebSessionBrowser : DesktopHome;
+  const sidebarTools = controller.renderSidebar?.({
+    guard: guardWorkspaceNavigation,
+    conversation: openConversation,
+    leaveWorkspace,
+  });
   const primaryNavigation = (
     <WorkbenchNav
       web={web}
@@ -972,10 +978,10 @@ export function Workbench({
           {!desktopHome && environmentMenu}
           {web && view !== "home" && newSessionButton}
           {primaryNavigation}
-          {(!plainChat || onBackToProjects) && (
+          {(!web || !desktopHome) && (!plainChat || onBackToProjects) && (
             <div className="rail-section-label">{translate("workspace")}</div>
           )}
-          {plainChat ? (
+          {web && desktopHome && !workspaceCwd ? null : plainChat ? (
             onBackToProjects && (
               <button
                 className="workspace-button"
@@ -1004,11 +1010,18 @@ export function Workbench({
           )}
           {/* Project and new-conversation controls belong to the workspace group,
               so the recent list directly follows its own heading. */}
-          {controller.renderSidebar?.({
-            guard: guardWorkspaceNavigation,
-            conversation: openConversation,
-            leaveWorkspace,
-          })}
+          {web && desktopHome && sidebarTools ? (
+            <details className="web-tools">
+              <summary>
+                <WorkbenchIcon name="terminal" />
+                {translate("webTools")}
+                <WorkbenchIcon name="chevron" />
+              </summary>
+              {sidebarTools}
+            </details>
+          ) : (
+            sidebarTools
+          )}
           <SessionSidebarHeader
             sidebar={sessionSidebar}
             quickSearch={web}
@@ -1550,6 +1563,14 @@ export function Workbench({
                           key={`${controller.workspaceKey}:${activeId}:${item.id}`}
                           className="msg assistant"
                         >
+                          {web && (
+                            <div aria-hidden="true" className="web-author">
+                              <span>
+                                <WorkbenchIcon name="brand" />
+                              </span>
+                              CodeShell
+                            </div>
+                          )}
                           <AnswerContent
                             items={item.items}
                             partial={item.partial}
@@ -1687,9 +1708,7 @@ export function Workbench({
                     </div>
                   ) : web ? (
                     <div className="web-greeting">
-                      <span>
-                        <WorkbenchIcon name={taskMode ? "terminal" : "brand"} />
-                      </span>
+                      <WorkspaceLandscape />
                       <h1>{taskMode ? translate("cloudWelcome") : translate("welcome")}</h1>
                       {taskMode && <p>{translate("cloudWelcomeHelp")}</p>}
                       {!plainChat && <p>{projectName ?? workspaceName}</p>}

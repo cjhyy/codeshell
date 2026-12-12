@@ -5,14 +5,14 @@
   .shell[data-host="desktop"],
   .desktop-connection,
   .workbench-dialog {
-    --bg: light-dark(#fdfcf9, #191a18);
-    --surface: light-dark(#fff, #232421);
-    --panel: light-dark(#f4f3ef, #1f201d);
-    --hover: light-dark(#ebe9e3, #30312e);
-    --subtle: light-dark(#e9e7e0, #343531);
-    --border: light-dark(#dcdad1, #464742);
-    --muted: light-dark(#696963, #b5b6ae);
-    --text: light-dark(#262621, #f3f2ec);
+    --bg: light-dark(#fafbff, #171821);
+    --surface: light-dark(#fff, #1c1d26);
+    --panel: light-dark(#f7f8fc, #171821);
+    --hover: light-dark(#eff0f7, #282b38);
+    --subtle: light-dark(#eaecf3, #313341);
+    --border: light-dark(#dfe2ed, #414356);
+    --muted: light-dark(#686f82, #aeb3ca);
+    --text: light-dark(#1c2032, #f5f5fe);
     color: var(--text);
     background-color: var(--bg);
   }

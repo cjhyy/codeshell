@@ -81,7 +81,13 @@ export function ProjectSessionNavigation({
         const active = group.items.find((row) => row.sessionId === activeId);
         if (active && !rows.includes(active)) rows.push(active);
         return (
-          <div className="project-session-group" key={key}>
+          <div
+            className="project-session-group"
+            key={key}
+            data-tone={
+              projects.findIndex((p) => (p.id ?? p.path) === (group.projectId ?? group.cwd)) % 5
+            }
+          >
             <div className="project-session-heading-row">
               <button
                 type="button"

@@ -767,22 +767,30 @@
   margin: 0;
   min-width: 0;
   container-type: inline-size;
-  background:
-    radial-gradient(ellipse at 8% 120%, #ffca97 10%, transparent 60%),
-    linear-gradient(145deg, #572d29, #bf572b 40%, #ffa260 70%, #ffe2be);
-  padding: 8% 5%;
+  background: #cdccff;
+  overflow: hidden;
+  position: relative;
+  isolation: isolate;
+  padding: 9% 6%;
   border-radius: 22px;
+}
+.public-studio .workspace-landscape {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: -1;
 }
 .studio-window {
   display: grid;
   grid-template-columns: 10% 1fr;
   background: #fff;
-  color: #252621;
+  color: #1c2032;
   border-radius: 2.6cqw;
   overflow: hidden;
   box-shadow:
-    0 3cqw 8cqw #56241755,
-    0 0.8cqw 2cqw #56241722;
+    0 3cqw 8cqw #28215845,
+    0 0.8cqw 2cqw #28215822;
   font-size: 2.6cqw;
 }
 .studio-dock {
@@ -791,9 +799,9 @@
   align-items: center;
   gap: 5cqw;
   padding: 3cqw 0;
-  background: #f5f5f2;
-  border-right: 1px solid #e7e7e2;
-  color: #676862;
+  background: #f7f8fc;
+  border-right: 1px solid #eaecf3;
+  color: #686f82;
 }
 .studio-window svg {
   width: 3.5cqw;
@@ -803,7 +811,7 @@
   width: 6cqw;
   height: 6cqw;
   padding: 1cqw;
-  background: #e76530;
+  background: #6055ec;
   border-radius: 1.6cqw;
   color: white;
 }
@@ -824,14 +832,14 @@
 .studio-controls button {
   padding: 1.45cqw 2.3cqw;
   background: none;
-  color: #585851;
+  color: #555e75;
   border: 0;
   font-weight: 550;
   border-radius: 1.3cqw;
   cursor: pointer;
 }
 .studio-controls [aria-pressed="true"] {
-  background: #242623;
+  background: #5952db;
   color: white;
 }
 .studio-content {
@@ -857,36 +865,36 @@
 .studio-filter,
 .studio-draft {
   margin: 2.5cqw 0 2cqw;
-  border: 1px solid #e0dfda;
+  border: 1px solid #e3e5ef;
   border-radius: 1.5cqw;
   font-size: 2.4cqw;
-  color: #7a7970;
+  color: #666e83;
   height: 7cqw;
 }
 .studio-draft {
   height: 15.5cqw;
   justify-content: space-between;
-  color: #242623;
+  color: #5952db;
   box-shadow: 0 1cqw 2cqw #221a100a;
 }
 .studio-draft svg {
-  color: #ad4923;
+  color: #5952db;
 }
 .studio-row {
-  border-bottom: 1px solid #eeeee9;
+  border-bottom: 1px solid #eaecf3;
 }
 .studio-row small {
   margin-left: auto;
-  color: #696963;
+  color: #686f82;
   font-size: 2.25cqw;
 }
 .studio-row[data-pending="true"] {
-  background: #fcf1eb;
+  background: #f3f3ff;
   border-radius: 1.4cqw;
   border: 0;
 }
 .studio-row[data-pending="true"] :is(svg, small) {
-  color: #ad4923;
+  color: #5952db;
 }
 .public-surfaces {
   display: grid;
@@ -932,10 +940,10 @@
 }
 @supports (color: light-dark(black, white)) {
   .public-site {
-    --site-paper: light-dark(var(--website-brand-paper), #191a18);
-    --site-line: light-dark(var(--website-brand-line), #42433e);
-    --site-ink: light-dark(var(--website-brand-ink), #f3f2ec);
-    --site-muted: light-dark(var(--website-brand-muted), #b5b6ae);
+    --site-paper: light-dark(var(--website-brand-paper), #171821);
+    --site-line: light-dark(var(--website-brand-line), #313341);
+    --site-ink: light-dark(var(--website-brand-ink), #f5f5fe);
+    --site-muted: light-dark(var(--website-brand-muted), #aeb3ca);
   }
 }
 @media (max-width: 900px) {
