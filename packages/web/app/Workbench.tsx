@@ -68,6 +68,8 @@ import { DesktopHome, CloudWelcome } from "./WorkspaceHome.js";
 import "./app.css";
 import "./workbench-desktop.css";
 import "./workspace-home.css";
+import { WebSessionBrowser, ConversationOutline } from "./WebSessionBrowser.js";
+import "./web-workspace.css";
 
 export { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
 
@@ -766,10 +768,91 @@ export function Workbench({
       <span>{taskMode ? translate("newTask") : translate("newConversation")}</span>
     </button>
   );
+  const web = !narrow && (desktopHome || !!onComputers);
+  const [outlineOpen, setOutlineOpen] = React.useState(
+    () => window.matchMedia("(min-width: 1100px)").matches,
+  );
+  const canOutline =
+    web &&
+    view === "chat" &&
+    !panelDock.docked &&
+    !controller.subagentView &&
+    !controller.loading &&
+    transcript.items.some((item) => item.kind === "user");
+  const Home = web ? WebSessionBrowser : DesktopHome;
+  const primaryNavigation = (
+    <WorkbenchNav
+      web={web}
+      onHome={desktopHome ? showHome : undefined}
+      plainChat={plainChat}
+      hub={!!hub}
+      taskMode={taskMode}
+      terminal={!!controller.terminal}
+      view={view}
+      settingsSection={settingsSection}
+      settingsNavActive={settingsNavActive}
+      projectName={projectName}
+      newSessionButton={newSessionButton}
+      onCommands={() => setCommandView("commands")}
+      onChat={onChat && (() => leaveWorkspace(onChat))}
+      onBackToProjects={
+        onBackToProjects &&
+        (() => {
+          const go = () => {
+            if (confirmPanelReplacement()) onBackToProjects();
+          };
+          if (navigationDirty || controller.hasUnsent || controller.uploadBusy)
+            navigation.prompt(go);
+          else go();
+        })
+      }
+      onComputers={
+        onComputers &&
+        (() => {
+          closeMobileSidebar();
+          onComputers();
+        })
+      }
+      onNavigate={(next) =>
+        requestNavigation(() => {
+          setView(next);
+          closeMobileSidebar();
+        })
+      }
+      onFiles={() => openFiles()}
+      onSettings={(section) => {
+        if (section === "overview" && plainChat && onAccountSettings) {
+          closeMobileSidebar();
+          onAccountSettings();
+        } else openSettings(section);
+      }}
+      onPanels={showPanel}
+    />
+  );
+  const cloudWelcome =
+    showWelcome && !needsWebsiteModel && plainChat ? (
+      <CloudWelcome
+        web={web}
+        sessions={sessions}
+        taskMode={taskMode}
+        onOpen={openSession}
+        onHistory={() => setView("history")}
+        onPrompt={
+          draft
+            ? undefined
+            : (value) => {
+                controller.setDraft(value);
+                textareaRef.current?.focus();
+              }
+        }
+      />
+    ) : null;
   return (
     <div
       ref={workbenchRoot}
       data-host={controller.host}
+      data-layout={web ? "web" : undefined}
+      data-view={view}
       className={`shell${sidebarOpen ? " sidebar-open" : ""}`}
     >
       {commandView && (
@@ -802,10 +885,13 @@ export function Workbench({
         aria-modal={narrow && sidebarOpen ? true : undefined}
         aria-label={translate("workbenchNavigation")}
       >
+        {web && primaryNavigation}
         <div className="rail-head">
-          <span className="brand-mark">
-            <WorkbenchIcon name="brand" />
-          </span>
+          {!web && (
+            <span className="brand-mark">
+              <WorkbenchIcon name="brand" />
+            </span>
+          )}
           <strong>CodeShell</strong>
           <span className="hub-badge">
             {cloudAccount || plainChat
@@ -818,6 +904,7 @@ export function Workbench({
           </span>
           <button
             className="icon-button sidebar-close"
+            hidden={web}
             aria-label={translate("collapseSidebar")}
             onClick={() => {
               setSidebarOpen(false);
@@ -834,52 +921,7 @@ export function Workbench({
           tabIndex={0}
         >
           {!desktopHome && environmentMenu}
-          <WorkbenchNav
-            onHome={desktopHome ? showHome : undefined}
-            plainChat={plainChat}
-            hub={!!hub}
-            taskMode={taskMode}
-            terminal={!!controller.terminal}
-            view={view}
-            settingsSection={settingsSection}
-            settingsNavActive={settingsNavActive}
-            projectName={projectName}
-            newSessionButton={newSessionButton}
-            onCommands={() => setCommandView("commands")}
-            onChat={onChat && (() => leaveWorkspace(onChat))}
-            onBackToProjects={
-              onBackToProjects &&
-              (() => {
-                const go = () => {
-                  if (confirmPanelReplacement()) onBackToProjects();
-                };
-                if (navigationDirty || controller.hasUnsent || controller.uploadBusy)
-                  navigation.prompt(go);
-                else go();
-              })
-            }
-            onComputers={
-              onComputers &&
-              (() => {
-                closeMobileSidebar();
-                onComputers();
-              })
-            }
-            onNavigate={(next) =>
-              requestNavigation(() => {
-                setView(next);
-                closeMobileSidebar();
-              })
-            }
-            onFiles={() => openFiles()}
-            onSettings={(section) => {
-              if (section === "overview" && plainChat && onAccountSettings) {
-                closeMobileSidebar();
-                onAccountSettings();
-              } else openSettings(section);
-            }}
-            onPanels={showPanel}
-          />
+          {web ? view !== "home" && newSessionButton : primaryNavigation}
           {(!plainChat || onBackToProjects) && (
             <div className="rail-section-label">{translate("workspace")}</div>
           )}
@@ -1087,6 +1129,9 @@ export function Workbench({
                 <span>{navigation.backLabel}</span>
               </button>
             ) : null}
+            {web && plainChat && onCloudTasks && onChat && (
+              <span className="web-title">{currentTitle}</span>
+            )}
             {plainChat && onCloudTasks && onChat ? (
               <nav className="conversation-modes" aria-label={translate("workModes")}>
                 <button
@@ -1103,7 +1148,7 @@ export function Workbench({
                 </button>
               </nav>
             ) : view === "home" ? (
-              <strong className="home-brand">CodeShell</strong>
+              <strong className="home-brand">{web ? translate("webRemote") : "CodeShell"}</strong>
             ) : plainChat ? (
               <span className="topbar-title">{currentTitle}</span>
             ) : (
@@ -1145,6 +1190,18 @@ export function Workbench({
                 </span>
               </span>
             )}
+            {canOutline && (
+              <button
+                type="button"
+                className="icon-button web-outline-toggle"
+                title={translate("messageOutline")}
+                aria-label={translate("messageOutline")}
+                aria-pressed={outlineOpen}
+                onClick={() => setOutlineOpen((value) => !value)}
+              >
+                <WorkbenchIcon name="detail" />
+              </button>
+            )}
             {desktopHome && environmentMenu}
             {onComputers && (
               <button
@@ -1155,8 +1212,8 @@ export function Workbench({
                 title={translate("switchWorkspace")}
                 onClick={onComputers}
               >
-                <WorkbenchIcon name="cloud" />
-                <span>{translate("cloudWorkspace")}</span>
+                <WorkbenchIcon name={desktopHome ? "computer" : "cloud"} />
+                <span>{translate(desktopHome ? "desktop" : "cloudWorkspace")}</span>
                 <WorkbenchIcon name="switch" />
               </button>
             )}
@@ -1279,16 +1336,19 @@ export function Workbench({
             </div>
           ) : null}
         </div>
-        {view === "home" && (
-          <DesktopHome
-            controller={controller}
-            onOpen={(id) => (id === activeId ? openConversation(() => {}) : openSession(id))}
-            onNew={(target, cwd) =>
-              target && controller.newSessionIn
-                ? openConversation(() => controller.newSessionIn?.(target), cwd)
-                : startNewSession()
-            }
-          />
+        {(view === "home" || (web && desktopHome)) && (
+          <React.Activity mode={view === "home" ? "visible" : "hidden"}>
+            <Home
+              sidebar={sessionSidebar}
+              controller={controller}
+              onOpen={(id) => (id === activeId ? openConversation(() => {}) : openSession(id))}
+              onNew={(target, cwd) =>
+                target && controller.newSessionIn
+                  ? openConversation(() => controller.newSessionIn?.(target), cwd)
+                  : startNewSession()
+              }
+            />
+          </React.Activity>
         )}
         {view === "chat" ? controller.subagentView : null}
         <section
@@ -1375,7 +1435,7 @@ export function Workbench({
                   switch (item.kind) {
                     case "user":
                       return (
-                        <div key={item.id} className="msg user">
+                        <div key={item.id} className="msg user" data-turn={item.id}>
                           <ExpandedHistoryText
                             key={`${controller.workspaceKey}:${activeId}:${item.id}`}
                             text={item.text}
@@ -1544,21 +1604,17 @@ export function Workbench({
                       </button>
                       <small>{translate("draftKeeps")}</small>
                     </div>
+                  ) : web ? (
+                    <div className="web-greeting">
+                      <span>
+                        <WorkbenchIcon name={taskMode ? "terminal" : "brand"} />
+                      </span>
+                      <h1>{taskMode ? translate("cloudWelcome") : translate("welcome")}</h1>
+                      {taskMode && <p>{translate("cloudWelcomeHelp")}</p>}
+                      {!plainChat && <p>{projectName ?? workspaceName}</p>}
+                    </div>
                   ) : plainChat ? (
-                    <CloudWelcome
-                      sessions={sessions}
-                      taskMode={taskMode}
-                      onOpen={openSession}
-                      onHistory={() => setView("history")}
-                      onPrompt={
-                        draft
-                          ? undefined
-                          : (value) => {
-                              controller.setDraft(value);
-                              textareaRef.current?.focus();
-                            }
-                      }
-                    />
+                    cloudWelcome
                   ) : (
                     <div className="empty-chat">
                       <span className="welcome-mark">
@@ -1853,7 +1909,27 @@ export function Workbench({
               <span>{translate("keyboardSend")}</span>
             </div>
           </div>
+          {web && cloudWelcome}
         </section>
+        {canOutline && outlineOpen && (
+          <ConversationOutline
+            items={transcript.items}
+            onJump={(id) => {
+              const list = latest.listRef.current;
+              const target = Array.from(
+                list?.querySelectorAll<HTMLElement>("[data-turn]") ?? [],
+              ).find((node) => node.dataset.turn === id);
+              if (!target || !list) return;
+              latest.pauseFollowing();
+              list.scrollTop +=
+                target.getBoundingClientRect().top - list.getBoundingClientRect().top - 20;
+              target.animate?.(
+                [{ outline: "2px solid var(--accent)" }, { outline: "2px solid transparent" }],
+                800,
+              );
+            }}
+          />
+        )}
         {view === "settings" && hub ? (
           <HubSettings
             host={controller.host === "desktop" ? "desktop" : "hub"}

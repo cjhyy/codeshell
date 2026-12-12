@@ -93,17 +93,17 @@ export function WebsiteHome() {
               <span /> 开源 AI 工作台
             </p>
             <h1 id="public-title">
-              在电脑上做，
+              云端与桌面，
               <br />
-              <em>用手机继续。</em>
+              <em>一个工作台。</em>
             </h1>
             <p className="public-lead">
-              在云端和 AI
-              聊天、运行任务，或连接自己的电脑，继续项目里的对话。离开书桌后，手机也能查看进度、处理审批。
+              在浏览器里和 AI
+              聊天、运行云端任务，或连接自己的电脑，查看项目进度、处理审批、继续上次的对话。
             </p>
             <div className="public-actions">
               <a className="public-button primary" href="/app">
-                {signedIn ? "进入工作台" : "开始使用"}
+                {signedIn ? "进入工作台" : "打开工作台"}
                 <span aria-hidden="true">→</span>
               </a>
               <a
@@ -116,15 +116,7 @@ export function WebsiteHome() {
               </a>
             </div>
           </div>
-          <figure className="public-studio">
-            <img
-              src="/assets/codeshell-studio-1.webp"
-              alt="并排放置的电脑和手机"
-              width={1536}
-              height={1024}
-              fetchPriority="high"
-            />
-          </figure>
+          <WorkspacePreview />
         </section>
 
         <section className="public-surfaces" aria-label="选择工作区">
@@ -144,11 +136,11 @@ export function WebsiteHome() {
             </div>
             <WorkbenchIcon name="chevron" />
           </a>
-          <a href="#mobile">
-            <WorkbenchIcon name="phone" />
+          <a href="/app?target=projects">
+            <WorkbenchIcon name="folder" />
             <div>
-              <h2>手机连接</h2>
-              <p>扫码配对，或通过账号远程连接</p>
+              <h2>云端项目</h2>
+              <p>管理项目文件、模型和技能</p>
             </div>
             <WorkbenchIcon name="chevron" />
           </a>
@@ -463,5 +455,64 @@ export function WebsiteHome() {
         </div>
       </footer>
     </div>
+  );
+}
+
+function WorkspacePreview() {
+  const [desktop, setDesktop] = React.useState(true);
+  const rows = desktop
+    ? [
+        ["检查订单导出权限", "等待确认"],
+        ["调整结算页布局", "可继续"],
+        ["汇总本周用户反馈", "可继续"],
+        ["梳理组件使用规范", "可继续"],
+      ]
+    : [
+        ["整理季度产品计划", "12 分钟前"],
+        ["对比两份研究报告", "1 小时前"],
+        ["起草新版本说明", "昨天"],
+      ];
+  return (
+    <figure className="public-studio" aria-label="网页工作台预览">
+      <div className="studio-window">
+        <div className="studio-dock" aria-hidden="true">
+          {(["brand", "home", "search", "chat", "folder", "settings"] as const).map((icon) => (
+            <WorkbenchIcon key={icon} name={icon} />
+          ))}
+        </div>
+        <div className="studio-main">
+          <div className="studio-controls">
+            <strong>CodeShell</strong>
+            <button aria-pressed={!desktop} onClick={() => setDesktop(false)}>
+              云端对话
+            </button>
+            <button aria-pressed={desktop} onClick={() => setDesktop(true)}>
+              桌面控制
+            </button>
+          </div>
+          <div className="studio-content" aria-live="polite">
+            <strong>{desktop ? "会话总览" : "今天想做点什么？"}</strong>
+            {desktop ? (
+              <div className="studio-filter">
+                <WorkbenchIcon name="search" />
+                搜索会话或项目
+              </div>
+            ) : (
+              <div className="studio-draft">
+                把这份访谈记录整理成产品需求
+                <WorkbenchIcon name="send" />
+              </div>
+            )}
+            {rows.map(([title, detail], index) => (
+              <div key={title} className="studio-row" data-pending={desktop && !index}>
+                <WorkbenchIcon name={desktop && !index ? "shield" : "chat"} />
+                {title}
+                <small>{detail}</small>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </figure>
   );
 }

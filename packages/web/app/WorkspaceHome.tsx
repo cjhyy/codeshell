@@ -165,12 +165,14 @@ export function DesktopHome({
 }
 
 export function CloudWelcome({
+  web,
   sessions,
   taskMode,
   onOpen,
   onPrompt,
   onHistory,
 }: {
+  web: boolean;
   sessions: SessionSummary[];
   taskMode: boolean;
   onOpen: (id: string) => void;
@@ -184,11 +186,15 @@ export function CloudWelcome({
   );
   return (
     <div className="empty-chat cloud-welcome">
-      <span className="welcome-mark">
-        <WorkbenchIcon name={taskMode ? "terminal" : "brand"} />
-      </span>
-      <h1>{taskMode ? translate("cloudWelcome") : translate("welcome")}</h1>
-      {taskMode && <p>{translate("cloudWelcomeHelp")}</p>}
+      {!web && (
+        <>
+          <span className="welcome-mark">
+            <WorkbenchIcon name={taskMode ? "terminal" : "brand"} />
+          </span>
+          <h1>{taskMode ? translate("cloudWelcome") : translate("welcome")}</h1>
+          {taskMode && <p>{translate("cloudWelcomeHelp")}</p>}
+        </>
+      )}
       {latest.length ? (
         <section className="cloud-recent">
           <header>
@@ -205,6 +211,7 @@ export function CloudWelcome({
             >
               <WorkbenchIcon name={taskMode ? "terminal" : "chat"} />
               <span>{item.title || translate("unnamedSession")}</span>
+              {web && <small>{translate("turnCount", { count: item.turnCount })}</small>}
               <small>{relativeTime(activity(item), Date.now(), language)}</small>
             </button>
           ))}

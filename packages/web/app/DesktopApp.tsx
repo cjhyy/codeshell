@@ -640,6 +640,7 @@ export function useDesktopController(
         sessionId: item.id,
         title: item.title,
         cwd: item.cwd,
+        preview: item.preview,
         startedAt: item.createdAt ?? item.updatedAt,
         lastActiveAt: item.lastActivityAt ?? item.createdAt ?? item.updatedAt,
         model: item.model ?? "",

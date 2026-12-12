@@ -328,7 +328,7 @@ try {
     const prefix = `${width}-${theme}`;
     state.accountOffline = true;
     await page.goto(origin);
-    await page.getByRole("heading", { name: /在电脑上做/ }).waitFor();
+    await page.getByRole("heading", { name: /云端与桌面/ }).waitFor();
     assert.equal(await page.getByLabel("用户名", { exact: true }).count(), 0);
     assert.ok(
       !calls.some((call) => call.path.includes("cloud") || call.path.endsWith("/status")),
@@ -343,6 +343,11 @@ try {
       await page.getByRole("link", { name: /桌面控制/ }).getAttribute("href"),
       "/app?target=choose",
     );
+    const preview = page.getByRole("figure", { name: "网页工作台预览" });
+    await preview.getByRole("button", { name: "云端对话" }).click();
+    await preview.getByText("整理季度产品计划").waitFor();
+    await preview.getByRole("button", { name: "桌面控制" }).click();
+    await preview.getByText("检查订单导出权限").waitFor();
     const migration = page.locator("#mac-upgrade");
     await migration.locator("summary").click();
     await migration.getByText(/Apple 芯片选 arm64/).waitFor();
@@ -544,7 +549,7 @@ try {
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
     await page.getByLabel("打开账号菜单", { exact: true }).click();
     await page.getByRole("button", { name: "返回官网", exact: true }).click();
-    await page.getByRole("heading", { name: /在电脑上做/ }).waitFor();
+    await page.getByRole("heading", { name: /云端与桌面/ }).waitFor();
     assert.equal(new URL(page.url()).pathname, "/");
     const homepageCalls = calls.length;
     await page

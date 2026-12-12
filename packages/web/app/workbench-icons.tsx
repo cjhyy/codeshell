@@ -1,6 +1,9 @@
 import React from "react";
 
 export type WorkbenchIconName =
+  | "detail"
+  | "sort"
+  | "arrow"
   | "home"
   | "cloud"
   | "phone"
@@ -28,6 +31,11 @@ export type WorkbenchIconName =
 
 export function WorkbenchIcon({ name }: { name: WorkbenchIconName }) {
   const paths: Record<WorkbenchIconName, React.ReactNode> = {
+    detail: (
+      <path d="M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm11 0v16" />
+    ),
+    sort: <path d="M7 20V4L3 8m14-4v16l4-4" />,
+    arrow: <path d="M4 12h15m-6-6 6 6-6 6" />,
     home: <path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-8H9v8H4a1 1 0 0 1-1-1Z" />,
     cloud: <path d="M8 19a6 6 0 1 1 1-11.9A7 7 0 0 1 22 11a4 4 0 0 1-2 8Z" />,
     phone: (

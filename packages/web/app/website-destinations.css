@@ -192,3 +192,58 @@
     padding-inline: 8px;
   }
 }
+@media (min-width: 860px) {
+  dialog.workbench-dialog:has(.cloud-choice) {
+    width: min(920px, calc(100vw - 52px));
+  }
+  .workbench-dialog .website-destinations-content:has(.cloud-choice) {
+    display: grid;
+    grid-template-columns: 30% minmax(0, 1fr);
+    column-gap: 30px;
+    max-width: none;
+  }
+  .workbench-dialog .website-destinations-content:has(.cloud-choice) > * {
+    grid-column: 2;
+    min-width: 0;
+  }
+  .workbench-dialog .website-destinations-content .website-destination-card.cloud-choice {
+    grid-column: 1;
+    grid-row: 1/8;
+    flex-direction: column;
+    align-items: flex-start;
+    background: #202321;
+    color: white;
+    min-height: 306px;
+    padding: 24px;
+    gap: 24px;
+    margin: 0;
+  }
+  .workbench-dialog .cloud-choice .website-destination-icon {
+    background: #ffffff16;
+    color: #ff9a68;
+    width: 44px;
+    height: 44px;
+  }
+  .workbench-dialog .cloud-choice p {
+    color: #cdcfca;
+    line-height: 1.8;
+  }
+  .workbench-dialog .cloud-choice .website-computer-card-actions {
+    width: 100%;
+    flex-direction: column;
+  }
+  .workbench-dialog .cloud-choice .website-button {
+    border: 1px solid #ffffff36;
+    background: none;
+    color: white;
+    justify-content: center;
+    min-height: 37px;
+  }
+  .workbench-dialog .cloud-choice .website-button:first-child {
+    background: #fff;
+    color: #202321;
+  }
+  .workbench-dialog .cloud-choice .website-button:hover {
+    border-color: #ff9a68;
+  }
+}
