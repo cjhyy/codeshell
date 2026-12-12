@@ -791,8 +791,9 @@
   align-items: center;
   gap: 5cqw;
   padding: 3cqw 0;
-  background: #202321;
-  color: #e3e3dd;
+  background: #f5f5f2;
+  border-right: 1px solid #e7e7e2;
+  color: #676862;
 }
 .studio-window svg {
   width: 3.5cqw;

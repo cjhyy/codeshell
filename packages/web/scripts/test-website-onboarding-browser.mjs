@@ -424,6 +424,23 @@ try {
       await rail.getByRole("button", { name: label, exact: true }).click();
     }
     await page.getByLabel("任务内容", { exact: true }).fill("保留在聊天里的草稿");
+    if (width > 760) {
+      await page.keyboard.press("Control+f");
+      const find = page.getByRole("search", { name: "在对话中查找" });
+      await find.getByRole("textbox").fill("普通");
+      await find.getByText("1 / 2").waitFor();
+      await page.keyboard.press("Enter");
+      await find.getByText("2 / 2").waitFor();
+      await page.keyboard.press("Shift+Enter");
+      await find.getByText("1 / 2").waitFor();
+      await find.getByRole("textbox").fill(".*");
+      await find.getByText("无匹配").waitFor();
+      await page.keyboard.press("Escape");
+      await find.waitFor({ state: "hidden" });
+      const composer = page.getByLabel("任务内容", { exact: true });
+      assert.equal(await composer.inputValue(), "保留在聊天里的草稿");
+      assert.ok(await composer.evaluate((node) => node === node.ownerDocument.activeElement));
+    }
     for (const label of ["文件", "Skills", "面板"]) {
       await openFromRail(label);
       await page.getByRole("heading", { name: label, exact: true }).waitFor();

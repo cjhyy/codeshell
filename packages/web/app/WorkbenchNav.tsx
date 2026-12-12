@@ -18,6 +18,7 @@ export function WorkbenchNav({
   newSessionButton,
   onHome,
   onCommands,
+  onSearch,
   onChat,
   onBackToProjects,
   onComputers,
@@ -38,6 +39,7 @@ export function WorkbenchNav({
   projectName?: string;
   newSessionButton: React.ReactNode;
   onCommands: () => void;
+  onSearch: () => void;
   onChat?: () => void;
   onBackToProjects?: () => void;
   onComputers?: () => void;
@@ -55,9 +57,16 @@ export function WorkbenchNav({
   return (
     <nav className="workbench-nav" aria-label={translate("primaryNavigation")}>
       {web && (
-        <span className="dock-logo" aria-hidden="true">
-          <WorkbenchIcon name="brand" />
-        </span>
+        <button
+          className="nav-button web-quick-search"
+          aria-haspopup="dialog"
+          aria-keyshortcuts="Meta+P Control+P"
+          onClick={onSearch}
+        >
+          <WorkbenchIcon name="search" />
+          <span>{translate("searchConversations")}</span>
+          <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘ P" : "Ctrl P"}</kbd>
+        </button>
       )}
       {onHome && (
         <button title={translate("workspaceHome")} {...page(view === "home")} onClick={onHome}>
@@ -65,17 +74,19 @@ export function WorkbenchNav({
           <span>{translate("workspaceHome")}</span>
         </button>
       )}
-      <button
-        type="button"
-        className="nav-button"
-        aria-haspopup="dialog"
-        title={translate("commandPalette") + " (⌘/Ctrl K)"}
-        aria-keyshortcuts="Meta+K Control+K"
-        onClick={onCommands}
-      >
-        <WorkbenchIcon name="search" />
-        <span>{translate("commandPalette")}</span>
-      </button>
+      {!web && (
+        <button
+          type="button"
+          className="nav-button"
+          aria-haspopup="dialog"
+          title={translate("commandPalette") + " (⌘/Ctrl K)"}
+          aria-keyshortcuts="Meta+K Control+K"
+          onClick={onCommands}
+        >
+          <WorkbenchIcon name="search" />
+          <span>{translate("commandPalette")}</span>
+        </button>
+      )}
       {plainChat && !web && newSessionButton}
       {!plainChat && onChat && (
         <button title={translate("backToChat")} className="nav-button" onClick={onChat}>

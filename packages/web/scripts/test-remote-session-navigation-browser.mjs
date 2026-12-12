@@ -262,6 +262,12 @@ try {
     await noHorizontalOverflow(homePage);
     await homePage.screenshot({ path: path.join(output, "workbench-" + width + ".png") });
     if (width > 760) {
+      await rowButton(homePage, "a-2").hover();
+      const tip = homePage.getByRole("tooltip");
+      await tip.getByText(/甲会话 2 /).waitFor();
+      await homePage.keyboard.press("Escape");
+      await tip.waitFor({ state: "hidden" });
+      assert.deepEqual(await homePage.evaluate(() => window.fixture.selections), []);
       const rows = home.locator("tbody tr");
       await home.getByRole("button", { name: "下一页" }).click();
       assert.match(await rows.first().innerText(), /项目 B/);
@@ -288,6 +294,14 @@ try {
     await homePage.waitForFunction(() => window.fixture.current().activeId === "a-1");
     await homePage.evaluate(() => window.fixture.releaseHistory());
     if (width > 760) {
+      await homePage.keyboard.press("Control+p");
+      const quick = homePage.getByRole("dialog", { name: "搜索对话" });
+      await quick.getByRole("combobox").fill("远程目录");
+      assert.equal(await quick.getByRole("option").count(), 12);
+      await quick.getByRole("combobox").fill("项目 B");
+      await quick.getByRole("option", { name: /项目 B 已有会话/ }).waitFor();
+      await homePage.keyboard.press("Escape");
+      assert.equal((await current(homePage)).activeId, "a-1");
       const outline = homePage.getByRole("complementary", { name: "对话目录" });
       await outline.getByRole("button", { name: /已读取 a-1/ }).click();
       const toggle = homePage.getByRole("button", { name: "对话目录", exact: true });
