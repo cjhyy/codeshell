@@ -13,7 +13,9 @@
  * by the caller, not silently swallowed.
  */
 
+import { setTimeout as delay } from "node:timers/promises";
 import {
+  backgroundShellManager,
   notificationQueue,
   asyncAgentRegistry,
   backgroundJobRegistry,
@@ -96,4 +98,33 @@ export async function drainBackgroundNotifications(
 ): Promise<NotificationItem[]> {
   if (opts.wait ?? true) await waitForOwnedWork(sessionId, opts.timeoutMs ?? 5000);
   return notificationQueue.drainAll(sessionId);
+}
+
+/** Opt-in host handoff. Keep only this session's continue/observe_only shells
+ * available while the host consumes the result. Shutdown still owns cleanup. */
+export async function waitForServices(
+  sessionId: string,
+  graceMs: number,
+  ready: () => void,
+  manager: Pick<
+    typeof backgroundShellManager,
+    "listForSession" | "wakePolicy"
+  > = backgroundShellManager,
+): Promise<void> {
+  const active = () =>
+    manager
+      .listForSession(sessionId)
+      .some(
+        (shell) =>
+          (shell.status === "running" || shell.status === "starting") &&
+          manager.wakePolicy(shell.shellId, sessionId) !== "automatic",
+      );
+  if (!Number.isFinite(graceMs) || graceMs <= 0 || !active()) return;
+  const deadline = performance.now() + graceMs;
+  ready();
+  while (active()) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) break;
+    await delay(Math.min(250, remaining));
+  }
 }

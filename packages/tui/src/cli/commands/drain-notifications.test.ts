@@ -1,6 +1,10 @@
 import { describe, test, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { drainBackgroundNotifications, hasRunningBackgroundWork } from "./drain-notifications.js";
+import {
+  drainBackgroundNotifications,
+  hasRunningBackgroundWork,
+  waitForServices,
+} from "./drain-notifications.js";
 import {
   asyncAgentRegistry,
   backgroundJobRegistry,
@@ -147,4 +151,25 @@ describe("drainBackgroundNotifications", () => {
       backgroundJobRegistry.finish(jobId, { status: "completed" });
     }
   });
+});
+
+test("opt-in service handoff covers both service modes and is bounded and session scoped", async () => {
+  let ready = 0;
+  for (const policy of ["automatic", "none", "explicit"] as const) {
+    const manager: NonNullable<Parameters<typeof waitForServices>[3]> = {
+      listForSession: (sid) =>
+        sid === "owned"
+          ? [
+              { shellId: "s", status: "running" } as ReturnType<
+                typeof manager.listForSession
+              >[number],
+            ]
+          : [],
+      wakePolicy: () => policy,
+    };
+    await waitForServices("owned", 0, () => ready++, manager);
+    await waitForServices("different", 10, () => ready++, manager);
+    await waitForServices("owned", 10, () => ready++, manager);
+  }
+  expect(ready).toBe(2);
 });

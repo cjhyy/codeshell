@@ -47,6 +47,9 @@ export abstract class LLMClientBase {
   readonly temperature: number;
   readonly timeout: number;
   readonly retryMaxAttempts: number;
+  readonly attemptTimeoutMs: number;
+  readonly stepTimeoutMs: number;
+  readonly modelDeadlineAt?: number;
   readonly imageDetail?: ClientDefaults["imageDetail"];
   protected readonly fetch?: ClientDefaults["fetch"];
 
@@ -81,6 +84,21 @@ export abstract class LLMClientBase {
     this.temperature = defaults?.temperature ?? 0.3;
     this.timeout = defaults?.timeout ?? 120_000;
     this.retryMaxAttempts = defaults?.retryMaxAttempts ?? 3;
+    const bounded = (value: number | undefined, fallback: number) =>
+      Math.min(
+        2_147_483_647,
+        Math.ceil(value && Number.isFinite(value) && value > 0 ? value : fallback),
+      );
+    this.attemptTimeoutMs = bounded(
+      defaults?.attemptTimeoutMs,
+      Math.max(this.timeout * 2, 120_000),
+    );
+    // Preserve time for recovery without creating extra physical attempts.
+    this.stepTimeoutMs = bounded(
+      defaults?.stepTimeoutMs,
+      this.attemptTimeoutMs + (this.retryMaxAttempts > 1 ? 60_000 : 0),
+    );
+    this.modelDeadlineAt = defaults?.modelDeadlineAt;
     this.imageDetail = defaults?.imageDetail;
     this.fetch = usageTrackingFetch(
       requestBoundaryFetch(
@@ -276,7 +294,7 @@ export abstract class LLMClientBase {
     signal: AbortSignal;
     cleanup: () => void;
   } {
-    const deadlineMs = Math.max(this.timeout * 2, 120_000);
+    const deadlineMs = this.attemptTimeoutMs;
     const deadline = AbortSignal.timeout(deadlineMs);
     // AbortSignal.any is available in Node ≥20 / Bun; combine so EITHER the
     // user's cancel OR the deadline aborts the request.
@@ -343,7 +361,7 @@ export abstract class LLMClientBase {
             continue;
           }
           throw new LLMError(
-            `request exceeded deadline (${Math.max(this.timeout * 2, 120_000)}ms) — connection wedged`,
+            `request exceeded deadline (${this.attemptTimeoutMs}ms) — connection wedged`,
             this.provider,
           );
         }

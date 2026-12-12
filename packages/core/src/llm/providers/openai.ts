@@ -8,6 +8,9 @@
  * is resolved through `capabilitiesFor()`, not hardcoded.
  */
 
+import { RouterReasoning, routerFingerprint } from "../openrouter-replay.js";
+import { noteStreamFrame, noteInterruption } from "../request-timing.js";
+import { currentModelAttemptBudget } from "../model-attempt-budget.js";
 import { createHash } from "node:crypto";
 import OpenAI from "openai";
 import type {
@@ -958,6 +961,7 @@ export class OpenAIClient extends LLMClientBase {
 
       let text = "";
       let reasoningContent = "";
+      const router = this.config.providerKind === "openrouter" ? new RouterReasoning() : undefined;
       const toolCallsMap = new Map<number, { id: string; name: string; args: string }>();
       let streamUsage:
         | { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
@@ -997,10 +1001,22 @@ export class OpenAIClient extends LLMClientBase {
         if (chunkFinish) finishReason = chunkFinish;
 
         const delta = chunk.choices[0]?.delta;
+        noteStreamFrame(
+          !!chunkFinish,
+          !!(
+            delta?.content ||
+            delta?.tool_calls?.length ||
+            (delta &&
+              ("reasoning" in delta ||
+                "reasoning_content" in delta ||
+                "reasoning_details" in delta))
+          ),
+        );
         if (!delta) return "";
 
         // DeepSeek thinking-mode streams reasoning as a separate delta
         // field. Accumulate it so we can echo it back next turn.
+        router?.add(delta as Record<string, unknown>, true);
         const reasoningDelta = (delta as Record<string, unknown>).reasoning_content;
         if (typeof reasoningDelta === "string" && reasoningDelta.length > 0) {
           reasoningContent += reasoningDelta;
@@ -1142,10 +1158,21 @@ export class OpenAIClient extends LLMClientBase {
       // SDK iteration can end normally when the transport closes before a
       // terminal choice arrives. EOF (or a usage-only tail) is not a clean stop.
       // Keep cancellation on its existing path rather than mislabeling it EOF.
-      if (!finishReason && !sdkSignal?.aborted) {
+      if (!finishReason) {
+        if (sdkSignal?.aborted) {
+          // A user Stop can retain partial text for display. A deadline is
+          // a failed attempt, even when the buffered tool JSON parses.
+          if (currentModelAttemptBudget()?.expired || !options.signal?.aborted) {
+            sdkSignal.throwIfAborted();
+          }
+          noteInterruption("caller");
+          return { text, toolCalls: [], usage, stopReason: "cancelled" };
+        }
+        noteInterruption("eof");
         throw new LLMError("OpenAI stream ended before receiving a finish_reason", this.provider);
       }
 
+      const openRouterReplay = router?.finish(this.config, text, toolCalls);
       const inferredToolArgumentTruncation = didHitToolArgumentOutputLimit({
         finishReason,
         malformedToolArguments,
@@ -1171,10 +1198,22 @@ export class OpenAIClient extends LLMClientBase {
         // argument JSON off. Normalize that proven cap hit to the standard
         // OpenAI `length` spelling so the shared continuation guard can skip
         // execution and ask the model to retry with a smaller call.
-        stopReason: inferredToolArgumentTruncation ? "length" : (finishReason ?? "stop"),
-        ...(reasoningContent ? { reasoningContent } : {}),
+        stopReason: inferredToolArgumentTruncation ? "length" : finishReason,
+        ...(openRouterReplay ? { openRouterReplay } : reasoningContent ? { reasoningContent } : {}),
       };
     } catch (err) {
+      if (sdkSignal?.aborted) {
+        const expired = currentModelAttemptBudget()?.expired;
+        if (expired || !options.signal?.aborted) {
+          noteInterruption(expired ? "step_deadline" : "attempt_deadline");
+          // The SDK can throw APIUserAbortError for an internal timer. A
+          // caller-visible partial stream must still reach the rollback path.
+          throw new DOMException("Model stream deadline exceeded", "TimeoutError");
+        }
+        noteInterruption("caller");
+      } else if (err instanceof StreamIdleTimeoutError) {
+        noteInterruption("idle");
+      }
       this.handleApiError(err);
       throw err;
     }
@@ -1223,9 +1262,11 @@ export class OpenAIClient extends LLMClientBase {
       }
     }
 
-    const reasoningContent = extractReasoningContent(
-      choice.message as unknown as Record<string, unknown>,
-    );
+    const message = choice.message as unknown as Record<string, unknown>;
+    const router = this.config.providerKind === "openrouter" ? new RouterReasoning() : undefined;
+    router?.add(message, false);
+    const openRouterReplay = router?.finish(this.config, text, toolCalls);
+    const reasoningContent = extractReasoningContent(message);
     const inferredToolArgumentTruncation = didHitToolArgumentOutputLimit({
       finishReason: choice.finish_reason ?? undefined,
       malformedToolArguments,
@@ -1238,7 +1279,7 @@ export class OpenAIClient extends LLMClientBase {
       toolCalls,
       usage,
       stopReason: inferredToolArgumentTruncation ? "length" : (choice.finish_reason ?? undefined),
-      ...(reasoningContent ? { reasoningContent } : {}),
+      ...(openRouterReplay ? { openRouterReplay } : reasoningContent ? { reasoningContent } : {}),
     };
   }
 
@@ -1340,6 +1381,30 @@ export class OpenAIClient extends LLMClientBase {
 
           if (textParts.length) param.content = textParts.join("\n");
           if (toolCalls.length) param.tool_calls = toolCalls;
+          if (
+            this.config.providerKind === "openrouter" &&
+            !stripReasoning &&
+            reasoning?.mode !== "off" &&
+            toolCalls.length
+          ) {
+            const state = msg.content.find(
+              (b) => b.type === "reasoning" && b.openRouterReplay,
+            )?.openRouterReplay;
+            if (state) {
+              const calls = msg.content.flatMap((b) =>
+                b.type === "tool_use" && b.id && b.name
+                  ? [{ id: b.id, toolName: b.name, args: b.input ?? {} }]
+                  : [],
+              );
+              if (
+                state.fingerprint === routerFingerprint(this.config, textParts.join("\n"), calls)
+              ) {
+                if (state.details?.length)
+                  Object.assign(param, { reasoning_details: state.details });
+                else if (state.reasoning) Object.assign(param, { reasoning: state.reasoning });
+              }
+            }
+          }
         }
 
         if (stripReasoning) {

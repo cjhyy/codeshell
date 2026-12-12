@@ -60,7 +60,10 @@ function addCommonOptions(cmd: Command): Command {
       // truthy, so the `options.provider ?? settings.model.provider` fallback in
       // repl.ts/run.ts could never reach the user's configured provider. The
       // "openai" last-resort default lives at the tail of those ?? chains.
-      .option("-p, --provider <provider>", "LLM provider (anthropic, openai)")
+      .option(
+        "-p, --provider <provider>",
+        "LLM provider (anthropic, openai, or openrouter for run)",
+      )
       .option("--preset <preset>", "Agent preset (general, terminal-coding)")
       .option("--base-url <url>", "LLM API base URL (e.g. https://openrouter.ai/api/v1)")
       .option("--api-key <key>", "API key (or set OPENROUTER_API_KEY / ANTHROPIC_API_KEY env var)")
@@ -111,6 +114,21 @@ addCommonOptions(
     .argument("[task]", "The task to execute (or pipe it via stdin)"),
 )
   .option("--resume <sessionId>", "Resume a previous session")
+  .option(
+    "--model-time-budget-ms <ms>",
+    "Time available for model steps in this run",
+    positiveIntOption("--model-time-budget-ms"),
+  )
+  .option(
+    "--attempt-timeout-ms <ms>",
+    "Deadline for one provider request",
+    positiveIntOption("--attempt-timeout-ms"),
+  )
+  .option(
+    "--service-grace-ms <ms>",
+    "Keep live continue/observe_only shells available after completion for up to this long",
+    positiveIntOption("--service-grace-ms"),
+  )
   .option("--output-last-message <file>", "Write the final assistant message to a file")
   .option("--no-wait-background-agents", "Exit without waiting for in-flight background work")
   .option(
@@ -130,6 +148,9 @@ addCommonOptions(
       // Commander maps --no-wait-background-agents to waitBackgroundAgents=false.
       waitBackgroundAgents: opts.waitBackgroundAgents as boolean | undefined,
       backgroundWaitMs: opts.backgroundWaitMs as number | undefined,
+      modelTimeBudgetMs: opts.modelTimeBudgetMs,
+      attemptTimeoutMs: opts.attemptTimeoutMs,
+      serviceGraceMs: opts.serviceGraceMs,
     });
   });
 

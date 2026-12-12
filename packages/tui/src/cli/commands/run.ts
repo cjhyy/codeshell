@@ -30,7 +30,11 @@ import {
   buildNotificationMessage,
   buildNotificationSummary,
 } from "@cjhyy/code-shell-core/internal";
-import { drainBackgroundNotifications, hasRunningBackgroundWork } from "./drain-notifications.js";
+import {
+  drainBackgroundNotifications,
+  hasRunningBackgroundWork,
+  waitForServices,
+} from "./drain-notifications.js";
 import { resolveMaxContextTokens } from "./max-context-tokens.js";
 import { applyRunLlmOverrides, type EffortLevel } from "./run-llm-config.js";
 import { createTerminalComposition } from "./terminal-composition.js";
@@ -56,6 +60,9 @@ export interface RunOptions {
   waitBackgroundAgents?: boolean;
   /** Max ms to wait for background work (see waitBackgroundAgents). Default 5 minutes. */
   backgroundWaitMs?: number;
+  modelTimeBudgetMs?: number;
+  attemptTimeoutMs?: number;
+  serviceGraceMs?: number;
 }
 
 /**
@@ -100,7 +107,8 @@ export async function runCommand(options: RunOptions): Promise<void> {
   const llmConfig: LLMConfig = resolved
     ? applyRunLlmOverrides(resolved, options)
     : {
-        provider: options.provider ?? "openai",
+        provider: options.provider === "openrouter" ? "openai" : (options.provider ?? "openai"),
+        ...(options.provider === "openrouter" ? { providerKind: "openrouter" as const } : {}),
         model: options.model ?? "anthropic/claude-opus-4-6",
         apiKey: options.apiKey!,
         baseUrl: options.baseUrl ?? "https://openrouter.ai/api/v1",
@@ -159,7 +167,13 @@ export async function runCommand(options: RunOptions): Promise<void> {
   const resolvedLlmConfig = applyRunLlmOverrides(seedEngine.getConfig().llm, options);
   // Cross-model knobs (temperature/imageDetail) the seed engine derived from
   // settings — inherited by every session engine so they don't each re-read.
-  const resolvedClientDefaults = seedEngine.getConfig().clientDefaults;
+  const resolvedClientDefaults = {
+    ...seedEngine.getConfig().clientDefaults,
+    ...(options.attemptTimeoutMs ? { attemptTimeoutMs: options.attemptTimeoutMs } : {}),
+    ...(options.modelTimeBudgetMs
+      ? { modelDeadlineAt: Date.now() + options.modelTimeBudgetMs }
+      : {}),
+  };
   // Reuse the SettingsManager already constructed above (settingsManager).
   // MCPManager: no-op holder for EngineRuntime; per-session engines connect
   // via mcpServers in sharedCfg.
@@ -270,13 +284,28 @@ export async function runCommand(options: RunOptions): Promise<void> {
     }
 
     exitCode = result.reason === "completed" ? 0 : 1;
+    // An external host can consume the result while this CLI still owns the
+    // service. No process is detached from normal session teardown.
+    if (options.serviceGraceMs && exitCode === 0) {
+      await waitForServices(runSessionId, options.serviceGraceMs, () => {
+        process.stderr.write("code-shell: service grace started\n");
+      });
+    }
   } finally {
     // Tear down in correct order: server first (aborts in-flight run, emits
     // shutdown notification through still-open transport), then client.
     try {
       await server.close();
     } finally {
-      client.close();
+      try {
+        client.close();
+      } finally {
+        try {
+          await runtime.close();
+        } finally {
+          await seedEngine.dispose();
+        }
+      }
     }
   }
   process.exitCode = exitCode;

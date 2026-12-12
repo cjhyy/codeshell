@@ -2,6 +2,7 @@
  * Model call facade — wraps LLM client with transcript integration.
  */
 
+import { isTruncatedStop } from "../llm/stop-reason.js";
 import { assistantHistoryContent } from "./assistant-history-content.js";
 import type { LLMClientBase } from "../llm/client-base.js";
 import { ModelAttemptBudget, withAttemptBudgetOption } from "../llm/model-attempt-budget.js";
@@ -36,6 +37,8 @@ import { sessionPromptDiagnosticKey } from "./session-prompt-diagnostic-key.js";
 
 export interface ModelCallRecordingOptions {
   attemptBudget?: ModelAttemptBudget;
+  /** A completed continuation commits the whole answer once, never just the tail. */
+  continuationPrefix?: string;
   observeDispatch?: (
     requestId: string,
     system: string,
@@ -262,7 +265,8 @@ export class ModelFacade {
       reqId,
     );
 
-    this.recordResponse(response);
+    if (!callerSignal?.aborted && !isTruncatedStop(response.stopReason))
+      this.recordResponse(response, recordingOptions?.continuationPrefix);
     return response;
   }
 
@@ -365,7 +369,8 @@ export class ModelFacade {
       reqId,
     );
 
-    this.recordResponse(response);
+    if (!callerSignal?.aborted && !isTruncatedStop(response.stopReason))
+      this.recordResponse(response, recordingOptions?.continuationPrefix);
     return response;
   }
 
@@ -377,7 +382,14 @@ export class ModelFacade {
     const timeoutMs = Number.isFinite(configuredTimeout) ? configuredTimeout * 2 : 120_000;
     return new ModelAttemptBudget(
       attempts,
-      Math.min(2_147_483_647, Math.max(120_000, Math.ceil(timeoutMs))),
+      Math.max(
+        0,
+        Math.min(
+          this.client.stepTimeoutMs ??
+            Math.min(2_147_483_647, Math.max(120_000, Math.ceil(timeoutMs))),
+          (this.client.modelDeadlineAt ?? Infinity) - Date.now(),
+        ),
+      ),
     );
   }
 
@@ -387,9 +399,12 @@ export class ModelFacade {
   /** Get cumulative output tokens (for token budget). */
   getOutputTokens?(): number;
 
-  private recordResponse(response: LLMResponse): void {
-    if (response.text || response.toolCalls.length > 0 || response.reasoningContent) {
-      this.transcript.appendMessage("assistant", assistantHistoryContent(response));
+  private recordResponse(response: LLMResponse, prefix = ""): void {
+    if (prefix || response.text || response.toolCalls.length > 0 || response.reasoningContent) {
+      this.transcript.appendMessage(
+        "assistant",
+        assistantHistoryContent(response, response.toolCalls, prefix + response.text),
+      );
     }
   }
 

@@ -1438,53 +1438,6 @@ export class TurnLoop {
           this.stopBlockCount = 0;
         }
 
-        // Truncation that cut off a TOOL CALL: the model overflowed
-        // max_output_tokens mid tool-call, so the arg JSON is incomplete (e.g. a
-        // Write whose `content` was clipped, leaving file_path unset). Executing
-        // it raised a misleading "Missing required parameter: file_path". Instead,
-        // tell the model its output was truncated and let the next turn retry —
-        // bounded by the outer maxTurns loop.
-        if (
-          !budgetTermination &&
-          isTruncatedStop(response.stopReason) &&
-          response.toolCalls.length > 0
-        ) {
-          tlog.info("turn.truncated_tool_call", {
-            cat: "turn",
-            toolCount: response.toolCalls.length,
-          });
-          if (response.text) {
-            messages.push({ role: "assistant", content: assistantHistoryContent(response, []) });
-          }
-          // Anthropic streams tool_use_start as soon as the content block
-          // opens. If max_tokens cuts the JSON arguments off, we deliberately
-          // do not execute that call, but the renderer still needs a terminal
-          // event for the already-open card. Without it Claude tool cards stay
-          // "working" forever (often until a later context compaction hides
-          // them), even though the loop has moved on to a retry.
-          for (const toolCall of response.toolCalls) {
-            if (toolCall.toolName === "CallTool") {
-              this.config.onStream?.({ type: "tool_use_start", toolCall });
-            }
-            this.config.onStream?.({
-              type: "tool_result",
-              result: {
-                id: toolCall.id,
-                toolName: toolCall.toolName,
-                error: "Tool call was not executed because its arguments were truncated.",
-                isError: true,
-              },
-            });
-          }
-          this.appendContextReminder(messages, {
-            role: "user",
-            content:
-              "<system-reminder>Your previous response was truncated by the max output token limit before the tool call finished, so its arguments are incomplete. Do not assume it ran. Either retry with a smaller/more focused tool call (e.g. write the file in sections via Edit), or raise this model's maxOutputTokens.</system-reminder>",
-          });
-          this.finalizeModelTurn();
-          continue;
-        }
-
         // Handle max_output_tokens: if response was truncated, do continuation
         // (up to 3 times). Truncation is reported as finish_reason "length"
         // (OpenAI) or stop_reason "max_tokens" (Anthropic) — isTruncatedStop
@@ -1530,7 +1483,11 @@ export class TurnLoop {
                 this.currentTools,
                 this.toolIdentityStream(this.config.onStream),
                 this.config.signal,
-                this.modelCallRecordingOptions(preparedContinuationMessages),
+                {
+                  ...this.modelCallRecordingOptions(preparedContinuationMessages),
+                  attemptBudget: this.deps.model.createAttemptBudget?.(),
+                  continuationPrefix: combinedText,
+                },
               );
               messages = this.markPendingImagesConsumed(messages);
               // Continuations are separate provider responses, so preserve the
@@ -1552,12 +1509,12 @@ export class TurnLoop {
                 ? goalBudgetTerminationReason(this.goalTracker, Date.now())
                 : undefined;
               combinedText += contResponse.text;
+              response = contResponse;
               if (
                 budgetTermination ||
                 !isTruncatedStop(contResponse.stopReason) ||
                 contResponse.toolCalls.length > 0
               ) {
-                response = { ...contResponse, text: combinedText };
                 break;
               }
             } catch (err) {
@@ -1571,7 +1528,15 @@ export class TurnLoop {
               return { text: finalText, reason: "model_error", messages };
             }
           }
-          response = { ...response, text: combinedText };
+          // Provider replay is tied to the original response, not merged text.
+          if (combinedText !== response.text) {
+            response = {
+              ...response,
+              text: combinedText,
+              openRouterReplay: undefined,
+              openaiResponsesReplay: undefined,
+            };
+          }
           // History keeps the whole reply, not the last continuation request's tail.
           if (sentContinuation)
             notePromptPrefixRewrite(this.deps.sessionId, "max_tokens_continuation");
@@ -1621,6 +1586,64 @@ export class TurnLoop {
             messages,
             goalTermination: budgetTermination,
             goalTerminationRound: this.stopBlockCount,
+          };
+        }
+
+        // Apply the same gate to the primary answer and every continuation.
+        // Truncation that cut off a TOOL CALL: the model overflowed
+        // max_output_tokens mid tool-call, so the arg JSON is incomplete (e.g. a
+        // Write whose `content` was clipped, leaving file_path unset). Executing
+        // it raised a misleading "Missing required parameter: file_path". Instead,
+        // tell the model its output was truncated and let the next turn retry —
+        // bounded by the outer maxTurns loop.
+        if (isTruncatedStop(response.stopReason) && response.toolCalls.length > 0) {
+          tlog.info("turn.truncated_tool_call", {
+            cat: "turn",
+            toolCount: response.toolCalls.length,
+          });
+          if (response.text) {
+            messages.push({ role: "assistant", content: assistantHistoryContent(response, []) });
+          }
+          // Anthropic streams tool_use_start as soon as the content block
+          // opens. If max_tokens cuts the JSON arguments off, we deliberately
+          // do not execute that call, but the renderer still needs a terminal
+          // event for the already-open card. Without it Claude tool cards stay
+          // "working" forever (often until a later context compaction hides
+          // them), even though the loop has moved on to a retry.
+          for (const toolCall of response.toolCalls) {
+            if (toolCall.toolName === "CallTool") {
+              this.config.onStream?.({ type: "tool_use_start", toolCall });
+            }
+            this.config.onStream?.({
+              type: "tool_result",
+              result: {
+                id: toolCall.id,
+                toolName: toolCall.toolName,
+                error: "Tool call was not executed because its arguments were truncated.",
+                isError: true,
+              },
+            });
+          }
+          this.appendContextReminder(messages, {
+            role: "user",
+            content:
+              "<system-reminder>Your previous response was truncated by the max output token limit before the tool call finished, so its arguments are incomplete. Do not assume it ran. Either retry with a smaller/more focused tool call (e.g. write the file in sections via Edit), or raise this model's maxOutputTokens.</system-reminder>",
+          });
+          this.finalizeModelTurn();
+          continue;
+        }
+
+        if (!this.goalControlStopRequested && isTruncatedStop(response.stopReason)) {
+          this.config.onStream?.({ type: "tombstone", messageId: assistantMessageId });
+          this.config.onStream?.({
+            type: "error",
+            error: "Model output was truncated without a complete continuation.",
+          });
+          this.finalizeModelTurn();
+          return {
+            text: finalText,
+            reason: "model_error",
+            messages: this.redactConsumedSensitiveToolResults(messages),
           };
         }
 

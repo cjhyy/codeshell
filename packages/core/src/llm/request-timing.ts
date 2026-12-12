@@ -28,6 +28,9 @@ interface Attempt {
   firstActivity?: TimePoint;
   firstText?: TimePoint;
   statusCode?: number;
+  lastFrame?: TimePoint;
+  terminalFrame?: TimePoint;
+  interruption?: "attempt_deadline" | "step_deadline" | "caller" | "idle" | "eof";
   reported?: boolean;
 }
 
@@ -42,6 +45,20 @@ interface RequestTiming {
 }
 
 const timings = new AsyncLocalStorage<RequestTiming>();
+
+/** Transport observations omit provider payloads, including reasoning. */
+export function noteStreamFrame(terminal: boolean, progress: boolean): void {
+  const attempt = timings.getStore()?.attempt;
+  if (!attempt || attempt.reported) return;
+  attempt.lastFrame = now();
+  if (terminal) attempt.terminalFrame = attempt.lastFrame;
+  if (progress) activity(attempt, false);
+}
+
+export function noteInterruption(cause: NonNullable<Attempt["interruption"]>): void {
+  const attempt = timings.getStore()?.attempt;
+  if (attempt) attempt.interruption ??= cause;
+}
 
 function activity(attempt: Attempt | undefined, text: boolean): void {
   if (!attempt?.headers || attempt.reported) return;
@@ -81,13 +98,19 @@ function finish(
       firstActivityAt: firstActivity?.at,
       firstTextAt: firstText?.at,
       completedAt: completed.at,
+      lastFrameAt: attempt.lastFrame?.at,
+      terminalFrameAt: attempt.terminalFrame?.at,
+      interruption: attempt.interruption,
+      remainingMs: scope.budget?.remainingMs,
+      remainingAttempts: scope.budget?.remaining,
       sincePreparedMs: elapsed(scope.prepared, dispatch),
       headersMs: headers && elapsed(dispatch, headers),
       firstActivityMs: firstActivity && elapsed(dispatch, firstActivity),
       firstTextMs: firstText && elapsed(dispatch, firstText),
       durationMs: elapsed(dispatch, completed),
       statusCode,
-      outcome,
+      outcome:
+        attempt.interruption === "caller" ? "cancelled" : attempt.interruption ? "failed" : outcome,
     });
   } catch {
     // Timing is observational.
@@ -128,6 +151,8 @@ export function observeRequestTiming(
       finish(scope, scope.attempt, "completed");
       return response;
     } catch (error) {
+      if (options.signal?.aborted)
+        noteInterruption(scope.budget?.expired ? "step_deadline" : "caller");
       finish(scope, scope.attempt, options.signal?.aborted ? "cancelled" : "failed");
       throw error;
     }
@@ -154,6 +179,14 @@ export function requestTimingFetch(underlying: typeof globalThis.fetch): typeof 
       return response;
     } catch (error) {
       const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      if (signal?.aborted)
+        noteInterruption(
+          scope.budget?.expired
+            ? "step_deadline"
+            : signal.reason?.name === "TimeoutError"
+              ? "attempt_deadline"
+              : "caller",
+        );
       const cancelled = signal?.aborted && signal.reason?.name !== "TimeoutError";
       finish(scope, attempt, cancelled ? "cancelled" : "failed");
       throw error;

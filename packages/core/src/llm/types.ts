@@ -137,6 +137,11 @@ export interface ClientDefaults {
   timeout?: number;
   /** Max retry attempts for transient errors. Default 3. */
   retryMaxAttempts?: number;
+  /** Absolute time limits in ms, independent of the transport idle timeout. */
+  attemptTimeoutMs?: number;
+  stepTimeoutMs?: number;
+  /** Optional host cutoff (Unix ms), already net of any task cleanup reserve. */
+  modelDeadlineAt?: number;
   /**
    * Optional HTTP transport override. Primarily used by embedders and tests
    * that need an isolated transport without mutating process-global fetch.
@@ -165,6 +170,7 @@ export interface LLMResponse {
   // upstream API rejects the call with HTTP 400.
   reasoningContent?: string;
   openaiResponsesReplay?: OpenAIResponsesReplay;
+  openRouterReplay?: import("./openrouter-replay.js").OpenRouterReplay;
 }
 
 export interface LLMStreamChunk {

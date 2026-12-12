@@ -19,12 +19,22 @@ export class ModelAttemptBudget {
   readonly logicalRequestId = randomUUID();
   private attempts: number;
   private readonly deadline: AbortSignal;
+  private readonly expiresAt: number;
+
+  get expired(): boolean {
+    return this.deadline.aborted || this.remainingMs === 0;
+  }
+
+  get remainingMs(): number {
+    return Math.max(0, this.expiresAt - Date.now());
+  }
 
   constructor(
     private readonly maxAttempts: number,
     timeoutMs: number,
   ) {
     this.attempts = maxAttempts;
+    this.expiresAt = Date.now() + timeoutMs;
     this.deadline = AbortSignal.timeout(timeoutMs);
   }
 
@@ -37,11 +47,11 @@ export class ModelAttemptBudget {
   }
 
   hasCapacity(): boolean {
-    return this.attempts > 0 && !this.deadline.aborted;
+    return this.attempts > 0 && !this.expired;
   }
 
   assertDeadline(): void {
-    if (this.deadline.aborted) throw new ModelAttemptBudgetError("deadline");
+    if (this.expired) throw new ModelAttemptBudgetError("deadline");
   }
 
   assertCapacity(): void {
@@ -60,7 +70,7 @@ export class ModelAttemptBudget {
    * Stop and any answer the provider actually returned stay untouched.
    */
   explainFailure(error: unknown, caller?: AbortSignal): unknown {
-    if (!this.deadline.aborted || caller?.aborted) return error;
+    if (!this.expired || caller?.aborted) return error;
     if (error instanceof ModelAttemptBudgetError || providerStatus(error) !== undefined)
       return error;
     return new ModelAttemptBudgetError("deadline", { cause: error });

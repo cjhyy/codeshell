@@ -31,7 +31,10 @@ export function applyRunLlmOverrides(base: LLMConfig, flags: RunLlmFlags): LLMCo
     llm.model = model;
   }
   if (effort) llm.reasoning = { mode: "effort", effort };
-  if (provider) llm.provider = provider;
+  if (provider === "openrouter") {
+    llm.provider = "openai";
+    llm.providerKind = "openrouter";
+  } else if (provider) llm.provider = provider;
   if (baseUrl) {
     // Never send the saved connection's key to a host it was not saved for.
     if (!apiKey && llm.apiKey && !sameOrigin(baseUrl, llm.baseUrl)) {

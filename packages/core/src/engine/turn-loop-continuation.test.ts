@@ -305,3 +305,45 @@ describe("TurnLoop max-output continuation", () => {
     expect(renderedConversation).toContain("all done");
   });
 });
+
+for (const reason of ["length", "max_tokens"]) {
+  it(
+    "does not execute a syntactically complete tool from a truncated continuation: " + reason,
+    async () => {
+      const { deps, calls, callArgs } = makeDeps([
+        resp("before ", reason),
+        {
+          ...resp("", reason),
+          toolCalls: [{ id: "c2", toolName: "Write", args: { path: "x", content: "y" } }],
+        },
+        resp("recovered", "stop"),
+      ]);
+      let executed = 0;
+      deps.toolExecutor.executeSingle = async () => {
+        executed++;
+        throw new Error("unexpected execution");
+      };
+      const events: StreamEvent[] = [];
+      const result = await new TurnLoop(deps, { ...config, onStream: (e) => events.push(e) }).run([
+        { role: "user", content: "test" },
+      ]);
+      expect(executed).toBe(0);
+      expect(calls()).toBe(3);
+      expect(result.reason).toBe("completed");
+      expect(result.text).toBe("recovered");
+      expect(JSON.stringify(callArgs[2])).toContain("truncated");
+      expect(
+        events.some((e) => e.type === "tool_result" && e.result.id === "c2" && e.result.isError),
+      ).toBe(true);
+    },
+  );
+  for (const text of ["", "fragment"]) {
+    it("does not report completion after " + reason + " with " + (text || "no text"), async () => {
+      const { deps, calls, stopHookCalls } = makeDeps([resp(text, reason)]);
+      const result = await new TurnLoop(deps, config).run([{ role: "user", content: "test" }]);
+      expect(result.reason).toBe("model_error");
+      expect(calls()).toBe(text ? 4 : 1);
+      expect(stopHookCalls()).toBe(0);
+    });
+  }
+}
