@@ -1,3 +1,4 @@
+import { DuskBanner } from "./WorkspaceArt";
 import Feather from "@expo/vector-icons/Feather";
 import { useEffect, useMemo, useState } from "react";
 import { FlatList, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -127,8 +128,8 @@ export function HostHome({
           style={styles.newSession}
           onPress={() => onCreate()}
         >
-          <Feather name="edit-3" size={16} color={colors.chatAccent} />
-          <Text style={{ color: colors.chatAccent }}>新建</Text>
+          <Feather name="plus" size={18} color={colors.accentText} />
+          <Text style={{ color: colors.accentText, fontWeight: "600" }}>新建</Text>
         </Pressable>
       </View>
       {online && approvals.length + waiting.length > 0 && (
@@ -165,15 +166,23 @@ export function HostHome({
           accessibilityLabel={"继续会话，" + (recent.title || "未命名会话")}
           disabled={!online}
           onPress={() => onOpenSession(recent.id)}
-          style={({ pressed }) => [styles.feature, pressed && styles.dim]}
+          style={({ pressed }) => pressed && styles.dim}
         >
-          <View style={{ flex: 1, gap: 5 }}>
-            <Text style={styles.label}>{remembered ? "上次打开" : "最近会话"}</Text>
-            <Text style={styles.featureTitle} numberOfLines={2}>
-              {recent.title || "未命名会话"}
-            </Text>
-          </View>
-          <Feather name="arrow-up-right" size={19} color={colors.chatAccent} />
+          <DuskBanner>
+            <View style={styles.feature}>
+              <View style={{ maxWidth: "54%", gap: 5 }}>
+                <Text style={[styles.label, { color: colors.accent }]}>
+                  {remembered ? "上次打开" : "最近会话"}
+                </Text>
+                <Text style={styles.featureTitle} numberOfLines={2}>
+                  {recent.title || "未命名会话"}
+                </Text>
+              </View>
+              <View style={styles.resume}>
+                <Feather name="arrow-up-right" size={20} color={colors.text} />
+              </View>
+            </View>
+          </DuskBanner>
         </Pressable>
       )}
       <View style={styles.group}>
@@ -183,7 +192,7 @@ export function HostHome({
             <Text style={ui.muted}>全部项目 ›</Text>
           </Pressable>
         </View>
-        {recentProjects.map(({ project, sessions }) => {
+        {recentProjects.map(({ project, sessions }, index) => {
           const key = project.id ?? project.path;
           const name = project.name || project.path;
           return (
@@ -196,7 +205,11 @@ export function HostHome({
                   style={styles.folder}
                   onPress={() => onOpenProject(project)}
                 >
-                  <Feather name="folder" size={18} color={colors.chatAccent} />
+                  <Feather
+                    name="folder"
+                    size={19}
+                    color={[colors.accent, "#87c8fa", "#66d4be", colors.warn][index]}
+                  />
                   <Text style={[ui.text, { flex: 1, fontWeight: "600" }]} numberOfLines={1}>
                     {name}
                   </Text>
@@ -317,17 +330,25 @@ const styles = StyleSheet.create({
   label: { color: colors.muted, fontWeight: "600", fontSize: 14, marginVertical: 3 },
   feature: {
     ...ui.row,
-    gap: 12,
-    backgroundColor: colors.panel,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderRadius: 14,
-    borderLeftWidth: 2,
-    borderColor: colors.chatAccent,
+    justifyContent: "space-between",
+  },
+  resume: {
+    backgroundColor: "#12132eaa",
+    padding: 9,
+    borderRadius: 20,
   },
   featureTitle: { color: colors.text, fontWeight: "600", fontSize: 17 },
-  newSession: { ...ui.row, gap: 6, minHeight: 44, paddingHorizontal: 12 },
+  newSession: {
+    ...ui.row,
+    gap: 4,
+    minHeight: 44,
+    paddingHorizontal: 15,
+    borderRadius: 14,
+    backgroundColor: colors.primary,
+  },
   project: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
     backgroundColor: colors.panel,
     borderRadius: 14,
     paddingHorizontal: 10,

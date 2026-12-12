@@ -874,8 +874,8 @@ export function RemoteScreen({
               </View>
               <Text
                 style={{
-                  fontSize: 11,
-                  fontWeight: "500",
+                  fontSize: 12,
+                  fontWeight: "600",
                   color: place === "computer" && tab === item.kind ? colors.accent : colors.muted,
                 }}
               >
@@ -1248,7 +1248,10 @@ function SessionList({
       const unread = app.unreadSessionIds.has(item.id);
       return (
         <Pressable
-          style={styles.sessionRow}
+          style={({ pressed }) => [
+            styles.sessionRow,
+            pressed && { backgroundColor: colors.panelAlt },
+          ]}
           disabled={app.status !== "online"}
           onPress={() => onOpen(item.id)}
         >
@@ -1543,8 +1546,8 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
   },
   tabMark: {
-    minWidth: 48,
-    height: 27,
+    minWidth: 52,
+    height: 32,
     borderRadius: 12,
     justifyContent: "center",
     alignItems: "center",
@@ -1554,6 +1557,7 @@ const styles = StyleSheet.create({
   centerText: { textAlign: "center", marginVertical: 20, lineHeight: 20 },
   roomHeader: { ...ui.row, gap: 8, paddingHorizontal: 10, paddingBottom: 6 },
   header: {
+    backgroundColor: colors.panel,
     paddingHorizontal: 8,
     paddingTop: 4,
     paddingBottom: 8,
@@ -1591,9 +1595,12 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   sessionRow: {
-    marginHorizontal: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
+    marginHorizontal: 12,
+    marginBottom: 8,
+    backgroundColor: colors.panel,
+    gap: 4,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
     borderRadius: 12,
   },
   badge: {
@@ -1622,9 +1629,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
     paddingHorizontal: 12,
-    height: 40,
-    borderRadius: 12,
-    backgroundColor: colors.panel,
+    height: 46,
+    borderRadius: 14,
+    backgroundColor: colors.panelAlt,
   },
   searchInput: { flex: 1, color: colors.text, fontSize: 15, paddingVertical: 0 },
 });

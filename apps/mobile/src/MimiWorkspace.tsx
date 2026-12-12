@@ -223,7 +223,7 @@ function MimiChat({
       {!online && (pending.length > 0 || rows.length > 0) && (
         <Text style={styles.foot}>电脑已断开，重连后可发送</Text>
       )}
-      <View style={styles.composer}>
+      <View style={[ui.composer, { marginHorizontal: 12, marginVertical: 8 }]}>
         <TextInput
           ref={input}
           accessibilityLabel="给 Mimi 发消息"
@@ -231,7 +231,7 @@ function MimiChat({
           placeholderTextColor={colors.muted}
           multiline
           maxLength={8000}
-          style={[ui.text, styles.input, !draft && { height: 40 }]}
+          style={[ui.messageInput, { marginLeft: 10 }, !draft && { height: 44 }]}
           value={draft}
           onChangeText={edit}
         />
@@ -241,7 +241,7 @@ function MimiChat({
           accessibilityState={{ disabled: !canSend }}
           disabled={!canSend}
           onPress={send}
-          style={[styles.send, !canSend && styles.disabled]}
+          style={[ui.send, !canSend && styles.disabled]}
         >
           <Feather name="arrow-up" size={20} color={canSend ? colors.accentText : colors.muted} />
         </Pressable>
@@ -496,33 +496,5 @@ const styles = StyleSheet.create({
   divider: { ...ui.row, gap: 10, paddingHorizontal: 16, paddingVertical: 10 },
   dividerLine: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.border },
   dividerText: { flexShrink: 1, maxWidth: "70%", textAlign: "center", fontSize: 12 },
-  composer: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    gap: 8,
-    padding: 6,
-    marginHorizontal: 12,
-    marginVertical: 8,
-    borderRadius: 22,
-    backgroundColor: colors.panel,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  input: {
-    flex: 1,
-    minHeight: 40,
-    maxHeight: 120,
-    paddingHorizontal: 10,
-    paddingVertical: 9,
-    textAlignVertical: "center",
-  },
-  send: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: colors.accent,
-    alignItems: "center",
-    justifyContent: "center",
-  },
   disabled: { backgroundColor: colors.panelAlt },
 });

@@ -58,7 +58,12 @@ export const SessionListRow = memo(function SessionListRow({
       accessibilityLabel={title}
       accessibilityState={{ selected: !!selected, disabled: !!disabled }}
       disabled={disabled}
-      style={[styles.row, nested && styles.nested, selected && styles.selected]}
+      style={({ pressed }) => [
+        styles.row,
+        nested && styles.nested,
+        selected && styles.selected,
+        pressed && { backgroundColor: colors.panelAlt },
+      ]}
       onPress={onPress}
     >
       {palette && (
@@ -121,11 +126,11 @@ const styles = StyleSheet.create({
     borderLeftColor: colors.border,
     paddingLeft: 16,
   },
-  selected: { backgroundColor: colors.panelAlt },
+  selected: { backgroundColor: colors.userBubble },
   avatar: {
     width: AVATAR,
     height: AVATAR,
-    borderRadius: 12,
+    borderRadius: 16,
     alignItems: "center",
     justifyContent: "center",
   },

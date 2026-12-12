@@ -47,15 +47,15 @@ export function WelcomeSuggestions({
           onClick={() => onSelect(prompt)}
         >
           <span className="flex items-center justify-between gap-2">
-            <Icon size={16} className="text-muted-foreground" aria-hidden="true" />
+            <Icon size={16} className="text-primary" aria-hidden="true" />
             <ArrowUpRight
               size={13}
               className="text-muted-foreground/60 group-hover:text-primary group-focus-visible:text-primary"
               aria-hidden="true"
             />
           </span>
-          <span className="mt-3 block text-xs font-medium text-foreground">{title}</span>
-          <span className="mt-1 block text-[11px] leading-4 text-muted-foreground">
+          <span className="mt-3 block text-[13px] font-semibold text-foreground">{title}</span>
+          <span className="mt-1 block text-xs leading-4 text-muted-foreground">
             {description}
           </span>
         </button>

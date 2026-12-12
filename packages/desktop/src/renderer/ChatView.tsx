@@ -2140,7 +2140,7 @@ export function ChatView({
             className={
               variant === "quickChat"
                 ? "cs-quick-chat-welcome flex min-h-0 w-full min-w-0 flex-1 flex-col items-center overflow-y-auto px-5"
-                : "mb-5 flex w-full min-w-0 shrink-0 flex-col items-center"
+                : "mb-2 flex w-full min-w-0 shrink-0 flex-col items-center"
             }
           >
             {welcomeNode}
@@ -2799,7 +2799,7 @@ export function ChatView({
                       type="button"
                       variant="ghost"
                       size="icon"
-                      className="size-8 shrink-0 rounded-full border border-primary/30 bg-primary/10 text-primary transition-all duration-150 hover:border-primary hover:bg-primary hover:text-primary-foreground active:scale-95 disabled:scale-100 disabled:border-border disabled:bg-muted disabled:text-muted-foreground/50"
+                      className="size-8 shrink-0 rounded-xl border border-primary/30 bg-primary text-primary-foreground transition-colors duration-150 hover:border-primary hover:bg-primary/90 hover:text-primary-foreground active:scale-95 disabled:scale-100 disabled:border-border disabled:bg-muted disabled:text-muted-foreground/50"
                       onClick={submit}
                       disabled={
                         (!draft.trim() &&

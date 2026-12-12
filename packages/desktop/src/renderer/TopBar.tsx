@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useAnchoredPopover } from "./chat/useAnchoredPopover";
 import { StatusDot } from "./ui/StatusDot";
 import { IconButton } from "./ui/IconButton";
-import { CirclePause, Forward, PanelLeft, PanelRight, Target } from "lucide-react";
+import { CirclePause, Forward, PanelLeft, PanelRight, SquareTerminal, Target } from "lucide-react";
 import { StatusPopover } from "./topbar/StatusPopover";
 import { WorkspaceIndicator } from "./topbar/WorkspaceIndicator";
 import {
@@ -167,9 +167,10 @@ function TopBarImpl({
             </span>
             <span
               data-window-titlebar-brand
-              className="min-w-0 truncate text-xs font-semibold tracking-tight"
+              className="flex min-w-0 items-center gap-1.5 text-[13px] font-semibold tracking-tight"
             >
-              code-shell
+              <SquareTerminal size={17} aria-hidden="true" className="shrink-0 text-primary" />
+              <span className="truncate">CodeShell</span>
             </span>
           </div>
           <div data-titlebar-identity className="min-w-0 flex-1 items-center gap-2 px-3">

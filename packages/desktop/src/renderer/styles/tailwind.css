@@ -504,6 +504,62 @@
     }
   }
 
+  .cs-sidebar-create {
+    background-image: linear-gradient(165deg, hsl(var(--cs-primary-foreground) / 0.1), transparent 70%);
+    box-shadow: 0 3px 8px hsl(var(--cs-primary) / 0.16);
+  }
+
+  .cs-response-label {
+    display: none;
+  }
+
+  [data-chat-variant="main"] .cs-response-label {
+    display: flex;
+  }
+
+  .cs-chat-welcome {
+    container-type: inline-size;
+  }
+
+  .cs-welcome-banner {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    min-height: 10.5rem;
+    align-items: center;
+    border-radius: 1.25rem;
+    overflow: hidden;
+    background: color-mix(in srgb, hsl(var(--cs-primary)) 10%, hsl(var(--cs-card)));
+  }
+
+  .cs-lake {
+    --cs-bank: color-mix(in srgb, currentColor 58%, #121535);
+    color: hsl(var(--cs-primary));
+    position: absolute;
+    inset: auto 0 0 auto;
+    height: 10.5rem;
+    width: 71%;
+    z-index: -1;
+    mask-image: linear-gradient(90deg, transparent 6%, rgb(0 0 0 / 0.19) 29%, black 60%);
+  }
+
+  .cs-welcome-copy {
+    padding: 1.25rem 1.625rem;
+    width: 58%;
+    overflow-wrap: anywhere;
+  }
+
+  @container (width < 34rem) {
+    .cs-lake {
+      opacity: 0.28;
+    }
+
+    .cs-welcome-copy {
+      width: 100%;
+      padding: 1.125rem;
+    }
+  }
+
   /* Each chat variant owns its spacing inside the shared composer. */
   [data-chat-variant="main"] .cs-new-chat {
     justify-content: safe center;
@@ -513,10 +569,10 @@
 
   [data-chat-variant="main"] .cs-chat-composer {
     border-radius: 1.125rem;
-    border-color: hsl(var(--cs-border) / 0.85);
-    padding: 0.75rem;
+    border-color: hsl(var(--cs-input));
+    padding: 0.875rem;
     box-shadow:
-      0 8px 28px hsl(var(--cs-foreground) / 0.035),
+      0 8px 24px hsl(var(--cs-primary) / 0.065),
       0 1px 3px hsl(var(--cs-foreground) / 0.04);
     transition:
       border-color 150ms ease,
@@ -678,9 +734,9 @@
 
   .cs-welcome-suggestion {
     min-width: 0;
-    border: 1px solid hsl(var(--cs-border) / 0.7);
+    border: 1px solid hsl(var(--cs-border) / 0.8);
     border-radius: 0.875rem;
-    background: hsl(var(--cs-card) / 0.5);
+    background: hsl(var(--cs-muted) / 0.24);
     padding: 0.875rem;
     text-align: left;
     overflow-wrap: anywhere;
@@ -1047,27 +1103,25 @@
  */
 :root {
   color-scheme: light;
-  --cs-background: 240 20% 99%;
-  --cs-foreground: 240 10% 3.9%;
+  --cs-background: 0 0% 100%;
+  --cs-foreground: 231 28% 15%;
   --cs-card: 0 0% 100%;
-  --cs-card-foreground: 240 10% 3.9%;
+  --cs-card-foreground: 231 28% 15%;
   --cs-popover: 0 0% 100%;
-  --cs-popover-foreground: 240 10% 3.9%;
-  /* Warm orange accent (the original brand #b85c2b) for primary buttons,
-     switch-on, focus ring — over the neutral zinc base. */
-  --cs-primary: 19 63% 39%;
+  --cs-popover-foreground: 231 28% 15%;
+  --cs-primary: 244 64% 58%;
   --cs-primary-foreground: 0 0% 98%;
-  --cs-secondary: 240 5% 96%;
-  --cs-secondary-foreground: 240 5.9% 10%;
-  --cs-muted: 240 6% 95.5%;
-  --cs-muted-foreground: 240 4% 43%;
-  --cs-accent: 240 6% 94.5%;
-  --cs-accent-foreground: 240 5.9% 10%;
+  --cs-secondary: 231 38% 96%;
+  --cs-secondary-foreground: 232 32% 18%;
+  --cs-muted: 232 40% 91%;
+  --cs-muted-foreground: 227 13% 43%;
+  --cs-accent: 236 52% 94%;
+  --cs-accent-foreground: 232 32% 18%;
   --cs-destructive: 0 72% 50%;
   --cs-destructive-foreground: 0 0% 98%;
-  --cs-border: 240 5% 78%;
-  --cs-input: 240 5% 78%;
-  --cs-ring: 19 63% 39%;
+  --cs-border: 232 27% 89%;
+  --cs-input: 232 22% 82%;
+  --cs-ring: 244 64% 58%;
   --radius: 0.5rem;
 
   /* Meaningful status colors. Keep them separate from the brand primary. */
@@ -1090,25 +1144,25 @@
 
 .dark {
   color-scheme: dark;
-  --cs-background: 240 9% 5.5%;
+  --cs-background: 234 18% 11%;
   --cs-foreground: 0 0% 98%;
-  --cs-card: 240 7% 8.5%;
+  --cs-card: 234 18% 14%;
   --cs-card-foreground: 0 0% 98%;
-  --cs-popover: 240 7% 9.5%;
+  --cs-popover: 234 18% 15%;
   --cs-popover-foreground: 0 0% 98%;
-  --cs-primary: 22 70% 55%;
-  --cs-primary-foreground: 22 30% 8%;
-  --cs-secondary: 240 4% 15%;
+  --cs-primary: 244 96% 82%;
+  --cs-primary-foreground: 241 37% 15%;
+  --cs-secondary: 231 19% 21%;
   --cs-secondary-foreground: 0 0% 98%;
-  --cs-muted: 240 4% 15%;
-  --cs-muted-foreground: 240 5% 67%;
-  --cs-accent: 240 4% 17%;
+  --cs-muted: 231 19% 21%;
+  --cs-muted-foreground: 230 19% 72%;
+  --cs-accent: 236 22% 23%;
   --cs-accent-foreground: 0 0% 98%;
   --cs-destructive: 0 84% 65%;
   --cs-destructive-foreground: 0 0% 98%;
-  --cs-border: 240 4% 19%;
-  --cs-input: 240 4% 19%;
-  --cs-ring: 22 70% 55%;
+  --cs-border: 233 18% 24%;
+  --cs-input: 233 18% 24%;
+  --cs-ring: 244 96% 82%;
 
   --cs-status-running: 210 90% 64%;
   --cs-status-ok: 142 64% 48%;
