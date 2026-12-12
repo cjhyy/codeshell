@@ -13,6 +13,10 @@
     "./session-files": {
       "types": "./dist/index.session-files.d.ts",
       "import": "./dist/index.session-files.js"
+    },
+    "./workspace-files": {
+      "types": "./dist/index.workspace-files.d.ts",
+      "import": "./dist/index.workspace-files.js"
     }
   },
   "files": [

@@ -546,6 +546,8 @@ describe("architecture growth budgets", () => {
       // same tail preview Core's own list reads, without opening whole transcripts.
       "packages/core/src/index.internal.ts": 142,
       "packages/coding/src/index.ts": 12,
+      // Desktop and Hub share the focused read-only workspace file scope.
+      "packages/host/src/index.workspace-files.ts": 1,
       // +1 for conversation-session.ts, which re-exports the four modules
       // behind entering a Work Session from a chat (route record, IM list,
       // visit receipt, deterministic commands). They are one feature and are

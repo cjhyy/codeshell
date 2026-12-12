@@ -1,8 +1,10 @@
-import { constants } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { lstat, open, opendir, realpath, type FileHandle } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, extname } from "node:path";
+import {
+  createWorkspaceFileScope,
+  WorkspaceFileError,
+} from "@cjhyy/code-shell-host/workspace-files";
 import { streamAuthorizedDownload } from "../http-authorized-download.js";
 import { rangeBounds } from "../http-byte-range.js";
 import { searchFileMentions, type FileMention } from "./file-mentions.js";
@@ -86,14 +88,12 @@ export function createHubFiles(options: {
   cwd: string;
   isAuthorized: (request: IncomingMessage) => Promise<boolean>;
 }) {
-  const lexicalRoot = resolve(options.cwd);
-  let canonicalRoot: string | undefined;
-  let rootIdentity: { dev: number; ino: number } | undefined;
+  const workspace = createWorkspaceFileScope(options.cwd);
   const active = new Set<ServerResponse>();
   const previews = new Map<string, HtmlPreviewGrant>();
   let closed = false;
 
-  function allowedPath(parts: string[]): boolean {
+  function allowedPath(parts: readonly string[]): boolean {
     return (
       !parts.some(
         (part) =>
@@ -108,102 +108,44 @@ export function createHubFiles(options: {
     );
   }
 
-  async function locate(input: string) {
+  function locate(input: string) {
     if (input.length > 4096 || input.includes("\0") || input.includes("\\"))
       throw new FileRequestError(400, "文件路径无效。");
-    const root = canonicalRoot ?? (canonicalRoot = await realpath(lexicalRoot));
-    const target = resolve(isAbsolute(input) ? input : join(root, input || "."));
-    // The configured workspace may itself be an alias (for example /var on macOS).
-    let rel = relative(root, target);
-    if (isAbsolute(input) && (rel === ".." || rel.startsWith(`..${sep}`))) {
-      const lexical = relative(lexicalRoot, target);
-      if (lexical !== ".." && !lexical.startsWith(`..${sep}`) && !isAbsolute(lexical))
-        rel = lexical;
-    }
-    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel))
-      throw new FileRequestError(403, "只能访问当前服务器工作区内的文件。");
-    const parts = rel.split(sep).filter(Boolean);
-    if (parts.length > 128) throw new FileRequestError(400, "文件路径层级过深。");
-    if (!allowedPath(parts))
-      throw new FileRequestError(403, "这个位置包含服务配置或内部数据，不能从文件页面读取。");
-    const path = join(root, ...parts);
-    await checkSegments(root, parts);
-    return { root, path, relativePath: parts.join("/"), parts };
-  }
-
-  async function openLocation(location: Awaited<ReturnType<typeof locate>>, directory: boolean) {
-    const held: Array<{ handle: FileHandle; path: string; dev: number; ino: number }> = [];
-    const close = async () => {
-      await Promise.all(held.map((entry) => entry.handle.close().catch(() => undefined)));
-    };
-    try {
-      let path = location.root;
-      for (let index = -1; index < location.parts.length; index++) {
-        if (index >= 0) path = join(path, location.parts[index]!);
-        const parent = held.at(-1);
-        // Linux exposes stable directory descriptors; each child is opened relative
-        // to its held parent. Other Node hosts keep all ancestor descriptors and
-        // reject replaced paths before returning bytes or directory metadata.
-        const openPath =
-          process.platform === "linux" && parent
-            ? `/proc/self/fd/${parent.handle.fd}/${location.parts[index]}`
-            : path;
-        const isDirectory = index < location.parts.length - 1 || directory;
-        const handle = await open(
-          openPath,
-          constants.O_RDONLY |
-            (constants.O_NOFOLLOW ?? 0) |
-            (constants.O_NONBLOCK ?? 0) |
-            (isDirectory ? (constants.O_DIRECTORY ?? 0) : 0),
-        );
-        const info = await handle.stat().catch(async (error) => {
-          await handle.close().catch(() => undefined);
-          throw error;
-        });
-        held.push({ handle, path, dev: info.dev, ino: info.ino });
-        if (isDirectory ? !info.isDirectory() : !info.isFile())
-          throw new FileRequestError(
-            400,
-            isDirectory ? "这个路径不是文件夹。" : "只能读取普通文件。",
-          );
-        if (index === -1) {
-          rootIdentity ??= { dev: info.dev, ino: info.ino };
-          if (info.dev !== rootIdentity.dev || info.ino !== rootIdentity.ino)
-            throw new FileRequestError(409, "服务器工作目录已经改变，请重新启动服务。");
-        }
-      }
-      const handle = held.at(-1)!.handle;
-      const verify = async () => {
-        for (const entry of held) {
-          const info = await lstat(entry.path);
-          if (info.isSymbolicLink() || info.dev !== entry.dev || info.ino !== entry.ino)
-            throw new FileRequestError(409, "文件或所在目录正在变化，请刷新后重试。");
-        }
-      };
-      await verify();
-      return {
-        handle,
-        close,
-        verify,
-        readPath: process.platform === "linux" ? `/proc/self/fd/${handle.fd}` : location.path,
-      };
-    } catch (error) {
-      await close();
-      throw error;
-    }
+    return workspace.locate(input, (parts) => {
+      if (parts.length > 128) throw new FileRequestError(400, "文件路径层级过深。");
+      if (!allowedPath(parts))
+        throw new FileRequestError(403, "这个位置包含服务配置或内部数据，不能从文件页面读取。");
+    });
   }
 
   function failureOf(cause: unknown): FileRequestError {
+    if (cause instanceof FileRequestError) return cause;
+    if (cause instanceof WorkspaceFileError) {
+      switch (cause.reason) {
+        case "outside-root":
+          return new FileRequestError(403, "只能访问当前服务器工作区内的文件。");
+        case "invalid-root":
+          return new FileRequestError(403, "工作目录已经改变，请重新连接。");
+        case "symbolic-link":
+        case "not-directory-segment":
+          return new FileRequestError(403, "不能从文件页面访问符号链接。");
+        case "not-file":
+          return new FileRequestError(400, "只能读取普通文件。");
+        case "not-directory":
+          return new FileRequestError(400, "这个路径不是文件夹。");
+        case "root-changed":
+          return new FileRequestError(409, "服务器工作目录已经改变，请重新启动服务。");
+        case "entry-changed":
+          return new FileRequestError(409, "文件或所在目录正在变化，请刷新后重试。");
+      }
+    }
     const code = (cause as NodeJS.ErrnoException).code;
-    return cause instanceof FileRequestError
-      ? cause
-      : code === "ENOENT"
-        ? new FileRequestError(404, "文件不存在或已移动。")
-        : ["ELOOP", "ENOTDIR"].includes(code ?? "")
-          ? new FileRequestError(409, "文件或所在目录正在变化，请刷新后重试。")
-          : code === "EACCES" || code === "EPERM"
-            ? new FileRequestError(403, "服务器没有读取这个文件的权限。")
-            : new FileRequestError(500, "无法读取这个文件，请刷新后重试。");
+    if (code === "ENOENT") return new FileRequestError(404, "文件不存在或已移动。");
+    if (code === "ELOOP" || code === "ENOTDIR")
+      return new FileRequestError(409, "文件或所在目录正在变化，请刷新后重试。");
+    if (code === "EACCES" || code === "EPERM")
+      return new FileRequestError(403, "服务器没有读取这个文件的权限。");
+    return new FileRequestError(500, "无法读取这个文件，请刷新后重试。");
   }
 
   /** Mint a capability that renders one workspace .html page with its directory. */
@@ -215,7 +157,7 @@ export function createHubFiles(options: {
       const location = await locate(url.searchParams.get("path") ?? "");
       if (!location.parts.length || !/\.html?$/i.test(location.path))
         throw new FileRequestError(400, "只能渲染 .html 文件。");
-      const opened = await openLocation(location, false);
+      const opened = await location.open("file");
       await opened.close();
       if (!(await options.isAuthorized(req))) throw new FileRequestError(401, "请重新登录。");
       const now = Date.now();
@@ -303,12 +245,13 @@ export function createHubFiles(options: {
         grant.directory.some((part, index) => location.parts[index] !== part)
       )
         throw new FileRequestError(403, "只能读取页面所在目录里的文件。");
-      const opened = await openLocation(location, false);
+      const opened = await location.open("file");
       release = opened.close;
-      const info = await opened.handle.stat();
+      const info = await opened.withFile((handle) => handle.stat());
       if (info.size > MAX_PREVIEW_ASSET_BYTES)
         throw new FileRequestError(413, "文件超过页面预览的大小上限。");
-      const bytes = req.method === "HEAD" ? undefined : await opened.handle.readFile();
+      const bytes =
+        req.method === "HEAD" ? undefined : await opened.withFile((handle) => handle.readFile());
       await opened.verify();
       if (!(await grant.isAuthorized())) {
         previews.delete(token);
@@ -344,13 +287,12 @@ export function createHubFiles(options: {
 
   async function mentionDirectory(folder: string, budget: number) {
     const location = await locate(folder);
-    const opened = await openLocation(location, true);
+    const opened = await location.open("directory");
     const entries: FileMention[] = [];
     let examined = 0;
     let truncated = false;
     try {
-      const listing = await opendir(opened.readPath, { bufferSize: 32 });
-      for await (const entry of listing) {
+      for await (const entry of opened.entries(32)) {
         if (examined >= budget) {
           truncated = true;
           break;
@@ -379,7 +321,6 @@ export function createHubFiles(options: {
       !["/api/v1/files", "/api/v1/files/content", "/api/v1/files/mentions"].includes(url.pathname)
     )
       return false;
-    let handle: FileHandle | undefined;
     let release: (() => Promise<void>) | undefined;
     try {
       if (closed) throw new FileRequestError(503, "服务正在关闭。");
@@ -419,10 +360,8 @@ export function createHubFiles(options: {
       const location = await locate(url.searchParams.get("path") ?? "");
       const directory = url.pathname === "/api/v1/files";
       if (!directory && !location.parts.length) throw new FileRequestError(400, "请选择一个文件。");
-      const opened = await openLocation(location, directory);
-      handle = opened.handle;
+      const opened = await location.open(directory ? "directory" : "file");
       release = opened.close;
-      const info = await handle.stat();
       if (directory) {
         const files: Array<{
           name: string;
@@ -433,41 +372,32 @@ export function createHubFiles(options: {
         }> = [];
         let examined = 0;
         let truncated = false;
-        const listing = await opendir(opened.readPath, { bufferSize: 64 });
-        try {
-          for await (const entry of listing) {
-            if (++examined > 4096) {
-              truncated = true;
-              break;
-            }
-            if (
-              !(entry.isFile() || entry.isDirectory()) ||
-              !allowedPath([...location.parts, entry.name])
-            )
-              continue;
-            if (files.length >= 500) {
-              truncated = true;
-              break;
-            }
-            try {
-              const child = await lstat(join(opened.readPath, entry.name));
-              if (!child.isFile() && !child.isDirectory()) continue;
-              files.push({
-                name: entry.name,
-                path: [...location.parts, entry.name].join("/"),
-                kind: child.isDirectory() ? "directory" : "file",
-                size: child.size,
-                modifiedAt: child.mtimeMs,
-              });
-            } catch {
-              /* A concurrent rename must not hide the remaining directory. */
-            }
+        for await (const entry of opened.entries(64)) {
+          if (++examined > 4096) {
+            truncated = true;
+            break;
           }
-        } finally {
+          if (
+            !(entry.isFile() || entry.isDirectory()) ||
+            !allowedPath([...location.parts, entry.name])
+          )
+            continue;
+          if (files.length >= 500) {
+            truncated = true;
+            break;
+          }
           try {
-            await listing.close();
+            const child = await opened.lstatChild(entry.name);
+            if (!child.isFile() && !child.isDirectory()) continue;
+            files.push({
+              name: entry.name,
+              path: [...location.parts, entry.name].join("/"),
+              kind: child.isDirectory() ? "directory" : "file",
+              size: child.size,
+              modifiedAt: child.mtimeMs,
+            });
           } catch {
-            /* The async iterator also closes on completion or early return. */
+            /* A concurrent rename must not hide the remaining directory. */
           }
         }
         files.sort(
@@ -480,6 +410,7 @@ export function createHubFiles(options: {
         if (!(await options.isAuthorized(req))) throw new FileRequestError(401, "请重新登录。");
         hubJson(res, 200, { path: location.relativePath, files, truncated });
       } else {
+        const info = await opened.withFile((handle) => handle.stat());
         if (!(await options.isAuthorized(req))) throw new FileRequestError(401, "请重新登录。");
         await opened.verify();
         if (!(await options.isAuthorized(req))) throw new FileRequestError(401, "请重新登录。");
@@ -487,7 +418,9 @@ export function createHubFiles(options: {
         const preview = url.searchParams.get("preview") === "true";
         if (preview) {
           const buffer = Buffer.alloc(Math.min(info.size, MAX_PREVIEW_BYTES));
-          const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+          const { bytesRead } = await opened.withFile((handle) =>
+            handle.read(buffer, 0, buffer.length, 0),
+          );
           const bytes = buffer.subarray(0, bytesRead);
           const binary = bytes.includes(0) || !!imageType;
           await opened.verify();
@@ -543,32 +476,26 @@ export function createHubFiles(options: {
           });
           if (req.method === "HEAD" || info.size === 0) res.end();
           else {
-            const input = handle.createReadStream({ autoClose: false, ...bounds });
             const authorize = async () => {
               if (closed || res.destroyed || !(await options.isAuthorized(req)))
                 throw new FileRequestError(401, "下载授权已失效。");
             };
-            await streamAuthorizedDownload(input, res, authorize);
+            await opened.withFile((handle) =>
+              streamAuthorizedDownload(
+                handle.createReadStream({ autoClose: false, ...bounds }),
+                res,
+                authorize,
+              ),
+            );
           }
         }
       }
     } catch (cause) {
-      const code = (cause as NodeJS.ErrnoException).code;
-      const failure =
-        cause instanceof FileRequestError
-          ? cause
-          : code === "ENOENT"
-            ? new FileRequestError(404, "文件不存在或已移动。")
-            : ["ELOOP", "ENOTDIR"].includes(code ?? "")
-              ? new FileRequestError(409, "文件或所在目录正在变化，请刷新后重试。")
-              : code === "EACCES" || code === "EPERM"
-                ? new FileRequestError(403, "服务器没有读取这个文件的权限。")
-                : new FileRequestError(500, "无法读取这个文件，请刷新后重试。");
+      const failure = failureOf(cause);
       if (res.headersSent) res.destroy();
       else hubJson(res, failure.status, { error: failure.message });
     } finally {
-      if (release) await release();
-      else await handle?.close().catch(() => undefined);
+      await release?.();
       active.delete(res);
     }
     return true;
@@ -584,17 +511,4 @@ export function createHubFiles(options: {
       active.clear();
     },
   };
-}
-
-async function checkSegments(root: string, parts: readonly string[]): Promise<void> {
-  const rootInfo = await lstat(root);
-  if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory())
-    throw new FileRequestError(403, "工作目录已经改变，请重新连接。");
-  let path = root;
-  for (let index = 0; index < parts.length; index++) {
-    path = join(path, parts[index]!);
-    const info = await lstat(path);
-    if (info.isSymbolicLink() || (index < parts.length - 1 && !info.isDirectory()))
-      throw new FileRequestError(403, "不能从文件页面访问符号链接。");
-  }
 }

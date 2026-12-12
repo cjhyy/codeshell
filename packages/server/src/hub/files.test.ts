@@ -67,6 +67,23 @@ async function fixture(onAuthorize?: (cwd: string, call: number) => boolean) {
   return { root, cwd, request, origin };
 }
 
+test("HTTP file routes accept slash paths independently of the sender's native separator", async () => {
+  const f = await fixture();
+  mkdirSync(join(f.cwd, "docs"));
+  writeFileSync(join(f.cwd, "docs", "notes.txt"), "fixture");
+  writeFileSync(join(f.root, "outside.txt"), "sibling");
+  const file = await f.request("docs/notes.txt", "content");
+  expect(file.status).toBe(200);
+  expect(await file.text()).toBe("fixture");
+  const directory = await f.request("docs");
+  expect(directory.status).toBe(200);
+  expect(await directory.json()).toMatchObject({
+    files: [{ path: "docs/notes.txt", kind: "file" }],
+  });
+  expect((await f.request(String.raw`docs\notes.txt`, "content")).status).toBe(400);
+  expect((await f.request("../outside.txt", "content")).status).toBe(403);
+});
+
 test("workspace mentions return relative names, follow directory prefixes and recheck the read grant", async () => {
   let authorized = true;
   const { cwd, origin } = await fixture(() => authorized);
@@ -372,6 +389,27 @@ test("directory and HEAD metadata recheck workspace authorization after final pa
     expect(await response.text()).not.toContain("private-name");
     expect(response.headers.get("content-disposition")).toBeNull();
   }
+});
+
+test("HTML grants, downloads and directory reads keep the same workspace root identity", async () => {
+  const f = await fixture();
+  writeFileSync(join(f.cwd, "page.html"), "<p>original</p>");
+  const mint = () =>
+    fetch(f.origin + "/api/v1/files/html-preview?path=page.html", {
+      headers: { authorization: "Bearer fixture" },
+    });
+  const granted = await mint();
+  expect(granted.status).toBe(200);
+  const { url } = (await granted.json()) as { url: string };
+  expect(await (await fetch(f.origin + url)).text()).toBe("<p>original</p>");
+
+  renameSync(f.cwd, join(f.root, "moved"));
+  mkdirSync(f.cwd);
+  writeFileSync(join(f.cwd, "page.html"), "<p>replacement</p>");
+  expect((await f.request("")).status).toBe(409);
+  expect((await f.request("page.html", "content")).status).toBe(409);
+  expect((await mint()).status).toBe(409);
+  expect((await fetch(f.origin + url)).status).toBe(409);
 });
 
 test("an .html page renders from a sandboxed capability scoped to its own directory", async () => {

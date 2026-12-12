@@ -79,13 +79,14 @@ const previewActions = new Set([
   "switchTab",
 ]);
 
+/** A started recording settles after it releases the session for another recording. */
 export function recordBrowserActivity(
   sessionId: string,
   request: BrowserActionRequest,
   contents: WebContents | undefined,
   resultJson: string,
   isCurrent: () => boolean,
-) {
+): Promise<void> | undefined {
   const { activityId } = request;
   if (
     !validToolId(activityId) ||
@@ -117,7 +118,7 @@ export function recordBrowserActivity(
   const href = url.href.slice(0, 2048);
   const title = contents.getTitle().slice(0, 512);
   active.add(sessionId);
-  void (async () => {
+  return (async () => {
     const binding = await directory(sessionId);
     if (!binding) return;
     const { path } = binding;
