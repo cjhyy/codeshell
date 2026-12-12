@@ -207,7 +207,7 @@ async function mount(width, theme) {
           turnCount: turns.length,
           model: "fixture-model",
           created: 1000,
-          updated: 1001,
+          updated: Date.now() - 600000,
         })),
       });
     if (isTask || pathname.startsWith("/api/v1/account/web/chat/dialogs/")) {
@@ -338,6 +338,11 @@ try {
     const filing = page.getByRole("link", { name: "沪公网安备31011502408442号", exact: true });
     await filing.locator("img").evaluate((img) => img.decode());
     await shot(page, `${prefix}-00-home`);
+    await page.screenshot({ path: path.join(output, `${prefix}-first-screen.png`) });
+    assert.equal(
+      await page.getByRole("link", { name: /桌面控制/ }).getAttribute("href"),
+      "/app?target=choose",
+    );
     const migration = page.locator("#mac-upgrade");
     await migration.locator("summary").click();
     await migration.getByText(/Apple 芯片选 arm64/).waitFor();
@@ -386,6 +391,11 @@ try {
       "the model connection label fits on one line",
     );
     await shot(page, `${prefix}-workspace-free`);
+    const starter = page.getByRole("button", { name: "制定计划", exact: true });
+    await starter.click();
+    assert.match(await page.getByLabel("任务内容", { exact: true }).inputValue(), /每周计划/);
+    assert.equal(state.dialogsById.size, 0);
+    assert.equal(await starter.count(), 0);
     await page.getByLabel("任务内容", { exact: true }).fill("先问一个普通问题");
     assert.equal(new URL(page.url()).searchParams.has("target"), false);
     await page.getByRole("button", { name: "发送", exact: true }).click();
@@ -553,6 +563,11 @@ try {
       .getByRole("link", { name: "进入聊天", exact: true })
       .click();
     await page.getByLabel("任务内容", { exact: true }).waitFor();
+    const recent = page.locator(".cloud-recent").getByRole("button", { name: /先问一个普通问题/ });
+    await recent.waitFor();
+    await shot(page, `${prefix}-recent`);
+    await recent.click();
+    await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
     await page.getByRole("button", { name: "云端项目", exact: true }).click();
     await page.getByLabel("任务内容", { exact: true }).waitFor();

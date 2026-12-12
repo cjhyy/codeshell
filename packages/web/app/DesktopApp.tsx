@@ -152,7 +152,7 @@ export function DesktopApp() {
       </main>
     );
   }
-  return <Workbench controller={controller} />;
+  return <Workbench controller={controller} desktopHome />;
 }
 
 function activeTargetCwd(app: RemoteApp): string | null {
@@ -640,10 +640,14 @@ export function useDesktopController(
         sessionId: item.id,
         title: item.title,
         cwd: item.cwd,
-        startedAt: item.updatedAt,
-        lastActiveAt: item.updatedAt,
+        startedAt: item.createdAt ?? item.updatedAt,
+        lastActiveAt: item.lastActivityAt ?? item.createdAt ?? item.updatedAt,
         model: item.model ?? "",
-        status: item.id === app.activeSessionId ? app.chat.run : "saved",
+        status: item.awaitingApproval
+          ? "waiting_approval"
+          : item.id === app.activeSessionId
+            ? app.chat.run
+            : "saved",
         turnCount: 0,
       })),
     [app.sessions, app.activeSessionId, app.chat.run],

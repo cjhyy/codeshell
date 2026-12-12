@@ -117,7 +117,7 @@
   color: var(--text);
   min-width: 0;
 }
-.website-auth label small,
+.website-auth small,
 .website-settings-card label small {
   font-size: 11px;
   color: var(--muted);
@@ -524,7 +524,7 @@
 }
 @media (max-width: 760px) {
   .website-login {
-    padding: 23px;
+    padding: 0 18px 24px;
   }
   .website-welcome {
     display: flex;
@@ -606,8 +606,37 @@
   }
 }
 
-.website-password-toggle {
-  justify-self: start;
+.website-password {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  row-gap: 8px;
+}
+.website-password label,
+.website-password small {
+  grid-column: 1 / -1;
+}
+.website-password input {
+  grid-area: 2 / 1 / 3 / -1;
+  padding-right: 82px;
+}
+.website-password .website-password-toggle {
+  grid-area: 2 / 2;
+  position: relative;
+  color: var(--accent);
+  background: transparent;
+  border: 0;
+  font-size: 12px;
+  padding: 10px;
+  min-height: 40px;
+}
+@media (max-width: 375px) {
+  .website-login > .website-brand .website-home-link {
+    display: none;
+  }
+  .website-login > .website-brand {
+    justify-content: space-between;
+  }
 }
 .website-account-links {
   display: flex;
@@ -672,8 +701,8 @@
   flex-direction: column;
   justify-content: center;
   padding: clamp(28px, 4vw, 52px);
-  background: #26302a;
-  color: #fffdf2;
+  background: var(--panel);
+  color: var(--text);
 }
 .website-introduction h2 {
   font-size: clamp(26px, 2.7vw, 38px);
@@ -685,17 +714,20 @@
   margin: 0;
 }
 .website-access-guide > div {
-  border-top: 1px solid #5d685b;
+  border-top: 1px solid var(--border);
   padding: 17px 0;
 }
 .website-access-guide dt {
-  color: #f4b38a;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--accent);
   font-weight: 600;
   font-size: 15px;
 }
 .website-access-guide dd {
-  margin: 5px 0 0;
-  color: #d6dfd2;
+  margin: 7px 0 0 27px;
+  color: var(--muted);
   font-size: 13px;
   line-height: 1.85;
 }

@@ -15,6 +15,7 @@ export function WorkbenchNav({
   settingsNavActive,
   projectName,
   newSessionButton,
+  onHome,
   onCommands,
   onChat,
   onBackToProjects,
@@ -28,7 +29,8 @@ export function WorkbenchNav({
   hub: boolean;
   taskMode: boolean;
   terminal: boolean;
-  view: WorkbenchView | "panel";
+  view: WorkbenchView | "panel" | "home";
+  onHome?: () => void;
   settingsSection: string;
   settingsNavActive: boolean;
   projectName?: string;
@@ -50,6 +52,12 @@ export function WorkbenchNav({
   const skillsActive = view === "settings" && settingsSection === "skills";
   return (
     <nav className="workbench-nav" aria-label={translate("primaryNavigation")}>
+      {onHome && (
+        <button {...page(view === "home")} onClick={onHome}>
+          <WorkbenchIcon name="home" />
+          <span>{translate("workspaceHome")}</span>
+        </button>
+      )}
       <button
         type="button"
         className="nav-button"

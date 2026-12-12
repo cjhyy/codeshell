@@ -242,3 +242,42 @@
     margin-top: 44px;
   }
 }
+
+.website-workbench-root .projects-page {
+  max-width: 980px;
+  padding-top: 24px;
+}
+.website-workbench-root .projects-toolbar {
+  padding-bottom: 22px;
+  border-bottom: 1px solid var(--subtle);
+}
+.website-workbench-root .projects-header h1 {
+  margin-top: clamp(30px, 5vw, 60px);
+}
+.website-workbench-root .project-first-create {
+  max-width: none;
+}
+.website-workbench-root .project-first-icon {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  border: none;
+}
+.website-workbench-root .project-create input,
+.website-workbench-root .project-create button {
+  min-height: 44px;
+}
+.website-workbench-root .project-status:not(.running) {
+  background: var(--panel);
+}
+@media (max-width: 600px) {
+  .website-workbench-root .projects-toolbar {
+    row-gap: 18px;
+    padding-bottom: 12px;
+  }
+  .website-workbench-root .website-project-destinations {
+    justify-content: space-between;
+  }
+  .website-workbench-root .projects-page input {
+    font-size: 16px;
+  }
+}

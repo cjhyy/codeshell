@@ -1,32 +1,11 @@
-import { currentWorkbenchText, type WorkbenchText } from "./workbench-i18n.js";
 import React from "react";
 
-export function sessionStatusLabel(
-  status: string,
-  translate: WorkbenchText = currentWorkbenchText,
-): string {
-  switch (status) {
-    case "running":
-      return translate("running");
-    case "waiting":
-    case "waiting_approval":
-      return translate("waitingApproval");
-    case "completed":
-      return translate("complete");
-    case "cancelled":
-    case "canceled":
-      return translate("stopped");
-    case "failed":
-    case "error":
-      return translate("failed");
-    case "idle":
-      return translate("canContinue");
-    default:
-      return translate("conversation");
-  }
-}
-
 export type WorkbenchIconName =
+  | "home"
+  | "cloud"
+  | "phone"
+  | "shield"
+  | "switch"
   | "computer"
   | "camera"
   | "panels"
@@ -49,6 +28,16 @@ export type WorkbenchIconName =
 
 export function WorkbenchIcon({ name }: { name: WorkbenchIconName }) {
   const paths: Record<WorkbenchIconName, React.ReactNode> = {
+    home: <path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-8H9v8H4a1 1 0 0 1-1-1Z" />,
+    cloud: <path d="M8 19a6 6 0 1 1 1-11.9A7 7 0 0 1 22 11a4 4 0 0 1-2 8Z" />,
+    phone: (
+      <>
+        <rect x="6" y="2" width="12" height="20" rx="3" />
+        <path d="M11 18h2" />
+      </>
+    ),
+    shield: <path d="m12 2 8 3v6c0 5-4 9-8 11-4-2-8-6-8-11V5Z M9 12l2 2 4-4" />,
+    switch: <path d="M3 8h17l-4-4M21 16H4l4 4" />,
     search: (
       <>
         <circle cx="10.5" cy="10.5" r="6.5" />

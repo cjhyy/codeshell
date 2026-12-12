@@ -156,3 +156,39 @@
   color: var(--muted);
   font-size: 13px;
 }
+
+.workbench-dialog .website-destination-card.cloud-choice {
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
+  border-radius: 14px;
+  padding: 16px;
+  margin-bottom: 22px;
+}
+.cloud-choice .website-destination-icon {
+  color: var(--accent);
+}
+.website-computer-online::before {
+  content: "";
+  display: inline-block;
+  margin-right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.website-destinations .website-hint {
+  font-size: 12px;
+  margin: 18px 0 0;
+}
+.website-computer-entry-actions input {
+  min-width: 0;
+  flex: 1 1 100%;
+}
+@media (max-width: 600px) {
+  .website-destinations .website-button {
+    min-height: 44px;
+  }
+  .website-computer-card-actions > .website-button {
+    padding-inline: 8px;
+  }
+}

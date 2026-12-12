@@ -1,9 +1,9 @@
 :root {
-  --website-brand-paper: #f6f6ef;
-  --website-brand-ink: #242622;
-  --website-brand-muted: #64685f;
-  --website-brand-line: #d8dacf;
-  --website-brand-accent: #ad4d28;
+  --website-brand-paper: #faf9f5;
+  --website-brand-ink: #262621;
+  --website-brand-muted: #696963;
+  --website-brand-line: #dedcd3;
+  --website-brand-accent: #ad4923;
 }
 .site-wordmark {
   display: inline-flex;
@@ -28,9 +28,9 @@
   flex: 0 0 31px;
   width: 31px;
   height: 31px;
-  border: 1px solid currentColor;
+  background: var(--accent, var(--website-brand-accent));
   border-radius: 9px;
-  color: var(--accent, var(--website-brand-accent));
+  color: var(--accent-text, white);
 }
 .site-terminal-mark::before,
 .site-terminal-mark::after {
@@ -51,7 +51,7 @@
   background: currentColor;
 }
 .public-site .site-terminal-mark {
-  color: var(--website-brand-accent);
+  background: var(--site-accent);
 }
 @supports (color: light-dark(black, white)) {
   .website-login,

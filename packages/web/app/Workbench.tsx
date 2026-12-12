@@ -1,6 +1,6 @@
 import { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
 import { localizedPanelTitle } from "./panel-title.js";
-import { useWorkbenchLanguage } from "./workbench-i18n.js";
+import { sessionStatusLabel, useWorkbenchLanguage } from "./workbench-i18n.js";
 import {
   WorkbenchCommands,
   useWorkbenchCommandKeys,
@@ -56,7 +56,7 @@ import {
   useComposerHistory,
 } from "./composer-input.js";
 import type { SessionSummary } from "./protocol.js";
-import { sessionStatusLabel, WorkbenchIcon } from "./workbench-icons.js";
+import { WorkbenchIcon } from "./workbench-icons.js";
 import { ThemeToggle } from "./ThemeToggle.js";
 import { ApprovalJumpBar, useApprovalOffscreen } from "./ApprovalJumpBar.js";
 import {
@@ -64,8 +64,10 @@ import {
   SessionSidebarHeader,
   useSessionSidebar,
 } from "./SessionSidebarTools.js";
+import { DesktopHome, CloudWelcome } from "./WorkspaceHome.js";
 import "./app.css";
 import "./workbench-desktop.css";
+import "./workspace-home.css";
 
 export { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
 
@@ -75,6 +77,7 @@ const RemoteTerminal = loadPage(() =>
 
 export function Workbench({
   controller,
+  desktopHome = false,
   onBackToProjects,
   onAccountSettings,
   onCloudTasks,
@@ -87,6 +90,7 @@ export function Workbench({
   renderAccountControl,
 }: {
   controller: WorkbenchController;
+  desktopHome?: boolean;
   onBackToProjects?: (tool?: CloudProjectTool) => void;
   onAccountSettings?: () => void;
   showConnectionStatus?: boolean;
@@ -165,6 +169,7 @@ export function Workbench({
     controller.host === "desktop" || plainChat
       ? undefined
       : { projectId: getApiProject(), sessionId: activeId },
+    desktopHome,
   );
   const {
     route,
@@ -739,6 +744,22 @@ export function Workbench({
           closeMobileSidebar();
         }),
     });
+  const environmentMenu = !onComputers && (
+    <EnvironmentMenu
+      switchLabel={desktopHome ? translate("switchWorkspace") : undefined}
+      discover={controller.workspaceApi}
+      navigate={(address) => {
+        const go = () => window.location.assign(address);
+        if (navigationDirty || controller.hasUnsent || controller.uploadBusy) navigation.prompt(go);
+        else go();
+      }}
+    />
+  );
+  const showHome = () =>
+    requestNavigation(() => {
+      setView("home");
+      closeMobileSidebar();
+    });
   const newSessionButton = (
     <button className="nav-button new-chat-button" onClick={startNewSession}>
       <WorkbenchIcon name="plus" />
@@ -746,7 +767,11 @@ export function Workbench({
     </button>
   );
   return (
-    <div ref={workbenchRoot} className={`shell${sidebarOpen ? " sidebar-open" : ""}`}>
+    <div
+      ref={workbenchRoot}
+      data-host={controller.host}
+      className={`shell${sidebarOpen ? " sidebar-open" : ""}`}
+    >
       {commandView && (
         <WorkbenchCommands
           key={commandView}
@@ -808,18 +833,9 @@ export function Workbench({
           aria-label={translate("toolsAndRecent")}
           tabIndex={0}
         >
-          {!onComputers && (
-            <EnvironmentMenu
-              discover={controller.workspaceApi}
-              navigate={(address) => {
-                const go = () => window.location.assign(address);
-                if (navigationDirty || controller.hasUnsent || controller.uploadBusy)
-                  navigation.prompt(go);
-                else go();
-              }}
-            />
-          )}
+          {!desktopHome && environmentMenu}
           <WorkbenchNav
+            onHome={desktopHome ? showHome : undefined}
             plainChat={plainChat}
             hub={!!hub}
             taskMode={taskMode}
@@ -1055,6 +1071,16 @@ export function Workbench({
             >
               <WorkbenchIcon name="sidebar" />
             </button>
+            {desktopHome && view !== "home" && !navigation.backLabel && (
+              <button
+                className="icon-button"
+                aria-label={translate("workspaceHome")}
+                title={translate("workspaceHome")}
+                onClick={showHome}
+              >
+                <WorkbenchIcon name="home" />
+              </button>
+            )}
             {navigation.backLabel ? (
               <button className="workbench-back" type="button" onClick={navigation.back}>
                 <span aria-hidden="true">←</span>
@@ -1076,6 +1102,8 @@ export function Workbench({
                   {translate("cloudTasks")}
                 </button>
               </nav>
+            ) : view === "home" ? (
+              <strong className="home-brand">CodeShell</strong>
             ) : plainChat ? (
               <span className="topbar-title">{currentTitle}</span>
             ) : (
@@ -1092,7 +1120,7 @@ export function Workbench({
                 </span>
               </div>
             )}
-            {controller.statusBadges?.length ? (
+            {view !== "home" && controller.statusBadges?.length ? (
               <span className="topbar-badges">
                 {controller.statusBadges.map((badge) => (
                   <span key={badge.label} className={`topbar-badge ${badge.tone ?? "neutral"}`}>
@@ -1110,8 +1138,27 @@ export function Workbench({
                 })}
               >
                 <span className={`dot ${connection}`} />
-                <span>{connection === "open" ? hostLabel : connectionLabel}</span>
+                <span>
+                  {connection === "open" && !desktopHome && !onComputers
+                    ? hostLabel
+                    : connectionLabel}
+                </span>
               </span>
+            )}
+            {desktopHome && environmentMenu}
+            {onComputers && (
+              <button
+                className="workspace-switch"
+                type="button"
+                aria-haspopup="dialog"
+                aria-label={translate("switchWorkspace")}
+                title={translate("switchWorkspace")}
+                onClick={onComputers}
+              >
+                <WorkbenchIcon name="cloud" />
+                <span>{translate("cloudWorkspace")}</span>
+                <WorkbenchIcon name="switch" />
+              </button>
             )}
           </header>
           {hub &&
@@ -1210,7 +1257,7 @@ export function Workbench({
               </button>
             </div>
           ) : null}
-          {otherApprovals.length ? (
+          {view !== "home" && otherApprovals.length ? (
             <div className="banner">
               {translate("approvalsElsewhere")}
               {otherApprovals.map((a) => (
@@ -1221,7 +1268,7 @@ export function Workbench({
             </div>
           ) : null}
           {showConnectionStatus && <ConnectionBanner controller={controller} />}
-          {!chatVisible && approvals.length > 0 ? (
+          {view !== "home" && !chatVisible && approvals.length > 0 ? (
             <div className="banner">
               {blockingApprovals.length
                 ? translate("conversationNeedsApproval")
@@ -1232,6 +1279,17 @@ export function Workbench({
             </div>
           ) : null}
         </div>
+        {view === "home" && (
+          <DesktopHome
+            controller={controller}
+            onOpen={(id) => (id === activeId ? openConversation(() => {}) : openSession(id))}
+            onNew={(target, cwd) =>
+              target && controller.newSessionIn
+                ? openConversation(() => controller.newSessionIn?.(target), cwd)
+                : startNewSession()
+            }
+          />
+        )}
         {view === "chat" ? controller.subagentView : null}
         <section
           className={`chat${showWelcome ? " chat-empty" : ""}${empty && controller.loading ? " chat-loading-empty" : ""}`}
@@ -1486,23 +1544,32 @@ export function Workbench({
                       </button>
                       <small>{translate("draftKeeps")}</small>
                     </div>
+                  ) : plainChat ? (
+                    <CloudWelcome
+                      sessions={sessions}
+                      taskMode={taskMode}
+                      onOpen={openSession}
+                      onHistory={() => setView("history")}
+                      onPrompt={
+                        draft
+                          ? undefined
+                          : (value) => {
+                              controller.setDraft(value);
+                              textareaRef.current?.focus();
+                            }
+                      }
+                    />
                   ) : (
                     <div className="empty-chat">
                       <span className="welcome-mark">
                         <WorkbenchIcon name="brand" />
                       </span>
-                      <h1>{taskMode ? translate("cloudWelcome") : translate("welcome")}</h1>
-                      {taskMode ? (
-                        <p>{translate("cloudWelcomeHelp")}</p>
-                      ) : (
-                        !plainChat && <p>{translate("welcomeHelp")}</p>
-                      )}
-                      {!plainChat && (
-                        <span className="welcome-workspace">
-                          <WorkbenchIcon name="folder" />
-                          {projectName ?? workspaceName}
-                        </span>
-                      )}
+                      <h1>{translate("welcome")}</h1>
+                      <p>{translate("welcomeHelp")}</p>
+                      <span className="welcome-workspace">
+                        <WorkbenchIcon name="folder" />
+                        {projectName ?? workspaceName}
+                      </span>
                     </div>
                   )
                 ) : null}
