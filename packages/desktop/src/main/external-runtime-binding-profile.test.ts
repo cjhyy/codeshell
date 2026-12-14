@@ -10,6 +10,7 @@ import {
   resolveRuntimeBinding,
   takeExternalProfileSwitch,
 } from "./external-runtime-binding-identity.js";
+import { persistConfirmedRuntimeBinding } from "./external-runtime-binding-commit.js";
 import { NO_PERSONA_PROFILE_BASIS } from "./external-runtime-profile-choice.js";
 
 const cwd = "/fixture";
@@ -90,4 +91,35 @@ test("a legacy binding without evidence resumes only a persona-free selection", 
   expect(takeExternalProfileSwitch(id)).toBe("legacy");
   // A target computed without a basis (described runtimes) keeps the old rule.
   expect(resolveRuntimeBinding(id, target, true, false)).toBe("thread-1");
+});
+
+test("a required continuation of a legacy binding under a persona fails by name", () => {
+  const id = businessSession();
+  writeExternalRuntimeBinding(id, record());
+  const target = { kind: "codex" as const, cwd, model: "gpt-5" };
+  let failure: unknown;
+  try {
+    resolveRuntimeBinding(id, { ...target, profileBasis: jade }, true, true);
+  } catch (error) {
+    failure = error;
+  }
+  expect(failure).toMatchObject({ code: "EXTERNAL_RUNTIME_PROFILE_CHANGED" });
+  expect(inspectExternalRuntimeBinding(id)?.runtimeSessionId).toBe("thread-1");
+  // The persona-free selection still continues the same thread strictly.
+  expect(
+    resolveRuntimeBinding(id, { ...target, profileBasis: NO_PERSONA_PROFILE_BASIS }, true, true),
+  ).toBe("thread-1");
+});
+
+test("confirming a completed turn keeps the persona evidence it was started with", () => {
+  const id = businessSession();
+  const target = { kind: "codex" as const, cwd, model: "gpt-5", profileBasis: jade };
+  const session = { runtimeSessionId: "thread-1", continuation: "confirmed" } as never;
+  persistConfirmedRuntimeBinding(id, target, session, undefined, () => {});
+  const saved = inspectExternalRuntimeBinding(id);
+  expect(saved).toMatchObject({ ownerSessionId: id, profileBasis: jade });
+  expect(resolveRuntimeBinding(id, target, true, true)).toBe("thread-1");
+  expect(() => resolveRuntimeBinding(id, { ...target, profileBasis: amber }, true, true)).toThrow(
+    expect.objectContaining({ code: "EXTERNAL_RUNTIME_PROFILE_CHANGED" }),
+  );
 });

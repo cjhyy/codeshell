@@ -1392,13 +1392,6 @@ describe("ExternalRuntimeService", () => {
       const manager = new SessionManager();
       const modelKey = `${kind}/worktree-fixture`;
       const sessionId = manager.create(mainRoot, modelKey, kind).state.sessionId;
-      const { writeExternalRuntimeBinding } = await import("./external-runtime-binding.js");
-      writeExternalRuntimeBinding(sessionId, {
-        kind,
-        cwd,
-        model: "worktree-fixture",
-        runtimeSessionId: "runtime-1",
-      });
       manager.migrateSessionMainRoot(sessionId, projectBinding, mainRoot);
       const workspace = {
         kind: "worktree" as const,
@@ -1418,6 +1411,18 @@ describe("ExternalRuntimeService", () => {
         mainInstruction: "Retain the main project's review constraints.",
       });
       activateWorkspaceProfile(new SettingsManager(mainRoot, "full"), "main-reviewer", mainRoot);
+      // The provider thread was started under the main project's persona, so
+      // its binding carries that persona's continuation evidence (a binding
+      // without evidence may only continue a persona-free selection).
+      const { writeExternalRuntimeBinding } = await import("./external-runtime-binding.js");
+      const { previewExternalRuntimeProfileBasis } = await import("./external-runtime-profile.js");
+      writeExternalRuntimeBinding(sessionId, {
+        kind,
+        cwd,
+        model: "worktree-fixture",
+        runtimeSessionId: "runtime-1",
+        profileBasis: previewExternalRuntimeProfileBasis({ sessionId, cwd: mainRoot }),
+      });
       const ownerWindow = { isDestroyed: () => false, webContents: { id: 77 } } as never;
       let owner: number | undefined;
       const registeredCwds: string[] = [];
@@ -3858,7 +3863,14 @@ describe("ExternalRuntimeService", () => {
             });
           }
           const reviewer = { ...startRequest, workspaceProfile: "reviewer" };
-          const initial = await host.control.ensureContinuation(reviewer);
+          const writer = { ...startRequest, workspaceProfile: "writer" };
+          // The parked thread was started without a persona: a strict
+          // continuation may not silently answer from it as another persona.
+          await expect(host.control.ensureContinuation(reviewer)).rejects.toMatchObject({
+            code: "EXTERNAL_RUNTIME_PROFILE_CHANGED",
+          });
+          // Selecting the persona on Desktop starts its own provider thread.
+          const initial = await host.control.ensure(reviewer);
           const preflight = Promise.withResolvers<void>();
           const resume = Promise.withResolvers<void>();
           const providerFinished = Promise.withResolvers<void>();
@@ -3916,10 +3928,8 @@ describe("ExternalRuntimeService", () => {
               expect(svc.view(sessionId)?.runtimeEpoch).not.toBe(initial.runtimeEpoch);
               expect(svc.submissionTarget(replacement)).toBe(initial.submissionTarget);
             } else {
-              await host.control.ensureContinuation({
-                ...startRequest,
-                workspaceProfile: "writer",
-              });
+              // Desktop selects another digital human while Main's input waits.
+              await host.control.ensure(writer);
             }
             resume.resolve();
             const result = await pending;

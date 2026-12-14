@@ -27,8 +27,14 @@ import React from 'react';import {createRoot} from 'react-dom/client';import {fl
 import {ChatView} from './ChatView';import {catalogModelOptions} from './settings/textConnections';
 import {I18nProvider} from './i18n/I18nProvider';import {saveUILanguage} from './uiLanguage';import {applyTheme} from './theme';
 const noop=()=>{};window.unexpected=[];window.calls=[];window.composers=[];
+// The clipping, scrolling popup surface of the listbox (the listbox itself or the menu around it).
+window.menuSurface=node=>{for(let e=node.closest('[role=listbox]');e;e=e.parentElement)if(/(auto|scroll)/.test(getComputedStyle(e).overflowY))return e;throw new Error('Model menu has no scrolling surface');};
 window.codeshell=new Proxy({sttAvailable:async()=>({available:false}),listPluginCommands:async()=>[],onPluginCommandsChanged:()=>noop,
- listSkills:async()=>[],inspectAttachments:async()=>[],getProjectGitBranches:async()=>({isRepo:true,current:'main',branches:['main']}),log:noop},
+ listSkills:async()=>[],inspectAttachments:async()=>[],getProjectGitBranches:async()=>({isRepo:true,current:'main',branches:['main']}),log:noop,
+ // The model menu lists workspace runtime versions; this owned workspace has none.
+ externalRuntime:Object.freeze({onCatalogChanged:()=>noop,workspaceVersion:async request=>{
+  if(request?.action==='list'&&request.target?.projectId==='project')return [];
+  window.unexpected.push('externalRuntime.workspaceVersion:'+request?.action);throw new Error('Unexpected workspace version request');}})},
  {get(target,key){if(key in target)return target[key];window.unexpected.push(String(key));throw new Error('Unexpected bridge '+String(key));}});
 const longProvider=('提供方Provider_'.repeat(30)).slice(0,256),longLabel=('模型Model-name_'.repeat(30)).slice(0,250)+'_END29';
 const catalog=[{id:'short',displayName:'Owned provider',tag:'text',adapterKind:'openai',description:'',defaultBaseUrl:'https://owned.invalid/v1',needsKey:false},
@@ -447,7 +453,7 @@ try {
         await frames(page);
         await option("model-29").scrollIntoViewIfNeeded();
         const full = await option("model-29").evaluate((node) => {
-          const list = node.closest("[role=listbox]"),
+          const list = window.menuSurface(node),
             provider = node.closest("[role=group]").querySelector("[data-model-provider-label]"),
             label = node.querySelector("[data-model-label]");
           return {
@@ -489,7 +495,7 @@ try {
         await page.keyboard.press("End");
         await frames(page);
         await option("model-29").evaluate((node) => {
-          const list = node.closest("[role=listbox]"),
+          const list = window.menuSurface(node),
             provider = node.closest("[role=group]").querySelector("[data-model-provider-label]");
           list.scrollTop += provider.getBoundingClientRect().top - list.getBoundingClientRect().top;
         });
@@ -498,7 +504,7 @@ try {
         let needed;
         for (let step = 0; step < 16; step++) {
           const glyphs = await option("model-29").evaluate((node) => {
-            const list = node.closest("[role=listbox]"),
+            const list = window.menuSurface(node),
               clip = list.getBoundingClientRect();
             const provider = node
                 .closest("[role=group]")
@@ -657,7 +663,9 @@ try {
     await resize(320, 240);
     await frames(page);
     await selectedFocus("model-29");
-    const box = await menu().boundingBox();
+    const box = await menu().evaluate((node) =>
+      window.menuSurface(node).getBoundingClientRect().toJSON(),
+    );
     assert.ok(box.x >= 9 && box.y >= 9 && box.x + box.width <= 311 && box.y + box.height <= 231);
     await page.keyboard.press("Escape");
     await closed();
