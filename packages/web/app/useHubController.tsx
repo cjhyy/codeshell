@@ -68,6 +68,9 @@ type HubOutputSelection = {
   mode: "checking" | "shared" | "legacy";
   /** The Hub resolved this Session as unregistered: read-only here. */
   legacyInput?: boolean;
+  /** Connection generation on which this Session was confirmed to take Web
+   * input. Until then (checking, failed, another connection) commands wait. */
+  writableOn?: number;
   view?: HubOutputView;
   recovered?: { scope: HubOutputScope; items: RecoveredHubInput[] };
 };
@@ -459,6 +462,7 @@ export function useHubController({
             });
             if (!current()) return false;
             output.legacyInput = target?.kind === "legacy";
+            output.writableOn = target?.kind === "v2" ? generation : undefined;
             if (target?.kind !== "legacy") {
               output.mode = "shared";
               if (target?.kind !== "v2") {
@@ -523,6 +527,8 @@ export function useHubController({
             return false;
           }
           output.mode = "legacy";
+          // Hubs without shared output predate input registration: keep their commands.
+          if (!hello?.capabilities.methods.includes(readOutput)) output.writableOn = generation;
         }
         const detail = await client.sessionDetail(sessionId, true);
         const responseId = detail.data.state.sessionId;
@@ -1022,8 +1028,11 @@ export function useHubController({
         : initialChatState());
     }
     setReplayNote(null);
+    // A purely local draft has no Host history yet. A Session confirmed earlier
+    // (e.g. history from a later catalog page) is read again: its ownership too.
     if (
       !sessions.some((item) => item.sessionId === sessionId) &&
+      !confirmedSessionIds.has(sessionId) &&
       !liveRuns.current.has(sessionId) &&
       (pending || draftStore.current.unsent().some((item) => item.sessionId === sessionId))
     )
@@ -1122,9 +1131,11 @@ export function useHubController({
         throw new Error(legacyInputNote);
       if (!isCurrent() || client.connectionGeneration !== generation || activeIdRef.current !== sessionId)
         throw new Error("发送前会话、工作区或连接已改变，请核对后重试。");
-      if (hello.capabilities.methods.includes(readOutput) &&
-          (sharedOutput.current?.sessionId !== sessionId || sharedOutput.current.mode !== "shared"))
-        sharedOutput.current = { sessionId, mode: "shared" };
+      if (hello.capabilities.methods.includes(readOutput)) {
+        if (sharedOutput.current?.sessionId !== sessionId || sharedOutput.current.mode !== "shared")
+          sharedOutput.current = { sessionId, mode: "shared" };
+        sharedOutput.current.writableOn = generation;
+      }
       submission.key = {
         hostId: hello.hostId,
         projectId: target.projectId,
@@ -1295,11 +1306,16 @@ export function useHubController({
         activeSession?.preview?.trim() ||
         sessionTitle(chat, loading ? "正在加载会话…" : (activeId ?? "新对话"));
   const established = confirmedSessionIds.has(activeId) || !!activeSession;
-  const viewOnly = hub && sharedOutput.current?.sessionId === activeId && !!sharedOutput.current.legacyInput;
+  // Commands follow the selected Session's ownership as read on this connection.
+  const ownership = (id: string) => {
+    const selected = sharedOutput.current?.sessionId === id ? sharedOutput.current : undefined;
+    return selected?.writableOn !== undefined && selected.writableOn === clientRef.current?.connectionGeneration
+      ? "writable" : selected?.legacyInput ? "readOnly" : "unknown";
+  };
   return {
     compaction: hub
       ? {
-          available: established && !viewOnly,
+          available: established && ownership(activeId) === "writable",
           pending: compaction.pending.has(activeId),
           message: compaction.message,
           submit: () => {
@@ -1307,9 +1323,10 @@ export function useHubController({
             if (id !== activeId || compaction.pending.has(id)) return;
             const current = draftStore.current.get(id);
             const client = clientRef.current;
-            if (sharedOutput.current?.sessionId === id && sharedOutput.current.legacyInput) {
-              // Read-only here like ordinary input; the draft stays in the composer.
-              compaction.report(id, "compactReadOnly");
+            const owner = ownership(id);
+            if (owner !== "writable") {
+              // Read-only here, or not yet known: the draft stays in the composer.
+              compaction.report(id, owner === "readOnly" ? "compactReadOnly" : "compactNeedsReady");
             } else if (current.text.trim() !== "/compact" || current.files.length || uploading) {
               compaction.report(id, "compactStandalone");
             } else if (!established) {
