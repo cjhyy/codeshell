@@ -1157,7 +1157,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           if (sessionCatalogIdentityRef.current !== identity) clearSessionCatalog();
           sessionCatalogIdentityRef.current = identity;
         }
-        approvalBadges.connect();
+        approvalBadges.connect(() => sessionListRequestRef.current || requestSessionList());
         if (sessionReads) requestSessionList();
         unsentCreatedSessionRef.current = null;
         fileAttachmentsRef.current = event.capabilities?.fileAttachments === 1;

@@ -67,12 +67,18 @@ function sameResolution(a: ApprovalRoute, b: ApprovalRoute): boolean {
  * session has nothing else waiting: when the set reports that session, or a
  * reply requested before the resolution reports it, the Host is asked again.
  * A request whose deadline passes is treated the same way, because the Host
- * may announce no resolution for it. Nothing from an earlier connection is shown.
+ * may announce no resolution for it. A waiting set that already counted such a
+ * request keeps reporting its session after the deadline, so the deadline of a
+ * request the set superseded is kept (never shown) and, once it passes while
+ * the current set still reports that session, the Host is asked again.
+ * Nothing from an earlier connection is shown.
  */
 export class SessionApprovalBadges {
   private connected = false;
   private snapshot: Set<string> | undefined;
   private readonly live = new Map<string, LiveApprovalBadge>();
+  /** Requests with a deadline that a waiting set reporting their session superseded. */
+  private readonly counted = new Map<string, LiveApprovalBadge>();
   /** Resolutions newer than some catalog reply still to arrive. */
   private resolutions: ApprovalResolution[] = [];
   private announced: ApprovalRoute[] = [];
@@ -109,7 +115,14 @@ export class SessionApprovalBadges {
       return false;
     }
     this.snapshot = new Set(ids);
-    for (const [key, entry] of this.live) if (entry.observed <= mark) this.live.delete(key);
+    for (const [key, entry] of this.live) {
+      if (entry.observed > mark) continue;
+      this.live.delete(key);
+      if (entry.expiresAt !== undefined) this.counted.set(key, entry);
+    }
+    // A set without the session proves none of its requests still waits.
+    for (const [key, { sessionId }] of this.counted)
+      if (!this.snapshot.has(sessionId)) this.counted.delete(key);
     // Later catalog requests are marked after every resolution kept here.
     this.resolutions = this.resolutions.filter((resolution) => resolution.observed > mark);
     return this.resolutions.some(({ sessions }) =>
@@ -121,6 +134,8 @@ export class SessionApprovalBadges {
   observeRequest(request: Omit<LiveApprovalBadge, "observed">, now: number): boolean {
     if (!this.connected) return false;
     const key = approvalRouteKey(request);
+    // Renewed, cancelled or expired: its old deadline no longer applies.
+    this.counted.delete(key);
     if (request.expiresAt !== undefined && request.expiresAt <= now) {
       // An older reply may still count it; a later one is requested after this.
       this.recordExpiry(request);
@@ -135,11 +150,12 @@ export class SessionApprovalBadges {
     // CLI room approvals belong to rooms, not listed sessions.
     if (!this.connected || route.roomId !== undefined) return false;
     const sessions = new Set<string | undefined>();
-    for (const [key, entry] of this.live) {
-      if (!approvalMatchesRoute(entry, route)) continue;
-      this.live.delete(key);
-      sessions.add(entry.sessionId);
-    }
+    for (const known of [this.live, this.counted])
+      for (const [key, entry] of known) {
+        if (!approvalMatchesRoute(entry, route)) continue;
+        known.delete(key);
+        sessions.add(entry.sessionId);
+      }
     if (this.announced.some((seen) => sameResolution(seen, route))) return false;
     this.announced = [...this.announced.slice(1 - RESOLUTION_HISTORY), route];
     if (!sessions.size) sessions.add(route.sessionId);
@@ -155,14 +171,26 @@ export class SessionApprovalBadges {
    * reply to one of them that still reports its session asks the Host again once.
    */
   expire(now: number): boolean {
+    return this.retire(now).changed;
+  }
+
+  /**
+   * Expires passed deadlines; `recheck` when the current waiting set still
+   * reports a session whose request expired, so only a fresh set can tell
+   * whether anything else in it waits.
+   */
+  retire(now: number): { changed: boolean; recheck: boolean } {
     let changed = false;
-    for (const [key, entry] of this.live)
-      if (entry.expiresAt !== undefined && entry.expiresAt <= now) {
-        this.live.delete(key);
-        this.recordExpiry(entry);
-        changed = true;
-      }
-    return changed;
+    let recheck = false;
+    for (const known of [this.live, this.counted])
+      for (const [key, entry] of known)
+        if (entry.expiresAt !== undefined && entry.expiresAt <= now) {
+          known.delete(key);
+          this.recordExpiry(entry);
+          changed = true;
+          recheck ||= !!this.snapshot?.has(entry.sessionId);
+        }
+    return { changed, recheck };
   }
 
   /** Not an announcement: a later resolution or a reused request id stays unaffected. */
@@ -191,8 +219,9 @@ export class SessionApprovalBadges {
 
   nextDeadline(): number | undefined {
     let next: number | undefined;
-    for (const { expiresAt } of this.live.values())
-      if (expiresAt !== undefined && (next === undefined || expiresAt < next)) next = expiresAt;
+    for (const known of [this.live, this.counted])
+      for (const { expiresAt } of known.values())
+        if (expiresAt !== undefined && (next === undefined || expiresAt < next)) next = expiresAt;
     return next;
   }
 
@@ -200,6 +229,7 @@ export class SessionApprovalBadges {
     this.snapshot = undefined;
     this.rowFlags = false;
     this.live.clear();
+    this.counted.clear();
     this.resolutions = [];
     this.announced = [];
   }
@@ -210,6 +240,8 @@ export function useSessionApprovalBadges(enabled: boolean) {
   const [version, setVersion] = useState(0);
   const [badges] = useState(() => {
     const tracker = new SessionApprovalBadges();
+    /** Asks the connection's Host for a fresh waiting set; dropped with the connection. */
+    let recheck: (() => unknown) | undefined;
     const changed = <T>(result: T): T => {
       setVersion((value) => value + 1);
       return result;
@@ -221,8 +253,16 @@ export function useSessionApprovalBadges(enabled: boolean) {
         if (enabled && tracker.expire(Date.now())) changed(true);
         return tracker.mark();
       },
-      connect: () => enabled && changed(tracker.connect()),
-      disconnect: () => enabled && changed(tracker.disconnect()),
+      connect: (onRecheck?: () => unknown) => {
+        recheck = onRecheck;
+        return enabled && changed(tracker.connect());
+      },
+      disconnect: () => {
+        recheck = undefined;
+        return enabled && changed(tracker.disconnect());
+      },
+      /** A passed deadline made the current waiting set uncertain. */
+      recheck: () => recheck?.(),
       snapshot: (ids: readonly string[] | undefined, mark: number) =>
         enabled && changed(tracker.applySnapshot(ids, mark, Date.now())),
       request: (route: ApprovalRoute & { expiresAt?: number }) =>
@@ -248,8 +288,10 @@ export function useSessionApprovalBadges(enabled: boolean) {
       if (deadline === undefined) return;
       const delay = Math.min(MAX_TIMER_DELAY, Math.max(0, deadline - Date.now()));
       timer = setTimeout(() => {
-        // Re-render only when a badge was retired; the next effect arms the next deadline.
-        if (badges.tracker.expire(Date.now())) setVersion((value) => value + 1);
+        // Re-render only when a deadline was retired; the next effect arms the next one.
+        const { changed, recheck } = badges.tracker.retire(Date.now());
+        if (recheck) badges.recheck();
+        if (changed) setVersion((value) => value + 1);
         else arm();
       }, delay);
     };

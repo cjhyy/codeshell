@@ -1013,3 +1013,217 @@ describe("SessionApprovalBadges expiry ordering", () => {
     expect(tracker.applySnapshot(["B"], stale, 1_300)).toBe(false);
   });
 });
+
+describe("useRemoteApp approval badges when a counted request's deadline passes", () => {
+  const sleep = (ms: number) =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      await flushMicrotasks();
+    });
+  const refresh = (f: Awaited<ReturnType<typeof mount>>) =>
+    act(async () => {
+      f.hook.result.current.refreshSessions();
+      await flushMicrotasks();
+    });
+  /** B waits with a deadline, and a complete waiting set requested after it counts B. */
+  async function counted(extra: unknown[] = [], ms = 60, sessions = [workRow("v2-b")]) {
+    const f = await mount();
+    await f.authenticate();
+    await f.directory(sessions);
+    await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+    await f.send(request("v2-b", "due", "Bash", { expiresAt: Date.now() + ms }), ...extra);
+    await refresh(f);
+    await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+    expect(f.badge("v2-b")).toBe(true);
+    return f;
+  }
+
+  test("with no later list, the deadline asks the Host once and its empty set clears B", async () => {
+    const f = await counted();
+    try {
+      const before = f.lists().length;
+      await sleep(110);
+      expect(f.lists().length).toBe(before + 1);
+      // Until the Host answers, the waiting set it sent still stands.
+      expect(f.badge("v2-b")).toBe(true);
+      await f.send(f.listReply([legacyRow("old-a")], []));
+      expect(f.badge("v2-b")).toBe(false);
+      await sleep(60);
+      expect(f.lists().length).toBe(before + 1);
+      expect(f.hook.result.current.approvals).toEqual([]);
+      expect(f.hook.result.current.unreadSessionIds.size).toBe(0);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("another waiting request in the same session keeps B after the single check", async () => {
+    const f = await counted([request("v2-b", "stay")]);
+    try {
+      const before = f.lists().length;
+      await sleep(110);
+      expect(f.lists().length).toBe(before + 1);
+      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      expect(f.badge("v2-b")).toBe(true);
+      await sleep(60);
+      expect(f.lists().length).toBe(before + 1);
+      expect(f.hook.result.current.approvals).toEqual([]);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("a list already in flight is not replaced; its older reply asks once more", async () => {
+    const f = await counted([], 100);
+    try {
+      await refresh(f);
+      const inFlight = f.lists().length;
+      const stale = f.listReply([legacyRow("old-a")], ["v2-b"]);
+      await sleep(150);
+      expect(f.lists().length).toBe(inFlight);
+      await f.send(stale);
+      expect(f.lists().length).toBe(inFlight + 1);
+      await f.send(f.listReply([legacyRow("old-a")], []));
+      expect(f.badge("v2-b")).toBe(false);
+      expect(f.lists().length).toBe(inFlight + 1);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("deadlines in several counted sessions passing together ask once", async () => {
+    const f = await mount();
+    try {
+      await f.authenticate();
+      await f.directory([workRow("v2-b"), workRow("v2-c")]);
+      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      const deadline = Date.now() + 60;
+      await f.send(
+        request("v2-b", "one", "Bash", { expiresAt: deadline }),
+        request("v2-c", "two", "Bash", { expiresAt: deadline }),
+      );
+      await refresh(f);
+      await f.send(f.listReply([legacyRow("old-a")], ["v2-b", "v2-c"]));
+      const before = f.lists().length;
+      await sleep(110);
+      expect(f.lists().length).toBe(before + 1);
+      await f.send(f.listReply([legacyRow("old-a")], ["v2-c"]));
+      expect(f.badge("v2-b")).toBe(false);
+      expect(f.badge("v2-c")).toBe(true);
+      expect(f.lists().length).toBe(before + 1);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("a renewed, cancelled or resolved request, or a set without B, asks nothing at the old deadline", async () => {
+    for (const change of ["renewed", "cancelled", "resolved", "omitted"] as const) {
+      const f = await counted();
+      try {
+        if (change === "renewed")
+          await f.send(request("v2-b", "due", "Bash", { expiresAt: Date.now() + 60_000 }));
+        if (change === "cancelled") await f.send(request("v2-b", "due"));
+        if (change === "resolved")
+          await f.send({ type: "approval.resolved", approvalId: "due", sessionId: "v2-b" });
+        if (change === "omitted") {
+          await refresh(f);
+          await f.send(f.listReply([legacyRow("old-a")], []));
+          // A counted request never badges once a newer set leaves B out.
+          expect(f.badge("v2-b")).toBe(false);
+        }
+        if (change === "resolved") await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+        const before = f.lists().length;
+        await sleep(110);
+        expect(f.lists().length).toBe(before);
+        expect(f.badge("v2-b")).toBe(change !== "omitted");
+      } finally {
+        await f.hook.unmount();
+      }
+    }
+  });
+
+  test("another request after the deadline keeps its badge and adds no check", async () => {
+    const f = await counted();
+    try {
+      const before = f.lists().length;
+      await sleep(110);
+      expect(f.lists().length).toBe(before + 1);
+      await f.send(request("v2-b", "next"));
+      await f.send(f.listReply([legacyRow("old-a")], []));
+      // Requested before "next" arrived: the live request keeps B waiting.
+      expect(f.badge("v2-b")).toBe(true);
+      await sleep(60);
+      expect(f.lists().length).toBe(before + 1);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("a new worker generation reusing the id does not stop the old request's check", async () => {
+    const gen1 = { connectionId: "worker-1", generation: 1 };
+    const f = await mount();
+    try {
+      await f.authenticate();
+      await f.directory([workRow("v2-b")]);
+      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(request("v2-b", "same", "Bash", { ...gen1, expiresAt: Date.now() + 60 }));
+      await refresh(f);
+      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      await f.send(request("v2-b", "same", "Bash", { connectionId: "worker-1", generation: 2 }));
+      const before = f.lists().length;
+      await sleep(110);
+      expect(f.lists().length).toBe(before + 1);
+      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      expect(f.badge("v2-b")).toBe(true);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("a lost connection, another Host or unmount never asks at the old deadline", async () => {
+    const lost = await counted();
+    try {
+      await lost.reconnect();
+      await sleep(110);
+      expect(lost.lists()).toEqual([]);
+      await lost.authenticate(otherHostId, "device-2");
+      await lost.directory([workRow("v2-b", otherHostId)], otherHostId);
+      const after = lost.lists().length;
+      await lost.send(lost.listReply([legacyRow("other-x")], ["v2-b"]));
+      await sleep(60);
+      expect(lost.lists().length).toBe(after);
+    } finally {
+      await lost.hook.unmount();
+    }
+    const gone = await counted();
+    const socket = FakeWebSocket.instances.at(-1)!;
+    const sent = socket.sent.length;
+    await gone.hook.unmount();
+    await sleep(110);
+    expect(socket.sent.length).toBe(sent);
+  });
+
+  test("an older Host's row flags and a session without a set keep today's refresh count", async () => {
+    const f = await mount();
+    try {
+      await f.authenticate();
+      await f.directory([workRow("v2-b")]);
+      await f.send(request("v2-b", "due", "Bash", { expiresAt: Date.now() + 60 }));
+      const before = f.lists().length;
+      await sleep(110);
+      expect(f.lists().length).toBe(before);
+      await f.send(
+        f.listReply([legacyRow("old-a", true)], undefined, { activeSessionId: "old-a" }),
+      );
+      await f.send(request("v2-b", "later", "Bash", { expiresAt: Date.now() + 60 }));
+      await refresh(f);
+      await f.send(f.listReply([legacyRow("old-a", true)]));
+      const flagged = f.lists().length;
+      await sleep(110);
+      expect(f.lists().length).toBe(flagged);
+      expect(f.badge("old-a")).toBe(true);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+});
