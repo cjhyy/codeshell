@@ -907,7 +907,11 @@ export function PetChatHost({
               )}
             </span>
           </div>
-          <p className="mt-0.5 text-xs text-muted-foreground" role={unsupportedModel ? "status" : undefined}>
+          {/* The ordinary hint stays on one line; the model warning is shown in full. */}
+          <p
+            className={`mt-0.5 text-xs text-muted-foreground${unsupportedModel ? "" : " truncate"}`}
+            role={unsupportedModel ? "status" : undefined}
+          >
             {t(unsupportedModel ? "pet.settings.reselectModel" : "pet.chat.companionHint")}
           </p>
         </div>

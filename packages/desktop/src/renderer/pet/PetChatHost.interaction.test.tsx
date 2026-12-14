@@ -155,6 +155,7 @@ describe("Mimi chat interactions", () => {
   async function mount(
     surface: "host" | "widget" | "workbench",
     onOpenSession = (_request: unknown) => {},
+    defaultModelKey: string | null = null,
   ) {
     function Consumer() {
       latest = usePetState();
@@ -171,7 +172,7 @@ describe("Mimi chat interactions", () => {
           )}
           <PetChatHost
             defaultProjectPath={null}
-            defaultModelKey={null}
+            defaultModelKey={defaultModelKey}
             modelOptions={[]}
             onOpenSession={onOpenSession}
           />
@@ -196,6 +197,32 @@ describe("Mimi chat interactions", () => {
       await act(async () => propsOf(toggle).onKeyDown(enterEvent()));
     }
   }
+
+  test("the header hint stays on one line while an unavailable model warning shows in full", async () => {
+    const hint = () =>
+      elements(container, "P").find((node) =>
+        ["一起理清思路", "Make room for ideas", "当前模型不适用", "This model is unavailable"].some(
+          (text) => renderedText(node).includes(text),
+        ),
+      )!;
+    await mount("host");
+    // A wrapped ordinary hint pushed the composer past the chat at 390×600.
+    expect(hint().getAttribute("class")?.split(" ")).toContain("truncate");
+    expect(hint().getAttribute("role")).toBeNull();
+    await act(async () => root.render(<></>));
+    await mount("host", () => {}, "external-runtime/codex-app-server/orchard/orchard-spark");
+    const warning = hint();
+    expect(renderedText(warning)).toMatch(/当前模型不适用于 Mimi|unavailable for Mimi/);
+    expect(warning.getAttribute("class")?.split(" ")).not.toContain("truncate");
+    expect(warning.getAttribute("role")).toBe("status");
+    // The composer stays reachable to keep a draft; sending waits for another model.
+    expect(propsOf(elements(container, "TEXTAREA")[0]!).disabled).toBeFalsy();
+    const send = elements(container, "BUTTON").filter((node) =>
+      ["发送", "Send"].includes(renderedText(node).trim()),
+    );
+    expect(send).toHaveLength(1);
+    expect(propsOf(send[0]!).disabled).toBe(true);
+  });
 
   test("workbench Ask Mimi keeps the draft and sends only selected source identities once", async () => {
     const getSnapshot = api.getSnapshot;
