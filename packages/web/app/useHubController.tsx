@@ -315,6 +315,13 @@ export function useHubController({
     }
   }, [reportError, hub]);
 
+  /** Input this page sent, or just saw accepted, may start a run: an idle state
+   * known or requested before it no longer applies to the Session. */
+  const forgetIdle = React.useCallback((sessionId: string) => {
+    if (runAuthority.current.get(sessionId)?.running === false) runAuthority.current.delete(sessionId);
+    localRunStarts.current.set(sessionId, (localRunStarts.current.get(sessionId) ?? 0) + 1);
+  }, []);
+
   const acceptSubmission = React.useCallback((submission: InputSubmission) => {
     const id = submission.draft.sessionId;
     const uncertain = uncertainSubmissions.current.delete(id);
@@ -326,11 +333,14 @@ export function useHubController({
     confirmSession(id);
     if (uncertain) setError("", id);
     if (activeIdRef.current === id) setChat((current) => showSubmission(current, submission));
-    // While unverified the input kept its replayed run visible. Ask the Host
-    // again now: a newer start or end still wins by revision and by local sends.
-    if (uncertain) reconcileRuns.current([id]);
+    // While unverified the input kept its replayed run visible. Only a state
+    // requested after this confirmation, or a newer notification, may end it.
+    if (uncertain) {
+      forgetIdle(id);
+      reconcileRuns.current([id]);
+    }
     setDraftsRevision((value) => value + 1);
-  }, [confirmSession, setError]);
+  }, [confirmSession, setError, forgetIdle]);
 
   const settleReceipt = React.useCallback((submission: InputSubmission, receipt: SessionInputReceipt) => {
     const id = submission.draft.sessionId;
@@ -1125,8 +1135,7 @@ export function useHubController({
     setActiveId(sessionId);
     compaction.clear(sessionId);
     runPending.current.add(sessionId);
-    if (runAuthority.current.get(sessionId)?.running === false) runAuthority.current.delete(sessionId);
-    localRunStarts.current.set(sessionId, (localRunStarts.current.get(sessionId) ?? 0) + 1);
+    forgetIdle(sessionId);
     const submission: InputSubmission = {
       clientMessageId: browserId(),
       draft: draftStore.current.take(sessionId),
