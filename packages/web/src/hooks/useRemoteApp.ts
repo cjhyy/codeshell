@@ -5,6 +5,7 @@ import { useRuntimeModelCatalog, useRuntimeModelRefresh } from "./useRuntimeMode
 import { PATH_SCOPED, roomApprovalCard, useRoomApprovalReview } from "./roomApprovalReview.js";
 import { useRemoteGoalControls } from "./useRemoteGoalControls.js";
 import { useRemoteGoalConsent } from "./useRemoteGoalConsent.js";
+import { listedWorkSessions, useSessionApprovalBadges } from "./useSessionApprovalBadges.js";
 import { useRemoteCcRoomCreate, withOpenedRoom, type OpenedRoom } from "./useRemoteCcRoomCreate.js";
 import { RemoteTerminalChannel } from "./remoteTerminalChannel.js";
 import {
@@ -144,9 +145,10 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const sessionListScopeRef = useRef<string[] | undefined>(undefined);
   const sessionListSequenceRef = useRef(0);
   const sessionListPagedRef = useRef(false);
-  const sessionListRequestRef = useRef<{ requestId: string; append: boolean } | undefined>(
-    undefined,
-  );
+  const sessionListRequestRef = useRef<
+    { requestId: string; append: boolean; mark: number } | undefined
+  >(undefined);
+  const [approvalBadges, approvalBadgeVersion] = useSessionApprovalBadges(Boolean(sessionReads));
   const sessionCatalogIdentityRef = useRef<string | undefined>(undefined);
   const clearSessionCatalog = useCallback(() => {
     setSessions([]);
@@ -176,23 +178,13 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const roomsRef = useRef<RoomPublic[]>(rooms);
   roomsRef.current = rooms;
   const [projects, setProjects] = useState<MobileProjectMeta[]>([]);
-  const sessions = useMemo(() => {
-    if (!sessionReads) return legacySessions;
-    if (workRead.status === "upgrade" || workRead.status === "denied") return [];
-    const workProjects = new Map(projects.map((project) => [project.id, project]));
-    const registered = new Set(workRead.sessions.map(({ sessionId }) => sessionId));
-    const v2 = workRead.sessions.map<MobileSessionMeta>((row) => ({
-      id: row.sessionId,
-      title: row.title,
-      cwd: workProjects.get(row.projectId)?.path ?? "",
-      updatedAt: row.createdAt,
-      createdAt: row.createdAt,
-      origin: "desktop",
-    }));
-    return [...v2, ...legacySessions.filter(({ id }) => !registered.has(id))].sort(
-      (a, b) => b.updatedAt - a.updatedAt,
-    );
-  }, [legacySessions, projects, sessionReads, workRead.sessions, workRead.status]);
+  const sessions = useMemo(
+    () =>
+      sessionReads
+        ? approvalBadges.project(listedWorkSessions(workRead, legacySessions, projects))
+        : legacySessions,
+    [legacySessions, projects, sessionReads, workRead, approvalBadges, approvalBadgeVersion],
+  );
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
   const [activeRoomId, setActiveRoomId] = useState<string | undefined>();
@@ -585,7 +577,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       }
       const cursor = append ? sessionListCursorRef.current : undefined;
       const requestId = `sessions-${++sessionListSequenceRef.current}-${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`;
-      sessionListRequestRef.current = { requestId, append };
+      sessionListRequestRef.current = { requestId, append, mark: approvalBadges.mark() };
       if (!append) {
         sessionListCursorRef.current = null;
         setSessionsHasMore(false);
@@ -604,11 +596,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         setLoadingKey("sessions", false);
       }
     },
-    [sessionReads, setLoadingKey],
+    [approvalBadges, sessionReads, setLoadingKey],
   );
 
   const clearApproval = useCallback((requestId: string, route?: ApprovalRoute) => {
     const target = route ?? { requestId };
+    if (approvalBadges.resolve(target) && !sessionListRequestRef.current) requestSessionList();
     const matching = approvalsRef.current.filter((approval) =>
       approvalMatchesRoute(approval, target),
     );
@@ -625,7 +618,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       (approval) => !approvalMatchesRoute(approval, target),
     );
     setApprovals((prev) => prev.filter((approval) => !approvalMatchesRoute(approval, target)));
-  }, []);
+  }, []); // approvalBadges and requestSessionList are stable
 
   useEffect(() => {
     const deadlines = approvals.flatMap((approval) =>
@@ -727,6 +720,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     if (a.expiresAt === undefined) keepWaitingRef.current.get(a.requestId)?.resolve();
     if (retiredApprovalsRef.current.has(a.requestId)) return;
     if (settledApprovalRoutesRef.current.has(approvalRouteKey(a))) return;
+    approvalBadges.request(a); // any session's request badges its row; cards stay bound
     if (a.expiresAt !== undefined && a.expiresAt <= Date.now()) return;
     if (
       applyingHistoryRef.current &&
@@ -759,7 +753,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         p === existing ? { ...p, expiresAt: a.expiresAt, keepWaitable: a.keepWaitable } : p,
       );
     });
-  }, []);
+  }, []); // approvalBadges is stable
 
   const legacySelectedSessionRef = useRef<string | undefined>(undefined);
   const requestSessionHistory = useCallback(
@@ -1163,6 +1157,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           if (sessionCatalogIdentityRef.current !== identity) clearSessionCatalog();
           sessionCatalogIdentityRef.current = identity;
         }
+        approvalBadges.connect();
         if (sessionReads) requestSessionList();
         unsentCreatedSessionRef.current = null;
         fileAttachmentsRef.current = event.capabilities?.fileAttachments === 1;
@@ -1415,11 +1410,13 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             retain: optionsRef.current.sessionCatalog === "all" && Boolean(event.nextCursor),
           };
           setSessions((previous) => mergeSessionListPage(previous, event, merge));
-          // A page/project is only part of the catalog, so its missing ids do
-          // not prove that another conversation or its unread marker was deleted.
+          const ids = event.awaitingApprovalSessionIds;
+          const staleBadges = approvalBadges.snapshot(ids, pending?.mark ?? 0);
+          // A page, project or legacy-only list is only part of the catalog, so its missing
+          // ids do not prove that another conversation or its unread marker was deleted.
           setUnreadSessionIds((prev) =>
             clearUnreadSession(
-              event.nextCursor === undefined
+              event.nextCursor === undefined && !sessionReads
                 ? pruneUnreadSessions(
                     prev,
                     event.sessions.map((session) => session.id),
@@ -1453,6 +1450,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             else if (!merge.append && !sessionListScopeRef.current && !merge.retain)
               setActiveSessionCwd(undefined);
           }
+          if (staleBadges) requestSessionList(); // a resolution followed this request
           break;
         }
         case "session.history.ok":
@@ -2016,6 +2014,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     },
     [
       addApproval,
+      approvalBadges,
       failSessionCreation,
       observeOriginalRegistration,
       retireUnusedSession,
@@ -2386,6 +2385,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     if (failSessionCreation()) setNotice(t("mobile.notice.createInterrupted"));
     sessionListRequestRef.current = undefined;
     setLoadingKey("sessions", false);
+    approvalBadges.disconnect(); // offline, nothing proves what still waits
     outputClient.cancel(false);
     historyRecovery.cancel();
     roomCatchupRef.current = undefined;
@@ -2410,7 +2410,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       waiter.reject(error);
     }
     messageAckWaitersRef.current.clear();
-  }, [socket.status, failSessionCreation, setNotice]);
+  }, [socket.status, failSessionCreation, setNotice, approvalBadges]);
 
   // ── actions ────────────────────────────────────────────────────────────
   const getSessionOutputRecoveryPlan = useCallback(
