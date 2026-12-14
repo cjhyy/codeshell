@@ -360,6 +360,10 @@ function handleRequest(request, response) {
     if (!response.headersSent) json(response, { error: "Owned fixture failure" }, 500);
   });
 }
+const hubHost = "fixture-hub-host",
+  hubProject = "fixture-hub-project",
+  hubSubmit = "session-v2/sessions/submitInput",
+  submitted = new Map();
 const reply = (socket, id, result, error) => {
   if (socket.readyState === WebSocket.OPEN)
     socket.send(JSON.stringify({ jsonrpc: "2.0", id, ...(error ? { error } : { result }) }));
@@ -427,15 +431,69 @@ function prepareSockets() {
         });
       if (method === "serve/approval.snapshot")
         return reply(socket, id, { approvals: [], leases: [] });
-      if (method === "agent/run")
+      // The Hub's ordinary input (packages/server/src/serve/hub-session-input.ts):
+      // a session-v2 handshake, owned Sessions resolve as registered, and a
+      // submission is answered once dispatched; its receipt is confirmed later.
+      const owned = (sessionId) => state.sessions.some((entry) => entry.sessionId === sessionId);
+      if (
+        method === "initialize" &&
+        params.sessionVersions?.includes(2) &&
+        params.inputReceipts &&
+        params.ordinaryInput
+      )
+        return reply(socket, id, {
+          sessionVersion: 2,
+          hostId: hubHost,
+          capabilities: {
+            methods: ["session-v2/projects/list"],
+            maxPageFrames: 64,
+            inputReceipts: true,
+            ordinaryInput: true,
+          },
+        });
+      if (method === "session-v2/resolve" && params.hostId === hubHost && owned(params.sessionId))
+        return reply(socket, id, { kind: "v2", projectId: hubProject });
+      if (
+        method === hubSubmit &&
+        params.hostId === hubHost &&
+        params.projectId === hubProject &&
+        params.channel === "native" &&
+        owned(params.sessionId)
+      ) {
+        const { input: _input, channel: _channel, ...key } = params;
+        submitted.set(JSON.stringify(key), key);
+        // A held submission is later definitely rejected, after a new login.
         return state.holdRun
           ? hold("run", null, () =>
-              reply(socket, id, undefined, {
-                code: -32000,
-                message: "OLD_RUN_MUST_NOT_RESTORE_NEW_DRAFT",
+              reply(socket, id, {
+                receipt: {
+                  ...key,
+                  status: "rejected",
+                  message: "OLD_RUN_MUST_NOT_RESTORE_NEW_DRAFT",
+                },
               }),
             )
-          : reply(socket, id, {});
+          : reply(socket, id, { receipt: { ...key, status: "unknown" } });
+      }
+      if (method === "session-v2/sessions/getInputReceipt") {
+        const { inputDigest: _digest, ...key } = params;
+        if (submitted.has(JSON.stringify(key)))
+          return reply(socket, id, { ...key, status: "accepted", turnId: `turn-${key.inputId}` });
+      }
+      if (
+        method === "serve/sessionRunStatus" &&
+        Array.isArray(params?.sessionIds) &&
+        params.sessionIds.length >= 1 &&
+        params.sessionIds.length <= 64 &&
+        params.sessionIds.every(owned)
+      )
+        return reply(socket, id, {
+          revision: 0,
+          sessions: [...new Set(params.sessionIds)].map((sessionId) => ({
+            sessionId,
+            running: state.sessions.find((entry) => entry.sessionId === sessionId).running,
+          })),
+        });
       if (method === "agent/approve" || method === "agent/cancel") return reply(socket, id, {});
       unexpected.push(`WS ${method} ${JSON.stringify(params)}`);
       reply(socket, id, undefined, { code: -32601, message: "Unhandled owned method" });
@@ -633,6 +691,15 @@ try {
   persist("guard-installed");
   const { build } = require("esbuild");
   const { chromium } = require("playwright");
+  // The only workspace package entry the Web browser bundle may use: Core's
+  // dependency-free session-v2 protocol, read from the source its export is built from.
+  const sessionV2Entry = "@cjhyy/code-shell-core/session-v2";
+  const coreExports = JSON.parse(
+    await readFile(path.join(repo, "packages/core/package.json"), "utf8"),
+  ).exports;
+  assert.equal(coreExports["./session-v2"]?.import, "./dist/protocol/session-v2.js");
+  const sessionV2Source = path.join(repo, "packages/core/src/protocol/session-v2.ts");
+  report.browserEntries = { [sessionV2Entry]: path.relative(repo, sessionV2Source) };
   const bundle = await build({
     absWorkingDir: repo,
     stdin: { contents: source, resolveDir: path.join(repo, "packages/web/app"), loader: "tsx" },
@@ -648,6 +715,7 @@ try {
         name: "owned-browser-sources-only",
         setup(builder) {
           builder.onResolve({ filter: /^@cjhyy\// }, ({ path: specifier }) => {
+            if (specifier === sessionV2Entry) return { path: sessionV2Source };
             throw Error(`Runtime workspace package refused: ${specifier}`);
           });
         },
@@ -866,7 +934,9 @@ try {
     assert.equal(await page.getByLabel("自定义回答", { exact: true }).inputValue(), "");
     assert.equal(await page.getByText(/OLD_(LIST|RESTORE|RUN|UNSENT)/).count(), 0);
     assert.equal(
-      rpc.slice(record.rpcAt).filter((item) => item.method === "agent/run").length,
+      rpc
+        .slice(record.rpcAt)
+        .filter((item) => item.method === hubSubmit || item.method === "agent/run").length,
       1,
       "No run replay crosses login",
     );

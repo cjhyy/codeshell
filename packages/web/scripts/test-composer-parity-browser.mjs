@@ -24,6 +24,8 @@ const bundle = await build({
     contents: `
 import React from 'react';import{createRoot}from'react-dom/client';
 import{Workbench}from'./Workbench';import{useHubController}from'./useHubController';
+import{ProtocolClient}from'./protocol';
+window.hubRunStatusClient=typeof ProtocolClient.prototype.sessionRunStatus==='function';
 function Fixture(){const controller=useHubController({hub:true});return <Workbench controller={controller}/>}
 createRoot(document.getElementById('root')).render(<Fixture/>);`,
     resolveDir: path.join(repo, "packages/web/app"),
@@ -81,6 +83,12 @@ const calls = [];
 const sends = (method) => method === hubSubmit || method === "agent/run";
 const blocked = [];
 const errors = [];
+// Hub run state: serve/sessionStatus notifications and serve/sessionRunStatus
+// snapshots share one revision (packages/server/src/serve/headless-server.ts).
+const running = new Set();
+const runStatusCalls = [];
+const runStatusId = /^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;
+let runStatusRevision = 0;
 let uploaded = 0;
 let finishCompact;
 const send = (socket, id, result, error) => {
@@ -203,8 +211,39 @@ sockets.on("connection", (socket) => {
       params.projectId === hubProject &&
       params.sessionId === session.sessionId &&
       params.channel === "native"
-    )
-      return; // held: the test only checks admission
+    ) {
+      // Held: the test only checks admission. The Hub reports the run started.
+      running.add(params.sessionId);
+      socket.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "serve/sessionStatus",
+          params: { sessionId: params.sessionId, running: true, revision: ++runStatusRevision },
+        }),
+      );
+      return;
+    }
+    if (method === "serve/sessionRunStatus") {
+      const ids = params?.sessionIds;
+      if (
+        Array.isArray(ids) &&
+        ids.length >= 1 &&
+        ids.length <= 64 &&
+        ids.every((value) => typeof value === "string" && runStatusId.test(value))
+      ) {
+        const sessions = [...new Set(ids)].map((sessionId) => ({
+          sessionId,
+          running: running.has(sessionId),
+        }));
+        runStatusCalls.push({ sessionIds: [...ids], sessions });
+        return send(socket, id, { revision: runStatusRevision, sessions });
+      }
+      blocked.push(`WS ${method} ${JSON.stringify(params)}`);
+      return send(socket, id, undefined, {
+        code: -32602,
+        message: "sessionIds must list 1-64 session ids",
+      });
+    }
     blocked.push(`WS ${method}`);
     send(socket, id, undefined, { code: -32601, message: "Unhandled owned method" });
   });
@@ -492,6 +531,14 @@ try {
   reports.push("phone-inputs-16px");
 
   assert.deepEqual(errors, []);
+  // A run-status reading Web asks only about the Session it shows and sees
+  // the held submission as running; an older Web build never asks.
+  if (await page.evaluate(() => globalThis.hubRunStatusClient)) {
+    assert.ok(runStatusCalls.length > 0, "the selected Session's run state is read from the Hub");
+    for (const call of runStatusCalls)
+      assert.deepEqual(call.sessionIds, [session.sessionId], JSON.stringify(call));
+  } else assert.deepEqual(runStatusCalls, []);
+  assert.equal(calls.filter((call) => sends(call.method)).length, 1);
   assert.deepEqual(blocked, []);
   console.log(JSON.stringify({ ok: true, reports }));
 } finally {

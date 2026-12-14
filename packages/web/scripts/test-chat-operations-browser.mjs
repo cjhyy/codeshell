@@ -82,6 +82,28 @@ const transcripts = new Map(
   ]),
 );
 const approvals = [];
+// The Hub's ordinary input (packages/server/src/serve/hub-session-input.ts): a
+// session-v2 handshake, owned Sessions resolve as registered, a submission is
+// answered once dispatched (unknown) or definitely rejected, and its receipt is
+// confirmed later. A submission the Hub never dispatched is recorded rejected
+// with the Hub's own message, which a reconnecting tab reads back.
+const hubHost = "fixture-hub-host",
+  hubProject = "fixture-hub-project",
+  hubSubmit = "session-v2/sessions/submitInput",
+  notDispatched = "发送前连接或工作区已改变，请重试。";
+const receipts = new Map();
+const inputKey = ({ input: _input, channel: _channel, inputDigest: _digest, ...key }) => key;
+const sends = (method) => method === hubSubmit || method === "agent/run";
+const owned = (sessionId) => sessions.some((s) => s.sessionId === sessionId);
+const admit = (held) =>
+  reply(held.socket, held.request.id, {
+    receipt: { ...inputKey(held.request.params), status: "unknown" },
+  });
+const rejectInput = (held, message) => {
+  const key = inputKey(held.request.params);
+  receipts.set(JSON.stringify(key), { ...key, status: "rejected", message });
+  reply(held.socket, held.request.id, { receipt: receipts.get(JSON.stringify(key)) });
+};
 function reply(socket, id, result, error) {
   if (socket.readyState === WebSocket.OPEN)
     socket.send(JSON.stringify({ jsonrpc: "2.0", id, ...(error ? { error } : { result }) }));
@@ -158,19 +180,67 @@ sockets.on("connection", (socket) => {
         message: "Unknown query type: output_journal",
       });
     if (method === "serve/approval.snapshot") return reply(socket, id, { approvals, leases: [] });
-    if (method === "agent/run") {
-      if (runFailure)
-        return reply(socket, id, undefined, { code: -32000, message: "Owned run rejected" });
+    if (
+      method === "initialize" &&
+      params.sessionVersions?.includes(2) &&
+      params.inputReceipts &&
+      params.ordinaryInput
+    )
+      return reply(socket, id, {
+        sessionVersion: 2,
+        hostId: hubHost,
+        capabilities: {
+          methods: ["session-v2/projects/list"],
+          maxPageFrames: 64,
+          inputReceipts: true,
+          ordinaryInput: true,
+        },
+      });
+    if (method === "session-v2/resolve" && params.hostId === hubHost && owned(params.sessionId))
+      return reply(socket, id, { kind: "v2", projectId: hubProject });
+    if (
+      method === hubSubmit &&
+      params.hostId === hubHost &&
+      params.projectId === hubProject &&
+      params.channel === "native" &&
+      owned(params.sessionId)
+    ) {
+      const key = JSON.stringify(inputKey(params));
+      receipts.set(key, {
+        ...inputKey(params),
+        status: "accepted",
+        turnId: "turn-" + params.inputId,
+      });
+      if (runFailure) return rejectInput({ socket, request }, "Owned run rejected");
       if (dropNextRun) {
         dropNextRun = false;
+        receipts.set(key, { ...inputKey(params), status: "rejected", message: notDispatched });
         return socket.terminate();
       }
       heldRuns.push({ socket, request });
       if (holdAdmission) return;
-      notify("agent/runAccepted", { sessionId: params.sessionId });
       notify("serve/sessionStatus", { sessionId: params.sessionId, running: true });
       return;
     }
+    if (
+      method === "session-v2/sessions/getInputReceipt" &&
+      receipts.has(JSON.stringify(inputKey(params)))
+    )
+      return reply(socket, id, receipts.get(JSON.stringify(inputKey(params))));
+    if (
+      method === "serve/sessionRunStatus" &&
+      Array.isArray(params?.sessionIds) &&
+      params.sessionIds.length >= 1 &&
+      params.sessionIds.length <= 64 &&
+      params.sessionIds.every(owned)
+    )
+      return reply(socket, id, {
+        revision: 0,
+        sessions: [...new Set(params.sessionIds)].map((sessionId) => ({
+          sessionId,
+          running: sessions.find((s) => s.sessionId === sessionId).running,
+        })),
+      });
     if (method === "agent/cancel") {
       if (holdCancel) return heldCancels.push({ socket, request });
       return reply(socket, id, {});
@@ -223,10 +293,15 @@ try {
   await page.getByText("Saved first", { exact: true }).waitFor();
   const input = page.getByRole("textbox", { name: "任务内容", exact: true });
   const send = page.getByRole("button", { name: "发送", exact: true });
-  const rejectAway = async (held, message, marker) => {
+  const rejectAway = async (
+    held,
+    message,
+    marker,
+    reject = () => reply(held.socket, held.request.id, undefined, { code: -32000, message }),
+  ) => {
     await page.getByRole("button", { name: /Owned first/ }).click();
     await page.getByText("Saved first", { exact: true }).waitFor();
-    reply(held.socket, held.request.id, undefined, { code: -32000, message });
+    reject();
     // This later frame proves the browser processed the preceding rejection.
     notify("agent/streamEvent", { sessionId: "first", event: { type: "stream_request_start" } });
     notify("agent/streamEvent", {
@@ -278,14 +353,14 @@ try {
   assert.equal(await page.locator(".msg.user").count(), 0);
   assert.equal(await page.getByRole("button", { name: "移除 owned.txt", exact: true }).count(), 1);
   runFailure = false;
-  const beforeRun = calls.filter((c) => c.method === "agent/run").length;
+  const beforeRun = calls.filter((c) => sends(c.method)).length;
   await send.evaluate((button) => {
     button.click();
     button.click();
   });
   await until(() => heldRuns.length === 1);
-  assert.equal(calls.filter((c) => c.method === "agent/run").length, beforeRun + 1);
-  assert.deepEqual(heldRuns[0].request.params.uploadIds, ["owned-upload-1"]);
+  assert.equal(calls.filter((c) => sends(c.method)).length, beforeRun + 1);
+  assert.deepEqual(heldRuns[0].request.params.input.uploadIds, ["owned-upload-1"]);
   assert.equal(await page.locator(".msg.user").count(), 1);
   reports.push({ operation: "rejected-run-restores-draft-and-attachment-duplicate-send-once" });
 
@@ -329,7 +404,7 @@ try {
   cancellation = heldCancels.shift();
   reply(cancellation.socket, cancellation.request.id, {});
   const run = heldRuns.shift();
-  reply(run.socket, run.request.id, {});
+  admit(run);
   notify("serve/sessionStatus", { sessionId: "second", running: false });
   notify("agent/streamEvent", { sessionId: "second", event: { type: "turn_complete" } });
   await send.waitFor();
@@ -499,9 +574,12 @@ try {
   assert.equal(await send.isEnabled(), true);
   await send.click();
   await until(() => heldRuns.length === 1);
-  assert.equal(heldRuns[0].request.params.task, "Continue while optional question is unanswered");
+  assert.equal(
+    heldRuns[0].request.params.input.task,
+    "Continue while optional question is unanswered",
+  );
   const optionalRun = heldRuns.shift();
-  reply(optionalRun.socket, optionalRun.request.id, {});
+  admit(optionalRun);
   notify("serve/sessionStatus", { sessionId: "second", running: false });
   await page.getByRole("button", { name: "拒绝", exact: true }).click();
   await until(() => heldDecisions.length === 1);
@@ -517,7 +595,9 @@ try {
   await send.click();
   await until(() => heldRuns.length === 1);
   const rejectedRun = heldRuns.shift();
-  await rejectAway(rejectedRun, "Owned admission rejected", "Owned after admission marker");
+  await rejectAway(rejectedRun, "Owned admission rejected", "Owned after admission marker", () =>
+    rejectInput(rejectedRun, "Owned admission rejected"),
+  );
   assert.equal(await input.inputValue(), "Owned pending admission");
   await page.getByRole("alert").filter({ hasText: "内容和附件已恢复" }).waitFor();
   holdAdmission = false;
@@ -546,7 +626,7 @@ try {
   reports.push({ operation: "late-upload-failure-scoped-and-origin-draft-kept" });
 
   // Lost acknowledgement checks durable history and restores an unaccepted draft.
-  const runsBeforeDisconnect = calls.filter((c) => c.method === "agent/run").length;
+  const runsBeforeDisconnect = calls.filter((c) => sends(c.method)).length;
   await input.fill("Owned reconnect draft");
   dropNextRun = true;
   await send.click();
@@ -559,7 +639,7 @@ try {
   );
   assert.equal(await input.inputValue(), "Owned reconnect draft");
   assert.equal(
-    calls.filter((c) => c.method === "agent/run").length,
+    calls.filter((c) => sends(c.method)).length,
     runsBeforeDisconnect + 1,
     "reconnect must not repeat a Run",
   );
@@ -619,7 +699,7 @@ try {
   await page.reload();
   await page.getByText("Saved second", { exact: true }).waitFor();
   assert.equal(new URL(page.url()).searchParams.get("session"), "second");
-  assert.equal(calls.filter((c) => c.method === "agent/run").length, runsBeforeDisconnect + 1);
+  assert.equal(calls.filter((c) => sends(c.method)).length, runsBeforeDisconnect + 1);
   reports.push({ operation: "reload-restores-selected-transcript-no-run" });
 
   await page.setViewportSize({ width: 320, height: 360 });

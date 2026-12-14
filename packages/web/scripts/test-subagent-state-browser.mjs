@@ -93,6 +93,10 @@ let stdout = "",
 const observerFailures = (report.observerFailures = []);
 const browserDenied = (report.browserDenied = []);
 const sessions = new Map();
+const hubHost = "fixture-hub-host",
+  hubProject = "fixture-hub-project",
+  hubSubmit = "session-v2/sessions/submitInput";
+const submitted = new Map();
 const configuration = {
   workspace: { path: "/owned-fixture", settingsScope: "local", skillDirectories: [] },
   defaults: {},
@@ -213,11 +217,21 @@ try {
   }
   // The historical API had one reducer. Current call sites use a second
   // export for the scoped feed; route it to the old implementation verbatim.
-  const legacyExport = frozen !== undefined && !/export function reduceScopedStream\b/.test(frozen)
-    ? "\nexport { reduceStream as reduceScopedStream };\n"
-    : "";
+  const legacyExport =
+    frozen !== undefined && !/export function reduceScopedStream\b/.test(frozen)
+      ? "\nexport { reduceStream as reduceScopedStream };\n"
+      : "";
   if (legacyExport) report.reducerExportAlias = "reduceStream as reduceScopedStream";
   report.reducerSHA256 = hash(frozen ?? (await readFile(path.join(repo, reducerPath))));
+  // The only workspace package entry the Web browser bundle may use: Core's
+  // dependency-free session-v2 protocol, read from the source its export is built from.
+  const sessionV2Entry = "@cjhyy/code-shell-core/session-v2";
+  const coreExports = JSON.parse(
+    await readFile(path.join(repo, "packages/core/package.json"), "utf8"),
+  ).exports;
+  assert.equal(coreExports["./session-v2"]?.import, "./dist/protocol/session-v2.js");
+  const sessionV2Source = path.join(repo, "packages/core/src/protocol/session-v2.ts");
+  report.browserEntries = { [sessionV2Entry]: path.relative(repo, sessionV2Source) };
   const bundle = await build({
     stdin: { contents: source, resolveDir: path.join(repo, "packages/web/app"), loader: "tsx" },
     bundle: true,
@@ -232,13 +246,18 @@ try {
         name: "owned-source-only",
         setup(builder) {
           builder.onResolve({ filter: /^@cjhyy\// }, (args) => {
+            if (args.path === sessionV2Entry) return { path: sessionV2Source };
             throw Error(`Runtime workspace package import refused: ${args.path}`);
           });
           builder.onLoad({ filter: /streamReducer\.ts$/ }, (args) => {
             assert.equal(args.path, path.join(repo, reducerPath));
             return frozen === undefined
               ? undefined
-              : { contents: frozen + legacyExport, loader: "ts", resolveDir: path.dirname(args.path) };
+              : {
+                  contents: frozen + legacyExport,
+                  loader: "ts",
+                  resolveDir: path.dirname(args.path),
+                };
           });
         },
       },
@@ -292,9 +311,61 @@ try {
         }
         if (method === "agent/query" && params.type === "output_journal")
           return reply(socket, id, { type: "output_journal", data: { status: "unavailable" } });
-        if (method === "agent/run" || method === "agent/cancel") {
+        // The Hub's ordinary input (packages/server/src/serve/hub-session-input.ts):
+        // a session-v2 handshake, owned Sessions resolve as registered, and a
+        // submission is answered once dispatched; its receipt is confirmed later.
+        if (method === "initialize") {
+          assert.ok(
+            params.sessionVersions?.includes(2) && params.inputReceipts && params.ordinaryInput,
+          );
+          return reply(socket, id, {
+            sessionVersion: 2,
+            hostId: hubHost,
+            capabilities: {
+              methods: ["session-v2/projects/list"],
+              maxPageFrames: 64,
+              inputReceipts: true,
+              ordinaryInput: true,
+            },
+          });
+        }
+        if (method === "session-v2/resolve") {
+          assert.ok(params.hostId === hubHost && sessions.has(params.sessionId));
+          return reply(socket, id, { kind: "v2", projectId: hubProject });
+        }
+        if (method === hubSubmit) {
+          assert.ok(params.hostId === hubHost && params.projectId === hubProject);
+          assert.ok(sessions.has(params.sessionId) && params.channel === "native");
+          const { input: _input, channel: _channel, ...key } = params;
+          submitted.set(JSON.stringify(key), key);
+          // Explicit fixture admission only; no engine.
+          return reply(socket, id, { receipt: { ...key, status: "unknown" } });
+        }
+        if (method === "session-v2/sessions/getInputReceipt") {
+          const { inputDigest: _digest, ...key } = params;
+          assert.ok(submitted.has(JSON.stringify(key)), "Only a submitted input has a receipt");
+          return reply(socket, id, { ...key, status: "accepted", turnId: `turn-${key.inputId}` });
+        }
+        if (method === "serve/sessionRunStatus") {
+          const ids = params?.sessionIds;
+          assert.ok(
+            Array.isArray(ids) &&
+              ids.length >= 1 &&
+              ids.length <= 64 &&
+              ids.every((value) => sessions.has(value)),
+            "Run status is read only for 1-64 owned Sessions",
+          );
+          return reply(socket, id, {
+            revision: 0,
+            sessions: [...new Set(ids)].map((sessionId) => ({
+              sessionId,
+              running: sessions.get(sessionId).detail.running,
+            })),
+          });
+        }
+        if (method === "agent/cancel") {
           assert.ok(sessions.has(params.sessionId));
-          return reply(socket, id, {}); // Explicit fixture admission/cancel only; no engine.
+          return reply(socket, id, {}); // Explicit fixture cancel only; no engine.
         }
         unexpected.push(`WS ${method} ${params?.type ?? ""}`);
         reply(socket, id, {});
@@ -501,13 +572,13 @@ try {
       await hit(send);
       await send.click();
       await until(
-        () => rpc.filter((v) => v.method === "agent/run" && v.params.sessionId === id).length === 1,
+        () => rpc.filter((v) => v.method === hubSubmit && v.params.sessionId === id).length === 1,
         "Normal snapshot Send must reach owned Host exactly once",
       );
       item.actualRunRequests = rpc.filter(
-        (v) => v.method === "agent/run" && v.params.sessionId === id,
+        (v) => v.method === hubSubmit && v.params.sessionId === id,
       );
-      assert.equal(item.actualRunRequests[0].params.task, item.draftBefore);
+      assert.equal(item.actualRunRequests[0].params.input.task, item.draftBefore);
       await until(
         async () => (await page.locator(".msg.user").count()) === 1,
         "Normal snapshot must show exactly one user message",
@@ -585,17 +656,19 @@ try {
       await page.screenshot({
         path: path.join(evidence, `${width}-child-complete-before-send.png`),
       });
-      const before = rpc.filter((v) => v.method === "agent/run").length;
+      const before = rpc.filter((v) => v.method === hubSubmit || v.method === "agent/run").length;
       await send.click();
       await until(
-        () => rpc.filter((v) => v.method === "agent/run").length === before + 1,
+        () =>
+          rpc.filter((v) => v.method === hubSubmit || v.method === "agent/run").length ===
+          before + 1,
         "Actual click must reach owned Host exactly once",
       );
       item.actualRunRequests = rpc.filter(
-        (v) => v.method === "agent/run" && v.params.sessionId === id,
+        (v) => v.method === hubSubmit && v.params.sessionId === id,
       );
       assert.equal(item.actualRunRequests.length, 1);
-      assert.equal(item.actualRunRequests[0].params.task, item.draftBefore);
+      assert.equal(item.actualRunRequests[0].params.input.task, item.draftBefore);
       await until(
         async () => (await page.locator(".msg.user").count()) === 1,
         "Actual user message must appear",
@@ -766,7 +839,7 @@ try {
   for (const message of errors) failures.push({ name: "settled cleanup", message });
   for (const item of cases) {
     for (const [field, method] of [
-      ["actualRunRequests", "agent/run"],
+      ["actualRunRequests", hubSubmit],
       ["actualCancelRequests", "agent/cancel"],
     ]) {
       if (!item[field]) continue;
