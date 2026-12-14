@@ -664,3 +664,112 @@ for (const who of ["this", "another"] as const)
     await f.step(() => f.app().compaction!.submit());
     expect(rpc.writes().map((request) => request.params.sessionId)).toEqual([f.id]);
   });
+
+/** The connection drops while both reads after the confirmation are pending;
+ * their replies are lost with it. A late reply on the old socket is ignored. */
+async function reconnect(f: Fixture, rpc: ReturnType<typeof inOrder>) {
+  const lost = f.socket();
+  const stale = rpc.queue.splice(0).find((request) => request.method === runStatus);
+  await f.step(() => lost.close());
+  await f.step(() => f.app().retryConnection());
+  await f.step(() => {
+    f.socket().readyState = 1;
+    f.socket().onopen?.();
+  });
+  expect(f.socket()).not.toBe(lost);
+  expect(rpc.methods()[0]).toBe(runStatus);
+  if (stale) await f.step(() => lost.deliver({
+    id: stale.id, result: { revision: 99, sessions: [{ sessionId: f.id, running: false }] },
+  }));
+}
+
+for (const kind of ["message", "command"] as const)
+  for (const order of ["pending", "state fails", "both fail", "busy then older idle", "twice", "fresh idle"] as const)
+    test(`a ${kind} after reconnecting a confirmed interrupted run waits for this connection (${order})`, async () => {
+      const text = kind === "command" ? "  /compact  " : "  follow up\n  ";
+      const { f, rpc } = await acceptedOnReselect(false, text);
+      const submitDraft = () => f.step(() => {
+        if (kind === "command") f.app().compaction!.submit();
+        else f.app().send();
+      });
+      const closed = async () => {
+        expect(f.app().chat.run).toBe("running");
+        expect(f.app().running).toBe(true);
+        await submitDraft();
+        expect(rpc.writes()).toHaveLength(0);
+        expect(f.app().draft).toBe(text);
+      };
+      await reconnect(f, rpc);
+      if (order === "twice") await reconnect(f, rpc);
+      // Losing the connection is no evidence that the run ended.
+      expect(f.rows()).toEqual(["A", "part one"]);
+      await closed();
+      if (order === "state fails") {
+        // Everything but the state answers, the history last.
+        await rpc.answer(runStatus, true);
+        for (let i = 0; i < 12 && rpc.queue.some((request) => request.method !== outputPage); i++) {
+          const index = rpc.queue.findIndex((request) => request.method !== outputPage);
+          await rpc.answer(rpc.queue[index]!.method);
+        }
+        await closed();
+        await rpc.drain();
+        await closed();
+      }
+      if (order === "both fail") {
+        await rpc.drain(true);
+        await closed();
+        expect(rpc.queue).toHaveLength(0);
+      }
+      if (order === "state fails" || order === "both fail") {
+        // Selecting the conversation again asks this connection once more.
+        await f.step(() => void f.app().selectSession(f.id));
+        await closed();
+      }
+      if (order === "busy then older idle") {
+        await f.status(true, 6);
+        await rpc.drain();
+        await closed();
+        await f.status(false, 7);
+      }
+      await rpc.drain();
+      expect(f.app().chat.run).toBe("idle");
+      expect(rpc.writes()).toHaveLength(0);
+      expect(f.app().draft).toBe(text);
+      await submitDraft();
+      await rpc.drain();
+      expect(rpc.writes()).toHaveLength(1);
+      expect(rpc.writes()[0]!.params.sessionId).toBe(f.id);
+      expect(f.app().draft).toBe("");
+    });
+
+for (const kind of ["message", "command"] as const)
+  test(`a ${kind} continues a completed run right after reconnecting`, async () => {
+    const text = kind === "command" ? "/compact" : "follow up";
+    const { f, rpc } = await acceptedOnReselect(true, text);
+    await reconnect(f, rpc);
+    expect(f.app().chat.run).toBe("completed");
+    // Commands also wait for this connection's ownership answer.
+    await rpc.drain();
+    expect(f.app().chat.run).toBe("completed");
+    await f.step(() => {
+      if (kind === "command") f.app().compaction!.submit();
+      else f.app().send();
+    });
+    await rpc.drain();
+    expect(rpc.writes()).toHaveLength(1);
+  });
+
+test("reconnecting keeps protection to the Session whose run is unconfirmed", async () => {
+  const { f, rpc } = await acceptedOnReselect(false, "kept");
+  await f.step(() => f.app().newSession());
+  await reconnect(f, rpc);
+  await f.step(() => f.app().setDraft("fresh draft"));
+  await f.step(() => void f.app().send());
+  for (let i = 0; i < 10 && !rpc.writes().length && rpc.queue.length; i++) await rpc.next();
+  expect(rpc.writes().map((request) => request.params.input)).toEqual([
+    { task: "fresh draft", displayText: "fresh draft" },
+  ]);
+  // Back on the replayed conversation: closed until this connection answers.
+  await f.step(() => void f.app().selectSession(f.id));
+  expect(f.app().draft).toBe("kept");
+});
