@@ -115,6 +115,9 @@ export const misc = {
         requestRejected: "本轮请求被拒绝",
         readingSessionModel: "正在读取此会话的模型，请稍候。",
         reselectSessionModel: "无法确定此会话的模型。请重新选择模型后发送。",
+        readingSessionProfiles: "正在读取数字人配置，读取完成后即可发送。",
+        sessionProfilesFailed:
+          "读取数字人配置失败，暂未发送。打开模型选择会重新读取；也可以直接选择模型，或选择不使用数字人。",
         notifyDone: "{name} — 完成",
         notifyAgentDone: "agent 已完成",
         automationSeed:
@@ -265,6 +268,9 @@ export const misc = {
         readingSessionModel: "Reading this session’s model. Please wait.",
         reselectSessionModel:
           "This session’s model could not be determined. Select a model again before sending.",
+        readingSessionProfiles: "Reading digital human settings. You can send once they load.",
+        sessionProfilesFailed:
+          "Digital human settings could not be read, so nothing was sent. Opening the model picker reads them again; you can also pick a model or choose no digital human.",
         notifyDone: "{name} — done",
         notifyAgentDone: "Agent finished",
         automationSeed:

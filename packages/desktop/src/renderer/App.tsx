@@ -141,7 +141,10 @@ import { useNewProjectDialog } from "./projects/NewProjectDialog";
 import { useNotificationSessionNavigation } from "./app/useNotificationSessionNavigation";
 import { useSessionHistorySync } from "./app/useSessionHistorySync";
 import { recentRead } from "./app/composerGlobalReads";
-import { useSessionWorkspaceProfiles } from "./app/useSessionWorkspaceProfiles";
+import {
+  profileRoutingForBucket,
+  useSessionWorkspaceProfiles,
+} from "./app/useSessionWorkspaceProfiles";
 import { useHostSubscriptions } from "./app/useHostSubscriptions";
 import { useRunController } from "./app/useRunController";
 import { submitAskUserAnswer } from "./app/submitAskUserAnswer";
@@ -469,12 +472,38 @@ function App() {
   const permissionMode = permissionOverrides[activeBucket] ?? defaultPermissionMode;
   const pendingFirstRun =
     activeSessionSummary?.pendingFirstRun === true && !activeSessionSummary.engineSessionId;
-  const sessionWorkspaceProfiles = useSessionWorkspaceProfiles({
+  const {
+    profiles: sessionWorkspaceProfiles,
+    routing: sessionProfileRouting,
+    retry: retrySessionProfiles,
+  } = useSessionWorkspaceProfiles({
+    // A not-yet-run Session's first route needs its list now, not after the
+    // navigation debounce meant for secondary reads.
     configurationAvailable:
-      sessionDetailsReady && !cloudSelected && sessionUiAuthority.configurationAvailable,
+      (sessionDetailsReady || pendingFirstRun) &&
+      !cloudSelected &&
+      sessionUiAuthority.configurationAvailable,
+    // Settles: a Session authority lookup always resolves to ok or unavailable.
+    configurationPending:
+      !cloudSelected &&
+      (!(sessionDetailsReady || pendingFirstRun) ||
+        (sessionUiAuthority.rootStatus === "loading" &&
+          "sessionId" in sessionUiAuthority.configurationTarget)),
     configurationTarget: sessionUiAuthority.configurationTarget,
+    configurationKey: JSON.stringify([
+      sessionUiAuthority.configurationTarget,
+      sessionUiAuthority.workspaceRoot,
+      sessionUiAuthority.mainRootId,
+    ]),
     refreshKey: view.viewMode,
   });
+  // Opening the model picker is the recovery point after a failed list read
+  // (once per opening, so a persistent failure cannot loop).
+  const sessionProfilesFailedRef = useRef(false);
+  sessionProfilesFailedRef.current = sessionProfileRouting.status === "failed";
+  useEffect(() => {
+    if (modelPickerOpen && sessionProfilesFailedRef.current) retrySessionProfiles();
+  }, [modelPickerOpen, retrySessionProfiles]);
   const readWorkbenchModel = useSessionModelReconcile(
     activeBucket,
     activeEngineSessionId,
@@ -498,8 +527,12 @@ function App() {
         override,
         fallback: override || defaultActiveModelKey,
         choice: sessionProfileChoice(summary),
-        profiles: sessionWorkspaceProfiles,
+        profiles: profileRoutingForBucket(sessionProfileRouting, bucket, activeBucket),
         availableKeys: modelOptions.map((option) => option.key),
+        messages: {
+          loading: t("misc.app.readingSessionProfiles"),
+          failed: t("misc.app.sessionProfilesFailed"),
+        },
       });
     if (bucket === activeBucketRef.current && bucket !== activeBucket) return { reason: "loading" };
     return readWorkbenchModel(bucket, summary?.engineSessionId ?? sessionId, override);
