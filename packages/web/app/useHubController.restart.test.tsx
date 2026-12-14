@@ -221,7 +221,7 @@ for (const cold of [true, false])
 type ReceiptMode = "held" | "failFirst" | "unknown";
 
 /** Input A sent from this page stays unverified across a real Hub restart. */
-async function unverifiedInput(terminal: boolean, mode: ReceiptMode, hostRunning = false) {
+async function unverifiedInput(terminal: boolean, mode: ReceiptMode, hostRunning = false, statusUnanswered = false) {
   environment();
   const root = mkdtempSync(join(tmpdir(), "hub-receipt-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
@@ -237,7 +237,13 @@ async function unverifiedInput(terminal: boolean, mode: ReceiptMode, hostRunning
   const writes: Array<{ params: Record<string, unknown>; run: unknown }> = [];
   const held: unknown[] = [];
   let receiptReads = 0;
-  Socket.respond = ({ id, method, params }) => {
+  const statusRequests: Request[] = [];
+  Socket.respond = (request) => {
+    const { id, method, params } = request;
+    if (method === "serve/sessionRunStatus" && restarted && statusUnanswered) {
+      statusRequests.push(request);
+      return undefined;
+    }
     if (method === "serve/sessionRunStatus")
       return { id, result: { revision: 0, sessions: (params.sessionIds as string[]).map((item) => ({
         sessionId: item, running: restarted && hostRunning,
@@ -323,7 +329,12 @@ async function unverifiedInput(terminal: boolean, mode: ReceiptMode, hostRunning
   await step(() => app().retryConnection());
   await connect();
   return {
-    app, step, attempt, socket, id,
+    app, step, attempt, socket, id, statusRequests,
+    /** Answer held run-status requests for this Session. */
+    answerStatus: (requests: Request[], revision: number, running: boolean) => step(() => {
+      for (const request of requests)
+        socket().deliver({ id: request.id, result: { revision, sessions: [{ sessionId: id, running }] } });
+    }),
     tasks: () => writes.map((write) => (write.params.input as { task: string }).task),
     rows: () => app().chat.items.map((item) => ("text" in item ? item.text : "")),
     releaseReceipts: () => step(() => {
@@ -397,6 +408,63 @@ test("a receipt accepted while another Session is shown applies when it is selec
   await f.step(() => f.app().selectSession(f.id));
   expect(f.app().uncertain).toBe(false);
   expect(f.app().chat.run).toBe("idle");
+  expect(await f.attempt("follow")).toBe(true);
+  expect(f.tasks()).toEqual(["A", "follow"]);
+});
+
+// After the receipt is accepted a history refresh can land before the Host's
+// answer to the new status query. Idle states from before the confirmation,
+// known or still in flight, must not unlock the replayed run.
+for (const earlier of ["known", "in flight"] as const)
+  test(`an idle state ${earlier} before the receipt does not unlock the replayed run`, async () => {
+    const f = await unverifiedInput(false, "held", false, true);
+    const before = f.statusRequests.splice(0);
+    expect(before.length).toBeGreaterThan(0);
+    if (earlier === "known") await f.answerStatus(before, 0, false);
+    await f.releaseReceipts();
+    expect(f.app().uncertain).toBe(false);
+    const after = f.statusRequests.splice(0);
+    expect(after).toHaveLength(1);
+    if (earlier === "in flight") await f.answerStatus(before, 0, false);
+    await f.step(() => f.socket().deliver({ method: "serve/sessionsChanged", params: {} }));
+    expect(f.app().chat.run).toBe("running");
+    expect(await f.attempt("follow")).toBe(false);
+    // The answer requested after the confirmation decides: idle, once.
+    await f.answerStatus(after, 1, false);
+    expect(f.app().chat.run).toBe("idle");
+    expect(await f.attempt("follow")).toBe(true);
+    expect(f.tasks()).toEqual(["A", "follow"]);
+  });
+
+test("a failed status query after the receipt keeps the run protected until the Host answers", async () => {
+  const f = await unverifiedInput(false, "held", false, true);
+  await f.answerStatus(f.statusRequests.splice(0), 0, false);
+  await f.releaseReceipts();
+  const after = f.statusRequests.splice(0);
+  await f.step(() => {
+    for (const request of after)
+      f.socket().deliver({ id: request.id, error: { code: -32603, message: "try later" } });
+  });
+  await f.step(() => f.socket().deliver({ method: "serve/sessionsChanged", params: {} }));
+  expect(f.app().chat.run).toBe("running");
+  expect(await f.attempt("follow")).toBe(false);
+  // Selecting the conversation again asks the Host once more.
+  await f.step(() => f.app().selectSession(f.id));
+  await f.answerStatus(f.statusRequests.splice(0), 2, false);
+  expect(f.app().chat.run).toBe("idle");
+  expect(await f.attempt("follow")).toBe(true);
+  expect(f.tasks()).toEqual(["A", "follow"]);
+});
+
+test("a newer busy broadcast outranks the idle answer to the post-receipt query", async () => {
+  const f = await unverifiedInput(false, "held", false, true);
+  await f.answerStatus(f.statusRequests.splice(0), 0, false);
+  await f.releaseReceipts();
+  await f.status(true, 3);
+  await f.answerStatus(f.statusRequests.splice(0), 1, false);
+  expect(f.app().chat.run).toBe("running");
+  expect(await f.attempt("follow")).toBe(false);
+  await f.status(false, 4);
   expect(await f.attempt("follow")).toBe(true);
   expect(f.tasks()).toEqual(["A", "follow"]);
 });

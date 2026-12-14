@@ -158,6 +158,9 @@ async function hubFixture() {
     submit: "none" as "none" | "accept" | "hold",
     /** An older Hub that predates the Session v2 handshake. */
     oldHub: false,
+    /** Sessions whose ownership read fails, or whose record was invalidated. */
+    failResolve: new Set<string>(),
+    failPage: new Map<string, number>(),
   };
   Socket.respond = (request) => {
     const { id, method, params } = request;
@@ -186,11 +189,17 @@ async function hubFixture() {
     if (method === "session-v2/sessions/submitInput" && state.submit !== "none")
       return state.submit === "hold"
         ? undefined
-        : { id, result: { receipt: { ...params, input: undefined, channel: undefined, status: "accepted" } } };
+        : { id, result: { receipt: {
+          ...params, input: undefined, channel: undefined, status: "accepted", turnId: `turn-${String(params.inputId)}`,
+        } } };
     if (method === "agent/query" && params.type === "compact") {
       state.writes.push("compact");
       return { id, result: { data: { before: 2, after: 1 } } };
     }
+    if (method === "session-v2/resolve" && state.failResolve.has(String(params.sessionId)))
+      return { id, error: { code: -32603, message: "temporary read failure" } };
+    if (method === "serve/sessionOutputPage" && state.failPage.has(String(params.sessionId)))
+      return { id, error: { code: state.failPage.get(String(params.sessionId)), message: "fixture page failure" } };
     if (method === "session-v2/resolve")
       return state.legacy.has(String(params.sessionId))
         ? { id, result: { kind: "legacy" } }
@@ -535,4 +544,115 @@ test("/compact still runs against an older Hub without the Session v2 handshake"
     await f.settle();
   });
   expect(f.state.writes).toEqual(["compact"]);
+});
+
+// A conversation started on this page has no Host context only until the Host
+// takes its first input. Once left, it is read again before more input.
+const submitted = "session-v2/sessions/submitInput";
+
+test("this page's own conversation keeps taking turns while it stays selected", async () => {
+  const f = await hubFixture();
+  f.state.submit = "accept";
+  const own = f.app().activeId;
+  expect(await f.canSend()).toBe(true);
+  expect(await f.canSend()).toBe(true);
+  expect(f.app().activeId).toBe(own);
+  expect(f.state.writes).toEqual([submitted, submitted]);
+});
+
+for (const failing of ["ownership", "history page"] as const)
+  test(`this page's accepted conversation selected again waits for its history (${failing} fails)`, async () => {
+    const f = await hubFixture();
+    f.state.submit = "accept";
+    const own = f.app().activeId;
+    expect(await f.canSend()).toBe(true);
+    await act(async () => f.app().setDraft("second turn"));
+    await act(async () => f.app().newSession());
+    if (failing === "ownership") f.state.failResolve.add(own);
+    else f.state.failPage.set(own, -32603);
+    await f.select(own);
+    // Not a new conversation: nothing is sent and the draft stays.
+    expect(f.app().chat.items).toEqual([]);
+    expect(f.app().title).not.toBe("新对话");
+    expect(f.app().compaction?.available).toBe(false);
+    await act(async () => {
+      f.app().compaction!.submit();
+      await f.settle();
+    });
+    let sent = true;
+    await act(async () => {
+      sent = f.app().send();
+      await f.settle();
+    });
+    expect(sent).toBe(false);
+    expect(f.app().draft).toBe("second turn");
+    expect(f.state.writes).toEqual([submitted]);
+    // The refused send read once more; still failing, nothing changes.
+    expect(f.app().chat.items).toEqual([]);
+    f.state.failResolve.clear();
+    f.state.failPage.clear();
+    await act(async () => {
+      sent = f.app().send();
+      await f.settle();
+    });
+    expect(sent).toBe(false);
+    expect(f.app().error).toContain("尚未读取成功");
+    // That read succeeded: the history is back, and only the next send goes out.
+    expect(f.app().chat.items.some((item) => item.kind === "user")).toBe(true);
+    expect(f.state.writes).toEqual([submitted]);
+    await act(async () => {
+      sent = f.app().send();
+      await f.settle();
+    });
+    expect(sent).toBe(true);
+    expect(f.state.writes).toEqual([submitted, submitted]);
+  });
+
+test("this page's accepted conversation read again normally takes the next turn at once", async () => {
+  const f = await hubFixture();
+  f.state.submit = "accept";
+  const own = f.app().activeId;
+  expect(await f.canSend()).toBe(true);
+  await act(async () => f.app().newSession());
+  await f.select(own);
+  expect(f.app().chat.items.some((item) => item.kind === "user")).toBe(true);
+  expect(await f.canSend()).toBe(true);
+  expect(f.state.writes).toEqual([submitted, submitted]);
+});
+
+test("a draft never sent from this page is left and resumed without reading the Host", async () => {
+  const f = await hubFixture();
+  f.state.submit = "accept";
+  await act(async () => f.app().newSession());
+  const draftId = f.app().activeId;
+  await act(async () => f.app().setDraft("not yet"));
+  f.state.completed.add("elsewhere");
+  await f.select("elsewhere");
+  await f.select(draftId);
+  expect(f.socket().requests.some((request) => request.params.sessionId === draftId &&
+    request.method !== "serve/sessionRunStatus")).toBe(false);
+  expect(f.app().title).toBe("新对话");
+  expect(await f.canSend()).toBe(true);
+  expect(f.state.writes).toEqual([submitted]);
+});
+
+test("an invalidated record clears what was shown and input waits for a new read", async () => {
+  const f = await hubFixture();
+  f.state.completed.add("shown");
+  await f.select("shown");
+  expect(f.app().chat.items.length).toBeGreaterThan(0);
+  f.state.submit = "accept";
+  f.state.failPage.set("shown", -32010);
+  await act(async () => {
+    f.socket().deliver({ method: "serve/sessionOutputChanged", params: { sessionId: "shown" } });
+    await f.settle();
+  });
+  expect(f.app().chat.items).toEqual([]);
+  expect(await f.canSend()).toBe(false);
+  expect(f.state.writes).toEqual([]);
+  f.state.failPage.clear();
+  expect(await f.canSend()).toBe(false);
+  expect(f.app().chat.items.length).toBeGreaterThan(0);
+  expect(await f.canSend()).toBe(true);
+  expect(f.state.writes).toEqual([submitted]);
 });
