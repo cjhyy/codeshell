@@ -351,6 +351,28 @@ test("Hub ordinary input receipts survive missing output, competing tabs and res
     .toBe("unknown");
   await second.wait((message) => message.method === "serve/sessionStatus" &&
     message.params?.sessionId === unresolved.sessionId && message.params?.running);
+  // A reconnecting tab replaces missed notifications with an ordered snapshot.
+  const statuses = second.received.filter((message) => message.method === "serve/sessionStatus");
+  const revisions = statuses.map((message) => message.params.revision as number);
+  expect(revisions.every((value, index) => index === 0 || value > revisions[index - 1]!)).toBe(true);
+  const snapshot = await request(second, "run-status", "serve/sessionRunStatus", {
+    sessionIds: [key.sessionId, unresolved.sessionId, key.sessionId],
+  });
+  expect(snapshot.result.revision).toBeGreaterThanOrEqual(revisions.at(-1)!);
+  const latest = (sessionId: string) =>
+    statuses.filter((message) => message.params.sessionId === sessionId).at(-1)!.params.running;
+  // Both continuations are still running; duplicates are answered once.
+  expect(snapshot.result).toEqual({
+    revision: snapshot.result.revision,
+    sessions: [
+      { sessionId: key.sessionId, running: latest(key.sessionId) },
+      { sessionId: unresolved.sessionId, running: true },
+    ],
+  });
+  expect(latest(key.sessionId)).toBe(true);
+  expect(await request(second, "run-status-invalid", "serve/sessionRunStatus", {
+    sessionIds: ["../outside"],
+  })).toMatchObject({ error: { code: -32602 } });
   await server.close();
   const restarted = await boot();
   const replacement = await connect(restarted, cookie);

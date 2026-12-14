@@ -181,6 +181,9 @@ export function useHubController({
   const runPending = React.useRef(new Set<string>());
   const cancelPending = React.useRef(new Set<string>());
   const liveRuns = React.useRef(new Set<string>());
+  /** Latest run-status revision seen per Session on the current connection. */
+  const runStatusRevisions = React.useRef(new Map<string, number>());
+  const reconcileRuns = React.useRef<(sessionIds: Iterable<string>) => void>(noop);
   const decisionPending = React.useRef(new Set<string>());
   const approvalRevision = React.useRef(0);
   const mounted = React.useRef(false);
@@ -706,9 +709,66 @@ export function useHubController({
         });
       approvalRefresh = pending;
     };
+    const applyRunStatus = (sessionId: string, running: boolean) => {
+      if (loadingTranscript.current?.sessionId === sessionId)
+        loadingTranscript.current.running = running;
+      if (running) liveRuns.current.add(sessionId);
+      else liveRuns.current.delete(sessionId);
+      if (!running && uncertainSubmissions.current.has(sessionId))
+        void recoverUncertainSubmissions();
+      if (sessionId === activeIdRef.current) {
+        setChat((prev) =>
+          running
+            ? { ...prev, run: "running" }
+            : prev.run === "running" || prev.run === "waiting"
+              ? { ...prev, run: "idle" }
+              : prev,
+        );
+        if (sharedOutput.current?.sessionId === sessionId && sharedOutput.current.mode === "shared")
+          void loadTranscript(sessionId, true);
+        else if (!running && liveTailSession.current === sessionId) {
+          const load = loadingTranscript.current;
+          if (load?.sessionId === sessionId) load.reloadAfterRun = true;
+          else void loadTranscript(sessionId, true);
+        }
+      }
+    };
+    // Notifications missed while disconnected (or for a Session selected later)
+    // are replaced by one authoritative snapshot from this connection. A status
+    // notification with a newer revision wins over a snapshot that crossed it.
+    reconcileRuns.current = (ids) => {
+      if (!hub) return;
+      const sessionIds = [...new Set(ids)].filter(Boolean).slice(0, 64);
+      if (!sessionIds.length) return;
+      const generation = client.connectionGeneration;
+      client.sessionRunStatus(sessionIds).then((snapshot) => {
+        if (!mounted.current || clientRef.current !== client ||
+            client.connectionGeneration !== generation) return;
+        if (!snapshot || !Number.isSafeInteger(snapshot.revision) || !Array.isArray(snapshot.sessions))
+          return;
+        let changed = false;
+        for (const entry of snapshot.sessions) {
+          const sessionId = entry?.sessionId;
+          if (typeof sessionId !== "string" || typeof entry.running !== "boolean" ||
+              !sessionIds.includes(sessionId)) continue;
+          if ((runStatusRevisions.current.get(sessionId) ?? -1) > snapshot.revision) continue;
+          runStatusRevisions.current.set(sessionId, snapshot.revision);
+          const known = liveRuns.current.has(sessionId) === entry.running;
+          // The selected view is re-asserted even when the set agrees: closing
+          // the socket reset its displayed run state.
+          if (known && sessionId !== activeIdRef.current) continue;
+          changed ||= !known;
+          applyRunStatus(sessionId, entry.running);
+        }
+        if (changed) setSessionsVersion((value) => value + 1);
+      }).catch(() => {
+        // An older Hub lacks the snapshot; its notifications remain authoritative.
+      });
+    };
     const recoverConnection = () => {
       setWorkerNote(null);
       setError("");
+      reconcileRuns.current([activeIdRef.current, ...liveRuns.current]);
       void refreshSessions().then(() => {
         const id = activeIdRef.current;
         if (
@@ -733,7 +793,11 @@ export function useHubController({
     const offState = client.onStateChange((state) => {
       setConnection(state);
       if (hub) inputReader.attach(state === "open" ? (method, params) => client.request(method, params) : undefined);
-      if (state === "open") recoverConnection();
+      if (state === "open") {
+        // Revisions restart with each Hub process; this connection starts fresh.
+        runStatusRevisions.current.clear();
+        recoverConnection();
+      }
       else if (state === "closed") {
         if (hub) void onCheckAuth();
         setChat((prev) => ({ ...prev, run: "idle" }));
@@ -836,30 +900,15 @@ export function useHubController({
       }
       if (method === "serve/sessionStatus") {
         setSessionsVersion((value) => value + 1);
-        const { sessionId, running } = params;
+        const { sessionId, running, revision } = params;
         if (typeof sessionId !== "string" || typeof running !== "boolean") return;
-        if (loadingTranscript.current?.sessionId === sessionId)
-          loadingTranscript.current.running = running;
-        if (running) liveRuns.current.add(sessionId);
-        else liveRuns.current.delete(sessionId);
-        if (!running && uncertainSubmissions.current.has(sessionId))
-          void recoverUncertainSubmissions();
-        if (sessionId === activeIdRef.current) {
-          setChat((prev) =>
-            running
-              ? { ...prev, run: "running" }
-              : prev.run === "running" || prev.run === "waiting"
-                ? { ...prev, run: "idle" }
-                : prev,
-          );
-          if (sharedOutput.current?.sessionId === sessionId && sharedOutput.current.mode === "shared")
-            void loadTranscript(sessionId, true);
-          else if (!running && liveTailSession.current === sessionId) {
-            const load = loadingTranscript.current;
-            if (load?.sessionId === sessionId) load.reloadAfterRun = true;
-            else void loadTranscript(sessionId, true);
-          }
-        }
+        runStatusRevisions.current.set(
+          sessionId,
+          typeof revision === "number" && Number.isSafeInteger(revision)
+            ? revision
+            : Number.MAX_SAFE_INTEGER,
+        );
+        applyRunStatus(sessionId, running);
         void refreshSessions();
         return;
       }
@@ -934,6 +983,9 @@ export function useHubController({
     setActiveId(sessionId);
     syncDraft(sessionId);
     const pending = uncertainSubmissions.current.get(sessionId);
+    // A Session that ended (or started) while not selected may have no later
+    // status notification; read its run state from the Hub, not this tab.
+    reconcileRuns.current([sessionId]);
     if (previousId !== sessionId) {
       sharedOutput.current = null;
       setHistoryEarlier(false);
