@@ -18,12 +18,19 @@ const output = await mkdtemp(path.join(tmpdir(), "codeshell-website-onboarding-"
 const bundle = await build({
   stdin: {
     contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {WebsiteEntry} from './WebsiteShell.js';
-      window.fixtureRuns=[];window.fixtureReceipts=[];window.fixtureUnexpected=[];
+      import {ProtocolClient} from './protocol.js';
+      // Whether this Web build reads authoritative run-status snapshots from the Hub.
+      window.hubRunStatusClient=typeof ProtocolClient.prototype.sessionRunStatus==='function';
+      window.fixtureRuns=[];window.fixtureReceipts=[];window.fixtureUnexpected=[];window.fixtureRunStatus=[];
       // Mirrors the cloud Hub (packages/server/src/serve/hub-session-input.ts):
       // ordinary input is a session-v2 submission; the Hub answers once the run
       // is dispatched with an unknown receipt, then confirms it from the transcript.
       // This Hub advertises no shared output reads, so the reply arrives as stream events.
       const hostId='fixture-hub-host',projectId='fixture-hub-project',accepted=new Map();
+      // Run state as the Hub reports it: serve/sessionStatus notifications and
+      // serve/sessionRunStatus snapshots share one per-process revision.
+      const running=new Set(),statusId=/^(?!.*\\.\\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;let revision=0;
+      const status=(sessionId,value)=>{value?running.add(sessionId):running.delete(sessionId);return {method:'serve/sessionStatus',params:{sessionId,running:value,revision:++revision}};};
       class OwnedSocket {
         static OPEN=1;readyState=0;
         constructor(url){if(new URL(url).hostname!=='codeshell.site')throw Error('Unexpected socket origin');this.timer=setTimeout(()=>{if(this.readyState===3)return;this.readyState=1;this.onopen?.()},0)}
@@ -38,12 +45,15 @@ const bundle = await build({
             result=accepted.has(p.sessionId)?{kind:'v2',projectId}:{kind:'fresh',projectId};
           else if(m.method==='session-v2/sessions/submitInput'&&p.hostId===hostId&&p.projectId===projectId&&p.channel==='native'&&typeof p.input?.task==='string'){
             window.fixtureRuns.push(p);accepted.set(p.sessionId,key(p));result={receipt:{...key(p),status:'unknown'}};
-            events=[{type:'text_delta',text:'这是隔离测试的回复。'},{type:'turn_complete',reason:'completed'}];}
+            events=[status(p.sessionId,true),...[{type:'text_delta',text:'这是隔离测试的回复。'},{type:'turn_complete',reason:'completed'}].map(event=>({method:'agent/streamEvent',params:{sessionId:p.sessionId,event}})),status(p.sessionId,false)];}
+          else if(m.method==='serve/sessionRunStatus'&&Array.isArray(p.sessionIds)&&p.sessionIds.length>=1&&p.sessionIds.length<=64&&p.sessionIds.every(id=>typeof id==='string'&&statusId.test(id))){
+            window.fixtureRunStatus.push([...p.sessionIds]);
+            result={revision,sessions:[...new Set(p.sessionIds)].map(sessionId=>({sessionId,running:running.has(sessionId)}))};}
           else if(m.method==='session-v2/sessions/getInputReceipt'&&JSON.stringify(accepted.get(p.sessionId))===JSON.stringify(key(p))){
             window.fixtureReceipts.push(p.inputId);result={...key(p),status:'accepted',turnId:'fixture-turn'};}
           else{window.fixtureUnexpected.push(m.method);throw Error('Unexpected RPC '+m.method);}
           queueMicrotask(()=>{this.onmessage?.({data:JSON.stringify({jsonrpc:'2.0',id:m.id,result})});
-            for(const event of events)this.onmessage?.({data:JSON.stringify({jsonrpc:'2.0',method:'agent/streamEvent',params:{sessionId:p.sessionId,event}})});
+            for(const notice of events)this.onmessage?.({data:JSON.stringify({jsonrpc:'2.0',...notice})});
           });
         }
       }
@@ -591,6 +601,22 @@ try {
       ),
     );
     assert.equal(await page.evaluate(() => globalThis.fixtureRuns.length), 1);
+    // A run-status reading Web asks the Hub only about the Session it shows.
+    const runStatus = await page.evaluate(() => ({
+      supported: globalThis.hubRunStatusClient,
+      calls: globalThis.fixtureRunStatus,
+    }));
+    if (runStatus.supported) {
+      assert.ok(
+        runStatus.calls.length > 0,
+        "the selected Session's run state is read from the Hub",
+      );
+      assert.ok(
+        runStatus.calls.every((ids) => ids.length === 1 && ids[0] === delivered.runs[0].sessionId),
+        JSON.stringify(runStatus.calls),
+      );
+    } else assert.deepEqual(runStatus.calls, []);
+    assert.deepEqual(await page.evaluate(() => globalThis.fixtureUnexpected), []);
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
     await page.getByLabel("打开账号菜单", { exact: true }).click();
     await page.getByRole("button", { name: "返回官网", exact: true }).click();

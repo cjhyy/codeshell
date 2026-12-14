@@ -25,6 +25,8 @@ const bundle = await build({
     contents: `
 import React from 'react';import{createRoot}from'react-dom/client';
 import{Workbench}from'./Workbench';import{useHubController}from'./useHubController';
+import{ProtocolClient}from'./protocol';
+window.hubRunStatusClient=typeof ProtocolClient.prototype.sessionRunStatus==='function';
 import{initThemePreference}from'./theme';
 import{initWebsiteLanguage}from'./website-language';
 import{setAccountUILanguage}from'../src/lib/uiLanguage';
@@ -83,6 +85,9 @@ const approvals = [
   },
 ];
 const blocked = [];
+// This older Hub has no run-status snapshot; its notifications stay authoritative.
+const runStatusCalls = [];
+const runStatusId = /^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;
 const errors = [];
 const send = (socket, id, result, error) => {
   if (socket.readyState === WebSocket.OPEN)
@@ -137,6 +142,22 @@ sockets.on("connection", (socket) => {
     // An older Hub without the session-v2 surface (like output_journal above).
     if (method === "initialize")
       return send(socket, id, undefined, { code: -32601, message: "Unknown method: initialize" });
+    if (method === "serve/sessionRunStatus") {
+      const ids = params?.sessionIds;
+      // The request is still checked so a malformed one is not hidden by the refusal.
+      if (
+        !Array.isArray(ids) ||
+        ids.length < 1 ||
+        ids.length > 64 ||
+        ids.some((value) => typeof value !== "string" || !runStatusId.test(value))
+      )
+        blocked.push(`WS ${method} ${JSON.stringify(params)}`);
+      runStatusCalls.push(ids);
+      return send(socket, id, undefined, {
+        code: -32601,
+        message: "Unknown method: serve/sessionRunStatus",
+      });
+    }
     blocked.push(`WS ${method}`);
     send(socket, id, undefined, { code: -32601, message: "Unhandled owned method" });
   });
@@ -308,6 +329,14 @@ try {
   reports.push("phone-layout");
 
   assert.deepEqual(errors, []);
+  if (await page.evaluate(() => globalThis.hubRunStatusClient)) {
+    assert.ok(runStatusCalls.length > 0, "reconnection and selection probe the Hub's run state");
+    const known = new Set(sessions.map(({ sessionId }) => sessionId));
+    assert.ok(
+      runStatusCalls.every((ids) => ids.every((sessionId) => known.has(sessionId))),
+      JSON.stringify(runStatusCalls),
+    );
+  } else assert.deepEqual(runStatusCalls, []);
   assert.deepEqual(blocked, []);
   console.log(JSON.stringify({ ok: true, reports }));
 } finally {
