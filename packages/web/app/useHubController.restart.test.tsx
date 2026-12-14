@@ -468,3 +468,199 @@ test("a newer busy broadcast outranks the idle answer to the post-receipt query"
   expect(await f.attempt("follow")).toBe(true);
   expect(f.tasks()).toEqual(["A", "follow"]);
 });
+
+type Fixture = Awaited<ReturnType<typeof unverifiedInput>>;
+const outputPage = "serve/sessionOutputPage";
+const runStatus = "serve/sessionRunStatus";
+
+/** From now on every request waits; replies go out only when the test says. */
+function inOrder(f: Fixture) {
+  const normal = Socket.respond!;
+  const queue: Request[] = [];
+  const sent: Request[] = [];
+  Socket.respond = (request) => {
+    sent.push(request);
+    queue.push(request);
+    return undefined;
+  };
+  const reply = (request: Request, fail: boolean) => f.step(() => f.socket().deliver(fail
+    ? { id: request.id, error: { code: -32603, message: "temporary" } }
+    : normal(request)));
+  return {
+    queue,
+    methods: () => queue.map((request) => request.method),
+    /** Input that left this page: ordinary input or a compaction command. */
+    writes: () => sent.filter((request) => request.method === submit || request.params.type === "compact"),
+    next: () => reply(queue.shift()!, false),
+    answer: (method: string, fail = false) => {
+      const index = queue.findIndex((request) => request.method === method);
+      expect(index).toBeGreaterThanOrEqual(0);
+      return reply(queue.splice(index, 1)[0]!, fail);
+    },
+    drain: async (fail = false) => {
+      for (let i = 0; i < 20 && queue.length; i++) {
+        const request = queue.shift()!;
+        await reply(request, fail && (request.method === outputPage || request.method === runStatus));
+      }
+      expect(queue).toHaveLength(0);
+    },
+  };
+}
+
+/** The first receipt check after restart fails; the user selects the still
+ * visible conversation again and its replies arrive in request order until
+ * the receipt is accepted. History and run state are then read again. */
+async function acceptedOnReselect(terminal: boolean, text: string) {
+  const f = await unverifiedInput(terminal, "failFirst");
+  expect(f.app().uncertain).toBe(true);
+  expect(f.rows()).toEqual(["A", "part one"]);
+  await f.step(() => f.app().setDraft(text));
+  const rpc = inOrder(f);
+  await f.step(() => void f.app().selectSession(f.id));
+  for (let i = 0; i < 10 && f.app().uncertain; i++) await rpc.next();
+  expect(f.app().uncertain).toBe(false);
+  expect(rpc.methods()).toEqual([outputPage, runStatus]);
+  return { f, rpc };
+}
+
+for (const kind of ["message", "command"] as const)
+  for (const order of ["history first", "state first", "both fail", "newer busy"] as const)
+    test(`a ${kind} waits for the Host's state after reselecting a confirmed interrupted run (${order})`, async () => {
+      const text = kind === "command" ? "  /compact  " : "  follow up\n  ";
+      const { f, rpc } = await acceptedOnReselect(false, text);
+      const submitDraft = () => f.step(() => {
+        if (kind === "command") f.app().compaction!.submit();
+        else f.app().send();
+      });
+      const closed = async () => {
+        expect(f.app().chat.run).toBe("running");
+        expect(f.app().running).toBe(true);
+        await submitDraft();
+        expect(rpc.writes()).toHaveLength(0);
+        expect(f.app().draft).toBe(text);
+      };
+      // The receipt is confirmed; neither read has answered yet.
+      await closed();
+      if (order === "history first") {
+        await rpc.answer(outputPage);
+        await closed();
+      }
+      if (order === "both fail") {
+        await rpc.drain(true);
+        await closed();
+        // No retry loop: the page waits for the user.
+        expect(rpc.queue).toHaveLength(0);
+        await f.step(() => void f.app().selectSession(f.id));
+        await closed();
+      }
+      if (order === "newer busy") {
+        await f.status(true, 3);
+        await rpc.drain();
+        await closed();
+        await f.status(false, 4);
+      }
+      if (order === "state first") await rpc.answer(runStatus);
+      await rpc.drain();
+      expect(f.app().chat.run).toBe("idle");
+      expect(f.rows()).toEqual(["A", "part one"]);
+      // Nothing is sent on the user's behalf; one action sends once.
+      expect(rpc.writes()).toHaveLength(0);
+      expect(f.app().draft).toBe(text);
+      await submitDraft();
+      await rpc.drain();
+      expect(rpc.writes()).toHaveLength(1);
+      expect(rpc.writes()[0]!.params.sessionId).toBe(f.id);
+      expect(f.app().draft).toBe("");
+    });
+
+for (const kind of ["message", "command"] as const)
+  test(`a ${kind} continues a completed run as soon as its receipt is confirmed on reselect`, async () => {
+    const text = kind === "command" ? "/compact" : "follow up";
+    const { f, rpc } = await acceptedOnReselect(true, text);
+    expect(f.app().chat.run).toBe("completed");
+    await f.step(() => {
+      if (kind === "command") f.app().compaction!.submit();
+      else f.app().send();
+    });
+    await rpc.drain();
+    expect(rpc.writes()).toHaveLength(1);
+    expect(f.app().chat.run).not.toBe("idle");
+  });
+
+// After a confirmed idle state the user sends; a newer run start arrives while
+// the input is still being prepared. Nothing leaves the page and the composer
+// keeps what was sent and what was typed since.
+for (const who of ["this", "another"] as const)
+  test(`a message being prepared when ${who} Session starts running`, async () => {
+    const f = await unverifiedInput(false, "held");
+    await f.releaseReceipts();
+    expect(f.app().chat.run).toBe("idle");
+    const previousFetch = globalThis.fetch;
+    globalThis.fetch = (async (input, init) =>
+      init?.method === "PUT" && String(input).includes("/uploads/")
+        ? Response.json({ id: "kept-file", name: "kept.txt", mimeType: "text/plain", size: 4 })
+        : previousFetch(input, init)) as typeof fetch;
+    const text = "  next step\n  ";
+    await f.step(() => f.app().setDraft(text));
+    await f.step(() => f.app().addFiles([new File(["kept"], "kept.txt")] as unknown as FileList));
+    const rpc = inOrder(f);
+    let taken = false;
+    await f.step(() => {
+      taken = f.app().send();
+    });
+    expect(taken).toBe(true);
+    expect(rpc.methods()).toContain("session-v2/resolve");
+    await f.step(() => f.app().setDraft("typed later"));
+    await f.step(() => f.socket().deliver({ method: "serve/sessionStatus", params: {
+      sessionId: who === "this" ? f.id : "other-chat", running: true, revision: 3,
+    } }));
+    for (let i = 0; i < 10 && rpc.queue.some((request) => request.method !== submit); i++) await rpc.next();
+    if (who === "another") {
+      expect(rpc.writes().map((request) => request.params.input)).toEqual([
+        { task: text.trim(), displayText: text.trim(), uploadIds: ["kept-file"] },
+      ]);
+      return;
+    }
+    const kept = { text: `${text}\n\ntyped later`, files: ["kept-file"] };
+    const composer = () => ({ text: f.app().draft, files: f.app().files.map((file) => file.id) });
+    expect(rpc.writes()).toHaveLength(0);
+    expect(composer()).toEqual(kept);
+    expect(f.app().uncertain).toBe(false);
+    expect(f.app().chat.run).toBe("running");
+    expect(f.rows()).toEqual(["A", "part one"]);
+    // The run ends: still nothing is sent until the user asks, then once.
+    await f.status(false, 4);
+    await rpc.drain();
+    expect(rpc.writes()).toHaveLength(0);
+    expect(composer()).toEqual(kept);
+    await f.step(() => void f.app().send());
+    for (let i = 0; i < 10 && rpc.queue.some((request) => request.method !== submit); i++) await rpc.next();
+    expect(rpc.writes().map((request) => request.params.input)).toEqual([
+      { task: kept.text.trim(), displayText: kept.text.trim(), uploadIds: ["kept-file"] },
+    ]);
+  });
+
+for (const who of ["this", "another"] as const)
+  test(`/compact after ${who} Session starts running again`, async () => {
+    const f = await unverifiedInput(false, "held");
+    await f.releaseReceipts();
+    expect(f.app().chat.run).toBe("idle");
+    await f.step(() => f.app().setDraft("  /compact  "));
+    const rpc = inOrder(f);
+    await f.step(() => f.socket().deliver({ method: "serve/sessionStatus", params: {
+      sessionId: who === "this" ? f.id : "other-chat", running: true, revision: 3,
+    } }));
+    await f.step(() => f.app().compaction!.submit());
+    if (who === "another") {
+      expect(rpc.writes().map((request) => request.params.sessionId)).toEqual([f.id]);
+      expect(f.app().draft).toBe("");
+      return;
+    }
+    expect(rpc.writes()).toHaveLength(0);
+    expect(f.app().draft).toBe("  /compact  ");
+    await f.status(false, 4);
+    await rpc.drain();
+    expect(rpc.writes()).toHaveLength(0);
+    await f.step(() => f.app().compaction!.submit());
+    expect(rpc.writes().map((request) => request.params.sessionId)).toEqual([f.id]);
+  });

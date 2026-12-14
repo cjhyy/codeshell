@@ -314,6 +314,34 @@ export function useHubController({
     }
   }, [reportError, hub]);
 
+  const displayOutput = React.useCallback((chat: ChatState, sessionId: string) => {
+    const recovered = sharedOutput.current;
+    if (recovered?.sessionId === sessionId) {
+      if (recovered.recovered) chat = withRecoveredHubInputs(chat, recovered.recovered.items);
+      if (recovered.view?.historyPrefix) chat = withHubHistoryPrefix(chat, recovered.view.historyPrefix);
+    }
+    const verified = verifiedInputs.current.get(sessionId);
+    if (verified) {
+      for (const [id, submission] of verified) {
+        if (!currentInputScope(submission.scope) || showsInput(chat, id)) verified.delete(id);
+        else chat = showSubmission(chat, submission);
+      }
+      if (!verified.size) verifiedInputs.current.delete(sessionId);
+    }
+    const pending = uncertainSubmissions.current.get(sessionId) ?? submissions.current.get(sessionId);
+    if (pending && currentInputScope(pending.scope)) chat = showSubmission(chat, pending);
+    if (liveRuns.current.has(sessionId) || runPending.current.has(sessionId))
+      chat = { ...chat, run: "running" };
+    else if ((chat.run === "running" || chat.run === "waiting") && !pending) {
+      // History without a terminal frame (e.g. the Hub stopped mid-reply) keeps
+      // its fragments; the Host's confirmed idle state decides input, not replay.
+      const known = runAuthority.current.get(sessionId);
+      if (known?.running === false && known.generation === clientRef.current?.connectionGeneration)
+        chat = { ...chat, run: "idle" };
+    }
+    setChat((current) => ({ ...chat, title: chat.title ?? current.title }));
+  }, []);
+
   /** Input this page sent, or just saw accepted, may start a run: an idle state
    * known or requested before it no longer applies to the Session. */
   const forgetIdle = React.useCallback((sessionId: string) => {
@@ -331,15 +359,16 @@ export function useHubController({
     verifiedInputs.current.set(id, verified);
     confirmSession(id);
     if (uncertain) setError("", id);
-    if (activeIdRef.current === id) setChat((current) => showSubmission(current, submission));
     // While unverified the input kept its replayed run visible. Only a state
-    // requested after this confirmation, or a newer notification, may end it.
-    if (uncertain) {
-      forgetIdle(id);
-      reconcileRuns.current([id]);
-    }
+    // requested after this confirmation, or a newer notification, may end it:
+    // an idle state shown before it is withdrawn and the history shown again.
+    if (uncertain) forgetIdle(id);
+    const shown = sharedOutput.current?.sessionId === id ? sharedOutput.current.view?.chat : undefined;
+    if (activeIdRef.current === id && uncertain && shown) displayOutput(shown, id);
+    else if (activeIdRef.current === id) setChat((current) => showSubmission(current, submission));
+    if (uncertain) reconcileRuns.current([id]);
     setDraftsRevision((value) => value + 1);
-  }, [confirmSession, setError, forgetIdle]);
+  }, [confirmSession, setError, forgetIdle, displayOutput]);
 
   const settleReceipt = React.useCallback((submission: InputSubmission, receipt: SessionInputReceipt) => {
     const id = submission.draft.sessionId;
@@ -390,34 +419,6 @@ export function useHubController({
       }
     }
   }, [hub, inputReader, acceptSubmission, settleReceipt]);
-
-  const displayOutput = React.useCallback((chat: ChatState, sessionId: string) => {
-    const recovered = sharedOutput.current;
-    if (recovered?.sessionId === sessionId) {
-      if (recovered.recovered) chat = withRecoveredHubInputs(chat, recovered.recovered.items);
-      if (recovered.view?.historyPrefix) chat = withHubHistoryPrefix(chat, recovered.view.historyPrefix);
-    }
-    const verified = verifiedInputs.current.get(sessionId);
-    if (verified) {
-      for (const [id, submission] of verified) {
-        if (!currentInputScope(submission.scope) || showsInput(chat, id)) verified.delete(id);
-        else chat = showSubmission(chat, submission);
-      }
-      if (!verified.size) verifiedInputs.current.delete(sessionId);
-    }
-    const pending = uncertainSubmissions.current.get(sessionId) ?? submissions.current.get(sessionId);
-    if (pending && currentInputScope(pending.scope)) chat = showSubmission(chat, pending);
-    if (liveRuns.current.has(sessionId) || runPending.current.has(sessionId))
-      chat = { ...chat, run: "running" };
-    else if ((chat.run === "running" || chat.run === "waiting") && !pending) {
-      // History without a terminal frame (e.g. the Hub stopped mid-reply) keeps
-      // its fragments; the Host's confirmed idle state decides input, not replay.
-      const known = runAuthority.current.get(sessionId);
-      if (known?.running === false && known.generation === clientRef.current?.connectionGeneration)
-        chat = { ...chat, run: "idle" };
-    }
-    setChat((current) => ({ ...chat, title: chat.title ?? current.title }));
-  }, []);
 
   const loadTranscript = React.useCallback(
     async (sessionId: string, background = false, followUp = false): Promise<boolean> => {
@@ -1173,6 +1174,8 @@ export function useHubController({
         throw new Error(legacyInputNote);
       if (!isCurrent() || client.connectionGeneration !== generation || activeIdRef.current !== sessionId)
         throw new Error("发送前会话、工作区或连接已改变，请核对后重试。");
+      // A run started while this input was prepared (this page's own is not one yet).
+      if (liveRuns.current.has(sessionId)) throw new Error("此对话正在运行，请等待完成后再发送。");
       if (hello.capabilities.methods.includes(readOutput)) {
         if (sharedOutput.current?.sessionId !== sessionId || sharedOutput.current.mode !== "shared")
           sharedOutput.current = { sessionId, mode: "shared" };
@@ -1211,7 +1214,8 @@ export function useHubController({
                 : cause.message
               : undefined,
           );
-        if (activeIdRef.current === sessionId) setChat((prev) => ({ ...prev, run: "error" }));
+        if (activeIdRef.current === sessionId)
+          setChat((prev) => ({ ...prev, run: liveRuns.current.has(sessionId) ? "running" : "error" }));
       })
       .finally(() => {
         runPending.current.delete(sessionId);
