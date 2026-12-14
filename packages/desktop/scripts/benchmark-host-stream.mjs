@@ -125,6 +125,14 @@ try {
   // The transport can advertise "ready" while the workbench is still mounting
   // or covered by onboarding. Measure idle reads once the real composer accepts input.
   await textarea.click();
+  // A first-run draft confirms its model only after the digital-human profiles
+  // load; until then Enter keeps the draft unsent. Wait for this workbench's
+  // composer to show the configured model before measuring or sending.
+  await page
+    .locator('[data-chat-variant="main"]')
+    .filter({ has: textarea })
+    .locator('button[data-active-model="trace"]:visible')
+    .waitFor();
   await page.evaluate(async () => {
     const frame = () => new Promise((done) => window.requestAnimationFrame(done));
     await frame();
