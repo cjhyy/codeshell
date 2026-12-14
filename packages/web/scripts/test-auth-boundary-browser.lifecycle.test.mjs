@@ -58,7 +58,10 @@ const names = [
   "current-login-401-after-dialog-close-remains-effective",
 ];
 
-// Independently calculated from frozen clean 40141406c, before lifecycle edits.
+// Callbacks 1, 2 and 4: independently calculated from frozen clean 40141406c, before
+// lifecycle edits. Callback 3: a72c2a036 moved Hub input to session-v2; token-compared
+// against a72c2a036^ (= 40141406c for this callback), its only change is the added
+// `hubSubmit || item.method ===` operand in the cross-login submission count.
 // AST tokens retain every literal/assertion while ignoring only formatting.
 test("the original four Auth operation callbacks and order are unchanged", () => {
   assert.deepEqual(
@@ -66,10 +69,73 @@ test("the original four Auth operation callbacks and order are unchanged", () =>
     [
       [names[0], "529124d66d326cc6922569b7e27265ed608ccff95e359ea8fbcd7eef8f350de9"],
       [names[1], "636decfd11e2fbc2dbae4354078dd4a85603b78b26654a170fff6b25a2248736"],
-      [names[2], "c92c069b54579aec485db324117e348d56386a86276f09304c3a7c41faadb41b"],
+      [names[2], "7b96904beed32e9cddaa10e1a250584d3e572e83b1b70114b6e1960f28ef31e1"],
       [names[3], "1e2cf2100406ddb81802d60734c87e78f51314c23a68a4d9aa85e85fb537fcf9"],
     ],
   );
+});
+
+test("logout callback counts exactly one Hub submitInput or agent/run across login", () => {
+  const declared = all(
+    (node) => ts.isVariableDeclaration(node) && node.name.getText(parsed) === "hubSubmit",
+  );
+  assert.equal(declared.length, 1, "hubSubmit is declared once and never shadowed");
+  assert.equal(declared[0].parent.flags & ts.NodeFlags.Const, ts.NodeFlags.Const);
+  assert.ok(ts.isSourceFile(declared[0].parent.parent.parent), "hubSubmit is module scope");
+  assert.ok(ts.isStringLiteral(declared[0].initializer));
+  assert.equal(declared[0].initializer.text, "session-v2/sessions/submitInput");
+
+  const logout = calls("run")[2];
+  assert.equal(logout.arguments[0].text, names[2]);
+  const counts = [];
+  ts.forEachChild(logout.arguments[1], function visit(node) {
+    if (
+      ts.isCallExpression(node) &&
+      node.expression.getText(parsed) === "assert.equal" &&
+      node.arguments[2]?.getText(parsed) === '"No run replay crosses login"'
+    )
+      counts.push(node);
+    ts.forEachChild(node, visit);
+  });
+  assert.equal(counts.length, 1);
+  const [counted, expected] = counts[0].arguments;
+  assert.ok(ts.isNumericLiteral(expected));
+  assert.equal(expected.text, "1", "New and legacy submissions together occur exactly once");
+  assert.ok(ts.isPropertyAccessExpression(counted) && counted.name.text === "length");
+  const filter = counted.expression;
+  assert.equal(filter.expression.name.text, "filter");
+  const slice = filter.expression.expression;
+  assert.equal(slice.expression.name.text, "slice");
+  assert.equal(slice.expression.expression.getText(parsed), "rpc");
+  assert.deepEqual(
+    slice.arguments.map((arg) => arg.getText(parsed)),
+    ["record.rpcAt"],
+  );
+  const predicate = filter.arguments[0];
+  assert.ok(ts.isArrowFunction(predicate));
+  assert.equal(predicate.parameters.map((p) => p.name.getText(parsed)).join(), "item");
+  const either = predicate.body;
+  assert.equal(either.operatorToken.kind, ts.SyntaxKind.BarBarToken);
+  const methods = [either.left, either.right].map((side) => {
+    assert.equal(side.operatorToken.kind, ts.SyntaxKind.EqualsEqualsEqualsToken);
+    assert.equal(side.left.getText(parsed), "item.method");
+    return side.right.getText(parsed);
+  });
+  assert.deepEqual(methods, ["hubSubmit", '"agent/run"']);
+
+  // The owned Hub only answers the session-v2 submission; legacy agent/run stays unexpected.
+  const hub = declaration("prepareSockets");
+  assert.equal(
+    all(
+      (node) =>
+        ts.isStringLiteral(node) &&
+        node.text === "agent/run" &&
+        node.pos >= hub.pos &&
+        node.end <= hub.end,
+    ).length,
+    0,
+  );
+  assert.match(hub.getText(parsed), /method === hubSubmit &&/);
 });
 
 test("original incognito options and 7s, 1s, 2.5s trusted native-focus budgets remain", () => {
