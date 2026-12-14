@@ -1,3 +1,4 @@
+import type { CodexThreadWriter } from "../external-runtimes/codex/thread-writer.js";
 import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import type {
@@ -54,6 +55,7 @@ export function runWithLines(
 
 export interface DriverRunOpts extends Omit<BuildArgsOpts, "permissionMode"> {
   permissionMode?: PermissionMode;
+  codexThreadWriter?: CodexThreadWriter;
   /** Called once as soon as the external CLI reports its durable session/thread
    *  id. This normally happens near process startup, well before the turn exits. */
   onSessionId?: (sessionId: string) => void;
@@ -378,7 +380,8 @@ export function runAgentOnce(
       // (argv ends with `-`), so adapters that set promptViaStdin get a piped
       // stdin we write the prompt to.
       const viaStdin = adapter.promptViaStdin === true;
-      const child = spawn(opts.command, args, {
+      const writer = adapter.kind === "codex" ? opts.codexThreadWriter : undefined;
+      const spawnOptions: import("node:child_process").SpawnOptions = {
         cwd: opts.cwd,
         env: { ...process.env, PATH: pathWithCommonBins() },
         // Keep the agent in the owning worker/app process group. If that owner
@@ -386,7 +389,11 @@ export function runAgentOnce(
         // a detached group that can keep editing the workspace unseen.
         detached: false,
         stdio: [viaStdin ? "pipe" : "ignore", "pipe", "pipe"],
-      });
+      };
+      const child = writer
+        ? writer.launch(opts.command, args, spawnOptions, opts.resumeSessionId)
+        : spawn(opts.command, args, spawnOptions);
+
       if (child.pid) {
         try {
           opts.onProcess?.(child.pid);
@@ -409,9 +416,19 @@ export function runAgentOnce(
         },
       });
       let reportedSessionId = "";
+      let ownershipError: unknown;
       const reportSessionId = (candidate: unknown): void => {
-        if (reportedSessionId || typeof candidate !== "string" || !candidate.trim()) return;
-        reportedSessionId = candidate.trim();
+        if (ownershipError || typeof candidate !== "string" || !candidate.trim()) return;
+        const id = candidate.trim();
+        try {
+          writer?.bind(id);
+        } catch (error) {
+          ownershipError = error;
+          onAbort();
+          return;
+        }
+        if (reportedSessionId) return;
+        reportedSessionId = id;
         try {
           opts.onSessionId?.(reportedSessionId);
         } catch {
@@ -419,7 +436,7 @@ export function runAgentOnce(
           // listener must never be able to fail the external agent run.
         }
       };
-      reportSessionId(opts.resumeSessionId);
+      if (!writer) reportSessionId(opts.resumeSessionId);
       let settled = false;
       let abortRequested = false;
       let termination: Promise<void> | undefined;
@@ -463,7 +480,7 @@ export function runAgentOnce(
             adapter.kind === "claude" &&
             (data as { type?: unknown } | null | undefined)?.type === "stream_event";
           if (!partialMessage) lines.push(line);
-          if (!reportedSessionId) {
+          if (writer || !reportedSessionId) {
             try {
               reportSessionId(adapter.parseResult([line]).sessionId);
             } catch {
@@ -515,8 +532,9 @@ export function runAgentOnce(
         void (termination ?? Promise.resolve())
           .then(() => {
             const result = runWithLines(adapter, lines, code);
-            finishTrace(result);
             reportSessionId(result.sessionId);
+            if (ownershipError) throw ownershipError;
+            finishTrace(result);
             resolve(result);
           })
           .catch((error) => {

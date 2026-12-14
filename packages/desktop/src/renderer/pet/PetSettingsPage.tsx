@@ -16,6 +16,7 @@ export interface PetSettingsPageProps {
   onBack: () => void;
   activeModelKey: string | null;
   modelOptions: ModelOption[];
+  onModelPickerOpenChange?: (open: boolean) => void;
   hasModelOverride: boolean;
   onSelectModel: (option: ModelOption) => void;
   onResetModel: () => void;
@@ -44,6 +45,7 @@ export function PetSettingsPage({
   onBack,
   activeModelKey,
   modelOptions,
+  onModelPickerOpenChange,
   hasModelOverride,
   onSelectModel,
   onResetModel,
@@ -84,6 +86,7 @@ export function PetSettingsPage({
               appearance={presence?.appearance}
               activeModelKey={activeModelKey}
               modelOptions={modelOptions}
+              onModelPickerOpenChange={onModelPickerOpenChange}
               hasModelOverride={hasModelOverride}
               onSelectModel={onSelectModel}
               onResetModel={onResetModel}
@@ -100,7 +103,11 @@ export function PetSettingsPage({
             />
           )}
           {section === "memory" && (
-            <MemorySection onOpenMemoryCenter={onOpenMemoryCenter} modelOptions={modelOptions} />
+            <MemorySection
+              onOpenMemoryCenter={onOpenMemoryCenter}
+              modelOptions={modelOptions}
+              onModelPickerOpenChange={onModelPickerOpenChange}
+            />
           )}
           {section === "connections" && <ChatGatewayPanel />}
         </>

@@ -79,7 +79,7 @@ export function connectExternalRuntimeControl(
         else activeOwners.delete(input.sessionId);
         changed?.(input.sessionId, input.active, input.ownerId);
       }
-      if (method === "input/accepted" && typeof input === "string") callbacks.inputAccepted(input);
+      if (method === "input/accepted") callbacks.observeInputAccepted(input);
       if (method === "view" && record(input) && typeof input.sessionId === "string")
         mirror.apply(input.sessionId, input.view as ExternalRuntimeSessionView | undefined);
     },
@@ -90,7 +90,11 @@ export function connectExternalRuntimeControl(
     ...args: Parameters<ExternalRuntimeMethods[K]>
   ): Promise<Awaited<ReturnType<ExternalRuntimeMethods[K]>>> {
     const candidate =
-      prepareStart && (method === "ensure" || method === "ensureContinuation")
+      prepareStart &&
+      (method === "ensure" ||
+        method === "ensureContinuation" ||
+        method === "lookupSubmission" ||
+        method === "prepareSubmission")
         ? await prepareStart(args[0] as ExternalRuntimeStartRequest, lifetime.signal)
         : undefined;
     try {

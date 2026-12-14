@@ -6,6 +6,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import type { DigitalHumanProfileEntry } from "./types";
+import { runRuntimeScenario, runtimeEditorProps } from "./DigitalHumanEditorRuntime.scenarios";
 
 ensureMiniDom();
 const scenario = process.argv[2];
@@ -167,6 +168,8 @@ let editorProps: React.ComponentProps<typeof DigitalHumanEditorDialog> = {
   },
   onSave: (value) => saved.push(value),
 };
+if (scenario.startsWith("runtime-"))
+  editorProps = { ...editorProps, ...runtimeEditorProps(scenario, profile) };
 const render = () => update(() => root.render(<DigitalHumanEditorDialog {...editorProps} />));
 async function skillsTab() {
   const nav = find((node) => node.tagName === "NAV");
@@ -194,7 +197,21 @@ async function switchProfile() {
 }
 try {
   await render();
-  if (scenario === "prototype-sources") {
+  if (scenario.startsWith("runtime-")) {
+    await runRuntimeScenario(scenario, {
+      container,
+      saved,
+      openChanges,
+      confirmCount: () => confirmCount,
+      nodes,
+      props,
+      textOf,
+      update,
+      change,
+      submit,
+      requestClose: (open) => requestClose(open),
+    });
+  } else if (scenario === "prototype-sources") {
     await skillsTab();
     const sourceInputs = () =>
       nodes(container).filter((node) =>

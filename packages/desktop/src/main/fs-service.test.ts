@@ -129,7 +129,13 @@ describe("descriptor-bound workspace reads", () => {
     await writeFile(target, "outside fixture");
     const original = fs.open;
     const open = spyOn(fs, "open").mockImplementation(async (...args) => {
-      if (args[0] === file) {
+      const [path] = args;
+      if (
+        path === file ||
+        (typeof path === "string" &&
+          path.startsWith("/proc/self/fd/") &&
+          path.endsWith("/file.txt"))
+      ) {
         await fs.unlink(file);
         await symlink(target, file);
       }

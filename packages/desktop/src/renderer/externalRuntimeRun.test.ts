@@ -51,6 +51,37 @@ describe("runExternalRuntimeTurn", () => {
     expect(sends.map((s) => s.text)).toEqual(["one", "two"]);
   });
 
+  test("checks a described Claude launch before each input and only sends against that result", async () => {
+    const starts: string[] = [];
+    const sends: Array<[string | undefined, string | undefined, string]> = [];
+    const modelKey = "external-runtime/claude-stream-json/local-claude/fixture";
+    const { impl } = bridge({
+      start: async ({ modelKey }) => {
+        starts.push(modelKey);
+        if (starts.length === 2) return { ok: false, text: "upgrade required" };
+        return {
+          kind: "claude-code",
+          runtimeSessionId: "same-thread",
+          tools: [],
+          submissionTarget: starts.length === 1 ? "old" : "renewed",
+        };
+      },
+      send: async ({ submissionTarget, clientMessageId, text }) => {
+        sends.push([submissionTarget, clientMessageId, text]);
+      },
+    });
+    const turn = (text: string) =>
+      runExternalRuntimeTurn({ ...base, modelKey, text, clientMessageId: text, runtime: impl });
+    expect(await turn("warm")).toMatchObject({ ok: true });
+    expect(await turn("low")).toMatchObject({ ok: false, startupFailed: true });
+    expect(await turn("first after upgrade")).toMatchObject({ ok: true });
+    expect(starts).toEqual([modelKey, modelKey, modelKey]);
+    expect(sends).toEqual([
+      ["old", "warm", "warm"],
+      ["renewed", "first after upgrade", "first after upgrade"],
+    ]);
+  });
+
   test("asks main to start again after it reported the runtime stopped", async () => {
     // A Panel App submission can replace the runtime from main with its own
     // configuration. Keeping the old binding would send later chat turns into
@@ -199,13 +230,26 @@ describe("runExternalRuntimeTurn", () => {
     });
 
     const failed = await runExternalRuntimeTurn({ ...base, text: "one", runtime: impl });
-    expect(failed.ok).toBe(false);
+    expect(failed).toMatchObject({ ok: false, startupFailed: true });
     expect(failed.text).toMatch(/codex not found/);
     expect(sends).toHaveLength(0);
 
     const second = await runExternalRuntimeTurn({ ...base, text: "two", runtime: impl });
     expect(second.ok).toBe(true);
     expect(attempt).toBe(2);
+  });
+
+  test("a failed start from a retired runtime is not a retryable startup outcome", async () => {
+    let rejectStart!: (error: Error) => void;
+    const result = new Promise<never>((_, reject) => { rejectStart = reject; });
+    const { impl, sends } = bridge({ start: () => result });
+    const running = runExternalRuntimeTurn({ ...base, text: "old", runtime: impl });
+    await Promise.resolve();
+    forgetExternalRuntimeSession("sess-1");
+    rejectStart(new Error("workspace disappeared after cancellation"));
+    expect(await running).toMatchObject({ ok: false, reason: "external_runtime_error" });
+    expect((await running).startupFailed).toBeUndefined();
+    expect(sends).toEqual([]);
   });
 
   test("a send failure is reported rather than thrown", async () => {

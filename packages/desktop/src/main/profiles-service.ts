@@ -22,6 +22,11 @@ import {
 } from "./profile-requirements-service.js";
 import { probeProfileTools } from "./profile-tool-probe.js";
 import {
+  parseExternalRuntimeProfileChoice,
+  persistedProfileChoice,
+  profileChoiceKey,
+} from "./external-runtime-profile-choice.js";
+import {
   activateWorkspaceProfile,
   addHumanRepo,
   deactivateWorkspaceProfile,
@@ -274,7 +279,7 @@ export function importReviewedProfileDefinition(
   // Match the editor save path: overwriting the active project default must
   // refresh its persisted capability snapshot, otherwise the new definition
   // is visible in the library while the project keeps running the old Skills.
-  saveProfile(reviewed.profile, cwd, beforeCommit);
+  saveProfile(importedProfileDefinition(reviewed.profile), cwd, beforeCommit);
   reviewedProfileImports.delete(input.reviewToken);
   return { ok: true, name: reviewed.profile.name, label: reviewed.profile.label };
 }
@@ -342,6 +347,20 @@ export interface ProfileListEntry {
   portableMemory: boolean;
   exclusiveCapabilities: boolean;
   version: string | undefined;
+  runtime?: WorkspaceProfile["runtime"];
+  runtimeHint?: WorkspaceProfile["runtimeHint"];
+  permissionCeiling?: WorkspaceProfile["permissionCeiling"];
+}
+
+/**
+ * An imported or catalog definition may suggest a runtime, but only the local
+ * user approves one: the suggestion is kept as an inert hint. The permission
+ * ceiling stays, because it can only narrow.
+ */
+export function importedProfileDefinition<T extends Partial<WorkspaceProfile>>(profile: T): T {
+  const { runtime, runtimeHint, ...rest } = profile;
+  const hint = runtime ?? runtimeHint;
+  return { ...rest, ...(hint ? { runtimeHint: hint } : {}) } as T;
 }
 
 export function listProfiles(cwd?: string): ProfileListEntry[] {
@@ -364,6 +383,9 @@ export function listProfiles(cwd?: string): ProfileListEntry[] {
     portableMemory: profile.portableMemory,
     exclusiveCapabilities: profile.exclusiveCapabilities,
     version: profile.version,
+    ...(profile.runtime ? { runtime: profile.runtime } : {}),
+    ...(profile.runtimeHint ? { runtimeHint: profile.runtimeHint } : {}),
+    ...(profile.permissionCeiling ? { permissionCeiling: profile.permissionCeiling } : {}),
   }));
 }
 
@@ -393,7 +415,26 @@ export function setSessionWorkspaceProfile(
   sessionId: string,
   profileName: string,
   beforeCommit?: () => void,
+  profileChoice?: unknown,
 ): { persisted: boolean } {
+  if (profileChoice !== undefined) {
+    // Three-state choice: validated before any read, never touches the project default.
+    const choice = parseExternalRuntimeProfileChoice(profileChoice)!;
+    if (choice.kind === "profile" && readWorkspaceProfile(choice.name)?.name !== choice.name) {
+      throw new Error(`Digital human "${choice.name}" does not exist`);
+    }
+    const sessions = new SessionManager();
+    const state = sessions.exists(sessionId) ? sessions.readSessionState(sessionId) : null;
+    if (!state) return { persisted: false };
+    if (state.kind !== undefined && state.kind !== "work") {
+      throw new Error(`session kind ${state.kind} cannot bind a workspace profile`);
+    }
+    if (profileChoiceKey(persistedProfileChoice(state)) === profileChoiceKey(choice)) {
+      return { persisted: true };
+    }
+    sessions.setSessionProfileChoice(sessionId, choice, beforeCommit);
+    return { persisted: true };
+  }
   // Empty string = unbind. Binding was one-way before: once a Session had a
   // digital human you could only swap it for another, never go back to the
   // plain project default.
@@ -448,12 +489,18 @@ export function installCatalogProfile(name: string, beforeCommit?: () => void): 
   const bundled = DIGITAL_HUMAN_CATALOG.find((candidate) => candidate.name === name);
   if (bundled) {
     const { category: _c, tags: _t, samplePrompts: _s, ...profile } = bundled;
-    saveWorkspaceProfile({ ...profile, basePreset: "general" }, beforeCommit);
+    saveWorkspaceProfile(
+      importedProfileDefinition({ ...profile, basePreset: "general" }),
+      beforeCommit,
+    );
     return;
   }
   const fromRepo = readAllHumanRepoEntries().entries.find((entry) => entry.profile.name === name);
   if (!fromRepo) throw new Error(`Unknown digital human catalog entry "${name}"`);
-  saveWorkspaceProfile({ ...fromRepo.profile, basePreset: "general" }, beforeCommit);
+  saveWorkspaceProfile(
+    importedProfileDefinition({ ...fromRepo.profile, basePreset: "general" }),
+    beforeCommit,
+  );
 }
 
 /** 添加一个数字人仓库（克隆/更新）。会写磁盘并访问网络。 */

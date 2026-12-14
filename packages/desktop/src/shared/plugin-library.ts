@@ -1,4 +1,8 @@
 import type {
+  NativePluginCoreCapability,
+  NativePluginHostCapability,
+} from "@cjhyy/code-shell-core";
+import type {
   previewLocalPluginForUi,
   installLocalPluginForUi,
 } from "../main/marketplace-service.js";
@@ -42,7 +46,21 @@ type Approval<
   input: { installKey: string };
   result: Result<(typeof import("@cjhyy/code-shell-core"))[K]>;
 };
+export type NativePluginCapabilityDecision = {
+  installKey: string;
+  expectedDigest: string;
+  grant: boolean;
+} & (
+  | { scope: "core"; capability: NativePluginCoreCapability }
+  | { scope: "host"; capability: NativePluginHostCapability }
+);
+
+export type PluginApprovalArgs =
+  | [action: "approve" | "revoke", installKey: string]
+  | [action: "nativeCapability", decision: NativePluginCapabilityDecision];
+
 export interface MarketplaceChanges {
+  "plugins/nativeCapability": { input: NativePluginCapabilityDecision; result: void };
   "plugins/approve": Approval<"approvePlugin">;
   "plugins/revoke": Approval<"revokePlugin">;
   "plugins/approveHooks": Approval<"approvePluginHooks">;

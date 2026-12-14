@@ -6,6 +6,10 @@ import type {
 } from "@cjhyy/code-shell-pet";
 import path from "node:path";
 import { modelStopNotice } from "../../shared/model-stop.js";
+import {
+  externalRuntimeModelKeyFromProvider,
+  parseExternalRuntimeModelKey,
+} from "../../shared/external-runtime-models.js";
 import type { DiskSessionMeta } from "@cjhyy/code-shell-server/storage";
 import { isDesktopSessionId, type ListSessions } from "../../shared/disk-session-query.js";
 
@@ -19,6 +23,8 @@ export type DesktopPetWorkerState =
 export interface DesktopPetSession {
   agentSessionId: string;
   title?: string;
+  /** Display label from the last persisted model/provider, when available. */
+  modelLabel?: string;
   workspaceDisplayName?: string;
   runState: PetSessionProjection["runState"];
   phase?: PetSessionProjection["phase"];
@@ -144,6 +150,15 @@ function isQuickChatSessionId(sessionId: string): boolean {
   return sessionId.startsWith("qchat-");
 }
 
+/** Shared eligibility for ordinary sessions in the workbench and read directory. */
+export function isMimiCatalogSession(session: DiskSessionMeta): boolean {
+  return (
+    !isQuickChatSessionId(session.engineSessionId) &&
+    !session.parentSessionId &&
+    session.origin !== "subagent"
+  );
+}
+
 function bounded(value: string | undefined, maximum: number): string | undefined {
   if (!value) return undefined;
   return value.length > maximum ? `${value.slice(0, maximum - 1)}…` : value;
@@ -173,6 +188,7 @@ function diskProjection(session: DiskSessionMeta, observedAt: number): DesktopPe
     runId: session.runId,
     clientMessageId: session.clientMessageId,
     title: bounded(session.title, MAX_TITLE_LENGTH),
+    modelLabel: diskModelLabel(session),
     workspaceDisplayName: session.cwd ? bounded(path.basename(session.cwd), 80) : undefined,
     runState: terminal ? "terminal" : "dormant",
     queueDepth: 0,
@@ -193,6 +209,17 @@ function diskProjection(session: DiskSessionMeta, observedAt: number): DesktopPe
       : undefined,
     freshness: { source: "disk", observedAt, workerState: "reclaimed" },
   };
+}
+
+function diskModelLabel({ provider, model }: DiskSessionMeta): string | undefined {
+  const runtime = parseExternalRuntimeModelKey(
+    externalRuntimeModelKeyFromProvider(provider, model),
+  );
+  if (runtime?.kind === "codex") return "Codex";
+  if (runtime?.kind === "claude-code") return "Claude Code";
+  const label = model?.trim();
+  if (!label || /[^\p{L}\p{N}._:@/+ -]/u.test(label)) return undefined;
+  return Array.from(label).length > 80 ? `${Array.from(label).slice(0, 79).join("")}…` : label;
 }
 
 function safeSession(session: PetSessionProjection): DesktopPetSession {
@@ -514,12 +541,7 @@ export class PetStateAggregator {
         // boundary too so alternate/older catalog providers cannot leak them
         // into Mimi's durable view.
         newHighWater = Math.max(newHighWater, session.updatedAt);
-        if (
-          isQuickChatSessionId(session.engineSessionId) ||
-          session.parentSessionId ||
-          session.origin === "subagent"
-        )
-          continue;
+        if (!isMimiCatalogSession(session)) continue;
         next.set(session.engineSessionId, diskProjection(session, observedAt));
       }
       cursor = page.nextCursor ?? undefined;
@@ -705,6 +727,7 @@ export class PetStateAggregator {
     return {
       ...session,
       title: session.title ?? durable?.title,
+      modelLabel: durable?.modelLabel,
       workspaceDisplayName: session.workspaceDisplayName ?? durable?.workspaceDisplayName,
       ...(reconciledCompletionKind
         ? {

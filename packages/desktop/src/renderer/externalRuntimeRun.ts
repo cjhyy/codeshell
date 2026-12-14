@@ -12,7 +12,10 @@
  * this narrow.
  */
 import type { InputAttachmentMeta } from "../preload/types";
+import { requiresExternalRuntimeTurnStart } from "../shared/external-runtime-models.js";
 import type { Message } from "./types";
+
+type ProfileChoice = import("@cjhyy/code-shell-core").SessionState["profileChoice"];
 
 /** The subset of the preload surface this needs. Injected for testability. */
 export interface ExternalRuntimeBridge {
@@ -26,16 +29,28 @@ export interface ExternalRuntimeBridge {
     initialContext?: string;
     developerInstructions?: string;
     workspaceProfile?: string;
-  }): Promise<{ kind: string; runtimeSessionId: string | null; tools: string[] }>;
+    profileChoice?: ProfileChoice;
+  }): Promise<
+    | {
+        ok?: true;
+        kind: string;
+        runtimeSessionId: string | null;
+        tools: string[];
+        submissionTarget?: string;
+        profileSwitch?: "changed" | "legacy";
+      }
+    | { ok: false; code?: string; text?: string }
+  >;
   send(payload: {
     sessionId: string;
     text: string;
+    submissionTarget?: string;
     goal?: string;
     disableGoal?: boolean;
     goalReplyKey?: string;
     clientMessageId?: string;
     attachments?: InputAttachmentMeta[];
-  }): Promise<{ ok: boolean; reason?: string; text?: string; streamed?: boolean } | void>;
+  }): Promise<ExternalRuntimeRunResult | void>;
 }
 
 export interface ExternalRuntimeTurnArgs {
@@ -59,6 +74,8 @@ export interface ExternalRuntimeTurnArgs {
   sessionContextKey?: string;
   /** Digital human selected for this Session; Main pins it on the canonical Session. */
   workspaceProfile?: string;
+  /** Three-state choice (inherit / none / named); wins over `workspaceProfile`. */
+  profileChoice?: ProfileChoice;
   runtime: ExternalRuntimeBridge;
 }
 
@@ -68,18 +85,22 @@ export interface ExternalRuntimeTurnArgs {
  */
 export interface ExternalRuntimeRunResult {
   ok: boolean;
+  code?: string;
   reason?: string;
   text?: string;
   streamed?: boolean;
 }
 
+type ExternalRuntimeTurnResult = ExternalRuntimeRunResult & {
+  startupFailed?: true;
+  /** The Host left an older persona thread behind for this start. */
+  profileSwitch?: "changed" | "legacy";
+};
+
 /**
- * Sessions already started on this runtime, so a follow-up turn does not
- * restart the process and lose its context.
- *
- * Keyed by session id. `start` is idempotent in the service (it closes and
- * replaces), which is exactly what must NOT happen mid-conversation: a restart
- * would drop the runtime's own thread and the user would silently lose history.
+ * Cache matching starts for runtimes that can keep using their connection.
+ * Described Claude runtimes ask the Host to ensure the session each turn
+ * because the next print process needs a current launch admission.
  *
  * This renderer cache is deliberately in-memory. Desktop persists the real
  * runtime thread binding beside the canonical Session transcript, so after an
@@ -87,7 +108,7 @@ export interface ExternalRuntimeRunResult {
  * bounded transcript handoff supplied by the renderer). Keeping this map
  * durable as well would create a second, stale source of truth.
  */
-const startedSessions = new Map<string, string>();
+const startedSessions = new Map<string, { configurationKey: string; submissionTarget?: string }>();
 /** Serializes the renderer's start-if-needed + send transaction per session. */
 const turnTails = new Map<string, Promise<void>>();
 /** Invalidates queued/in-flight cache updates when a session is forgotten. */
@@ -99,11 +120,18 @@ export const MAX_HANDOFF_CHARS = 48_000;
 const SUMMARY_PREFIX = "BACKGROUND SUMMARY OF THE PREVIOUS SESSION: ";
 
 /** Bounded renderer projection used only when no durable runtime thread resumes. */
-export function buildExternalRuntimeHandoff(messages: readonly Message[]): string | undefined {
+export function buildExternalRuntimeHandoff(
+  messages: readonly Message[],
+  currentClientMessageId?: string,
+): string | undefined {
   const lines = messages.flatMap((message): string[] => {
     switch (message.kind) {
       case "user":
-        return [`USER: ${message.text}`];
+        // Optimistic, echoed and recovered rows can share this submission's
+        // identity. The current input travels separately from the prior turns.
+        return currentClientMessageId && message.clientMessageId === currentClientMessageId
+          ? []
+          : [`USER: ${message.text}`];
       case "assistant":
         return message.text ? [`ASSISTANT: ${message.text}`] : [];
       case "system":
@@ -189,7 +217,7 @@ export function resolveRunSessionId(
  */
 export function runExternalRuntimeTurn(
   args: ExternalRuntimeTurnArgs,
-): Promise<ExternalRuntimeRunResult> {
+): Promise<ExternalRuntimeTurnResult> {
   const { sessionId } = args;
   const epoch = sessionEpochs.get(sessionId) ?? 0;
   const previous = turnTails.get(sessionId) ?? Promise.resolve();
@@ -226,10 +254,13 @@ async function runExternalRuntimeTurnExclusive(
     developerInstructions,
     sessionContextKey,
     workspaceProfile,
+    profileChoice,
     runtime,
   }: ExternalRuntimeTurnArgs,
   epoch: number,
-): Promise<ExternalRuntimeRunResult> {
+): Promise<ExternalRuntimeTurnResult> {
+  let starting = false;
+  let profileSwitch: "changed" | "legacy" | undefined;
   try {
     if ((sessionEpochs.get(sessionId) ?? 0) !== epoch) {
       return {
@@ -250,9 +281,12 @@ async function runExternalRuntimeTurnExclusive(
       developerInstructions,
       sessionContextKey,
       workspaceProfile,
+      profileChoice,
     });
-    if (startedSessions.get(sessionId) !== configurationKey) {
-      await runtime.start({
+    let started = startedSessions.get(sessionId);
+    if (started?.configurationKey !== configurationKey || requiresExternalRuntimeTurnStart(modelKey)) {
+      starting = true;
+      const result = await runtime.start({
         sessionId,
         cwd,
         modelKey,
@@ -261,7 +295,7 @@ async function runExternalRuntimeTurnExclusive(
         ...(hasGoal !== undefined ? { hasGoal } : {}),
         ...(initialContext ? { initialContext } : {}),
         ...(developerInstructions ? { developerInstructions } : {}),
-        ...(workspaceProfile ? { workspaceProfile } : {}),
+        ...(profileChoice ? { profileChoice } : workspaceProfile ? { workspaceProfile } : {}),
       });
       if ((sessionEpochs.get(sessionId) ?? 0) !== epoch) {
         return {
@@ -270,11 +304,19 @@ async function runExternalRuntimeTurnExclusive(
           text: "External runtime session was closed while it was starting.",
         };
       }
-      startedSessions.set(sessionId, configurationKey);
+      if (result.ok === false) {
+        startedSessions.delete(sessionId);
+        return { ...result, reason: "external_runtime_error", startupFailed: true };
+      }
+      started = { configurationKey, submissionTarget: result.submissionTarget };
+      profileSwitch = result.profileSwitch;
+      startedSessions.set(sessionId, started);
+      starting = false;
     }
     const result = await runtime.send({
       sessionId,
       text,
+      ...(started.submissionTarget ? { submissionTarget: started.submissionTarget } : {}),
       ...(goal !== undefined ? { goal } : {}),
       ...(disableGoal !== undefined ? { disableGoal } : {}),
       ...(goalReplyKey ? { goalReplyKey } : {}),
@@ -284,13 +326,20 @@ async function runExternalRuntimeTurnExclusive(
     if (result && !result.ok && (sessionEpochs.get(sessionId) ?? 0) === epoch) {
       startedSessions.delete(sessionId);
     }
-    return result ?? { ok: true };
+    const turn = result ?? { ok: true };
+    return profileSwitch ? { ...turn, profileSwitch } : turn;
   } catch (error) {
     // A failed start leaves no usable session — drop the binding so the next
     // attempt retries the start instead of sending into a runtime that is not
     // there.
-    if ((sessionEpochs.get(sessionId) ?? 0) === epoch) startedSessions.delete(sessionId);
+    const ownsSession = (sessionEpochs.get(sessionId) ?? 0) === epoch;
+    if (ownsSession) startedSessions.delete(sessionId);
     const message = error instanceof Error ? error.message : String(error);
-    return { ok: false, reason: "external_runtime_error", text: message };
+    return {
+      ok: false,
+      reason: "external_runtime_error",
+      text: message,
+      ...(starting && ownsSession ? { startupFailed: true } : {}),
+    };
   }
 }

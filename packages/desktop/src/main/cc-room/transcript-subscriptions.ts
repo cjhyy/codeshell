@@ -24,7 +24,8 @@ import {
   type HistoryMessage,
   type SessionTailEvent,
 } from "@cjhyy/code-shell-capability-coding/orchestration";
-import type { RoomKind, RoomManager, RoomMessage } from "@cjhyy/code-shell-server/mobile-remote";
+import type { CcTranscriptSnapshot } from "@cjhyy/code-shell-core";
+import type { RoomKind, RoomManager, RoomMessage } from "@cjhyy/code-shell-host/external-rooms";
 import { TranscriptCheckpointStore, type TranscriptCheckpoint } from "./transcript-checkpoints.js";
 
 /** Host composition stays with the follower; Electron window custody stays in Main. */
@@ -35,6 +36,7 @@ export function createRoomTranscriptSubscriptions(options: {
     | "beginTranscriptFollow"
     | "endTranscriptFollow"
     | "latestSeq"
+    | "getTranscriptActivity"
     | "ingestTranscriptMessages"
   >;
   checkpointDir: string;
@@ -47,6 +49,8 @@ export function createRoomTranscriptSubscriptions(options: {
     onStart: (roomId) => roomManager.beginTranscriptFollow(roomId),
     onStop: (roomId) => roomManager.endTranscriptFollow(roomId),
     roomCursor: (roomId) => roomManager.latestSeq(roomId),
+    roomActivity: (target, throughSeq) =>
+      roomManager.getTranscriptActivity(target.roomId, target.sessionId, throughSeq),
     onMessages: (roomId, messages) => roomManager.ingestTranscriptMessages(roomId, messages),
     onFailure: (roomId, message) => {
       broadcast({ type: "room.recovery", roomId, message });
@@ -64,11 +68,8 @@ export interface TranscriptSubscribeRequest extends TranscriptTarget {
   subscriberId: string;
   limit: number;
 }
-export interface TranscriptSubscriptionSnapshot {
-  active: boolean;
+export interface TranscriptSubscriptionSnapshot extends CcTranscriptSnapshot {
   messages: HistoryMessage[];
-  hasMore: boolean;
-  totalCount: number;
   /** Index of messages[0] in the full transcript parse (earlier-page cursor). */
   startIndex: number;
   /** Room-local boundary; never a native Session or Run cursor. */
@@ -79,6 +80,7 @@ export interface TranscriptSubscriptionOptions {
   onStart(roomId: string): void;
   onStop(roomId: string): void;
   roomCursor(roomId: string): number;
+  roomActivity?(target: TranscriptTarget, throughSeq: number): CcTranscriptSnapshot["roomActivity"];
   onMessages(roomId: string, messages: RoomMessageInput[]): void;
   /** Production supplies owned Host state; tests may deliberately use RAM only. */
   checkpointDir?: string;
@@ -176,10 +178,10 @@ export class TranscriptSubscriptionManager {
     let record = this.follows.get(request.roomId);
     if (record) {
       this.drain(record);
-      const snapshot = recentSnapshot(record.history, request.limit);
+      const snapshot = this.snapshot(record, request.limit);
       record.subscribers.add(request.subscriberId);
       this.roomBySubscriber.set(request.subscriberId, request.roomId);
-      return { active: true, ...snapshot, roomCursor: this.opts.roomCursor(request.roomId) };
+      return snapshot;
     }
     const file = this.resolveFile(request);
     if (!file) throw new Error("external transcript is missing");
@@ -267,15 +269,24 @@ export class TranscriptSubscriptionManager {
       // output appended while nobody followed is read from the same offset.
       // Room persistence deduplicates the actual incarnation/line/event coordinates.
       this.drain(record);
-      const snapshot = recentSnapshot(record.history, request.limit);
-      const roomCursor = this.opts.roomCursor(request.roomId);
+      const snapshot = this.snapshot(record, request.limit);
       watchFile(file, { interval: this.pollIntervalMs, persistent: false }, listener);
       this.drain(record);
-      return { active: true, ...snapshot, roomCursor };
+      return snapshot;
     } catch (error) {
       this.stopRecord(record);
       throw error;
     }
+  }
+  private snapshot(record: FollowRecord, limit: number): TranscriptSubscriptionSnapshot {
+    const roomCursor = this.opts.roomCursor(record.roomId);
+    const roomActivity = this.opts.roomActivity?.(record, roomCursor);
+    return {
+      active: true,
+      ...recentSnapshot(record.history, limit),
+      roomCursor,
+      ...(roomActivity?.length ? { roomActivity } : {}),
+    };
   }
   unsubscribe(subscriberId: string, roomId: string): void {
     if (this.roomBySubscriber.get(subscriberId) === roomId)

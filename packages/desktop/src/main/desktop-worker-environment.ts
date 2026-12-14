@@ -15,7 +15,6 @@ export const desktopWorkerEntry = require.resolve("@cjhyy/code-shell-core/bin/ag
 // are linked only under packages/desktop/node_modules (Pet is one of them).
 // Passing absolute import URLs keeps development and packaged resolution
 // identical; the worker's loader fails loud on a missing module.
-const codingModule = import.meta.resolve("@cjhyy/code-shell-capability-coding");
 const petCapabilityModule = import.meta.resolve("@cjhyy/code-shell-pet/capability");
 
 /** Re-read workspace capabilities for each newly spawned worker. */
@@ -36,9 +35,10 @@ export function buildDesktopWorkerEnvironment(): NodeJS.ProcessEnv {
     CODE_SHELL_OPERATION_BATCH_ACCESS: "host",
     // This bridge handles workspace switches and authoritative Session runs.
     CODE_SHELL_WORKSPACE_ACCESS: "host",
+    CODE_SHELL_DESKTOP_ROOM_PROCESSES: join(app.getPath("userData"), "mobile-remote", "room-processes"),
     ...composeWorkerModuleEnv(
       {
-        coding: codingModule,
+        coding: pathToFileURL(join(app.getAppPath(), "out/main/coding-capability-module.mjs")).href,
         pet: petCapabilityModule,
         links: pathToFileURL(join(app.getAppPath(), "out/main/link-provider-module.mjs")).href,
       },

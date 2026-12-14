@@ -1,11 +1,22 @@
+import type { WorkspaceVersionRequest } from "../shared/workspace-runtime-version.js";
+
+type ExternalStartReceipt = {
+  kind: string;
+  runtimeSessionId: string | null;
+  tools: string[];
+  submissionTarget?: string;
+  profileSwitch?: "changed" | "legacy";
+};
 import type { WorkbenchEdits, WorkbenchEdit } from "../shared/workbench-edits.js";
 import { createWorkbenchRooms } from "./workbench-rooms.js";
 import { createCcRoomReads } from "./cc-room-reads.js";
+import { createRuntimeSettingsApi, subscribeRuntimeCatalog } from "./runtime-settings-api.js";
 import { createConfigurationReads } from "./configuration-reads.js";
 import { DesktopHostIpc } from "../shared/desktop-host-protocol";
 import { isDesktopAgentMethod } from "../shared/desktop-agent-methods";
 import type { TerminalCommands } from "../shared/pty.js";
 import { DesktopHostClient, desktopHostRoutes, routeLocalProviders } from "./desktop-host-client";
+import { persistentSessionInputAttempts } from "./session-input-attempts";
 import { accountFeaturesApi } from "./account-features-api.js";
 import { createOperationBatchApi } from "./operation-batch-api.js";
 import { desktopPreferenceApi } from "./account-preferences.js";
@@ -554,8 +565,10 @@ ipcRenderer.on("externalRuntime:approvalResolved", (_e, payload: { requestId?: u
 
 const desktopHost =
   process.isMainFrame && process.argv.includes("--codeshell-desktop-host")
-    ? new DesktopHostClient(undefined, (data) =>
-        ipcRenderer.send("desktop:log", { msg: "desktop_host.read_queue", data }),
+    ? new DesktopHostClient(
+        undefined,
+        (data) => ipcRenderer.send("desktop:log", { msg: "desktop_host.read_queue", data }),
+        persistentSessionInputAttempts(indexedDB),
       )
     : undefined;
 
@@ -577,6 +590,27 @@ function externalRequest<T>(
 ): Promise<T> {
   const legacy = () => ipcRenderer.invoke(externalLegacyChannels[method], ...legacyArgs);
   return desktopHost ? desktopHost.externalRuntime<T>(method, params, legacy) : legacy();
+}
+
+function externalModels(
+  refresh?: boolean,
+  modelKey?: string,
+  target?: RendererConfigurationTarget,
+  presentationOnly?: true,
+) {
+  if (target !== undefined) {
+    // A workspace query requires the document's authorized Host port.
+    return desktopHost?.externalRuntime<ExternalRuntimeModelEntry[]>(
+      "external/models",
+      { refresh, modelKey, target, ...(presentationOnly ? { presentationOnly } : {}) },
+      async () => [],
+    ) ?? Promise.resolve([]);
+  }
+  if (modelKey !== undefined)
+    return externalRequest<ExternalRuntimeModelEntry[]>("external/models", { modelKey }, false, modelKey);
+  return refresh === true
+    ? externalRequest<ExternalRuntimeModelEntry[]>("external/models", { refresh: true }, true)
+    : externalRequest<ExternalRuntimeModelEntry[]>("external/models", {});
 }
 
 const configurationHost = desktopHostRoutes.configuration === "host" ? desktopHost : undefined;
@@ -625,6 +659,17 @@ if (desktopHost) {
 
 contextBridge.exposeInMainWorld("codeshell", {
   ...(desktopHost && {
+    sessionV2: {
+      initialize: () => desktopHost.initializeSessionV2(),
+      listProjects: desktopHost.sessionV2.listProjects.bind(desktopHost.sessionV2),
+      listSessions: desktopHost.sessionV2.listSessions.bind(desktopHost.sessionV2),
+      readOutput: desktopHost.sessionV2.readOutput.bind(desktopHost.sessionV2),
+      readItem: desktopHost.sessionV2.readItem.bind(desktopHost.sessionV2),
+      output: desktopHost.sessionV2.output.bind(desktopHost.sessionV2),
+      resolveSession: desktopHost.sessionV2.resolveSession.bind(desktopHost.sessionV2),
+      submitInput: desktopHost.sessionV2.submitInput.bind(desktopHost.sessionV2),
+      getInputReceipt: desktopHost.sessionV2.getInputReceipt.bind(desktopHost.sessionV2),
+    },
     onDesktopHostStatus: (cb: (status: DesktopHostStatus) => void) => desktopHost.subscribe(cb),
   }),
   ...createNotificationNavigationApi(ipcRenderer),
@@ -680,6 +725,7 @@ contextBridge.exposeInMainWorld("codeshell", {
       planMode?: boolean;
       behaviorMode?: "quickChatRestricted";
       workspaceProfile?: string;
+      profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
       /** Standing brief injected as system context (see SessionState.sessionBrief). */
       sessionBrief?: string;
       sessionMessageTargets?: Array<{
@@ -698,7 +744,11 @@ contextBridge.exposeInMainWorld("codeshell", {
     // minutes). The Stop button (agent/cancel) is the abort path, not a clock.
     // Resolve the RunResult itself (the external runtime's shape) and reject an
     // error reply, such as Main's configuration gate, so the caller shows it.
-    rpc("agent/run", { task, ...(opts ?? {}) }, 0).then(rpcResult<RunResult>),
+    desktopHost && agentCommandsHost
+      ? desktopHost.submitWorkInput("native", { task, ...(opts ?? {}) }, () =>
+          rpc("agent/run", { task, ...(opts ?? {}) }, 0).then(rpcResult<RunResult>),
+        )
+      : rpc("agent/run", { task, ...(opts ?? {}) }, 0).then(rpcResult<RunResult>),
   /**
    * Cancel a session's running turn. sessionId is required for the
    * multi-session worker; legacy callers that omitted it routed through
@@ -1173,6 +1223,10 @@ contextBridge.exposeInMainWorld("codeshell", {
   ) => ipcRenderer.invoke("profiles:adoptSwitch", target, name, expectedRevision),
   setSessionWorkspaceProfile: (sessionId: string, profileName: string) =>
     ipcRenderer.invoke("profiles:setSession", sessionId, profileName),
+  setSessionProfileChoice: (
+    sessionId: string,
+    choice: NonNullable<import("@cjhyy/code-shell-core").SessionState["profileChoice"]>,
+  ) => ipcRenderer.invoke("profiles:setSession", sessionId, "", choice),
   installCatalogProfile: (name: string) => ipcRenderer.invoke("profiles:install", name),
   addProfileRepo: (repo: string) => ipcRenderer.invoke("profiles:addRepo", repo),
   removeProfileRepo: (repo: string) => ipcRenderer.invoke("profiles:removeRepo", repo),
@@ -1604,10 +1658,18 @@ contextBridge.exposeInMainWorld("codeshell", {
   // ── External Agent Runtimes (Codex / Claude Code) ───────────────────────
   // Picked from the ordinary model dropdown as `codex/gpt-5.6-sol` etc. The
   // renderer never learns there is a separate backend beyond routing a send.
+  runtimeSettings: createRuntimeSettingsApi(ipcRenderer),
   externalRuntime: {
+    onCatalogChanged: (callback: () => void) => subscribeRuntimeCatalog(ipcRenderer, callback),
+    workspaceVersion: (input: WorkspaceVersionRequest) =>
+      configurationHost?.readBusiness("external/workspaceVersion", input) ??
+      Promise.reject(new Error("Desktop workbench unavailable")),
     /** Runtime kinds whose binary is installed. Empty when the flag is off. */
     available: (): Promise<string[]> => externalRequest("external/available", {}),
-    models: (): Promise<ExternalRuntimeModelEntry[]> => externalRequest("external/models", {}),
+    models: (refresh?: boolean, target?: RendererConfigurationTarget, presentationOnly?: true) =>
+      externalModels(refresh, undefined, target, presentationOnly),
+    modelInfo: async (modelKey: string, target?: RendererConfigurationTarget) =>
+      (await externalModels(false, modelKey, target))[0],
     /** Start or restart a session on the runtime encoded in `modelKey`. */
     start: (payload: {
       sessionId: string;
@@ -1619,12 +1681,13 @@ contextBridge.exposeInMainWorld("codeshell", {
       initialContext?: string;
       developerInstructions?: string;
       workspaceProfile?: string;
-    }): Promise<{ kind: string; runtimeSessionId: string | null; tools: string[] }> =>
-      externalRequest<{ kind: string; runtimeSessionId: string | null; tools: string[] }>(
+      profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
+    }): Promise<ExternalStartReceipt> =>
+      externalRequest<ExternalStartReceipt>(
         "external/start",
         payload,
         payload,
-      ).then((result: { kind: string; runtimeSessionId: string | null; tools: string[] }) => {
+      ).then((result) => {
         externalRuntimeSessions.add(payload.sessionId);
         return result;
       }),
@@ -1632,13 +1695,18 @@ contextBridge.exposeInMainWorld("codeshell", {
     send: (payload: {
       sessionId: string;
       text: string;
+      submissionTarget?: string;
       goal?: string | GoalConfig;
       disableGoal?: boolean;
       goalReplyKey?: string;
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
-    }): Promise<{ ok: boolean; reason?: string; text?: string; streamed?: boolean }> =>
-      externalRequest("external/send", payload, payload),
+    }): Promise<{ ok: boolean; reason?: string; text?: string; streamed?: boolean; code?: string }> =>
+      desktopHost
+        ? desktopHost.submitWorkInput("external", payload, () =>
+            externalRequest("external/send", payload, payload),
+          )
+        : externalRequest("external/send", payload, payload),
     interrupt: (sessionId: string): Promise<void> =>
       externalRequest("external/interrupt", { sessionId }, sessionId),
     answerRunningGoal: (

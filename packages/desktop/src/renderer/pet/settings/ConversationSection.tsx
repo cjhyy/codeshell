@@ -1,3 +1,4 @@
+import { isPetChatModelKey } from "../../../shared/pet-settings";
 import { PersonaFields, pendingPersonaWrites } from "./PersonaFields";
 import type { PetPersonaEditorData } from "../../../preload/pet-api";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -238,6 +239,7 @@ export interface ConversationSectionProps {
   appearance?: string;
   activeModelKey: string | null;
   modelOptions: ModelOption[];
+  onModelPickerOpenChange?: (open: boolean) => void;
   hasModelOverride: boolean;
   onSelectModel: (option: ModelOption) => void;
   onResetModel: () => void;
@@ -248,11 +250,13 @@ export function ConversationSection({
   appearance,
   activeModelKey,
   modelOptions,
+  onModelPickerOpenChange,
   hasModelOverride,
   onSelectModel,
   onResetModel,
 }: ConversationSectionProps) {
   const { t } = useT();
+  const unsupportedModel = activeModelKey !== null && !isPetChatModelKey(activeModelKey);
   return (
     <>
       <Card data-pet-setting="model" className="rounded-2xl">
@@ -264,10 +268,11 @@ export function ConversationSection({
         </CardHeader>
         <CardContent className="flex flex-wrap items-center gap-2">
           <ModelPill
-            activeKey={activeModelKey}
+            activeKey={unsupportedModel ? null : activeModelKey}
             options={modelOptions}
+            onOpenChange={onModelPickerOpenChange}
             onSelect={onSelectModel}
-            disabled={modelOptions.length === 0}
+            disabled={!onModelPickerOpenChange && modelOptions.length === 0}
             portal
           />
           <Button
@@ -280,6 +285,11 @@ export function ConversationSection({
             <RotateCcw size={13} aria-hidden="true" />
             {t("pet.settings.useAppDefault")}
           </Button>
+          {unsupportedModel && (
+            <p role="status" className="text-xs text-status-warn">
+              {t("pet.settings.reselectModel")}
+            </p>
+          )}
           {!hasModelOverride && (
             <span className="text-xs text-muted-foreground">
               {t("pet.settings.followingAppDefault")}

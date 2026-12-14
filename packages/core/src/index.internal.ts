@@ -43,6 +43,7 @@ export { createNativeModelTraceFrameDecoder } from "./model-traces/native-frames
 
 export {
   SessionOutputCoverageStore,
+  outputCoverageIncarnation,
   type SessionOutputCoverageProof,
 } from "./session/output-coverage-state.js";
 
@@ -86,6 +87,8 @@ export {
 } from "./session/context-messages.js";
 export { isEphemeralSessionState, listSessionEntries } from "./session/session-manager.js";
 export { readTranscriptLastMessage, type TranscriptLastMessage } from "./session/session-list.js";
+export { outputHistoryEvents } from "./session/output-history-events.js";
+export { openRegularSessionListFile } from "./session/session-list.js";
 // Session usage storage for Hosts: keep billed usage when a Session is deleted,
 // resolve child rollups without the index, and keep the state database index current.
 export { descendantSessionIds, detachSessionUsage } from "./cost-ledger/receipt-files.js";
@@ -387,6 +390,7 @@ export type {
   ArchiveAnchors,
   ArchiveRangeResult,
   BackgroundAgentCompletedEvent,
+  InputAttachmentMeta,
   TaskInfo,
 } from "./types.js";
 export { fileCache } from "./tool-system/builtin/file-cache.js";
@@ -640,3 +644,9 @@ export {
 } from "./plugins/pluginHookIntegrity.js";
 
 export { inspectRuntimePanelApp } from "./panel-apps/installer.js";
+
+export {
+  historyAttachmentInput,
+  parseHistoryAttachmentInput,
+  type HistoryAttachmentInput,
+} from "./session/history-attachments.js";

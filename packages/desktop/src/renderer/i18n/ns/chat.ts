@@ -51,6 +51,7 @@ export const chat = {
       recoveryResend: "已核对历史，重新发送保留内容",
       recoveryCachedDraft:
         "这条内容仅存在于旧界面缓存中，未确认已发送。请复制需要的文字、重新添加列出的附件后手动发送；系统不会重放缓存。",
+      recoveryUnconfirmedInput: "发送结果待确认。请用输入 ID {id} 核对回执。",
       recoveryAttachments: "{count} 个附件",
       loadingSession: "正在加载会话…",
       loadEarlierHistory: "加载更早记录",
@@ -300,6 +301,10 @@ export const chat = {
       },
       model: {
         select: "选择模型",
+        externalUnavailable: "外部模型不可用",
+        loadingHandoff: "正在读取会话记录，供外部模型继续对话。",
+        noGoal: "此模型不支持 Goal。请先关闭或暂停 Goal，或选择支持 Goal 的模型。",
+        permissionMismatch: "此模型不支持当前权限模式。请先选择受支持的权限模式。",
         currentLabel: "当前模型：{label}",
         noModels: "暂无可用模型，请在设置中检查模型连接",
         visionSupported: "支持图片输入",
@@ -423,6 +428,7 @@ export const chat = {
       recoveryResend: "History checked — resend held inputs",
       recoveryCachedDraft:
         "This input was only found in the previous UI cache and delivery is unconfirmed. Copy the text you need and reattach the listed files before sending manually; cached records are never replayed.",
+      recoveryUnconfirmedInput: "Delivery is unconfirmed. Check the receipt for input {id}.",
       recoveryAttachments: "{count} attachments",
       linkResource: {
         title: "Figma file",
@@ -720,6 +726,10 @@ export const chat = {
       },
       model: {
         select: "Select model",
+        externalUnavailable: "External model unavailable",
+        loadingHandoff: "Reading conversation history for the external model.",
+        noGoal: "This model does not support Goal. Turn off or pause Goal, or choose a model that supports it.",
+        permissionMismatch: "This model does not support the current permission mode. Choose a supported mode first.",
         currentLabel: "Current model: {label}",
         noModels: "No models available. Check model connections in Settings.",
         visionSupported: "Supports image input",

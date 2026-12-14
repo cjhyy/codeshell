@@ -917,3 +917,156 @@ describe("native cloud history completeness", () => {
     f.runtime.disconnect();
   });
 });
+
+describe("running Session answered with a durable prefix only", () => {
+  const saved = [
+    {
+      id: "u1",
+      type: "message",
+      data: { role: "user", content: "question", clientMessageId: "c1" },
+    },
+    { id: "a1", type: "message", data: { role: "assistant", content: "saved step" } },
+  ];
+  const partial = {
+    transcript: saved,
+    running: true,
+    streamCursor: { epoch: "hub", sequence: 4 },
+    liveStream: { events: [], truncated: true },
+    outputCoverage: { unpaired: false, inputIds: [] },
+    liveTailPending: true,
+  };
+  const finished = {
+    transcript: [
+      ...saved,
+      { id: "a2", type: "message", data: { role: "assistant", content: "final answer" } },
+    ],
+    running: false,
+  };
+  const texts = (f: ReturnType<typeof setup>) =>
+    f.runtime
+      .getSnapshot()
+      .state.messages.map((message) => ("text" in message ? message.text : message.kind));
+  const detailCalls = (f: ReturnType<typeof setup>) =>
+    f.calls.filter((call) => call.params.type === "session_detail").length;
+
+  test("a spectator sees saved content, cannot send, and reloads authority when the run ends", async () => {
+    const f = setup();
+    f.details.set("session-alpha", partial);
+    await selected(f);
+    let snapshot = f.runtime.getSnapshot();
+    expect(snapshot.historyFailed).toBe(false);
+    expect(snapshot.historyPartial).toBe(true);
+    expect(snapshot.error).toBe("");
+    expect(texts(f)).toEqual(["question", "saved step"]);
+    // Live tail after the snapshot is not joined to a partial view.
+    f.event("agent/streamEvent", {
+      sessionId: "session-alpha",
+      hubEpoch: "hub",
+      hubSequence: 5,
+      event: { type: "text_delta", text: "fragment" },
+    });
+    expect(texts(f).join()).not.toContain("fragment");
+    f.runtime.setDraft("not yet");
+    await f.runtime.send("not yet");
+    expect(f.calls.filter((call) => call.method === "agent/run")).toHaveLength(0);
+    expect(f.runtime.getSnapshot().draft).toBe("not yet");
+    // No local submission: the end of the run alone triggers one authoritative reload.
+    f.details.set("session-alpha", finished);
+    const before = detailCalls(f);
+    f.event("serve/sessionStatus", { sessionId: "session-alpha", running: false });
+    await pause();
+    await pause();
+    expect(detailCalls(f)).toBe(before + 1);
+    snapshot = f.runtime.getSnapshot();
+    expect(snapshot.historyPartial).toBe(false);
+    expect(snapshot.historyFailed).toBe(false);
+    expect(texts(f)).toEqual(["question", "saved step", "final answer"]);
+    expect(snapshot.draft).toBe("not yet");
+    void f.runtime.send("now");
+    await pause();
+    expect(f.calls.filter((call) => call.method === "agent/run")).toHaveLength(1);
+    f.runs[0]!.resolve({});
+    await pause();
+    f.runtime.disconnect();
+  });
+
+  test("an unproven truncated running Session stays restricted, then recovers after the run", async () => {
+    const f = setup();
+    f.details.set("session-alpha", { ...partial, liveTailPending: undefined });
+    await selected(f);
+    expect(f.runtime.getSnapshot().historyFailed).toBe(true);
+    expect(f.runtime.getSnapshot().historyPartial).toBe(false);
+    f.details.set("session-alpha", finished);
+    f.event("serve/sessionStatus", { sessionId: "session-alpha", running: false });
+    await pause();
+    await pause();
+    expect(f.runtime.getSnapshot().historyFailed).toBe(false);
+    expect(texts(f)).toEqual(["question", "saved step", "final answer"]);
+    f.runtime.disconnect();
+  });
+
+  test("a run that ends while the snapshot is in flight is reloaded exactly once", async () => {
+    const f = setup();
+    const answer = deferred();
+    f.details.set("session-alpha", answer.promise);
+    await selected(f);
+    expect(f.runtime.getSnapshot().loading).toBe(true);
+    f.event("serve/sessionStatus", { sessionId: "session-alpha", running: false });
+    f.details.set("session-alpha", finished);
+    answer.resolve({ data: partial });
+    for (let i = 0; i < 4; i++) await pause();
+    expect(detailCalls(f)).toBe(2);
+    expect(f.runtime.getSnapshot().historyPartial).toBe(false);
+    expect(texts(f)).toEqual(["question", "saved step", "final answer"]);
+    // A duplicate late status for the finished run does not start a reload loop.
+    f.event("serve/sessionStatus", { sessionId: "session-alpha", running: false });
+    for (let i = 0; i < 4; i++) await pause();
+    expect(detailCalls(f)).toBe(2);
+    f.runtime.disconnect();
+  });
+
+  test("a still-running answer to the follow-up reload keeps the partial view without looping", async () => {
+    const f = setup();
+    f.details.set("session-alpha", partial);
+    await selected(f);
+    f.event("serve/sessionStatus", { sessionId: "session-alpha", running: false });
+    for (let i = 0; i < 4; i++) await pause();
+    expect(detailCalls(f)).toBe(2);
+    expect(f.runtime.getSnapshot().historyPartial).toBe(true);
+    for (let i = 0; i < 4; i++) await pause();
+    expect(detailCalls(f)).toBe(2);
+    f.runtime.disconnect();
+  });
+
+  test("the end of another Session's run neither reloads nor touches the selected one", async () => {
+    const f = setup();
+    f.details.set("session-alpha", partial);
+    await selected(f);
+    const before = detailCalls(f);
+    f.event("serve/sessionStatus", { sessionId: "session-beta", running: false });
+    await pause();
+    expect(detailCalls(f)).toBe(before);
+    expect(f.runtime.getSnapshot().historyPartial).toBe(true);
+    expect(texts(f)).toEqual(["question", "saved step"]);
+    f.runtime.disconnect();
+  });
+
+  test("buffer overflow during hydration fails closed even with the hint", async () => {
+    const f = setup();
+    const answer = deferred();
+    f.details.set("session-alpha", answer.promise);
+    await selected(f);
+    for (let i = 0; i < 2050; i++)
+      f.event("agent/streamEvent", {
+        sessionId: "session-alpha",
+        hubEpoch: "hub",
+        hubSequence: 10 + i,
+        event: { type: "text_delta", text: "x" },
+      });
+    answer.resolve({ data: partial });
+    for (let i = 0; i < 4; i++) await pause();
+    expect(f.runtime.getSnapshot().historyFailed).toBe(true);
+    expect(f.runtime.getSnapshot().historyPartial).toBe(false);
+    f.runtime.disconnect();
+  });
+});

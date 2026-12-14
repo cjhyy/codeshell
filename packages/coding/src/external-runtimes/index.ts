@@ -38,8 +38,11 @@ export { CodexAppServerClient } from "./codex/app-server-client.js";
 export type { AppServerClientOptions } from "./codex/app-server-client.js";
 export { discoverCodexModels } from "./codex/model-discovery.js";
 export type { CodexDiscoveredModel } from "./codex/model-discovery.js";
+export type { CodexThreadWriter } from "./codex/thread-writer.js";
 export { CodexRuntime } from "./codex/runtime.js";
 export { codexNativeApprovalPresentation } from "./codex/approval-presentation.js";
+export { parseCodexFileChanges } from "./codex/file-changes.js";
+export type { CodexFileChangeDetail } from "./codex/file-changes.js";
 export type {
   CodexRuntimeOptions,
   CodexFileChangeSummary,
@@ -88,3 +91,36 @@ export type {
   CodexProvider,
   ClaudeProvider,
 } from "./session-factory.js";
+
+export {
+  parseExternalRuntimeDescriptor,
+  RUNTIME_PROTOCOL_KIND,
+  RUNTIME_VERSION,
+  type BuiltinExternalRuntimeKind,
+  type ExternalRuntimeDescriptor,
+  type ExternalRuntimeAdmission,
+  type RuntimeCapabilities,
+  type RuntimeDiscoveredModel,
+  type RuntimeProtocol,
+} from "./registry/descriptor.js";
+export {
+  builtinExternalRuntimes,
+  createExternalRuntimeRegistry,
+  validateRuntimeImplementation,
+} from "./registry/registry.js";
+
+export { ExternalRuntimeSteerRejected, UnknownExternalRuntimeDelivery } from "./codex/runtime.js";
+
+export {
+  runtimeModelDiscovery,
+  runtimeStartsProcessPerTurn,
+  runtimeUsesLoginPathRefresh,
+  runtimeUsageAccounting,
+} from "./adapters/index.js";
+export {
+  acpIsolationUnavailable,
+  type AcpHostExecution,
+  type AcpHostInvocation,
+} from "./acp/host-execution.js";
+export type { AcpSessionCapabilities } from "./acp/session.js";
+export { isAcpRuntimeSessionId, requireAcpRuntimeSessionId } from "./acp/session-id.js";

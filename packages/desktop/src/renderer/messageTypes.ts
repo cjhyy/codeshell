@@ -335,6 +335,7 @@ export interface AskUserMessage {
    *  box. Used by closed-set permission prompts whose answer is matched by
    *  exact label, where a typed answer would silently fail to match. */
   optionsOnly?: boolean;
+  maxAnswerLength?: number;
   /** The agent continues working while this question remains available. */
   asynchronous?: boolean;
   /** The question auto-continues at `expiresAt` unless the user keeps waiting. */

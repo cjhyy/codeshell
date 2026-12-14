@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { useT, type TFunction } from "../../i18n";
 import type { ModelOption } from "../../chat/ModelPill";
+import { INVALID_PET_MODEL_KEY } from "../../../shared/pet-settings";
 import type { FocusAutoSettings } from "./useFocusOrganizeSettings";
 
 /**
@@ -13,6 +14,7 @@ function modelText(
   options: readonly ModelOption[],
 ): string {
   // The app marks a model key it cannot resolve with an empty provider.
+  if ((modelKey ?? mimiModelKey) === INVALID_PET_MODEL_KEY) return t("focus.auto.modelGone");
   const usable = options.filter((option) => option.provider !== "");
   if (modelKey === undefined) {
     const mimi = usable.find((option) => option.key === mimiModelKey);

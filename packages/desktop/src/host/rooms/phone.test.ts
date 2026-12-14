@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { MobileServerEvent } from "@cjhyy/code-shell-server/mobile-remote";
+import type { MobileServerEvent } from "@cjhyy/code-shell-core";
 import { roomPhoneActions, type RoomPhoneEffects } from "./phone.js";
 
 function phone(authorize: RoomPhoneEffects["authorize"]) {
@@ -74,6 +74,7 @@ test("an uncorrelated room command still fails as before", async () => {
 });
 
 test("a view open that subscribed on open tells Native which room to re-subscribe", async () => {
+  const status = { seq: 1, ts: 10, from: "system", type: "status", text: "waiting" };
   const sent: Array<{ scope: string; id?: string; event: MobileServerEvent }> = [];
   const rooms = {
     manager: { setHostTurnHooks() {} },
@@ -93,7 +94,8 @@ test("a view open that subscribed on open tells Native which room to re-subscrib
         messages: [],
         hasMore: false,
         totalCount: 0,
-        roomCursor: 0,
+        roomCursor: 1,
+        roomActivity: [status],
       }),
     },
     matches: () => true,
@@ -121,6 +123,9 @@ test("a view open that subscribed on open tells Native which room to re-subscrib
     actions.handle({ ...open, transcriptLimit: 150 } as never, new AbortController().signal),
   ).resolves.toEqual({ transcriptRoomId: "room-v" });
   expect(sent.at(-1)?.event).toMatchObject({ type: "ccRoom.opened", status: "idle" });
+  expect(sent.at(-1)?.event).toMatchObject({
+    transcript: { roomCursor: 1, roomActivity: [status] },
+  });
   // Without subscribe-on-open there is nothing for Native to resume.
   await expect(
     actions.handle(open as never, new AbortController().signal),

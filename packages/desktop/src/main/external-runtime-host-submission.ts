@@ -1,4 +1,5 @@
 import type { BrowserWindow } from "electron";
+import { EXTERNAL_RUNTIME_TARGET_CHANGED } from "../shared/external-runtime-rpc.js";
 import { SessionManager, type GoalConfig, type PermissionMode } from "@cjhyy/code-shell-core";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import { parseExternalRuntimeModelKey } from "../shared/external-runtime-models.js";
@@ -8,13 +9,60 @@ import {
 } from "./mobile-remote/external-runtime-commands.js";
 import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "./external-runtime-control.js";
 import { resolveExternalRuntimeStartWorkspace } from "./external-runtime-start-workspace.js";
+import type {
+  DesktopExternalRuntimeTurnInput,
+  ExternalRuntimeStartRequest,
+} from "./external-runtime-service.js";
 import { assertDesktopSessionId } from "./session-validation.js";
+import {
+  parseExternalRuntimeProfileChoice,
+  persistedProfileChoice,
+  profileChoiceKey,
+  requestedProfileChoice,
+} from "./external-runtime-profile-choice.js";
+
+type PriorSubmission = NonNullable<Awaited<ReturnType<ExternalRuntimeControl["lookupSubmission"]>>>;
+
+type SubmissionResult = {
+  ok: boolean;
+  message?: string;
+  uncertain?: true;
+  code?: string;
+  receipt?: PriorSubmission["receipt"];
+};
+
+function submissionFailure(error: unknown, uncertain = false): SubmissionResult {
+  const { code } = (error as { code?: unknown } | null) ?? {};
+  const deliveryRefused =
+    code === EXTERNAL_RUNTIME_TARGET_CHANGED || code === "EXTERNAL_RUNTIME_OPERATION_CONFLICT";
+  return {
+    ok: false,
+    ...(uncertain && !deliveryRefused ? { uncertain: true } : {}),
+    ...(typeof code === "string" && code.startsWith("EXTERNAL_RUNTIME_") ? { code } : {}),
+    message: error instanceof Error ? error.message : String(error),
+  };
+}
+
+function priorSubmissionResult(prior: PriorSubmission): SubmissionResult {
+  const receipt = prior.receipt ? { receipt: prior.receipt } : {};
+  if (prior.ok) return { ok: true, ...receipt };
+  if (prior.reason === "replay_incomplete")
+    return {
+      ok: false,
+      uncertain: true,
+      message: prior.receipt
+        ? "原消息已接纳，执行结果尚未确认。"
+        : "会话历史无法完整核验，本次未提交。",
+      ...receipt,
+    };
+  return { ok: false, message: prior.text ?? "原外部执行未完成。", ...receipt };
+}
 
 /** Main-originated IM/delegation submissions keep their selected provider. */
 export function createExternalRuntimeHostSubmission(deps: {
   control(): Pick<
     ExternalRuntimeControl,
-    "epoch" | "releaseIdle" | "ensureContinuation" | "send" | "stop"
+    "epoch" | "prepareSubmission" | "lookupSubmission" | "send" | "stop"
   > | null;
   mirror: Pick<ExternalRuntimeMirror, "hasSession" | "isSessionRunning">;
   ownerWindow(sessionId: string): BrowserWindow | undefined;
@@ -30,9 +78,7 @@ export function createExternalRuntimeHostSubmission(deps: {
     deps.resolveStartWorkspace ??
     ((sessionId, requestedCwd) =>
       resolveExternalRuntimeStartWorkspace(sessionId, requestedCwd, { sessions }));
-  async function run(
-    params: Record<string, unknown>,
-  ): Promise<{ ok: boolean; message?: string; uncertain?: true }> {
+  async function run(params: Record<string, unknown>): Promise<SubmissionResult> {
     try {
       const sessionId = params.sessionId;
       assertDesktopSessionId(sessionId);
@@ -42,17 +88,31 @@ export function createExternalRuntimeHostSubmission(deps: {
       const modelKey =
         typeof params.model === "string" ? params.model : persistedExternalRuntimeModelKey(state);
       const parsed = parseExternalRuntimeModelKey(modelKey);
-      if (!parsed?.model) throw new Error("外部会话的模型配置无效，未切换到 API 模型。");
+      if (!parsed?.model || parsed.runtimeId)
+        throw new Error("外部会话的模型配置无效，未切换到 API 模型。");
       if (params.requireExisting && !state) throw new Error("原工作会话不存在。");
       const requestedCwd = state?.cwd ?? params.cwd;
       if (typeof requestedCwd !== "string" || !requestedCwd) throw new Error("工作目录不可用。");
-      // Admission must be durable before the Gateway acknowledges it. Until a
-      // cross-process external queue is available, refuse a busy bound session
-      // explicitly rather than acknowledge a memory-only queued provider call.
-      // A provider that already replied and only lingers for its own background
-      // shell is not a running turn: end it so this message is not parked behind it.
-      if (deps.mirror.isSessionRunning(sessionId) && !(await control.releaseIdle(sessionId)))
-        throw new Error("当前外部会话仍在运行，请等待本轮结束后重试；未切换到 API 模型。");
+      const canReplay =
+        state && typeof params.clientMessageId === "string" && !!params.clientMessageId;
+      // Three-state choice wins; a legacy name stays a name. Both compare by
+      // ProfileChoice key, so none and inherit never collapse into "no name".
+      const requestedChoice = parseExternalRuntimeProfileChoice(params.profileChoice);
+      const requestedProfile =
+        typeof params.workspaceProfile === "string" ? params.workspaceProfile : undefined;
+      const profileRequest = requestedChoice
+        ? { profileChoice: requestedChoice }
+        : requestedProfile !== undefined
+          ? { workspaceProfile: requestedProfile }
+          : {};
+      // A legacy "" clears the name, i.e. requests project inheritance.
+      const requestedKey =
+        requestedChoice || requestedProfile !== undefined
+          ? profileChoiceKey(requestedProfileChoice(profileRequest))
+          : undefined;
+      const choiceKey = (value: typeof state) => profileChoiceKey(persistedProfileChoice(value));
+      const originalKey = choiceKey(state);
+      let bindingProfile = false;
       const workspace = await resolveStartWorkspace(sessionId, requestedCwd);
       const ownerWindow = deps.ownerWindow(sessionId);
       const assertCurrent = () => {
@@ -60,6 +120,13 @@ export function createExternalRuntimeHostSubmission(deps: {
         if (deps.control()?.epoch !== control.epoch || ownerWindow?.isDestroyed())
           throw new Error("会话运行环境已改变，请重试。");
         const current = sessions.readSessionState(sessionId);
+        if (
+          choiceKey(current) !== originalKey &&
+          !(bindingProfile && requestedKey !== undefined && choiceKey(current) === requestedKey)
+        )
+          throw Object.assign(new Error("会话人设已改变，请重试。"), {
+            code: EXTERNAL_RUNTIME_TARGET_CHANGED,
+          });
         if (state) {
           if (
             !current ||
@@ -71,10 +138,13 @@ export function createExternalRuntimeHostSubmission(deps: {
         } else if (current && persistedExternalRuntimeModelKey(current) !== modelKey) {
           throw new Error("会话模型或工作目录已改变，请重试。");
         }
+        return current;
       };
       assertCurrent();
-      const initialContext = await deps.initialContext(sessionId);
-      await control.ensureContinuation({
+      const authorize = () => {
+        assertCurrent();
+      };
+      const request: ExternalRuntimeStartRequest = {
         kind: parsed.kind,
         sessionId,
         cwd: workspace.cwd,
@@ -85,14 +155,9 @@ export function createExternalRuntimeHostSubmission(deps: {
           ? { permissionMode: params.permissionMode as PermissionMode }
           : {}),
         ...(typeof params.planMode === "boolean" ? { planMode: params.planMode } : {}),
-        ...(typeof params.workspaceProfile === "string"
-          ? { workspaceProfile: params.workspaceProfile }
-          : {}),
+        ...profileRequest,
         ...(ownerWindow ? { ownerWebContentsId: ownerWindow.webContents.id } : {}),
-        ...(initialContext ? { initialContext } : {}),
-        authorize: assertCurrent,
-      });
-      assertCurrent();
+      };
       const text = typeof params.task === "string" ? params.task : "";
       if (!text.trim()) throw new Error("消息不能为空。");
       const attachments = Array.isArray(params.attachments)
@@ -102,10 +167,54 @@ export function createExternalRuntimeHostSubmission(deps: {
             ...(attachment.mime ? { mime: attachment.mime } : {}),
           }))
         : [];
+      const input: DesktopExternalRuntimeTurnInput = {
+        text,
+        ...(typeof params.displayText === "string" ? { displayText: params.displayText } : {}),
+        ...(typeof params.clientMessageId === "string"
+          ? { clientMessageId: params.clientMessageId }
+          : {}),
+        ...(attachments.length ? { attachments } : {}),
+        ...(params.goal ? { goal: params.goal as string | GoalConfig } : {}),
+        ...(params.disableGoal === true ? { disableGoal: true } : {}),
+        modelTraceSource: "im-work-external",
+      };
+      const expectedGoal = params.goalContinuation as
+        | { goalId: string; revision: number }
+        | undefined;
+      if (canReplay) {
+        const prior = await control.lookupSubmission(
+          { ...request, authorize },
+          input,
+          expectedGoal,
+        );
+        assertCurrent();
+        if (prior) return priorSubmissionResult(prior);
+      }
+      const initialContext = await deps.initialContext(sessionId);
+      assertCurrent();
+      bindingProfile = requestedKey !== undefined;
+      const prepared = await control.prepareSubmission(
+        { ...request, initialContext, authorize },
+        input,
+        expectedGoal,
+        !!state,
+      );
+      if ("receipt" in prepared) {
+        assertCurrent();
+        return priorSubmissionResult(prepared.receipt);
+      }
+      const { started } = prepared;
+      const preparedProfile = choiceKey(assertCurrent());
+      const assertPrepared = () => {
+        if (choiceKey(assertCurrent()) !== preparedProfile)
+          throw Object.assign(new Error("会话人设已改变，请重试。"), {
+            code: EXTERNAL_RUNTIME_TARGET_CHANGED,
+          });
+      };
       return await new Promise((resolve) => {
         let settled = false;
         let submitting = false;
-        const finish = (result: { ok: boolean; message?: string; uncertain?: true }) => {
+        const finish = (result: SubmissionResult) => {
           if (!settled) {
             settled = true;
             resolve(result);
@@ -115,40 +224,31 @@ export function createExternalRuntimeHostSubmission(deps: {
           .send(
             sessionId,
             {
-              text,
-              ...(typeof params.displayText === "string"
-                ? { displayText: params.displayText }
-                : {}),
-              ...(typeof params.clientMessageId === "string"
-                ? { clientMessageId: params.clientMessageId }
-                : {}),
-              ...(attachments.length ? { attachments } : {}),
-              ...(params.goal ? { goal: params.goal as string | GoalConfig } : {}),
-              ...(params.disableGoal === true ? { disableGoal: true } : {}),
-              modelTraceSource: "im-work-external",
+              ...input,
+              ...(started.submissionTarget ? { submissionTarget: started.submissionTarget } : {}),
             },
             undefined,
-            params.goalContinuation as { goalId: string; revision: number } | undefined,
+            expectedGoal,
             {
               beforeInput: async () => {
-                assertCurrent();
+                assertPrepared();
                 submitting = true;
               },
-              accepted: () => finish({ ok: true }),
+              accepted: (receipt) => finish({ ok: true, ...(receipt ? { receipt } : {}) }),
             },
           )
           .then(
-            (result) => finish({ ok: result.ok, ...(result.text ? { message: result.text } : {}) }),
-            (error) =>
-              finish({
-                ok: false,
-                ...(submitting ? { uncertain: true } : {}),
-                message: error instanceof Error ? error.message : String(error),
-              }),
+            (result) =>
+              finish(
+                result.receipt || result.reason === "replay_incomplete"
+                  ? priorSubmissionResult(result)
+                  : { ok: result.ok, ...(result.text ? { message: result.text } : {}) },
+              ),
+            (error) => finish(submissionFailure(error, submitting)),
           );
       });
     } catch (error) {
-      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+      return submissionFailure(error);
     }
   }
   return {
@@ -165,7 +265,13 @@ export function createExternalRuntimeHostSubmission(deps: {
         displayText: input.text,
         requireExisting: true,
       });
-      return { started: result.ok, ...(result.message ? { reason: result.message } : {}) };
+      return {
+        started: result.ok,
+        ...(result.message ? { reason: result.message } : {}),
+        ...(result.uncertain ? { uncertain: result.uncertain } : {}),
+        ...(result.code ? { code: result.code } : {}),
+        ...(result.receipt ? { receipt: result.receipt } : {}),
+      };
     },
     async stop(sessionId: string) {
       const control = deps.control();

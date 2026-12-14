@@ -2,35 +2,62 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { act, useState } from "react";
 import { ensureMiniDom, renderHook } from "../test-utils/renderHook";
 import {
+  markDesktopModelChoiceSent,
   noteDesktopModelChoice,
-  persistedSessionModelKey,
+  SESSION_MODEL_RESELECT,
   reconcileModelOverride,
   useSessionModelReconcile,
 } from "./useSessionModelReconcile";
 
-describe("persistedSessionModelKey", () => {
+import { persistedWorkbenchModelKey } from "../../shared/external-runtime-models";
+
+describe("persistedWorkbenchModelKey", () => {
+  test("reopens Claude aliases written with a legacy model prefix", () => {
+    for (const model of ["claude/sonnet", "claude-code/claude/sonnet"]) {
+      expect(persistedWorkbenchModelKey({ provider: "claude-code", model })).toBe(
+        "claude-code/sonnet",
+      );
+    }
+  });
+
+  test.each([undefined, "native-id"])(
+    "cannot reopen a native model as a local runtime with connection %s",
+    (modelConnectionId) => {
+      expect(
+        persistedWorkbenchModelKey({
+          provider: "openai",
+          model: "external-runtime/codex-app-server/orchard/orchard-spark",
+          modelConnectionId,
+        }),
+      ).toBe(modelConnectionId ?? null);
+    },
+  );
+  test.each([undefined, ""])("a native provider with model %s still requires reselection", (model) => {
+    expect(persistedWorkbenchModelKey({ provider: "openai", model })).toBeNull();
+  });
+
   test("names only exact runtime or configured-connection identities", () => {
-    expect(persistedSessionModelKey({ provider: "codex", model: "codex/gpt-6-astra" })).toBe(
+    expect(persistedWorkbenchModelKey({ provider: "codex", model: "codex/gpt-6-astra" })).toBe(
       "codex/gpt-6-astra",
     );
-    expect(persistedSessionModelKey({ provider: "claude-code", model: "sonnet" })).toBe(
+    expect(persistedWorkbenchModelKey({ provider: "claude-code", model: "sonnet" })).toBe(
       "claude-code/sonnet",
     );
     // Legacy codex keys normalize; a lingering connection id never beats a runtime.
     expect(
-      persistedSessionModelKey({
+      persistedWorkbenchModelKey({
         provider: "codex",
         model: "codex/gpt-5.1",
         modelConnectionId: "conn-a",
       }),
     ).toBe("codex/gpt-5.6-sol");
-    expect(persistedSessionModelKey({ provider: "claude-code" })).toBeUndefined();
-    expect(persistedSessionModelKey({ model: "codex/legacy" })).toBe("codex/legacy");
+    expect(persistedWorkbenchModelKey({ provider: "claude-code" })).toBeNull();
+    expect(persistedWorkbenchModelKey({ model: "codex/legacy" })).toBe("codex/legacy");
     expect(
-      persistedSessionModelKey({ provider: "openai", model: "gpt", modelConnectionId: "conn-a" }),
+      persistedWorkbenchModelKey({ provider: "openai", model: "gpt", modelConnectionId: "conn-a" }),
     ).toBe("conn-a");
     // A native label is ambiguous across connections and is not guessed.
-    expect(persistedSessionModelKey({ provider: "openai", model: "codex/custom" })).toBeUndefined();
+    expect(persistedWorkbenchModelKey({ provider: "openai", model: "codex/custom" })).toBeNull();
   });
 });
 
@@ -113,7 +140,7 @@ describe("useSessionModelReconcile", () => {
   });
 
   test.each(["success", "failure"])(
-    "rapid switches read only the latest waiting session after %s",
+    "rapid switches ignore stale reads and the new session resolves before %s",
     async (outcome) => {
       const first = Promise.withResolvers<void>();
       beforeRead = async (id) => {
@@ -132,16 +159,17 @@ describe("useSessionModelReconcile", () => {
       await hook.rerender();
       id = "last";
       await hook.rerender();
-      expect(reads).toEqual([{ limit: 1, sessionId: "first" }]);
+      expect(hook.result.current.last).toBe("latest");
       await act(async () => {
         if (outcome === "failure") first.reject(new Error("read failed"));
         else first.resolve();
       });
       expect(reads).toEqual([
         { limit: 1, sessionId: "first" },
+        { limit: 1, sessionId: "middle" },
         { limit: 1, sessionId: "last" },
       ]);
-      expect(hook.result.current).toEqual({ last: "latest" });
+      expect(hook.result.current).toEqual({ middle: SESSION_MODEL_RESELECT, last: "latest" });
     },
   );
 
@@ -152,9 +180,75 @@ describe("useSessionModelReconcile", () => {
     expect(hook.result.current).toEqual({ "p::s2": "conn-next" });
   });
 
-  test("an ambiguous native Session keeps the current pill", async () => {
+  test("a late result for an earlier activation cannot replace the current project and session confirmation", async () => {
+    const first = Promise.withResolvers<void>();
+    const revisit = Promise.withResolvers<void>();
+    let bucket = "one::s";
+    let calls = 0;
+    beforeRead = async () => {
+      const call = ++calls;
+      if (call === 1) {
+        await first.promise;
+        disk.same = { provider: "codex", model: "codex/legacy" };
+      } else if (call === 3) {
+        await revisit.promise;
+        disk.same = { provider: "openai", model: "" };
+      } else disk.same = { provider: "openai", modelConnectionId: "other-project" };
+    };
+    const hook = await renderHook(() => {
+      const [, setOverrides] = useState<Record<string, string>>({});
+      return useSessionModelReconcile(bucket, "same", setOverrides);
+    });
+    hooks.push(hook);
+    bucket = "two::s";
+    await hook.rerender();
+    expect(hook.result.current(bucket, "same")).toMatchObject({ key: "other-project" });
+    bucket = "one::s";
+    await hook.rerender();
+    expect(hook.result.current(bucket, "same")).toEqual({ reason: "loading" });
+    await act(async () => first.resolve());
+    expect(hook.result.current(bucket, "same")).toEqual({ reason: "loading" });
+    expect(hook.result.current("two::s", "same")).toMatchObject({ key: "other-project" });
+    await act(async () => revisit.resolve());
+    expect(hook.result.current(bucket, "same")).toEqual({ reason: "reselect" });
+  });
+
+  test("a dispatched Desktop choice cannot authorize a later visit from the cache", async () => {
+    const delayed = Promise.withResolvers<void>();
+    const original = "p::sent-choice";
+    let bucket = original;
+    let sessionId = "sent-choice";
+    disk[sessionId] = { provider: "openai", model: "" };
+    const hook = await renderHook(() => {
+      const [, setOverrides] = useState<Record<string, string>>({});
+      return useSessionModelReconcile(bucket, sessionId, setOverrides);
+    });
+    hooks.push(hook);
+    noteDesktopModelChoice(original, "codex/explicit");
+    expect(hook.result.current(bucket, sessionId, "codex/explicit")).toMatchObject({
+      key: "codex/explicit",
+    });
+    markDesktopModelChoiceSent(original, "codex/explicit");
+    expect(hook.result.current(bucket, sessionId, "codex/explicit")).toMatchObject({
+      key: "codex/explicit",
+    });
+    beforeRead = async (id) => {
+      if (id === "sent-choice") await delayed.promise;
+    };
+    bucket = "p::other";
+    sessionId = "other";
+    await hook.rerender();
+    bucket = original;
+    sessionId = "sent-choice";
+    await hook.rerender();
+    expect(hook.result.current(bucket, sessionId, "codex/explicit")).toEqual({ reason: "loading" });
+    await act(async () => delayed.resolve());
+    expect(hook.result.current(bucket, sessionId, "codex/explicit")).toEqual({ reason: "reselect" });
+  });
+
+  test("an ambiguous native Session requires a new choice", async () => {
     disk["s3"] = { provider: "openai", model: "gpt" };
     const hook = await mount({ "p::s3": "conn-a" }, "p::s3", "s3");
-    expect(hook.result.current).toEqual({ "p::s3": "conn-a" });
+    expect(hook.result.current).toEqual({ "p::s3": SESSION_MODEL_RESELECT });
   });
 });

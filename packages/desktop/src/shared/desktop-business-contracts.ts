@@ -1,3 +1,5 @@
+import type { WorkspaceVersionRequest, WorkspaceVersionResult } from "./workspace-runtime-version.js";
+import type { RendererConfigurationTarget } from "./renderer-configuration.js";
 import type { WorkbenchRoomReads } from "./workbench-rooms.js";
 import type { MarketplaceReads } from "./plugin-library.js";
 import type { ProfileLibraryReads } from "./profile-library.js";
@@ -21,12 +23,18 @@ export interface DesktopBusinessReads
     ConfigurationReadContracts,
     WorkspaceReadContracts,
     ApprovalLogReads {
+  "external/workspaceVersion": { params: WorkspaceVersionRequest; result: WorkspaceVersionResult };
   "external/available": {
     params: Record<string, never>;
     result: import("./shell-business-contracts.js").ShellBusinessOperations["external-runtime/available"]["result"];
   };
   "external/models": {
-    params: Record<string, never>;
+    params: {
+      refresh?: boolean;
+      modelKey?: string;
+      target?: RendererConfigurationTarget;
+      presentationOnly?: boolean;
+    };
     result: import("./shell-business-contracts.js").ShellBusinessOperations["external-runtime/models"]["result"];
   };
   "mimi/projection": {params:Record<string,never>;result:import("../preload/pet-api.js").PetProjectionSnapshot};

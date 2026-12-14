@@ -557,7 +557,7 @@ try {
     clientMessageId: "smoke-cancel-client-message",
   });
   void cancelledRun.catch(() => {});
-  await rpc.waitFor(
+  const firstDelta = await rpc.waitFor(
     (m) =>
       m.method === "agent/streamEvent" &&
       m.params.sessionId === cancelSession &&
@@ -577,7 +577,8 @@ try {
     outputRecovery: true,
   });
   assert.equal(activeSnapshot.data.running, true);
-  assert.equal(activeSnapshot.data.liveStream.truncated, false);
+  // The Hub keeps no copy of the live stream; the durable answer says so.
+  assert.deepEqual(activeSnapshot.data.liveStream, { events: [], truncated: true });
   assert.equal(activeSnapshot.data.outputCoverage.unpaired, false);
   assert.equal(activeSnapshot.data.legacyBaseComplete, true);
   // A new run's input can precede Session publication and be withheld from
@@ -592,50 +593,79 @@ try {
   );
   assert.equal(recovery.incomplete, false);
   assert.equal(recovery.appliedCursor, activeSnapshot.data.outputCoverage.outputCursor);
-  const recoveredCursors = new Set(recovered.map((event) => event.outputCursor));
-  // Uncursored deltas are the live tail past the journal; everything else
-  // in the live snapshot is already in the journal.
-  const liveDelta = (event) =>
-    event.type === "text_delta" ||
-    event.type === "thinking_delta" ||
-    event.type === "tool_use_args_delta";
-  assert.ok(
-    activeSnapshot.data.liveStream.events.every(({ event }) =>
-      event.outputCursor ? recoveredCursors.has(event.outputCursor) : liveDelta(event),
-    ),
-    "The canonical journal must cover the live snapshot without replaying it twice",
-  );
   const recoveredUsers = recovered.filter((event) => event.type === "session_user_message");
   assert.equal(recoveredUsers.length, 1);
   assert.equal(recoveredUsers[0].clientMessageId, "smoke-cancel-client-message");
   assert.equal(recoveredUsers[0].text, "SMOKE_CANCEL: stream until stopped.");
-  // Unpersisted text is the snapshot's live tail, applied after the journal.
-  const liveTail = activeSnapshot.data.liveStream.events
-    .map(({ event }) => event)
-    .filter((event) => !event.outputCursor && liveDelta(event));
+  // The journal replays each durable event once.
+  const recoveredCursors = recovered.map((event) => event.outputCursor);
+  assert.ok(recoveredCursors.every((cursor) => typeof cursor === "string"));
+  assert.equal(new Set(recoveredCursors).size, recoveredCursors.length);
+  // Unpersisted deltas are not replayed from Hub memory. A delta published with
+  // a durable cursor must already be in the journal and carry the whole reply;
+  // one published without a cursor is the not-retained tail the marker above
+  // warns about, and is read back after the run below.
+  const durableText = recovered
+    .filter((event) => event.type === "text_delta")
+    .map((event) => event.text)
+    .join("");
+  const firstDeltaCursor = firstDelta.params.event.outputCursor;
+  if (typeof firstDeltaCursor === "string") {
+    assert.ok(recoveredCursors.includes(firstDeltaCursor));
+    assert.equal(durableText, "Waiting for cancellation.");
+  } else {
+    assert.ok(["", "Waiting for cancellation."].includes(durableText));
+  }
+  // The journal is available, so the Hub must not claim a durable-prefix-only view.
+  assert.equal(activeSnapshot.data.liveTailPending, undefined);
+  // Every notification published before the snapshot is covered by its cursor.
+  assert.equal(firstDelta.params.hubEpoch, activeSnapshot.data.streamCursor.epoch);
+  assert.ok(firstDelta.params.hubSequence <= activeSnapshot.data.streamCursor.sequence);
+  assert.ok(
+    !JSON.stringify(activeSnapshot.data.transcript).includes("SMOKE_CANCEL"),
+    "Active-run user turn must appear only in the journal",
+  );
+  viewer.ws.close();
+  console.log(
+    "PASS: a fresh browser recovers the active run's user message from the journal, with the live tail marked as not retained",
+  );
+  assert.equal((await rpc.request("agent/cancel", { sessionId: cancelSession })).ok, true);
+  assert.equal((await cancelledRun).reason, "aborted_streaming");
+  // After the run, the authoritative record holds what the live view could
+  // not: the input once with its stable ID and the whole streamed reply, once.
+  const finalViewer = await connect(server, cookie);
+  const finalSnapshot = await finalViewer.request("agent/query", {
+    type: "session_detail",
+    sessionId: cancelSession,
+    outputRecovery: true,
+  });
+  finalViewer.ws.close();
+  assert.equal(finalSnapshot.data.running, false);
+  assert.equal(finalSnapshot.data.liveStream?.truncated ?? false, false);
+  assert.equal(finalSnapshot.data.liveTailPending, undefined);
+  const finalEvents = [];
+  const finalRecovery = { incomplete: false };
   assert.equal(
-    [...recovered, ...liveTail]
+    applyOutputJournalPage(finalRecovery, finalSnapshot.data.outputJournal, (event) =>
+      finalEvents.push(event),
+    ),
+    true,
+  );
+  assert.equal(finalRecovery.incomplete, false);
+  const finalCursors = finalEvents.map((event) => event.outputCursor);
+  assert.equal(new Set(finalCursors).size, finalCursors.length);
+  assert.ok(recoveredCursors.every((cursor) => finalCursors.includes(cursor)));
+  const finalUsers = finalEvents.filter((event) => event.type === "session_user_message");
+  assert.equal(finalUsers.length, 1);
+  assert.equal(finalUsers[0].clientMessageId, "smoke-cancel-client-message");
+  assert.equal(
+    finalEvents
       .filter((event) => event.type === "text_delta")
       .map((event) => event.text)
       .join(""),
     "Waiting for cancellation.",
   );
-  assert.ok(
-    activeSnapshot.data.liveStream.events.every(
-      ({ sequence }) => sequence <= activeSnapshot.data.streamCursor.sequence,
-    ),
-  );
-  assert.ok(
-    !JSON.stringify(activeSnapshot.data.transcript).includes("SMOKE_CANCEL"),
-    "Active-run user turn must appear only in the live overlay",
-  );
-  viewer.ws.close();
-  console.log(
-    "PASS: a fresh browser recovers the active run's user message and unpersisted text without duplicate durable events",
-  );
-  assert.equal((await rpc.request("agent/cancel", { sessionId: cancelSession })).ok, true);
-  assert.equal((await cancelledRun).reason, "aborted_streaming");
-  console.log("PASS: stop interrupts an active model stream");
+  console.log("PASS: stop interrupts an active model stream and the full reply is read back once");
 
   const sessionPatch = async (body) => {
     const response = await fetch(`${server.url}/api/v1/sessions/${sessionId}`, {

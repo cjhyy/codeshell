@@ -1,40 +1,108 @@
 import type { ComposerOptions } from "../prompt/composer.js";
+import type { EffectiveDisabledLists } from "../capability-control/disabled-lists.js";
 import { profileOverridesFromDefinition } from "../profile/activation.js";
-import { resolveActiveWorkspaceProfile } from "../profile/resolve.js";
+import { resolveActiveWorkspaceProfileSelection } from "../profile/resolve.js";
 import { workspaceProfileDir } from "../profile/store.js";
 import type { WorkspaceProfile } from "../profile/types.js";
+import { readSessionProfileChoice, type ProfileChoice } from "../session/profile-choice.js";
+import type { SessionState } from "../types.js";
 import type { SettingsManager } from "../settings/manager.js";
 import { buildSourcesContextSummary } from "../sources/context-summary.js";
+import type { ToolContext } from "../tool-system/context.js";
 
 export interface RunProfileState {
-  workspaceProfile: ReturnType<typeof resolveActiveWorkspaceProfile>;
+  workspaceProfile: WorkspaceProfile | undefined;
   sessionProfileOverrides: ReturnType<typeof profileOverridesFromDefinition> | undefined;
   profileMemoryDir: string | undefined;
 }
 
+/** The parent run's resolved Profile and capability restrictions for its native Agent. */
+export interface ChildProfileScope {
+  cwd: string;
+  choice: ProfileChoice | undefined;
+  overrides: RunProfileState["sessionProfileOverrides"];
+  disabledLists: EffectiveDisabledLists;
+  skillAllowlist?: readonly string[];
+  toolAllowlist?: readonly string[];
+}
+
+export function captureChildProfileScope(
+  parent: SessionState,
+  cwd: string,
+  name: string | undefined,
+  overrides: ChildProfileScope["overrides"],
+  disableWorkspaceProfile: boolean | undefined,
+  toolCtx: ToolContext,
+  disabledLists: () => EffectiveDisabledLists,
+): ChildProfileScope {
+  // The parent run is already resolved. Its kind's eligibility to select a
+  // profile does not change the scope its native children must inherit.
+  const parentChoice = readSessionProfileChoice(parent);
+  const choice: ProfileChoice | undefined = name
+    ? { kind: "profile", name }
+    : parentChoice?.kind === "none" || disableWorkspaceProfile
+      ? { kind: "none" }
+      : parentChoice?.kind === "inherit"
+        ? parentChoice
+        : undefined;
+  return {
+    cwd,
+    choice,
+    overrides,
+    disabledLists: disabledLists(),
+    skillAllowlist: toolCtx.allowedToolNames?.has("Skill") === false ? [] : toolCtx.skillAllowlist,
+    toolAllowlist: toolCtx.allowedToolNames && [...toolCtx.allowedToolNames],
+  };
+}
+
 /** Resolve the digital-human profile bound to this run (session pin wins). */
 export function resolveRunProfileState(args: {
-  sessionWorkspaceProfile: string | undefined;
+  sessionWorkspaceProfile?: string;
+  profileChoice?: ProfileChoice;
   cwd: string;
   settings: SettingsManager;
 }): RunProfileState {
-  const { sessionWorkspaceProfile, cwd, settings } = args;
-  const workspaceProfile = resolveActiveWorkspaceProfile({
-    ...(sessionWorkspaceProfile ? { sessionProfile: sessionWorkspaceProfile } : {}),
+  const { sessionWorkspaceProfile, profileChoice, cwd, settings } = args;
+  const { name, profile: workspaceProfile } = resolveActiveWorkspaceProfileSelection({
+    sessionProfile: sessionWorkspaceProfile || undefined,
+    profileChoice,
     cwd,
     settings,
   });
-  if (sessionWorkspaceProfile && !workspaceProfile) {
-    throw new Error(`Workspace profile "${sessionWorkspaceProfile}" is unavailable`);
+  if ((profileChoice || sessionWorkspaceProfile) && name && !workspaceProfile) {
+    throw new Error(`Workspace profile "${name}" is unavailable`);
   }
+  const named = profileChoice ? profileChoice.kind === "profile" : Boolean(sessionWorkspaceProfile);
   const sessionProfileOverrides =
-    sessionWorkspaceProfile && workspaceProfile
-      ? profileOverridesFromDefinition(workspaceProfile)
-      : undefined;
+    profileChoice?.kind === "none"
+      ? {} // An empty overlay bypasses the Profile snapshot while retaining direct project settings.
+      : named && workspaceProfile
+        ? profileOverridesFromDefinition(workspaceProfile)
+        : undefined;
   const profileMemoryDir = workspaceProfile?.portableMemory
     ? workspaceProfileDir(workspaceProfile.name)
     : undefined;
   return { workspaceProfile, sessionProfileOverrides, profileMemoryDir };
+}
+
+export function isRunSourceProfileCurrent(
+  state: SessionState | undefined,
+  cwd: string,
+  settings: SettingsManager,
+  name: string | undefined,
+): boolean {
+  if (!state) return false;
+  try {
+    return (
+      resolveActiveWorkspaceProfileSelection({
+        cwd,
+        settings,
+        profileChoice: readSessionProfileChoice(state),
+      }).name === name
+    );
+  } catch {
+    return false;
+  }
 }
 
 export interface RunPromptComposerConfigInput {

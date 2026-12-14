@@ -27,7 +27,7 @@ const identity = () => ({
 const adapters = process.env.CODESHELL_OUTPUT_ADAPTERS;
 assert(adapters);
 const core = await import("@cjhyy/code-shell-core");
-const { SessionOutputCoverageStore, saveWorkspaceProfile } =
+const { SessionOutputCoverageStore, readOutputJournal, saveWorkspaceProfile } =
   await import("@cjhyy/code-shell-core/internal");
 const coding = await import(
   pathToFileURL(join(repo, "packages/coding/dist/external-runtimes/index.js"))
@@ -170,19 +170,19 @@ for (const kind of ["codex", "claude-code"]) {
     const before = turns();
     await assert.rejects(service.send(id, "wrong window", 88), /another window/);
     assert.equal(turns(), before);
-    const outcome = await service.send(
-      id,
-      {
-        text: "synthetic input",
-        displayText: "【Fixture】 synthetic input",
-        clientMessageId: `input-${kind}`,
-      },
-      77,
-    );
+    const input = {
+      text: "synthetic input",
+      displayText: "【Fixture】 synthetic input",
+      clientMessageId: `input-${kind}`,
+    };
+    const outcome = await service.send(id, input, 77);
     assert.equal(outcome.ok, true);
     const expected = Array.from({ length: 192 }, (_, index) => part(index)).join("");
     assert(Buffer.byteLength(expected) > 8 * 1024 * 1024);
-    assert.equal(hash(outcome.text), hash(expected));
+    assert.equal(outcome.text, undefined);
+    assert.equal(outcome.receipt?.sessionId, id);
+    assert.equal(outcome.receipt?.operationId, input.clientMessageId);
+    assert.equal(outcome.receipt?.outputReferenced, true);
     assert.equal(wrongOwner.length, 0);
     // Deltas go out live without a cursor; every other frame carries one.
     const liveDelta = (event) =>
@@ -217,9 +217,11 @@ for (const kind of ["codex", "claude-code"]) {
     assert.equal(restarted.cursor, recovered.outputCursor);
     assert.equal(restarted.textHash, hash(expected));
     const originalJournal = readFileSync(join(core.sessionsRoot(), id, "output-journal.jsonl"));
-    await assert.rejects(
-      service.send(id, { text: "synthetic input", clientMessageId: `input-${kind}` }, 77),
-      /already recorded/,
+    assert.deepEqual(await service.send(id, input, 77), outcome);
+    assert(
+      live.some(
+        ({ event }) => event.type === "turn_complete" && event.runId === outcome.receipt.turnId,
+      ),
     );
     await assert.rejects(
       service.send(id, { text: "conflicting input", clientMessageId: `input-${kind}` }, 77),
@@ -255,6 +257,111 @@ for (const kind of ["codex", "claude-code"]) {
 }
 
 process.env.CODESHELL_OUTPUT_PARTS = "1";
+// Run real pipe teardown and all three classes of evidence through the Host writer.
+// The stubborn CLI requires POSIX executable scripts and signals.
+if (process.platform !== "win32") {
+  const id = "claude-stdin-terminal";
+  const { service, live } = createService();
+  const request = {
+    sessionId: id,
+    kind: "claude-code",
+    cwd: workspace,
+    model: "synthetic",
+    ownerWebContentsId: 77,
+  };
+  const cases = [
+    { mode: "closed", reason: "model_error", error: /input pipe closed/ },
+    { mode: "recovered", reason: "completed" },
+    { mode: "failed", reason: "model_error", error: /synthetic Claude root failure/ },
+    { mode: "lost", reason: "replay_incomplete", error: /without a terminal result/ },
+  ];
+  const completed = [];
+  const before = requests().length;
+  const pids = new Set();
+  try {
+    await service.start(request);
+    for (const { mode, reason, error } of cases) {
+      // New user input follows the same explicit replacement paths as Desktop.
+      if (mode === "recovered") await service.ensure(request);
+      if (mode === "lost") await service.ensureContinuation(request);
+      process.env.CODESHELL_OUTPUT_CLAUDE_STDIN_CASE = mode;
+      const input = {
+        text: mode === "closed" ? "x".repeat(512 * 1024) : mode,
+        clientMessageId: mode,
+      };
+      const requestStart = requests().length;
+      const eventStart = live.length;
+      const outcome = await service.send(id, input, 77);
+      assert.equal(outcome.reason, reason, mode);
+      assert.equal(outcome.ok, reason === "completed");
+      assert.equal(outcome.receipt.operationId, mode);
+      const { turnId } = outcome.receipt;
+      const events = live.slice(eventStart).map(({ event }) => event);
+      assert.deepEqual(
+        events
+          .filter(({ type }) => type === "turn_complete")
+          .map((event) => [event.runId, event.reason]),
+        [[turnId, reason]],
+      );
+      const errors = events.filter(({ type }) => type === "error");
+      assert.equal(errors.length, error ? 1 : 0);
+      if (error) assert.match(errors[0].error, error);
+      assert.equal(outcome.text, error ? errors[0].error : part(0));
+      const launches = requests().slice(requestStart);
+      assert.deepEqual(
+        launches.map(({ event }) => event),
+        ["stdin-case-launch", mode === "closed" ? "stdin-closed" : "physical-turn"],
+      );
+      const { pid } = launches[0];
+      assert.equal(launches[1].pid, pid);
+      assert.equal(pids.has(pid), false);
+      pids.add(pid);
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+      assert.deepEqual(await service.send(id, input, 77), outcome);
+      assert.equal(requests().length, requestStart + 2);
+      completed.push({ input, outcome });
+    }
+    const history = new core.SessionManager().resume(id).transcript;
+    assert.deepEqual(
+      history
+        .getEvents("external_run_result")
+        .map(({ data }) => [data.operationId, data.turnId, data.reason, data.text]),
+      completed.map(({ outcome }) => [
+        outcome.receipt.operationId,
+        outcome.receipt.turnId,
+        outcome.reason,
+        outcome.text,
+      ]),
+    );
+    const journal = readOutputJournal(core.sessionsRoot(), id);
+    assert.equal(journal.status, "ok");
+    assert.deepEqual(
+      journal.frames.flatMap(({ event }) =>
+        event?.type === "turn_complete" ? [[event.runId, event.reason]] : [],
+      ),
+      completed.map(({ outcome }) => [outcome.receipt.turnId, outcome.reason]),
+    );
+    await service.stop(id, 77);
+    const coldHost = createService().service;
+    for (const { input, outcome } of completed)
+      assert.deepEqual(await coldHost.lookupSubmission(request, input), outcome);
+    assert.equal(requests().length, before + 2 * cases.length);
+    output.cases.push({
+      case: "actual-claude-stdin-terminal-receipts",
+      terminals: cases.map(({ mode, reason }) => ({ mode, reason })),
+      reaped: pids.size,
+      physicalTurns: requests()
+        .slice(before)
+        .filter(({ event }) => event === "physical-turn").length,
+      warmReplay: true,
+      coldReceipt: true,
+    });
+  } finally {
+    delete process.env.CODESHELL_OUTPUT_CLAUDE_STDIN_CASE;
+    await service.stopAll();
+  }
+}
+
 // A cold recorder sees aggregate main+aux usage, while Codex reports only its
 // own thread total. Those domains must never become each other's baseline.
 {

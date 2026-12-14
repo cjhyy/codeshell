@@ -534,7 +534,11 @@ test("retired external selection never falls back to Core after missing state or
 test("persisted external provider cannot become native merely because its model field is missing or invalid", () => {
   expect(isPersistedExternalRuntime({ provider: "codex" })).toBe(true);
   expect(isPersistedExternalRuntime({ provider: "claude-code", model: "malformed" })).toBe(true);
-  expect(isPersistedExternalRuntime({ provider: "other", model: "codex/synthetic" })).toBe(true);
+  expect(isPersistedExternalRuntime({ model: "codex/synthetic" })).toBe(true);
+  expect(isPersistedExternalRuntime({ provider: "other", model: "codex/synthetic" })).toBe(false);
+  expect(
+    isPersistedExternalRuntime({ model: "codex/synthetic", modelConnectionId: "native" }),
+  ).toBe(false);
   expect(isPersistedExternalRuntime({ provider: "openai", model: "gpt-4o" })).toBe(false);
   expect(persistedExternalRuntimeModelKey({ provider: "codex", model: "fixture" })).toBe(
     "codex/fixture",

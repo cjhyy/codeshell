@@ -106,12 +106,12 @@ describe("capabilityOverrides", () => {
         plugins: { superpowers: "off" },
         agents: { "my-agent": "on" },
         mcp: { playwright: "off" },
-        pet: { showExternalCodexSessions: "on" },
+        pet: { "externalSessions.visible.codex": "on" },
       },
     });
     expect(parsed.capabilityOverrides?.skills?.helper).toBe("on");
     expect(parsed.capabilityOverrides?.mcp?.playwright).toBe("off");
-    expect(parsed.capabilityOverrides?.pet?.showExternalCodexSessions).toBe("on");
+    expect(parsed.capabilityOverrides?.pet?.["externalSessions.visible.codex"]).toBe("on");
   });
 
   it("keeps extension buckets in direct settings and excludes them from portable profiles", () => {
@@ -257,4 +257,22 @@ describe("mcpServerOverrides (plugin MCP user policy and credentials)", () => {
       }),
     ).toThrow();
   });
+});
+
+test("externalAgents accepts settings keyed by the runtime ID without remapping old keys", () => {
+  const claude = {
+    command: "/fixture/claude",
+    trustedWorkspaces: ["/fixture"],
+    defaultMode: "safe",
+  };
+  const codex = { command: "/fixture/codex", args: ["--fixture"] };
+  const orchard = { command: "fixture-orchard", args: ["app-server"] };
+  for (const retired of [{}, { claudeCode: "malformed old value", claude: claude }]) {
+    const parsed = SettingsSchema.parse({
+      externalAgents: { ...retired, "claude-code": claude, codex, orchard },
+    });
+    expect(parsed.externalAgents).toEqual({ "claude-code": claude, codex, orchard });
+  }
+  expect(SettingsSchema.parse({ externalAgents: { claudeCode: claude } }).externalAgents).toEqual({});
+  expect(() => SettingsSchema.parse({ externalAgents: { orchard: { args: "invalid" } } })).toThrow();
 });

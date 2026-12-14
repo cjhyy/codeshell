@@ -266,7 +266,7 @@ try {
     { type: "event_msg", payload: { type: "task_started" } },
   ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
   await put(join(isolated.codeShellHome, "settings.json"), {
-    pet: { showExternalCodexSessions: true },
+    pet: { externalSessions: { visible: { codex: true } } },
     autoUpdates: false,
     featureFlags: { computer_use_cua_global: options.has("--cua-driver") },
     credentials: [
@@ -354,7 +354,7 @@ try {
   );
   await waitForAsyncFunction(main, readExternal, { id: externalId, state: "idle" });
   await main.evaluate(() =>
-    window.codeshell.updateSettings("user", { pet: { showExternalCodexSessions: false } }),
+    window.codeshell.updateSettings("user", { pet: { externalSessions: { visible: { codex: false } } } }),
   );
   await waitForAsyncFunction(main, readExternal, { id: externalId, state: "absent" });
   receipt.checks.push(

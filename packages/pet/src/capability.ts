@@ -35,6 +35,11 @@ import {
 import { gatewayAvailability, gatewayTool, gatewayToolDef } from "./gateway.js";
 import { sessionsAvailability, sessionsTool, sessionsToolDef } from "./sessions-tool.js";
 import {
+  PET_SESSIONS_READ_ACTION,
+  type SessionDirectoryReader,
+  type SessionDirectoryReply,
+} from "./sessions-directory.js";
+import {
   taskReceiptChoiceDef,
   taskReceiptChoiceTool,
   taskReceiptChoiceAvailable,
@@ -114,7 +119,7 @@ import { mimiSourceLedgerProvider } from "./world-source.js";
 
 const PET_MANAGER_EXTERNAL_REASONS: Readonly<Record<string, string>> = {
   DelegateWork:
-    "A Host-scoped manager launch validates its authenticated session, current turn, workspace, reusable session and attachments. Each external mutation uses one disclosed operation ticket. A work selector restricts control to the original task, attempt and physical input. Older manager turns retain their bounded pending list.",
+    "A Host-scoped manager launch validates its authenticated session, current turn, workspace, reusable session and attachments. Each external mutation uses one disclosed operation ticket. A work selector restricts control to the original task, attempt and physical input. Turns without immediate launch can only record new work for launch after the turn.",
   MobileRemote:
     "Records a mobile-remote request only through the Host-owned per-turn Pet profile services and authorized host action kinds. The Host validates and executes it after the manager turn; the tool does not open a tunnel directly.",
   ControlLongTask:
@@ -341,6 +346,19 @@ function buildPetParts(
               return host.requestHostAction(sessionId, PET_IMMEDIATE_DELEGATION, { ...args });
             };
             services.immediateDelegationRequest = request;
+          }
+          const token = input.profileParams.sessionsDirectoryToken;
+          if (typeof token === "string") {
+            const read: SessionDirectoryReader = async (query, sessionId) => {
+              const host = hostFor(sessionId);
+              if (!sessionId || !host?.requestHostAction)
+                throw Error("Mimi Sessions Host unavailable");
+              return (await host.requestHostAction(sessionId, PET_SESSIONS_READ_ACTION, {
+                token,
+                query,
+              })) as SessionDirectoryReply;
+            };
+            services.petSessionsDirectory = read;
           }
           return services;
         },

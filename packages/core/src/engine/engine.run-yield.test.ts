@@ -361,23 +361,30 @@ describe("Engine tool run yield gating", () => {
           sessionId: "yield-receipt",
           clientMessageId: "yield-submit",
         });
-        const receipt = Transcript.loadFromFile(
-          join(dir, "sessions", "yield-receipt", "transcript.jsonl"),
-        );
-        const observed =
-          layer === "EngineResult"
-            ? result
-            : receipt.findRunResultByClientMessageId("yield-submit");
+        const transcriptPath = join(dir, "sessions", "yield-receipt", "transcript.jsonl");
+        const receipt = Transcript.loadFromFile(transcriptPath);
+        const persistedResult = receipt.findRunResultByClientMessageId("yield-submit");
+        const observed = layer === "EngineResult" ? result : persistedResult;
         expect(observed).toMatchObject({ reason: "completed", completionKind: "background_wait" });
         expect(observed?.backgroundWaitId).toBeUndefined();
+        expect(result).not.toHaveProperty("replayed");
+        expect(persistedResult).toEqual(result);
+        expect(persistedResult).not.toHaveProperty("replayed");
         const replayed = await engine.run("start async work", {
           cwd: dir,
           sessionId: "yield-receipt",
           clientMessageId: "yield-submit",
         });
-        expect(replayed).toEqual(result);
+        expect(replayed).toEqual({ ...result, replayed: true });
+        expect(result).not.toHaveProperty("replayed");
+
+        const reloaded = Transcript.loadFromFile(transcriptPath);
+        expect(reloaded.getEvents("run_result")).toStrictEqual(receipt.getEvents("run_result"));
+        expect(reloaded.findRunResultByClientMessageId("yield-submit")).not.toHaveProperty(
+          "replayed",
+        );
         expect(
-          receipt
+          reloaded
             .getEvents("message")
             // The replayed submit adds no second input; engine context is not input.
             .filter((event) => event.data.role === "user" && event.data.injected !== true),

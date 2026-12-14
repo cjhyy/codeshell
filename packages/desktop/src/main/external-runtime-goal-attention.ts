@@ -1,5 +1,11 @@
 import type { SessionState } from "@cjhyy/code-shell-core";
+import { createHash } from "node:crypto";
 import { replayedGoalQuestionDetail, type GoalQuestion } from "../shared/goal-questions.js";
+
+/** A private reply checkpoint may outlive the question text. */
+export function goalReplyQuestionDigest(key: string): string {
+  return createHash("sha256").update(key).digest("hex");
+}
 
 /** The fields of a Session's persisted state (core `SessionState`) read here. */
 export type GoalAttentionState = Pick<

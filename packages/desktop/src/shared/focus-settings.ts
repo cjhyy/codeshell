@@ -1,4 +1,4 @@
-import { isSessionModelKey } from "./session-model-default.js";
+import { explicitPetModelKey, isPetChatModelKey } from "./pet-settings.js";
 
 /**
  * `settings.pet.focus.organize` (the Pet settings schema holds the same
@@ -13,7 +13,7 @@ export interface FocusOrganizeSettings {
   time: string;
   /**
    * The model every Focus organize (manual and scheduled) and week report
-   * asks; absent = follow Mimi.
+   * asks. An absent key follows Mimi. An empty key signals a malformed selection.
    */
   modelKey?: string;
 }
@@ -42,11 +42,11 @@ function record(value: unknown): Record<string, unknown> | undefined {
 /** Each field falls back on its own: off, 22:30, following Mimi. */
 export function focusOrganizeFromSettings(settings: unknown): FocusOrganizeSettings {
   const organize = record(record(record(record(settings)?.pet)?.focus)?.organize);
-  const modelKey = organize?.modelKey;
+  const modelKey = explicitPetModelKey(organize?.modelKey);
   return {
     enabled: organize?.enabled === true,
     time: isFocusOrganizeTime(organize?.time) ? organize.time : DEFAULT_FOCUS_ORGANIZE_TIME,
-    ...(isSessionModelKey(modelKey) ? { modelKey } : {}),
+    ...(modelKey === null ? {} : { modelKey }),
   };
 }
 
@@ -73,7 +73,7 @@ export function focusOrganizeSettingsPatch(change: FocusOrganizeChange): Record<
     organize.time = change.time;
   }
   if (change.modelKey !== undefined) {
-    if (change.modelKey !== null && !isSessionModelKey(change.modelKey))
+    if (change.modelKey !== null && !isPetChatModelKey(change.modelKey))
       throw new Error("invalid Focus organize model");
     organize.modelKey = change.modelKey;
   }

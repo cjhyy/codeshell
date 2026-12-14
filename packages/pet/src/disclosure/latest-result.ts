@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { stripDelegationBrief } from "../delegation-brief.js";
 import {
   type DiskTranscriptEvent,
+  readTranscriptHead,
   readTranscriptTail,
   textOfContent,
   WIDE_TAIL_BYTES,
@@ -21,6 +22,27 @@ export interface LatestAssistantText {
 export interface LatestWorkContext {
   latestRequest: LatestAssistantText | null;
   latestResult: LatestAssistantText | null;
+}
+
+/** The earliest user request in the bounded prefix, independent of the latest turn. */
+export async function readInitialWorkRequest(
+  sessionDir: string,
+  options: { maxChars: number },
+): Promise<LatestAssistantText | null> {
+  const events = await readTranscriptHead(join(sessionDir, "transcript.jsonl"));
+  for (const event of events) {
+    const data = event.data ?? {};
+    if (
+      event.type !== "message" ||
+      data.role !== "user" ||
+      data.injected === true ||
+      (data.authority !== undefined && data.authority !== "user")
+    )
+      continue;
+    const text = userRequestText(data);
+    if (text) return boundedSessionText(text, options.maxChars, event.timestamp);
+  }
+  return null;
 }
 
 /** Recent transcript evidence, never instructions or a generated task title. */
@@ -59,13 +81,21 @@ function collectLatestWorkContext(
       continue;
     const text = data.role === "user" ? userRequestText(data) : textOfContent(data.content).trim();
     if (!text) continue;
-    context[key] = {
-      text: truncateSafely(text, options.maxChars),
-      truncated: text.length > options.maxChars,
-      ...(typeof event.timestamp === "number" ? { timestamp: event.timestamp } : {}),
-    };
+    context[key] = boundedSessionText(text, options.maxChars, event.timestamp);
     if (context.latestRequest && context.latestResult) break;
   }
+}
+
+export function boundedSessionText(
+  text: string,
+  maxChars: number,
+  timestamp?: number,
+): LatestAssistantText {
+  return {
+    text: truncateSafely(text, maxChars),
+    truncated: text.length > maxChars,
+    ...(typeof timestamp === "number" ? { timestamp } : {}),
+  };
 }
 
 /**

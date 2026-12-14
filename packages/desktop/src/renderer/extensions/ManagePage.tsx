@@ -19,6 +19,7 @@ import { useRefreshOnSettingsChange } from "../settings/useSettingsResource";
 import { writeSettings } from "../settingsBus";
 import { MarketList } from "./MarketList";
 import { PluginsTab } from "./PluginsTab";
+import type { OpenCompanionPanel } from "./NativePluginCompanionPanel";
 import { PanelsTab } from "./PanelsTab";
 import { SkillsTab } from "./SkillsTab";
 import { useT } from "../i18n/I18nProvider";
@@ -54,6 +55,7 @@ interface Props {
   initialTab?: TabKey;
   initialQuery?: string;
   showHeading?: boolean;
+  onOpenCompanionPanel?: OpenCompanionPanel;
 }
 
 export function ManagePage({
@@ -63,6 +65,7 @@ export function ManagePage({
   initialTab,
   initialQuery,
   showHeading = true,
+  onOpenCompanionPanel,
 }: Props) {
   const { t } = useT();
   const [tab, setTab] = useState<TabKey>(initialTab ?? "plugins");
@@ -249,6 +252,12 @@ export function ManagePage({
           toggleReady={settingsLoaded && skillsLoaded}
           onToggle={(p, next) => void togglePlugin(p.name, !next)}
           onChanged={() => void refresh()}
+          activeProjectPath={activeProjectPath}
+          onOpenCompanionPanel={onOpenCompanionPanel}
+          onManageCompanionPanel={(appId) => {
+            setQuery(appId);
+            setTab("panels");
+          }}
         />
       )}
       {tab === "panels" && (

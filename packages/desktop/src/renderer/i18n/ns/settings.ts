@@ -501,14 +501,10 @@ export const settingsNs = {
         projectInherit: "跟随全局（当前{state}）",
         enabled: "开启",
         disabled: "关闭",
-        resetCodexOverride: "Codex 会话改为跟随全局",
-        resetClaudeOverride: "Claude Code 会话改为跟随全局",
-        codexLabel: "在 Pet 全局视图显示 Codex CLI/App 会话",
-        codexDesc:
-          "开启后 CodeShell 会读取本机 ~/.codex 下的会话记录以显示状态；关闭则完全不读取。",
-        claudeLabel: "在 Pet 全局视图显示 Claude Code 会话",
-        claudeDesc:
-          "开启后 CodeShell 会读取本机 ~/.claude 下的会话记录以显示状态；关闭则完全不读取。",
+        externalSourceLabel: "在 Pet 全局视图显示 {runtime} 会话",
+        externalSourceDescription:
+          "开启后 CodeShell 会读取本机 {directory} 下的会话记录；关闭则不读取。",
+        resetExternalSourceOverride: "{runtime} 会话改为跟随全局",
       },
       dataSources: {
         globalHint: "这里管理全局连接目录；把数据源授权给某个项目请切换到项目范围。",
@@ -603,6 +599,7 @@ export const settingsNs = {
       },
       sessionDefault: {
         title: "新会话默认模型",
+        localRuntimeHint: "这个本机运行时只能在信任的桌面工作区中运行。",
         description:
           "新会话使用此模型。微信和 Mimi 未单独指定模型时也会沿用；聊天框切换模型只影响当前会话。",
         followNative: "跟随 API 文本连接默认",
@@ -1821,14 +1818,10 @@ export const settingsNs = {
         projectInherit: "Following global (currently {state})",
         enabled: "on",
         disabled: "off",
-        resetCodexOverride: "Make Codex sessions follow global",
-        resetClaudeOverride: "Make Claude Code sessions follow global",
-        codexLabel: "Show Codex CLI/App sessions in the Pet global view",
-        codexDesc:
-          "When on, CodeShell reads local session records under ~/.codex to show their status; when off, it reads nothing.",
-        claudeLabel: "Show Claude Code sessions in the Pet global view",
-        claudeDesc:
-          "When on, CodeShell reads local session records under ~/.claude to show their status; when off, it reads nothing.",
+        externalSourceLabel: "Show {runtime} sessions in the Pet global view",
+        externalSourceDescription:
+          "When on, CodeShell reads local session records under {directory}; when off, it reads nothing.",
+        resetExternalSourceOverride: "Make {runtime} sessions follow global",
       },
       dataSources: {
         globalHint:
@@ -1931,6 +1924,7 @@ export const settingsNs = {
       },
       sessionDefault: {
         title: "Default model for new chats",
+        localRuntimeHint: "This local runtime runs in trusted Desktop workspaces.",
         description:
           "New chats use this model. WeChat and Mimi also follow it when they have no model override. Changing the composer model only affects that session.",
         followNative: "Follow the API text connection default",

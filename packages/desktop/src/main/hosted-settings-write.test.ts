@@ -32,7 +32,7 @@ test("settings refresh receipts carry only required native projections", () => {
   expect(
     settingsChange("user", {
       git: { foo: "sensitive" },
-      pet: { showExternalCodexSessions: true },
+      pet: { externalSessions: { visible: { codex: true } } },
       apiKey: "private",
     }),
   ).toEqual({

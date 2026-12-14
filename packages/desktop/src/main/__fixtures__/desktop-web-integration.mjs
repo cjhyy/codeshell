@@ -71,7 +71,13 @@ mock.module(join(main, "credential-access-service.ts"), () => ({
   resolveCredentialValueForWorker: () => {},
 }));
 mock.module(join(main, "automation-service.ts"), () => ({ reloadAutomations: () => {} }));
-mock.module(join(main, "trust-store.ts"), () => ({ getTrustCachedSync: () => "trusted" }));
+const trust = await import(join(main, "trust-store.ts"));
+trust.__setTrustFileForTest(join(root, "desktop/trust.json"));
+for (const path of [cwd, other]) await trust.setTrust(path, "trusted");
+// A worker without Main's cache must see the same persisted project decisions.
+assert.equal(trust.getPersistedTrustSync(cwd), "trusted");
+assert.equal(trust.getPersistedTrustSync(other), "trusted");
+assert.equal(trust.getPersistedTrustSync(join(root, "unregistered")), "unknown");
 const { SessionManager } = await import(join(repo, "packages/core/dist/index.js"));
 const projectModule = await import(join(main, "project-store.ts"));
 const indexModule = await import(join(main, "session-cwd-index.ts"));
@@ -124,7 +130,7 @@ workspaceService.__setSessionWorkspaceServiceProjectStoreForTests(project);
 const { MobileRemoteOrchestrator } = await import(join(main, "mobile-remote-orchestrator.ts"));
 // Main always composes the orchestrator with its RoomManager; no room is opened here.
 const { RoomManager } = await import(
-  join(repo, "packages/server/src/mobile-remote/room-manager.ts")
+  join(repo, "packages/host/src/services/external-rooms/room-manager.ts")
 );
 const roomManager = new RoomManager({
   rootDir: join(root, "rooms"),

@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { DiscoverHome } from "./DiscoverHome";
+import type { OpenCompanionPanel } from "./NativePluginCompanionPanel";
 import { ManagePage, type TabKey } from "./ManagePage";
 import { useT } from "../i18n/I18nProvider";
 import { requireProjectConfigurationTarget } from "../configurationTarget";
 import { ArrowLeft, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
-interface Props {
+export interface ExtensionsPageProps {
   activeProjectPath: string | null;
   /**
    * When true (default), opens to the discovery home and lets the user drill
@@ -16,6 +17,7 @@ interface Props {
   showDiscover?: boolean;
   /** Settings supplies its own heading, spacing, and scroll container. */
   embedded?: boolean;
+  onOpenCompanionPanel?: OpenCompanionPanel;
 }
 
 type View = { mode: "home" } | { mode: "manage"; tab: TabKey; query?: string };
@@ -30,7 +32,8 @@ export function ExtensionsPage({
   activeProjectPath,
   showDiscover = true,
   embedded = false,
-}: Props) {
+  onOpenCompanionPanel,
+}: ExtensionsPageProps) {
   const { t } = useT();
   const [noRepoCwd, setNoRepoCwd] = useState<string | null>(null);
   useEffect(() => {
@@ -77,6 +80,7 @@ export function ExtensionsPage({
             cwd={cwd}
             configurationTarget={configurationTarget}
             activeProjectPath={activeProjectPath}
+            onOpenCompanionPanel={onOpenCompanionPanel}
             showHeading={!embedded}
           />
         ) : view.mode === "home" ? (
@@ -103,6 +107,7 @@ export function ExtensionsPage({
               activeProjectPath={activeProjectPath}
               initialTab={view.tab}
               initialQuery={view.query}
+              onOpenCompanionPanel={onOpenCompanionPanel}
               showHeading={!embedded}
             />
           </>

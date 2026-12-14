@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RoomManager } from "../../../../server/src/mobile-remote/room-manager.js";
-import type { ResidentAgentEvent } from "../../../../server/src/mobile-remote/resident-agent.js";
+import { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
+import type { ResidentAgentEvent } from "@cjhyy/code-shell-capability-coding/external-runtimes/legacy-rooms";
 import { ApprovalBridge, type ApprovalDecision } from "./approval-bridge.js";
 
 test.each(["Bash", "AskUserQuestion"])(

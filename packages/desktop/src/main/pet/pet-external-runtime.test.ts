@@ -6,6 +6,7 @@ import { crc32 } from "node:zlib";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createPetLongTask, type PetLongTask } from "@cjhyy/code-shell-pet";
 import { SessionManager, type StreamEvent } from "@cjhyy/code-shell-core";
 import {
   createSessionToolHost,
@@ -23,6 +24,10 @@ import { ExternalRuntimeService } from "../external-runtime-service.js";
 import { ExternalRuntimeMirror, type ExternalRuntimeControl } from "../external-runtime-control.js";
 import { ExternalRuntimeMainCallbacks } from "../external-runtime-main-callbacks.js";
 import { PetDispatchService } from "./pet-dispatch-service.js";
+import { workspaceIdForPath } from "./pet-dispatch-helpers.js";
+import { storedMimiTurns } from "../../host/composition/mimi-turn-storage.js";
+import { mimiTurnStores } from "../../shared/mimi-turn-storage.js";
+import { petDelegationClientMessageId, petDelegationSessionId, petDelegationTaskId } from "./pet-work-delegation-host.js";
 import { createPetExternalRuntime } from "./pet-external-runtime.js";
 import { readExternalRuntimeBinding } from "../external-runtime-state.js";
 
@@ -80,7 +85,7 @@ beforeEach(() => {
 
     emit: (_, event) => liveEvents.push(event),
     readMainAuthority: () => ({ projectTrusted: true }),
-    prepareCodexLaunch: async () => ({ command: "/fixture/codex", env: {} }),
+    prepareRuntimeLaunch: async () => ({ command: "/fixture/codex", env: {} }),
     memory: {
       schedule: () => {
         memoryCalls++;
@@ -188,6 +193,49 @@ describe("actual external Mimi runtime composition", () => {
       );
       expect(memoryCalls).toBe(0);
       expect(new SessionManager().readSessionState("pet-external")?.kind).toBe("pet");
+    },
+  );
+
+  test.each([40_000, 280_000])(
+    "restores an ordinary %d-character answer on first delivery and cold retry",
+    async (size) => {
+      const text = "A🪴猫".repeat(size / 4);
+      const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+      expect(text.length).toBe(size);
+      stream = [
+        { type: "text_delta", text },
+        { type: "turn_complete", reason: "completed" },
+      ];
+      const request = {
+        ...params("desktop-large-result"),
+        profileParams: {
+          runtimeContext: { currentMessageSource: { kind: "desktop" } },
+          hostActions: [],
+        },
+      };
+      const first = await adapter.run(request);
+      expect(first.ok && hash(first.result.text)).toBe(hash(text));
+      await control.stop(request.sessionId);
+      const cold = createPetExternalRuntime({ service: () => null, cwd });
+      const repeated = await cold.run(request);
+      expect(repeated.ok && hash(repeated.result.text)).toBe(hash(text));
+      expect(inputs).toHaveLength(1);
+      if (size > 256 * 1024) {
+        const manager = new SessionManager();
+        const bundle = manager.resume(request.sessionId);
+        expect(
+          bundle.transcript.getEvents("external_run_result").at(-1)?.data.outputReferenced,
+        ).toBe(true);
+        expect(
+          bundle.transcript.findRunResultByClientMessageId(request.clientMessageId),
+        ).toMatchObject({
+          text: "",
+          extensions: { externalManagerOutputRunId: first.ok ? first.result.runId : "" },
+        });
+        manager.updateSessionState(request.sessionId, { outputRecoveryIncomplete: true });
+        expect(await cold.run(request)).toMatchObject({ ok: false, reason: "replay_incomplete" });
+        expect(inputs).toHaveLength(1);
+      }
     },
   );
 
@@ -307,6 +355,145 @@ describe("actual external Mimi runtime composition", () => {
     },
   );
 
+  test("external dispatch restores immediate and legacy receipts together on a cold retry", async () => {
+    const tasks = new Map<string, PetLongTask>();
+    const startsAtBoundary: string[] = [];
+    const confirmed: unknown[] = [];
+    const rejected: string[] = [];
+    const workspaceId = workspaceIdForPath(cwd);
+    const id = "im:fixture:original";
+    const command: Parameters<PetDispatchService["dispatch"]>[0] = {
+      type: "chat",
+      message: "Two separate fixture tasks",
+      clientMessageId: id,
+      source: {
+        kind: "im-gateway",
+        channel: "wechat",
+        target: "synthetic-target",
+        capabilities: {
+          inbound: { text: true, attachments: [] },
+          outbound: { text: true, button: "link", attachments: [] },
+        },
+      },
+    };
+    const recordTask = (launchId: string, task: string, turnId?: string) => {
+      const record = {
+        ...createPetLongTask({
+          id: petDelegationTaskId(launchId),
+          originClientMessageId: launchId,
+          requestClientMessageId: turnId,
+          objective: task,
+          workspacePath: cwd,
+          sessionId: petDelegationSessionId(launchId),
+          clientMessageId: petDelegationClientMessageId(launchId),
+          at: 1,
+        }),
+        startedAt: 2,
+        runId: "fixture-work-run",
+      };
+      tasks.set(record.id, record);
+      return record;
+    };
+    const setup = (externalRuntime: typeof adapter) => {
+      const turns = storedMimiTurns(join(root, "mixed-receipts"));
+      const { receipts } = mimiTurnStores((cmd) =>
+        turns({ cmd, permit: new Int32Array(new SharedArrayBuffer(4)) }),
+      );
+      return new PetDispatchService({
+      metadata: { ensure: async () => ({ petSessionId: "pet-external" }) },
+      aggregator: {
+        getSnapshot: () => ({
+          version: 1, generation: 1, workerState: "active", observedAt: 1, sessions: [], pending: [],
+        }),
+        resolveNavigation: async () => ({ status: "not-found" }),
+      },
+      worker: { requestWorker: async () => { throw Error("Unexpected native request"); } },
+      hostCwd: cwd,
+      managerModel: async () => "claude-code/sonnet",
+      externalRuntime,
+      listWorkspaces: async () => [{ path: cwd, name: "Fixture" }],
+      longTasks: { context: () => ({}), get: async (taskId) => tasks.get(taskId) },
+      hostActionReceipts: receipts,
+      hostActions: { gatewayReply: async (payload) => {
+        confirmed.push(payload.text);
+        return { text: payload.text };
+      } },
+      startWorkSession: async (request) => {
+        startsAtBoundary.push(request.clientMessageId);
+        const { id: taskId, sessionId } = recordTask(request.clientMessageId, request.task, request.requestClientMessageId);
+        if (request.task === "First synthetic task") throw Error("Simulated lost acceptance response");
+        return { taskId, sessionId, cwd };
+      },
+      });
+    };
+    const initial = setup(adapter);
+    immediate = (sessionId, args) => initial.requestImmediateDelegation(sessionId, args);
+    body = async (host) => {
+      const tickets = JSON.parse(inputs.at(-1)!.split("<pet-world>\n")[1]!.split("\n</pet-world>")[0]!).delegationTickets;
+      for (const [index, objective] of ["First synthetic task", "Second synthetic task"].entries()) {
+        const result = await host.execute({
+          id: "call-" + index,
+          name: "DelegateWork",
+          input: { workspace_id: workspaceId, objective, operation_ticket: tickets[index] },
+        });
+        expect(result.isError).not.toBe(true);
+        expect(result.result).toContain("selector");
+        expect(result.result).not.toContain("pendingDelegations");
+      }
+      for (const args of [
+        { workspace_id: workspaceId, objective: "Replace", replace_pending_index: 1 },
+        { workspace_id: workspaceId, objective: "Cancel", cancel_pending_index: 1 },
+        { workspace_id: "unknown", objective: "Invalid", operation_ticket: tickets[2] },
+      ]) {
+        const denied = await host.execute({ id: "deny-" + rejected.length, name: "DelegateWork", input: args });
+        expect(denied.isError).toBe(true);
+        rejected.push(denied.result ?? "");
+      }
+      expect((await host.execute({
+        id: "confirm",
+        name: "GatewayReply",
+        input: { text: "Both tasks accepted" },
+      })).isError).not.toBe(true);
+    };
+    const outcome = await initial.dispatch(command);
+    expect(outcome).toMatchObject({ ok: true, type: "chat", hostActions: [{ ok: true }] });
+    expect(startsAtBoundary).toHaveLength(2);
+    expect(new Set(startsAtBoundary).size).toBe(2);
+    expect(rejected).toHaveLength(3);
+    expect(confirmed).toEqual(["Both tasks accepted"]);
+    expect(starts).toHaveLength(1);
+    expect(inputs).toHaveLength(1);
+    const replayStore = new SessionManager();
+    const transcript = replayStore.resume("pet-external").transcript;
+    const original = transcript.findRunResultByClientMessageId(id)!;
+    const legacy = recordTask(id, "Historical deferred task");
+    transcript.appendRunResult(id, {
+      ...original,
+      extensions: {
+        ...original.extensions,
+        pet: {
+          ...(original.extensions?.pet as object),
+          workDelegation: { workspaceId, objective: legacy.objective },
+        },
+      },
+    });
+    expect(transcript.flushFailed()).toBe(false);
+    await control.stop("pet-external");
+    const cold = setup(createPetExternalRuntime({ service: () => null, cwd }));
+    expect(await cold.dispatch(command)).toMatchObject({
+      ok: true,
+      result: { replayed: true },
+      delegations: [
+        ...startsAtBoundary.map((clientMessageId) => ({ clientMessageId, taskId: petDelegationTaskId(clientMessageId) })),
+        { clientMessageId: id, taskId: legacy.id, task: legacy.objective },
+      ],
+      hostActions: [{ ok: true, result: { text: "Both tasks accepted" } }],
+    });
+    expect(startsAtBoundary).toHaveLength(2);
+    expect(confirmed).toEqual(["Both tasks accepted"]);
+    expect(inputs).toHaveLength(1);
+  });
+
   test("each turn captures its own services; restarts replay durable results without another provider call", async () => {
     let revision = 0;
     body = async (host) => {
@@ -325,7 +512,8 @@ describe("actual external Mimi runtime composition", () => {
     });
     const restarted = createPetExternalRuntime({ service: () => control, cwd });
     const replay = await restarted.run(params("im:wechat:second"));
-    expect(replay).toEqual(next);
+    expect(next.ok && next.result.replayed).toBeUndefined();
+    expect(replay).toEqual(next.ok ? { ok: true, result: { ...next.result, replayed: true } } : next);
     expect(inputs.length).toBe(2);
   });
 
@@ -485,7 +673,11 @@ describe("actual external Mimi runtime composition", () => {
         const request = params();
         const response = await adapter.run(request);
         expect(response).toMatchObject({ ok: true, result: { reason, text: "" } });
-        expect(await adapter.run(request)).toEqual(response);
+        if (!response.ok) throw Error(response.message);
+        expect(await adapter.run(request)).toEqual({
+          ok: true,
+          result: { ...response.result, replayed: true },
+        });
         expect(inputs).toHaveLength(1);
       },
     );
@@ -744,7 +936,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     const retry = { ...renamed, vision: { include: true, mediaPath: renamed.absPath } };
     expect(retry.id).not.toBe(photo.id);
     expect(retry.absPath).not.toBe(photo.absPath);
-    expect(await adapter.run({ ...p, attachments: [retry] })).toEqual(first);
+    if (!first.ok) throw Error(first.message);
+    expect(await adapter.run({ ...p, attachments: [retry] })).toEqual({
+      ok: true,
+      result: { ...first.result, replayed: true },
+    });
     const other = await stagePhoto("new-name.png", pngOfSize(bytes.length, 1));
     expect(other.size).toBe(retry.size);
     expect(other.sha256).not.toBe(retry.sha256);
@@ -777,7 +973,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       new SessionManager().resume(p.sessionId).transcript.appendRunResult(p.clientMessageId, old);
       const retry =
         format === "full" ? photo : { ...photo, id: id + "-retry", createdAt: createdAt + 1 };
-      expect(await adapter.run({ ...p, attachments: [retry] })).toEqual({ ok: true, result: old });
+      expect(await adapter.run({ ...p, attachments: [retry] })).toEqual({
+        ok: true,
+        result: { ...old, replayed: true },
+      });
       await expect(
         adapter.run({ ...p, attachments: [{ ...retry, sha256: "0".repeat(64) }] }),
       ).rejects.toThrow("内容发生变化");

@@ -3,6 +3,26 @@ import { parseMobileClientEvent } from "./mobile-client-event-validator.js";
 import { MAX_MOBILE_ATTACHMENTS, MAX_MOBILE_IMAGE_BYTES } from "./mobile-limits.js";
 
 describe("parseMobileClientEvent", () => {
+  test("room item detail reads are bounded and carry their scope", () => {
+    const read = {
+      type: "room.itemDetail",
+      roomId: "room-1",
+      detailId: "00000000-0000-4000-8000-000000000001",
+      toolId: "fc-1",
+      part: "text",
+      offset: 32768,
+      requestId: "detail:1",
+    };
+    expect(parseMobileClientEvent(read) as unknown).toEqual(read);
+    expect(parseMobileClientEvent({ ...read, part: 3 })).toBeDefined();
+    expect(parseMobileClientEvent({ ...read, part: 200 })).toBeUndefined();
+    expect(parseMobileClientEvent({ ...read, part: "diff" })).toBeUndefined();
+    expect(parseMobileClientEvent({ ...read, offset: -1 })).toBeUndefined();
+    expect(parseMobileClientEvent({ ...read, requestId: undefined })).toBeUndefined();
+    expect(parseMobileClientEvent({ ...read, toolId: undefined })).toBeUndefined();
+    expect(parseMobileClientEvent({ ...read, cwd: "/elsewhere" })).toBeUndefined();
+  });
+
   test("room approval catalog and scoped detail requests", () => {
     expect(
       parseMobileClientEvent({ type: "room.list", includePendingApprovals: true }),
@@ -282,6 +302,27 @@ describe("parseMobileClientEvent", () => {
     ).toBeUndefined();
   });
 
+  test("Goal consent needs a selected request, exact revision and binary choice", () => {
+    const reply = {
+      type: "goal.consent.reply",
+      sessionId: "session",
+      selectionId: "selection",
+      requestId: "question",
+      goalId: "goal",
+      revision: 1,
+      decision: "agree",
+    };
+    expect(parseMobileClientEvent(reply)).toEqual(reply);
+    expect(parseMobileClientEvent({ ...reply, decision: "disagree" })).toBeDefined();
+    expect(parseMobileClientEvent({ ...reply, decision: "approve" })).toBeUndefined();
+    expect(parseMobileClientEvent({ ...reply, revision: 0.5 })).toBeUndefined();
+    expect(parseMobileClientEvent({ ...reply, requestId: "" })).toBeUndefined();
+    expect(parseMobileClientEvent({ ...reply, selectionId: undefined })).toBeUndefined();
+    expect(
+      parseMobileClientEvent({ type: "session.select", sessionId: "s", goalConsentId: [] }),
+    ).toBeUndefined();
+  });
+
   test("rejects malformed attachment metadata before it reaches storage", () => {
     expect(
       parseMobileClientEvent({
@@ -340,11 +381,13 @@ describe("parseMobileClientEvent", () => {
       { type: "chat.send", sessionId: "s" },
       { type: "room.send", roomId: "r" },
     ]) {
+      const uploadedFile = { ...base, transport: "upload", uploadId: "t" };
+      expect(parseMobileClientEvent({ ...target, attachments: [uploadedFile] })).toBeUndefined();
       expect(
         parseMobileClientEvent({
           ...target,
           text: "",
-          attachments: [{ ...base, transport: "upload", uploadId: "t" }],
+          attachments: [uploadedFile],
         }),
       ).toBeDefined();
       expect(

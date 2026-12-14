@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { openStateStorage, type StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import { assertSessionFileId } from "@cjhyy/code-shell-host/session-files";
 import { listDiskSessions, listSessions, type DesktopSessionSummary } from "./sessions-service.js";
-import type { SessionHistoryRow } from "./session-index-reads.js";
+import type { SessionHistoryRow, SessionIndexPage } from "./session-index-reads.js";
 
 function rootIsDirectory(root: string): boolean {
   try {
@@ -213,10 +213,12 @@ export function createSessionIndex(
         rootIsDirectory(sessionsRoot)
       ) {
         // Null when the index cannot answer or the read stayed busy.
-        const page = await db
-          .query<Awaited<ReturnType<typeof listDiskSessions>>>("sessions/list", options)
-          .catch(() => null);
-        if (page) {
+        const page = await db.query<SessionIndexPage>("sessions/list", options).catch(() => null);
+        if (page && "publishedIds" in page) {
+          // The file-backed catalog reapplies scope, order and paging while
+          // maintenance repairs the affected index rows.
+          for (const id of page.publishedIds) void changed(id);
+        } else if (page) {
           if (!options.sessionId || page.sessions.length || options.cursor) return page;
           // A legacy writer can create its directory, allow the watcher to run,
           // then atomically publish state.json. Recover this ID without scanning

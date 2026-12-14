@@ -113,6 +113,7 @@ export interface ExternalGoalRun {
   /** End after the current provider turn without pausing (the user has input queued). */
   yieldRequested?: boolean;
   unreadUserReply?: { question: string; answer: string };
+  confirmUserReplyDelivery?: () => void;
   /** The model called wait_for_user this turn (at most one question per turn). */
   askedThisTurn?: boolean;
   /**
@@ -153,7 +154,7 @@ function sameVersion(left: GoalConfig | undefined, right: GoalConfig): boolean {
   return !!left && left.goalId === right.goalId && left.revision === right.revision;
 }
 
-function goalInput(raw: string | GoalConfig): GoalConfig {
+export function normalizeExternalGoalInput(raw: string | GoalConfig): GoalConfig {
   const value = typeof raw === "string" ? { objective: raw } : raw;
   if (
     !value ||
@@ -223,7 +224,7 @@ export class ExternalRuntimeGoals {
   }
 
   /** Commit the choice without ending the active run or creating a second user turn. */
-  answerOpenQuestion(run: ExternalGoalRun, key: string, text: string) {
+  answerOpenQuestion(run: ExternalGoalRun, key: string, text: string, replyRunId: string) {
     const id = run.sessionId;
     const question = this.pending(id);
     if (!this.isCurrent(run) || !question || key !== goalReplyKey(run.goal, question.text))
@@ -244,6 +245,7 @@ export class ExternalRuntimeGoals {
           question: { ...stored.question, answer: { revision: stored.revision, text } },
         },
         question.text,
+        replyRunId,
       )
     )
       throw new Error("This Goal question is no longer open.");
@@ -335,7 +337,7 @@ export class ExternalRuntimeGoals {
     }
     let goal = stored;
     if (explicit !== undefined) {
-      goal = goalInput(explicit);
+      goal = normalizeExternalGoalInput(explicit);
       goal.goalId = randomUUID();
       goal.revision = 1;
       goal.setAtMs =
@@ -717,15 +719,22 @@ export class ExternalRuntimeGoals {
   }
 
   /** A real user message (not an automatic continuation) answers the open question. */
-  userReplied(sessionId: string): void {
+  userReplied(sessionId: string, expectedKey?: string, replyRunId?: string): boolean {
     const answered = this.pending(sessionId);
-    if (!answered) return;
+    if (!answered) return false;
     // The persisted copy goes with it: a wait that outlives this message
     // (the Goal is not driven by it) must not show the question again later.
     const state = this.manager.readSessionState(sessionId);
     const goal = this.read(sessionId);
-    if (state && goal && this.manager.setGoalQuestion(state, goal, {}, answered.text))
-      this.pendingQuestions.delete(sessionId);
+    if (
+      !state ||
+      !goal ||
+      (expectedKey !== undefined && expectedKey !== goalReplyKey(goal, answered.text)) ||
+      !this.manager.setGoalQuestion(state, goal, {}, answered.text, replyRunId)
+    )
+      return false;
+    this.pendingQuestions.delete(sessionId);
+    return true;
   }
 
   private forgetQuestions(sessionId: string): void {
@@ -760,7 +769,7 @@ export class ExternalRuntimeGoals {
     if (!patch.expectedGoalId || !positiveInteger(patch.expectedRevision)) {
       throw new Error("Goal controls require the current goalId and revision");
     }
-    if (patch.objective !== undefined) goalInput(patch.objective);
+    if (patch.objective !== undefined) normalizeExternalGoalInput(patch.objective);
     if (patch.paused !== undefined && typeof patch.paused !== "boolean") {
       throw new Error("Invalid goal pause state");
     }

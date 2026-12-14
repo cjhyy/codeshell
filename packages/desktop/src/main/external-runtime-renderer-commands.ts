@@ -4,6 +4,7 @@ import type { ExternalRuntimeAttachment } from "@cjhyy/code-shell-capability-cod
 import { requireRendererProjectEntryPath } from "./renderer-project-path.js";
 import { assertDesktopSessionId } from "./session-validation.js";
 import type { ExternalRendererMethod } from "../shared/external-runtime-rpc.js";
+import { EXTERNAL_RUNTIME_TARGET_CHANGED } from "../shared/external-runtime-rpc.js";
 
 export const MAX_EXTERNAL_RUNTIME_TEXT_CHARS = 512 * 1024;
 export const MAX_EXTERNAL_RUNTIME_CONTEXT_CHARS = 512 * 1024;
@@ -36,6 +37,12 @@ export function createExternalRendererCommands(deps: {
         const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId : "";
         assertDesktopSessionId(sessionId);
         const text = typeof payload?.text === "string" ? payload.text : "";
+        const submissionTarget = payload.submissionTarget;
+        if (
+          submissionTarget !== undefined &&
+          (typeof submissionTarget !== "string" || !/^[0-9a-f-]{36}$/.test(submissionTarget))
+        )
+          throw new Error("invalid external runtime submission target");
         const goal = parseExternalGoalInput(payload?.goal);
         if (payload?.disableGoal !== undefined && typeof payload.disableGoal !== "boolean") {
           throw new Error("disableGoal must be a boolean");
@@ -114,24 +121,38 @@ export function createExternalRendererCommands(deps: {
           throw new Error("external runtime message or attachment is required");
         }
         assertCurrent();
-        return await control.send(
-          sessionId,
-          {
-            text,
-            ...(goal ? { goal } : {}),
-            ...(payload.disableGoal === true ? { disableGoal: true } : {}),
-            ...(goalReplyKey ? { goalReplyKey } : {}),
-            ...(clientMessageId ? { clientMessageId } : {}),
-            ...(attachments.length > 0 ? { attachments } : {}),
-          },
-          ownerId,
-          undefined,
-          {
-            beforeInput: async () => assertCurrent(),
-            assertInputOwner: assertCurrent,
-            accepted: () => {},
-          },
-        );
+        try {
+          return await control.send(
+            sessionId,
+            {
+              text,
+              ...(submissionTarget ? { submissionTarget } : {}),
+              ...(goal ? { goal } : {}),
+              ...(payload.disableGoal === true ? { disableGoal: true } : {}),
+              ...(goalReplyKey ? { goalReplyKey } : {}),
+              ...(clientMessageId ? { clientMessageId } : {}),
+              ...(typeof payload.sessionInputToken === "string"
+                ? { sessionInputToken: payload.sessionInputToken }
+                : {}),
+              ...(attachments.length > 0 ? { attachments } : {}),
+            },
+            ownerId,
+            undefined,
+            {
+              beforeInput: async () => assertCurrent(),
+              assertInputOwner: assertCurrent,
+              accepted: () => {},
+            },
+          );
+        } catch (error) {
+          if ((error as { code?: unknown } | null)?.code !== EXTERNAL_RUNTIME_TARGET_CHANGED)
+            throw error;
+          return {
+            ok: false,
+            code: EXTERNAL_RUNTIME_TARGET_CHANGED,
+            text: "External runtime target changed before its queued turn",
+          };
+        }
       }
       case "external/answerRunningGoal": {
         const { key, answer, clientMessageId } = payload;

@@ -75,7 +75,13 @@ const startSession = (async (args: StartArgs) => {
       onInterrupt?.();
     },
     send: async (_input: unknown, onEvent: (event: StreamEvent) => void) => {
-      await providerTurn?.(args, onEvent);
+      let terminal = false;
+      await providerTurn?.(args, (event) => {
+        terminal ||= event.type === "turn_complete";
+        onEvent(event);
+      });
+      // Like the actual adapter, report a root terminal for a successful fixture.
+      if (!terminal) onEvent({ type: "turn_complete", reason: "completed" });
       return { done: Promise.resolve(), accepted: true as const };
     },
   };
@@ -125,7 +131,7 @@ function newService(): ExternalRuntimeService {
       sink(sessionId, event);
     },
     readMainAuthority: () => ({ projectTrusted: false }),
-    prepareCodexLaunch: async () => ({ command: "/fixture/codex", env: { PATH: "/fixture" } }),
+    prepareRuntimeLaunch: async () => ({ command: "/fixture/codex", env: { PATH: "/fixture" } }),
     startSession,
     backgroundWork: {
       subscribe: () => () => undefined,
@@ -500,13 +506,10 @@ describe("outcomes of external runs", () => {
 
   test("a Stop the owner asked for pauses the Goal without asking anything", async () => {
     const outcomes = deriveAll();
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
-    providerTurn = async () => held;
+    providerTurn = async (_args, emit) => untilInterrupted(emit);
     const running = svc.send(CODEX, { text: "做迁移", goal: { objective: "迁移" } });
     await settle(() => mirror.isRunActive(CODEX));
     await svc.interrupt(CODEX);
-    release();
     await running;
     expect(outcomes.some((outcome) => outcome.kind === "blocked")).toBe(false);
     expect(outcomes.filter((outcome) => outcome.final)).toMatchObject([{ kind: "aborted" }]);
@@ -668,6 +671,7 @@ describe("Goal notices a restart lost", () => {
     expect(current.submitted).toMatchObject([
       { kind: "session.blocked", priority: "P0", sessionId: CODEX, facts: QUESTION },
     ]);
+    await settle(() => current!.ownerSends.length > 0);
     expect(current.ownerSends).toHaveLength(1);
     // The reply banner: the host still has the question (it was only in memory before) ...
     const banner = {
@@ -902,7 +906,10 @@ describe("Mimi's tools in an external Session", () => {
 
         emit: () => undefined,
         readMainAuthority: () => ({ projectTrusted: false }),
-        prepareCodexLaunch: async () => ({ command: "/fixture/codex", env: { PATH: "/fixture" } }),
+        prepareRuntimeLaunch: async () => ({
+          command: "/fixture/codex",
+          env: { PATH: "/fixture" },
+        }),
         startSession,
         ...(flags.external_host_tools
           ? {}

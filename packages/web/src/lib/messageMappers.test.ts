@@ -54,6 +54,25 @@ test("roomMsgToEvent 映射真实 RoomManager 形状", () => {
   });
 });
 
+test("room status stays neutral on replay and cannot classify an error by its text", () => {
+  const text = "Claude Code 仍在等待后台任务";
+  const status = { seq: 5, ts: 20, type: "status", from: "system", text } as const;
+  const before = reduceStream(initialChatState(), { type: "text_delta", text: "reply" });
+  const live = reduceStream(before, roomMsgToEvent(status));
+  expect(live.items.at(-1)).toEqual({ kind: "system", id: expect.any(String), text });
+  expect(live.run).toBe("running");
+  expect(live.liveByAgent).toEqual(before.liveByAgent);
+  expect(roomHistoryToEvents([status]).reduce(reduceStream, before)).toEqual(live);
+  const legacy = { ...status, seq: 6, type: "error" } as const;
+  const failed = reduceStream(live, roomMsgToEvent(legacy));
+  expect(failed.run).toBe("error");
+  expect(failed.items.at(-1)).toMatchObject({ kind: "system_error", text });
+  for (const run of ["idle", "waiting", "completed", "error"] as const)
+    expect(reduceStream({ ...before, run }, roomMsgToEvent(status)).run).toBe(run);
+  for (const patch of [{ from: "agent" }, { from: "user" }, { text: {} }, { text: " " }])
+    expect(roomMsgToEvent({ ...status, ...patch })).toEqual({ type: "_noop" });
+});
+
 test("房间消息经 roomMsgToEvent → reducer 重建对话(真实形状)", () => {
   const msgs = [
     { from: "system", type: "room_created", text: "cwd=/x permission=default", seq: 1 },
@@ -352,5 +371,28 @@ describe("recommendedAskAnswer", () => {
     expect(recommendedAskAnswer({ options: [{ label: "B" }] })).toBeUndefined();
     expect(recommendedAskAnswer({ options: [{ label: "A", recommended: "yes" }] })).toBeUndefined();
     expect(recommendedAskAnswer(undefined)).toBeUndefined();
+  });
+});
+
+test("an occupied room shows one actionable error with bounded input details after replay", () => {
+  const error = {
+    from: "system",
+    type: "error",
+    reason: "thread_occupied",
+    text: "Input was handed off. Check the original window before continuing.",
+    summary: "Codex thread T-1 (exit 1)\nInput #7 · same-id",
+  };
+  const state = roomHistoryToEvents([error]).reduce(reduceStream, initialChatState());
+  expect(state.run).toBe("error");
+  expect(state.items).toEqual([
+    { kind: "system_error", id: expect.any(String), text: error.text, detail: error.summary },
+  ]);
+  expect(roomMsgToEvent({ ...error, reason: "unknown" })).toEqual({
+    type: "error",
+    error: error.text,
+  });
+  expect(roomMsgToEvent({ ...error, summary: "x".repeat(513) })).toEqual({
+    type: "error",
+    error: error.text,
   });
 });

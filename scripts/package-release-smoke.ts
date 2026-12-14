@@ -350,12 +350,12 @@ export type PublishedEntryNamespaces = [
 
 function runTypecheck(
   packageName: string,
-  entries: readonly PublishEntry[],
+  source: string,
   consumerDirectory: string,
 ): SpawnSyncReturns<string> {
   const safeName = packageName.replace(/[^a-z0-9]+/gi, "-");
-  const consumerPath = join(consumerDirectory, `types-${safeName}.ts`);
-  writeFileSync(consumerPath, typeConsumerSource(entries));
+  const consumerPath = join(consumerDirectory, `types-${safeName}.mts`);
+  writeFileSync(consumerPath, source);
   const tscPath = join(REPO_ROOT, "node_modules", "typescript", "bin", "tsc");
   return spawnSync(
     process.execPath,
@@ -392,7 +392,11 @@ function assertStrictDeclarations(
     const typedEntries = record.entries.filter((entry) => entry.typeImport);
     const label = `strict NodeNext declarations ${packageLabel(record)}`;
     console.log(`→ ${label}`);
-    const result = runTypecheck(record.manifest.name, typedEntries, consumerDirectory);
+    const result = runTypecheck(
+      record.manifest.name,
+      typeConsumerSource(typedEntries),
+      consumerDirectory,
+    );
     if (result.error) {
       throw new Error(`[${label}] could not start TypeScript: ${result.error.message}`);
     }
@@ -404,7 +408,7 @@ function assertStrictDeclarations(
     const entryFailures = typedEntries.flatMap((entry) => {
       const entryResult = runTypecheck(
         `${record.manifest.name}-${entry.subpath}`,
-        [entry],
+        typeConsumerSource([entry]),
         consumerDirectory,
       );
       return entryResult.status === 0
@@ -417,6 +421,20 @@ function assertStrictDeclarations(
       `[${label}] failed; isolated failing entries:\n\n${entryFailures.join("\n\n")}`,
     );
   }
+}
+
+function assertRoomAttachmentConsumer(consumerDirectory: string): void {
+  const source = readFileSync(
+    join(REPO_ROOT, "scripts/fixtures/package-release-room-attachments.mts"),
+    "utf8",
+  );
+  const result = runTypecheck("room-attachments", source, consumerDirectory);
+  if (result.status !== 0) {
+    throw new Error(
+      `Published room attachment consumer failed: ${result.error ?? commandOutput(result)}`,
+    );
+  }
+  console.log("✓ strict published room attachment consumer");
 }
 
 function assertRuntimeImports(
@@ -534,6 +552,7 @@ function runFullSmoke(records: readonly AuditedPackageRecord[]): void {
     writeFileSync(join(consumerDirectory, "package.json"), '{"private":true,"type":"module"}\n');
     linkInstalledDependencies(packedRecords, consumerDirectory);
     assertStrictDeclarations(packedRecords, consumerDirectory);
+    assertRoomAttachmentConsumer(consumerDirectory);
     assertRuntimeImports(packedRecords, consumerDirectory);
     assertOwnerAuthConsumer(consumerDirectory);
     assertUploadedDocumentConsumer(consumerDirectory);

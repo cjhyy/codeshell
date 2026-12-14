@@ -46,6 +46,7 @@ import { CcAskUserQuestions, type CcAskUserQuestion } from "./CcAskUserQuestions
 import { useStickToBottom } from "../chat/stickToBottom";
 import { TranscriptScrollContext, useAnchoredLayoutChange } from "../chat/TranscriptScrollContext";
 import { useCcRoomSettings } from "./useCcRoomSettings";
+import type { CcTranscriptSnapshot } from "@cjhyy/code-shell-core";
 import type { MobilePermissionMode } from "../../shared/mobile-remote";
 
 /**
@@ -90,7 +91,7 @@ type SubagentItem = Extract<ChatItem, { kind: "subagent" | "tool" }>;
 
 type ChatAction =
   | { kind: "raw"; raw: unknown }
-  | { kind: "replayHistory"; messages: unknown }
+  | { kind: "replayHistory"; messages: unknown; activity?: CcTranscriptSnapshot["roomActivity"] }
   | { kind: "replayLive"; messages: RoomMessageWire[] };
 
 function chatReducer(state: ChatState, action: ChatAction): ChatState {
@@ -100,7 +101,10 @@ function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "replayHistory":
       // Disk backlog (the original CC transcript) is the conversation's base —
       // a full reset, so it must be dispatched before the live replay.
-      return ccHistoryToEvents(action.messages).reduce(reduceStream, initialChatState());
+      return ccHistoryToEvents(action.messages, action.activity).reduce(
+        reduceStream,
+        initialChatState(),
+      );
     case "replayLive":
       // A plain room's full backlog is a replacement snapshot, including when
       // a kept-mounted tab becomes active again.
@@ -361,13 +365,8 @@ export function CCConversationView({
       applyLive([message]);
       if (!ready) void recover();
     });
-    // The backlog comes from EXACTLY ONE source, never both (the room's
-    // messages.jsonl and the CC disk transcript overlap, so replaying both
-    // double-renders turns — the "工具堆叠" / duplicated-feed bug):
-    //   - cc session bound → the on-disk CC transcript (readHistory) is the
-    //     authoritative backlog; new turns arrive live via onRoomMessage.
-    //   - no cc session (plain room) → the room's own messages.jsonl backlog.
-    // Mirrors the phone (useRemoteApp's ccHistorySessionRef gate).
+    // A bound room uses its CLI backlog plus Host-only notices and refusals.
+    // Ordinary room rows already mirrored to the transcript stay out of that snapshot.
     const boot = async () => {
       if (sessionId && cwd) {
         // subscribeTranscript takes the snapshot and EOF cursor atomically.
@@ -391,7 +390,11 @@ export function CCConversationView({
             ...current,
             ...missed.filter((req) => !current.some((item) => item.requestId === req.requestId)),
           ]);
-        dispatch({ kind: "replayHistory", messages: snapshot.messages as HistoryMessage[] });
+        dispatch({
+          kind: "replayHistory",
+          messages: snapshot.messages as HistoryMessage[],
+          activity: snapshot.roomActivity,
+        });
         seenSeq = snapshot.roomCursor;
         booted = true;
         await recover();
@@ -738,6 +741,7 @@ export function CCConversationView({
                 : []),
               ...settings.models.map((entry) => ({ value: entry.key, label: entry.label })),
             ]}
+            onOpenChange={settings.onModelMenuOpenChange}
             onChange={(next) => void settings.change({ modelKey: next || null })}
           />
           <SimpleSelect
@@ -763,11 +767,11 @@ export function CCConversationView({
               void settings.change({ mode: next as MobilePermissionMode });
             }}
           />
-          {!observing && !settings.models.length && !settings.modelsLoading && (
+          {!observing && (
             <Button
               size="sm"
               variant="ghost"
-              disabled={!!settings.blocked}
+              disabled={!!settings.blocked || settings.modelsLoading}
               onClick={settings.refreshModels}
             >
               重新检测模型
@@ -914,6 +918,13 @@ export const MessageRow = memo(function MessageRow({
         <div className="flex justify-end gap-2">
           <div className="max-w-[80%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-primary px-3.5 py-2 text-sm text-primary-foreground">
             {item.text}
+            {item.attachments?.length ? (
+              <ul aria-label="附件" className="mt-1 text-xs">
+                {item.attachments.map(({ name }, index) => (
+                  <li key={index}>{name}</li>
+                ))}
+              </ul>
+            ) : null}
           </div>
           <div className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-full border border-primary/30 bg-primary/15 text-primary">
             <UserRound className="size-3.5" />
@@ -949,10 +960,28 @@ export const MessageRow = memo(function MessageRow({
       );
     case "subagent":
       return <CcSubagentButton item={item} onView={() => onViewSubagent?.(item)} />;
+    case "system":
+      return (
+        <div
+          role="status"
+          className="ml-9 min-w-0 whitespace-pre-wrap break-words rounded-lg bg-muted/40 px-3 py-2 text-sm leading-relaxed text-muted-foreground"
+        >
+          {item.text}
+        </div>
+      );
     case "system_error":
       return (
-        <div className="ml-9 rounded-lg border border-status-err/40 bg-status-err/10 px-3 py-2 text-xs text-status-err">
+        <div
+          role="alert"
+          className="ml-9 rounded-lg border border-status-err/40 bg-status-err/10 px-3 py-2 text-xs text-status-err"
+        >
           {item.text}
+          {item.detail && (
+            <details className="mt-1">
+              <summary className="cursor-pointer">CLI 诊断</summary>
+              <pre className="whitespace-pre-wrap break-all">{item.detail}</pre>
+            </details>
+          )}
         </div>
       );
   }

@@ -12,6 +12,94 @@ async function collect(ids: AsyncIterable<string>): Promise<string[]> {
 }
 
 describe("SessionManager digital-human reference scan", () => {
+  test("legacy clear operations leave implicit inheritance after a cold read", () => {
+    const root = mkdtempSync(join(tmpdir(), "session-profile-legacy-clear-"));
+    try {
+      const manager = new SessionManager(root);
+      for (const id of ["cleared", "unset", "explicit"]) {
+        manager.create(root, "model", "provider", id);
+        manager.setSessionProfileChoice(id, { kind: "profile", name: "jade" });
+      }
+      expect(manager.clearSessionWorkspaceProfile("cleared", "jade")).toBe(true);
+      manager.setSessionWorkspaceProfile("unset", undefined);
+      manager.setSessionProfileChoice("explicit", { kind: "inherit" });
+      const restarted = new SessionManager(root);
+      for (const id of ["cleared", "unset"]) {
+        const raw = JSON.parse(readFileSync(join(root, id, "state.json"), "utf-8"));
+        expect(raw).not.toHaveProperty("workspaceProfile");
+        expect(raw).not.toHaveProperty("profileChoice");
+        expect(restarted.readSessionProfileChoice(id)).toBeUndefined();
+      }
+      expect(restarted.readSessionProfileChoice("explicit")).toEqual({ kind: "inherit" });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("round-trips all three choices and preserves legacy bindings through edits", async () => {
+    const root = mkdtempSync(join(tmpdir(), "session-profile-choice-"));
+    try {
+      const manager = new SessionManager(root);
+      for (const id of ["old-default", "old-pin", "changed"]) {
+        manager.create(root, "model", "provider", id);
+      }
+      manager.updateSessionState("old-pin", { workspaceProfile: "researcher" });
+      manager.updateSessionState("changed", { workspaceProfile: "researcher" });
+      expect(manager.readSessionProfileChoice("old-default")).toBeUndefined();
+      expect(manager.readSessionProfileChoice("old-pin")).toEqual({
+        kind: "profile",
+        name: "researcher",
+      });
+      manager.setSessionProfileChoice("changed", { kind: "none" });
+      manager.updateSessionState("changed", { title: "kept", profileChoice: undefined });
+
+      const restarted = new SessionManager(root);
+      expect(restarted.resume("changed").state).toMatchObject({
+        title: "kept",
+        profileChoice: { kind: "none" },
+      });
+      expect(restarted.readSessionWorkspaceProfile("changed")).toBeUndefined();
+      expect(restarted.findSessionIdsByWorkspaceProfile("researcher")).toEqual(["old-pin"]);
+      expect(await collect(restarted.iterateSessionIdsByWorkspaceProfile("researcher"))).toEqual([
+        "old-pin",
+      ]);
+      expect(restarted.clearSessionWorkspaceProfile("changed", "researcher")).toBe(false);
+      expect(() =>
+        restarted.setSessionProfileChoice("changed", { kind: "profile", name: "../escape" }),
+      ).toThrow(/invalid.*profile choice/i);
+      expect(restarted.readSessionProfileChoice("changed")).toEqual({ kind: "none" });
+
+      restarted.setSessionProfileChoice("changed", { kind: "profile", name: "designer" });
+      expect(restarted.readSessionState("changed")).toMatchObject({
+        workspaceProfile: "designer",
+        profileChoice: { kind: "profile", name: "designer" },
+      });
+      expect(restarted.findSessionIdsByWorkspaceProfile("designer")).toEqual(["changed"]);
+      expect(await collect(restarted.iterateSessionIdsByWorkspaceProfile("designer"))).toEqual([
+        "changed",
+      ]);
+      expect(restarted.clearSessionWorkspaceProfile("changed", "designer")).toBe(true);
+      expect(new SessionManager(root).readSessionProfileChoice("changed")).toBeUndefined();
+      expect(restarted.readSessionWorkspaceProfile("changed")).toBeUndefined();
+      expect(restarted.readSessionWorkspaceProfile("old-pin")).toBe("researcher");
+
+      restarted.setSessionProfileChoice("changed", { kind: "none" });
+      restarted.setSessionWorkspaceProfile("changed", "designer");
+      expect(restarted.readSessionProfileChoice("changed")).toEqual({
+        kind: "profile",
+        name: "designer",
+      });
+      restarted.setSessionWorkspaceProfile("changed", undefined);
+      expect(new SessionManager(root).readSessionProfileChoice("changed")).toBeUndefined();
+      restarted.setSessionProfileChoice("changed", { kind: "inherit" });
+      expect(new SessionManager(root).readSessionProfileChoice("changed")).toEqual({
+        kind: "inherit",
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("conditionally clears a binding without overwriting another metadata writer", () => {
     const root = mkdtempSync(join(tmpdir(), "session-profile-clear-"));
     try {

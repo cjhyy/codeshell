@@ -4,12 +4,12 @@ import { isAbsolute, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 /** Resolve the compiled exports that a native Node worker can actually load. */
-export function nativeNodeWorkerFixture() {
+export function nativeNodeWorkerFixture(execPath = "node") {
   // Bun's root tsconfig maps package imports to TypeScript source. Resolve in
   // Node instead, keeping source aliases for the host side of these tests.
   const [workerUrl, codingUrl] = JSON.parse(
     execFileSync(
-      "node",
+      execPath,
       [
         "--input-type=module",
         "--eval",

@@ -117,8 +117,17 @@ function formatNativeReview(review: NativePluginReview): string {
   );
   for (const list of NATIVE_SURFACE_LISTS) {
     const added = new Set(diff?.added[list] ?? []);
+    const grants =
+      list === "coreCapabilities"
+        ? review.capabilityGrants?.core
+        : list === "hostCapabilities"
+          ? review.capabilityGrants?.host
+          : undefined;
     const items = [
-      ...surface[list].map((name) => `${added.has(name) ? "+" : ""}${name}`),
+      ...surface[list].map(
+        (name) =>
+          `${added.has(name) ? "+" : ""}${name}${grants?.[name] ? ` [${grants[name]}]` : ""}`,
+      ),
       ...(diff?.removed[list] ?? []).map((name) => `-${name}`),
     ];
     if (items.length > 0) lines.push(`  ${list}: ${items.join(", ")}`);

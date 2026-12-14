@@ -194,7 +194,7 @@ function ephemeralAllowed(initial: ModelTraceConfig, settings: ModelTraceConfig)
   );
 }
 function canCapture(call: TraceCall): boolean {
-  return contentAllowed(call.initialConfig, config(call));
+  return !call.context.omitContent && contentAllowed(call.initialConfig, config(call));
 }
 function persist(call: TraceCall, immediate = false): void {
   const write = () => {
@@ -733,7 +733,8 @@ export function recordModelTraceEvent(input: ModelTraceEventInput): ModelTraceEv
       settings,
       input.id === undefined || input.first === true,
     );
-    const allowed = initialPolicy && contentAllowed(initialPolicy, settings);
+    const allowed =
+      !context.omitContent && initialPolicy && contentAllowed(initialPolicy, settings);
     const previous = !allowed ? target.store.getEvent(traceId, id) : null;
     const sameScope =
       previous &&
@@ -778,7 +779,7 @@ export function recordModelTraceEvent(input: ModelTraceEventInput): ModelTraceEv
       }
       if (event.error) event.error = String(sanitizeTraceValue(event.error).value).slice(0, 4096);
     } else {
-      if (sameScope) {
+      if (sameScope && !context.omitContent) {
         event.input = previous.input;
         event.inputState =
           input.input !== undefined && previous.input !== undefined
@@ -835,7 +836,8 @@ export function recordExternalModelTrace(input: ExternalModelTraceInput): ModelT
       usage: input.usage,
       attempts: [],
     };
-    if (contentAllowed(policy, settings)) {
+    const allowed = !context.omitContent && contentAllowed(policy, settings);
+    if (allowed) {
       if (input.input) {
         const safe = sanitizeTraceValue({
           systemPrompt: "",
@@ -859,14 +861,14 @@ export function recordExternalModelTrace(input: ExternalModelTraceInput): ModelT
         record.outputState = previous.outputState;
       }
     }
-    if (previous && !contentAllowed(policy, settings)) {
+    if (previous && !allowed && !context.omitContent) {
       record.input = previous.input;
       record.inputState = input.input && previous.input ? "truncated" : previous.inputState;
       record.output = previous.output;
       record.outputState = input.output && previous.output ? "truncated" : previous.outputState;
     }
     if (input.error)
-      record.error = contentAllowed(policy, settings)
+      record.error = allowed
         ? String(sanitizeTraceValue(input.error).value).slice(0, 4096)
         : "External model request failed";
     record.attempts.push({

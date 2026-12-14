@@ -1,7 +1,7 @@
+import type { MobileServerEvent, RoomPublic } from "@cjhyy/code-shell-core";
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import type {
-  MobileServerEvent,
   MobileUploadService,
   RemoteHostManager,
 } from "@cjhyy/code-shell-server/mobile-remote";
@@ -50,6 +50,7 @@ const allowedReplies = new Set([
   "room.accepted",
   "room.error",
   "room.history.ok",
+  "room.itemDetail.ok",
   "room.list.ok",
   "room.opened",
 ]);
@@ -72,7 +73,7 @@ export class NativeRooms {
   async connected() {
     const peer = this.peer();
     // The catalog initializes retention and lets connected phones drop stale run flags.
-    const rooms = await peer.call<import("@cjhyy/code-shell-server/mobile-remote").RoomPublic[]>(
+    const rooms = await peer.call<RoomPublic[]>(
       "rooms/catalog",
       {},
     );

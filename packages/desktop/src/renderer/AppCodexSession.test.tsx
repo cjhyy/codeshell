@@ -6,7 +6,7 @@ import type { SessionIndex } from "./transcripts";
 import { INITIAL_STATE, type Message } from "./types";
 import { resetExternalRuntimeSessions } from "./externalRuntimeRun";
 import { compactSidebarSessions, sortSidebarSessions } from "./sidebarSessionVisibility";
-import { externalRuntimeModelEntries } from "../shared/external-runtime-models";
+import { externalRuntimeModelEntries } from "../main/__fixtures__/external-runtime-models";
 import { ensureMiniDom, flushMicrotasks } from "./test-utils/renderHook";
 import { stubPetSpriteAssets } from "./test-utils/stubPetSpriteAssets";
 import { initializeSessionPersistence } from "./sessionPersistence";
@@ -18,7 +18,8 @@ interface ChatProps {
   sendBucket?: string;
   activeModelKey: string | null;
   modelOptions: ModelOption[];
-  onModelChange: (option: ModelOption) => void;
+  onModelPickerOpenChange?: (open: boolean) => void;
+  onModelChange: (option: ModelOption, signal: AbortSignal) => void | boolean | Promise<void | boolean>;
   onSend: (text: string, opts?: { bucket?: string }) => Promise<void> | void;
   onStop: () => void;
 }
@@ -332,6 +333,11 @@ test.each([
       available: async () => ["codex"],
       models: async () => externalRuntimeModelEntries(["codex"]),
       start: async (payload: { sessionId: string; modelKey: string }) => {
+        if (persistenceMode === "delayed") {
+          const row = catalog.indices.repoA?.sessions.find(({ id }) => id === payload.sessionId);
+          expect(row?.pendingFirstRun).toBe(true);
+          expect(row?.engineSessionId).toBeUndefined();
+        }
         starts.push(payload);
         if (emitSessionStarted) {
           stream?.({
@@ -446,10 +452,15 @@ test.each([
     await flushMicrotasks();
   });
   expect(chatProps?.sendBucket).toBe("repoA::_none_");
+  expect(chatProps?.modelOptions.some((option) => option.key.startsWith("codex/"))).toBe(false);
+  await act(async () => {
+    chatProps?.onModelPickerOpenChange?.(true);
+    await flushMicrotasks();
+  });
   const codex = chatProps?.modelOptions.find((option) => option.key === "codex/gpt-6-astra");
   if (!codex) throw new Error("Codex model option is missing");
   await act(async () => {
-    chatProps?.onModelChange(codex);
+    await chatProps?.onModelChange(codex, new AbortController().signal);
     await flushMicrotasks();
   });
   expect(chatProps?.activeModelKey).toBe(codex.key);

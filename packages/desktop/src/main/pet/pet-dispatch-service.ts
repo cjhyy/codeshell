@@ -2,7 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { controlNativeWork, nativeQueueRevision } from "./pet-immediate-controls.js";
 import { PetImmediateTurn } from "./pet-immediate-turn.js";
-import { petChatRouteKey, PetManagerTurnScheduler } from "./pet-manager-turn-scheduler.js";
+import {
+  petChatRouteKey,
+  PetManagerTurnScheduler,
+  type PetChatRun,
+} from "./pet-manager-turn-scheduler.js";
 import type {
   PetNavigationRequest,
   PetNavigationResult,
@@ -11,7 +15,11 @@ import type {
 import { normalizePetWorkDelegation } from "@cjhyy/code-shell-pet";
 import { petNoticeWorld, type PetRecentProactiveSource } from "./pet-notice-world.js";
 import * as noticeGate from "./pet-notice-turn-gate.js";
-import { readLatestWorkContext } from "@cjhyy/code-shell-pet/disclosure";
+import {
+  parseSessionDirectoryQuery,
+  readLatestWorkContext,
+  type SessionDirectoryReader,
+} from "@cjhyy/code-shell-pet/disclosure";
 import { createMtimeSessionCache } from "./mtime-session-cache.js";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
 import type {
@@ -34,10 +42,15 @@ import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import type { HostWorkerRequestOptions } from "../worker-steer-readiness.js";
 import type { PetHostActionReceiptStore } from "./pet-host-action-receipts.js";
 import { formatPetPersona, PET_PERSONA_PRESETS } from "@cjhyy/code-shell-pet";
-import type { PetPersonalization } from "../../shared/pet-settings.js";
+import { isPetChatModelKey, PET_MODEL_RESELECT, type PetPersonalization } from "../../shared/pet-settings.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import type { PetSegmentClosed, PetSegmentTurnStart } from "./pet-segment-controller.js";
 import type { PetChatAttachment } from "../../shared/pet-chat-attachments.js";
+import type {
+  MimiReferenceStatus,
+  MimiSessionSelection,
+} from "../../shared/mimi-session-references.js";
+import { readMimiSessionReferences } from "./pet-session-reference-context.js";
 import { dlog } from "../desktop-logger.js";
 import { createPetTurnTimer } from "./pet-turn-timing.js";
 import {
@@ -56,8 +69,10 @@ import {
   boundPetWorld,
   contextAssociationFor,
   delegationLaunchIds,
+  isPetRunReplay,
   NO_WORKSPACE_ID,
   normalizeWorkspacePath,
+  readPetDelegationLaunch,
   readPetHostActionRequests,
   readPetWorkDelegations,
   reusableSessionId,
@@ -205,6 +220,7 @@ export type PetDispatchCommand =
       /** Per-Pet-session model-pool key selected by the user. */
       model?: string;
       preferredProjectPath?: string;
+      recentSessions?: MimiSessionSelection;
       attachments?: InputAttachmentMeta[];
       /** Main-only wake authority; renderer IPC deliberately rejects this field. */
       hostWake?: PetFollowUpWake;
@@ -259,6 +275,7 @@ export type PetDispatchResult =
       ok: false;
       code: "unsupported-in-phase-1" | "invalid-command" | "worker-error";
       message?: string;
+      referenceStatus?: MimiReferenceStatus;
     }
   | {
       ok: true;
@@ -302,6 +319,7 @@ export type PetDispatchResult =
       authoritativeReply?: string;
       /** True when the host handled /clear without calling the manager model. */
       contextCleared?: boolean;
+      referenceStatus?: MimiReferenceStatus;
       /** How this input entered Mimi's durable Session. */
       inputDisposition?: "turn" | "steered";
       /** The input joined another in-flight turn, so this request owns no separate reply. */
@@ -353,6 +371,7 @@ export interface PetDispatchOptions {
   attachmentContext?: Pick<PetChatAttachmentContext, "remember" | "list" | "clear">;
   /** On-disk sessions root backing Mimi's read-only Sessions disclosure tool. */
   sessionsRootDir?: string;
+  sessionsDirectory?: SessionDirectoryReader;
   /** Mimi manager model used when a channel does not provide an explicit override. */
   managerModel?(): Promise<string | null>;
   /**
@@ -401,7 +420,7 @@ export interface PetDispatchOptions {
    * one.
    */
   hostActionReceipts?: Pick<PetHostActionReceiptStore, "claim" | "record"> &
-    Partial<Pick<PetHostActionReceiptStore, "delegationReceipts" | "prepareDelegation">>;
+    Partial<Pick<PetHostActionReceiptStore, "delegationReceipts" | "prepareDelegation" | "find">>;
   /** Mimi's own recent briefs / heartbeat for the conversation a chat turn answers. */
   recentProactive?: PetRecentProactiveSource;
   /** Whose turn it is, for Mimi's notice tools (shown and readable only in the owner's). */
@@ -678,6 +697,7 @@ export class PetDispatchService {
   /** Mimi's last durable lists; internal turns resend them to the ledger unchanged. */
   private lastLedgerContext?: Readonly<Record<string, unknown>>;
   private readonly turns: PetManagerTurnScheduler;
+  private sessionsRead?: { sessionId: string; token: string; read: SessionDirectoryReader };
   private immediateTurn?: PetImmediateTurn;
   private readonly closureInbox: PetClosureInbox;
 
@@ -743,11 +763,11 @@ export class PetDispatchService {
     command: Extract<PetDispatchCommand, { type: "chat" }>,
     params: Record<string, unknown>,
   ) {
-    return this.turns.runChat(command.clientMessageId, (ready) =>
+    return this.turns.runChat(command.clientMessageId, (turn) =>
       noticeGate.withNoticeTurn(
         this.options.noticeTurns,
         params,
-        () => this.requestRoutedRun(params, "pet-dispatch", ready),
+        () => this.requestRoutedRun(params, "pet-dispatch", turn),
         () => noticeGate.isNoticeOwnerTurn(command, this.options.noticeTurns),
       ),
     );
@@ -756,21 +776,57 @@ export class PetDispatchService {
   private async requestRoutedRun(
     params: Record<string, unknown>,
     producer: string,
-    onSteerReady?: () => void,
+    turn?: PetChatRun,
   ) {
+    const aborted = { ok: true as const, result: { reason: "aborted_streaming" } };
+    if (turn?.cancelled()) return aborted;
     // Internal reports/closures intentionally omit a per-turn model. Resolve
     // their manager setting here as well, so they never fall back to an API.
     const { model: suppliedModel, ...runParams } = params;
+    const configured = await this.options.managerModel?.();
+    if (turn?.cancelled()) return aborted;
     const model =
       typeof suppliedModel === "string"
         ? suppliedModel
         : suppliedModel === null
           ? undefined
-          : await this.options.managerModel?.();
+          : configured;
+    if (
+      (configured != null && !isPetChatModelKey(configured)) ||
+      (model != null && !isPetChatModelKey(model))
+    ) {
+      return { ok: false as const, message: PET_MODEL_RESELECT };
+    }
     const routedParams = withPetLedgerContext(
       { ...runParams, ...(model ? { model } : {}) },
       this.lastLedgerContext,
     );
+    const profile = routedParams.profileParams as Record<string, unknown> | undefined;
+    const id = routedParams.sessionId;
+    const grant =
+      profile?.sessionsRootDir && typeof id === "string" && this.options.sessionsDirectory
+        ? { sessionId: id, token: randomUUID(), read: this.options.sessionsDirectory }
+        : undefined;
+    if (grant) {
+      this.sessionsRead = grant;
+      // With a directory grant all reads must reach the current Host.
+      const { sessionsRootDir: _root, ...rest } = profile!;
+      routedParams.profileParams = { ...rest, sessionsDirectoryToken: grant.token };
+    }
+    try {
+      if (turn && !turn.start()) return aborted;
+      return await this.dispatchRoutedRun(routedParams, producer, turn?.ready, model);
+    } finally {
+      if (this.sessionsRead === grant) this.sessionsRead = undefined;
+    }
+  }
+
+  private async dispatchRoutedRun(
+    routedParams: Record<string, unknown>,
+    producer: string,
+    onSteerReady: (() => void) | undefined,
+    model: string | null | undefined,
+  ) {
     if (parseExternalRuntimeModelKey(model)) {
       if (!this.options.externalRuntime) {
         return {
@@ -827,8 +883,19 @@ export class PetDispatchService {
     }
   }
 
-  revokeImmediateTurn() {
+  revokeTurnCapabilities() {
     this.immediateTurn?.close();
+    this.sessionsRead = undefined;
+  }
+
+  async readSessions(sessionId: string, args: Record<string, unknown>) {
+    const grant = this.sessionsRead;
+    if (!grant || grant.sessionId !== sessionId || grant.token !== args?.token)
+      throw Error("Mimi Sessions grant expired");
+    if (Object.keys(args).length !== 2) throw Error("Invalid Mimi Sessions request");
+    const result = await grant.read(parseSessionDirectoryQuery(args.query));
+    if (this.sessionsRead !== grant) throw Error("Mimi Sessions grant expired");
+    return result;
   }
 
   async requestImmediateDelegation(sessionId: string, args: Record<string, unknown>) {
@@ -1120,6 +1187,12 @@ export class PetDispatchService {
           routeKey: petChatRouteKey(command),
           sessionId: metadata.petSessionId,
         };
+        if (command.recentSessions && command.recentSessions.petSessionId !== metadata.petSessionId)
+          return {
+            ok: false,
+            code: "invalid-command",
+            message: "Mimi chat changed. Select the session references again.",
+          };
         if (command.message.trim().toLowerCase() === "/clear") {
           if (attachments.length > 0) {
             return {
@@ -1638,9 +1711,15 @@ export class PetDispatchService {
           ...world,
         });
         this.lastLedgerContext = ledgerContext;
-        timer.done();
         this.immediateTurn = immediate;
-        const response = await this.requestChatRun(command, {
+        const references =
+          command.recentSessions && !activeChat?.stopRequested
+            ? await timer.phase("session-references", () =>
+                readMimiSessionReferences(command.recentSessions!, this.options.sessionsDirectory),
+              )
+            : undefined;
+        timer.done();
+        const params = {
           sessionId: metadata.petSessionId,
           task: command.message.trim(),
           ...(command.hostWake ? { injected: true, disableGoal: true, skillAllowlist: [] } : {}),
@@ -1650,6 +1729,7 @@ export class PetDispatchService {
           ...(attachments.length > 0 ? { attachments } : {}),
           profileParams: {
             runtimeContext,
+            ...(references && { sessionReferenceContext: references.context }),
             stableContext,
             ledgerContext,
             ...(immediate && { immediateDelegationToken: immediate.token }),
@@ -1692,7 +1772,12 @@ export class PetDispatchService {
                 },
               }
             : {}),
-        }).finally(() => {
+        };
+        const response = await (
+          activeChat?.referenceInput && activeChat.stopRequested
+            ? Promise.resolve({ ok: true as const, result: { reason: "aborted_streaming" } })
+            : this.requestChatRun(command, params)
+        ).finally(() => {
           immediate?.close();
           if (this.immediateTurn === immediate) this.immediateTurn = undefined;
           if (activeChat?.newContextSucceeded) {
@@ -1707,7 +1792,12 @@ export class PetDispatchService {
             .catch(() => undefined);
         });
         if (!response.ok) {
-          return { ok: false, code: "worker-error", message: response.message };
+          return {
+            ok: false,
+            code: "worker-error",
+            message: response.message,
+            ...(references && { referenceStatus: references.status }),
+          };
         }
         // requestChatRun releases admission before launch receipt handling. Freeze
         // this turn's candidates; a queued successor can now replace route state.
@@ -1733,8 +1823,9 @@ export class PetDispatchService {
             result: { ...((response.result as object) ?? {}), reason: "aborted_streaming" },
           };
         }
+        const replayed = isPetRunReplay(response.result);
         const workDelegations = readPetWorkDelegations(response.result);
-        if (workDelegations.some((entry) => !workspacePathById.has(entry.workspaceId))) {
+        if (!replayed && workDelegations.some((entry) => !workspacePathById.has(entry.workspaceId))) {
           return {
             ok: false,
             code: "worker-error",
@@ -1748,6 +1839,7 @@ export class PetDispatchService {
             : undefined,
         }));
         if (
+          !replayed &&
           resolvedDelegations.some(
             ({ entry, reusableSession }) => entry.reusableSessionId && !reusableSession,
           )
@@ -1759,6 +1851,7 @@ export class PetDispatchService {
           };
         }
         if (
+          !replayed &&
           resolvedDelegations.some(
             ({ entry, reusableSession }) =>
               reusableSession && reusableSession.workspaceId !== entry.workspaceId,
@@ -1770,21 +1863,22 @@ export class PetDispatchService {
             message: "Mimi returned a reusable Session outside the selected Workspace",
           };
         }
-        // The worker's structured result is also a trust boundary (including
-        // replay from older workers). A valid selector alone cannot authorize
-        // reuse: apply the same grounded-continuation gate as DelegateWork.
-        for (const [index, { entry }] of resolvedDelegations.entries()) {
-          const decision = normalizePetWorkDelegation(entry, petReusableSessions);
-          if (!decision.ok) {
-            return { ok: false, code: "worker-error", message: decision.error };
+        // Validate fresh delegation results against the current disclosures. Historical
+        // results can only read back their exact durable launch.
+        if (!replayed) {
+          for (const [index, { entry }] of resolvedDelegations.entries()) {
+            const decision = normalizePetWorkDelegation(entry, petReusableSessions);
+            if (!decision.ok) {
+              return { ok: false, code: "worker-error", message: decision.error };
+            }
+            const normalized = decision.delegation;
+            resolvedDelegations[index] = {
+              entry: normalized,
+              reusableSession: normalized.reusableSessionId
+                ? reusableSessionById.get(normalized.reusableSessionId)
+                : undefined,
+            };
           }
-          const normalized = decision.delegation;
-          resolvedDelegations[index] = {
-            entry: normalized,
-            reusableSession: normalized.reusableSessionId
-              ? reusableSessionById.get(normalized.reusableSessionId)
-              : undefined,
-          };
         }
         const immediatelyStarted = (await immediate?.outcomes()) ?? [];
         let delegations: PetStartedDelegation[] = immediatelyStarted;
@@ -1812,10 +1906,9 @@ export class PetDispatchService {
             ({ entry, reusableSession }, index) => {
               let selectedAttachments: InputAttachmentMeta[] = [];
               try {
-                selectedAttachments = selectPetChatAttachments(
-                  consumedAttachments,
-                  entry.objective,
-                );
+                if (!replayed) {
+                  selectedAttachments = selectPetChatAttachments(consumedAttachments, entry.objective);
+                }
               } catch (error) {
                 selectionErrors[index] = new Error(
                   `Mimi image handoff failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -1852,11 +1945,22 @@ export class PetDispatchService {
           );
           // Launch failures remain non-fatal. Once the outcomes are known, a
           // read-only receipt turn lets Mimi explain them in her own words.
-          if (!this.options.startWorkSession) {
+          if (!replayed && !this.options.startWorkSession) {
             delegationError = "Mimi work delegation host is unavailable";
           } else {
             const outcomes = await Promise.allSettled(
               requests.map(async (request, index) => {
+                if (replayed) {
+                  if (!command.clientMessageId) {
+                    throw new Error("This delegation has no original manager message id.");
+                  }
+                  return readPetDelegationLaunch(this.options.longTasks, {
+                    clientMessageId: request.clientMessageId,
+                    requestClientMessageId: request.requestClientMessageId,
+                    workspaceId: resolvedDelegations[index]!.entry.workspaceId,
+                    ...(command.hostWake && { targetSessionId: command.hostWake.sourceSessionId }),
+                  });
+                }
                 const selectionError = selectionErrors[index];
                 if (selectionError) throw selectionError;
                 if (command.hostWake) {
@@ -1878,18 +1982,23 @@ export class PetDispatchService {
             );
             delegations = immediatelyStarted.concat(outcomes.flatMap((outcome, index) => {
               const request = requests[index]!;
-              if (outcome.status === "rejected") return [];
+              if (
+                outcome.status === "rejected" ||
+                immediatelyStarted.some(({ taskId }) => taskId && taskId === outcome.value.taskId)
+              ) return [];
               return [
                 {
                   clientMessageId: request.clientMessageId,
                   task: request.task,
-                  workspacePath: request.workspacePath,
+                  workspacePath: replayed ? outcome.value.cwd || null : request.workspacePath,
                   ...(request.executionBackend === "codex"
                     ? { executionBackend: "codex" as const }
                     : {}),
                   sessionId: outcome.value.sessionId,
                   ...(outcome.value.taskId ? { taskId: outcome.value.taskId } : {}),
-                  reusedSession: Boolean(request.targetSessionId),
+                  reusedSession: "reusedSession" in outcome.value
+                    ? outcome.value.reusedSession === true
+                    : Boolean(request.targetSessionId),
                 },
               ];
             }));
@@ -1932,7 +2041,7 @@ export class PetDispatchService {
           response.result,
           new Set(hostActionKinds),
         );
-        if (delegationError && (runReason === "completed" || runReason === undefined)) {
+        if (!replayed && delegationError && (runReason === "completed" || runReason === undefined)) {
           const receiptRuntimeContext = boundPetWorld({
             delegationLaunchReceipt: {
               error: delegationError.slice(0, 2_000),
@@ -2047,6 +2156,7 @@ export class PetDispatchService {
           {
             petSessionId: metadata.petSessionId,
             ...(command.clientMessageId ? { clientMessageId: command.clientMessageId } : {}),
+            readOnly: replayed && (workDelegations.length > 0 || immediatelyStarted.length > 0),
           },
           blockedActions,
           {
@@ -2090,6 +2200,7 @@ export class PetDispatchService {
           ok: true,
           type: "chat",
           petSessionId: metadata.petSessionId,
+          ...(references && { referenceStatus: references.status }),
           result: authoritativeReply
             ? replaceRunResultText(replyResult, authoritativeReply)
             : replyResult,
@@ -2118,7 +2229,7 @@ export class PetDispatchService {
      * to re-read `extensions.pet.hostActions` and execute them again, so a
      * duplicate delivery could send a second message or repeat a follow-up mutation.
      */
-    replayIdentity?: { petSessionId: string; clientMessageId?: string },
+    replayIdentity?: { petSessionId: string; clientMessageId?: string; readOnly?: boolean },
     /** Deterministic per-turn guards, persisted through the normal receipt path. */
     blockedReasons?: ReadonlyMap<string, string>,
     /** Trusted per-turn routing facts for host actions that need an origin. */
@@ -2133,6 +2244,20 @@ export class PetDispatchService {
       replayIdentity.clientMessageId.length > 0;
 
     for (const [actionIndex, request] of requests.entries()) {
+      if (replayIdentity?.readOnly) {
+        const prior = canReplay
+          ? await receipts
+              .find?.(replayIdentity.petSessionId, replayIdentity.clientMessageId!, actionIndex)
+              .catch(() => undefined)
+          : undefined;
+        const receipt = prior?.kind === request.kind ? prior : undefined;
+        executions.push(
+          receipt?.ok
+            ? { ...request, ok: true, result: receipt.result }
+            : { ...request, ok: false, error: receipt?.error ?? "原操作缺少可确认的回执，未执行" },
+        );
+        continue;
+      }
       const executor = this.options.hostActions?.[request.kind];
       if (!executor) {
         executions.push({ ...request, ok: false, error: "host action is unavailable" });

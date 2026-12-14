@@ -57,6 +57,22 @@ function fixture() {
 }
 
 describe("AgentServer request dispatch", () => {
+  test("rejects an unknown profile choice before opening a Session", async () => {
+    const f = fixture();
+    f.send("profile-choice", Methods.Run, {
+      sessionId: "invalid-choice-session",
+      task: "synthetic",
+      profileChoice: { kind: "unrecognized" },
+      workspaceProfile: "legacy-pin",
+    });
+    await Promise.resolve();
+    expect(f.response("profile-choice")?.error).toEqual({
+      code: ErrorCodes.InvalidParams,
+      message: "invalid workspace profile choice",
+    });
+    expect(f.enginesCreated).toBe(0);
+  });
+
   test("built-in controls keep their wire responses and synchronous effects ahead of aliases", () => {
     const f = fixture();
     f.send(0, Methods.Initialize, { protocolVersions: ["2"] });

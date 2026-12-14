@@ -6,7 +6,8 @@ import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js"
 import { kernelDecisionLog } from "../../host/composition/approval-log.js";
 import { HostApprovalState } from "./approval-state.js";
 import { bindHostWorker } from "./host-worker.js";
-import type { WorkbenchRequest } from "./ingress-wire.js";
+import type { WorkbenchAdmission, WorkbenchRequest } from "./ingress-wire.js";
+import { createWorkspaceContext } from "@cjhyy/code-shell-core/internal";
 import type { WorkerPort } from "./worker-wire.js";
 
 // A stand-in Core: accepts every decision except a stale one, dies on "crash",
@@ -31,7 +32,10 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
 
-async function startWorker(observers: Parameters<typeof bindHostWorker>[2]) {
+async function startWorker(
+  observers: Parameters<typeof bindHostWorker>[2],
+  prepare?: (request: WorkbenchRequest, cwd: string) => WorkbenchAdmission,
+) {
   const directory = mkdtempSync(join(tmpdir(), "host-worker-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   const entryPath = join(directory, "core.mjs");
@@ -39,7 +43,21 @@ async function startWorker(observers: Parameters<typeof bindHostWorker>[2]) {
   const listeners: ((event: { data: unknown; ports: [] }) => void)[] = [];
   const posted: { type?: string }[] = [];
   const port = {
-    postMessage: (message: unknown) => posted.push(message as { type?: string }),
+    postMessage: (message: { type: string; call: number; request: WorkbenchRequest }) => {
+      posted.push(message);
+      if (message.type === "renderer-prepare" && prepare)
+        queueMicrotask(() => {
+          for (const listener of listeners)
+            listener({
+              data: {
+                type: "renderer-admitted",
+                call: message.call,
+                admission: prepare(message.request, directory),
+              },
+              ports: [],
+            });
+        });
+    },
     on: (event: string, listener: never) => {
       if (event === "message") listeners.push(listener);
     },
@@ -211,4 +229,108 @@ describe("a window's approval through the Host", () => {
     expect(written.input.records[0].at).toBeGreaterThanOrEqual(before);
     expect(failures).toEqual([]);
   });
+});
+
+test("an admitted creation is scoped to its Run and registration recovery precedes its reply", async () => {
+  const sessionId = "new-project-session";
+  const projectId = "local-project";
+  const id = "workbench:project-run";
+  const calls: unknown[] = [];
+  const recovering = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<boolean>();
+  const receipt = {
+    origin: "worker" as const,
+    requestId: id,
+    envelope: {
+      sessionId,
+      event: { type: "session_started", sessionId, outputCursor: "cursor", createdSessionAt: 1 },
+    },
+  };
+  const worker = await startWorker(
+    {
+      approvalAccepted() {},
+      observeWorkerLine({ message }) {
+        if ((message as { method?: string } | null)?.method === "agent/streamEvent") {
+          worker.observeSessionCreation({ ...receipt, requestId: "workbench:unsolicited" });
+          worker.observeSessionCreation({
+            ...receipt, envelope: { ...receipt.envelope, sessionId: "other-session" },
+          });
+          worker.observeSessionCreation(receipt);
+          worker.observeSessionCreation(receipt);
+        }
+      },
+      sessionRegistration: {
+        async register(input) {
+          calls.push(input);
+          throw new Error("temporary registration failure");
+        },
+        recover(input) {
+          calls.push(input);
+          recovering.resolve();
+          return finish.promise;
+        },
+        failed(error) { calls.push((error as Error).message); },
+      },
+    },
+    (request, cwd) => {
+      const root = "primary";
+      const workspaceContext = createWorkspaceContext({
+        projectId,
+        projectRevision: 1,
+        sessionMainRootId: root,
+        roots: [{ id: root, path: cwd, role: "primary" }],
+      });
+      return {
+        type: "dispatch",
+        id: request.id,
+        generation: 1,
+        facts: {
+          session: { id: sessionId },
+          project: {
+            id: projectId,
+            session: sessionId,
+            result: {
+              cwd,
+              trustCwd: cwd,
+              projectId,
+              workspaceContext,
+              mainRootId: root,
+              projectPrimaryRootId: root,
+            },
+          },
+          trust: { cwd, result: true },
+        },
+      };
+    },
+  );
+  worker.observeSessionCreation(receipt);
+  let settled = false;
+  const result = worker.rendererCommand(
+    {
+      identity,
+      id,
+      method: "agent/run",
+      params: {
+        sessionId,
+        projectId,
+        task: "fixture",
+        emit: { jsonrpc: "2.0", method: "agent/streamEvent", params: { sessionId, requestId: id } },
+      },
+    },
+    () => {},
+  ).finally(() => { settled = true; });
+  try {
+    await Promise.race([recovering.promise, result]);
+    expect(settled).toBe(false);
+    expect(calls).toEqual([
+      { sessionId, projectId, createdAt: 1 },
+      "temporary registration failure",
+      { sessionId, projectId },
+    ]);
+  } finally {
+    finish.resolve(true);
+    await result;
+  }
+  worker.observeSessionCreation(receipt);
+  expect(calls).toHaveLength(3);
 });

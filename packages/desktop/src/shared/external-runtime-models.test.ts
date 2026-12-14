@@ -1,3 +1,10 @@
+import { builtinExternalRuntimes } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+const EXTERNAL_RUNTIME_MODELS = Object.fromEntries(
+  builtinExternalRuntimes
+    .list()
+    .map(({ id, models }) => [id, models.map((model) => ({ ...model, model: model.id }))]),
+);
+import { externalRuntimeModelEntries } from "../main/__fixtures__/external-runtime-models.js";
 /**
  * The key encoding is a routing decision, so it gets assertions.
  *
@@ -9,15 +16,26 @@
 import { describe, expect, test } from "bun:test";
 import {
   EXTERNAL_RUNTIME_FALLBACK_CONTEXT_TOKENS,
-  EXTERNAL_RUNTIME_MODELS,
-  externalRuntimeModelEntries,
   externalRuntimeModelKey,
   isExternalRuntimeModelKey,
   normalizeExternalRuntimeModelKey,
   parseExternalRuntimeModelKey,
+  requiresExternalRuntimeTurnStart,
 } from "./external-runtime-models.js";
 
 describe("external runtime model keys", () => {
+  test.each([
+    ["external-runtime/claude-stream-json/local-print/fixture", true],
+    ["external-runtime/claude-stream-json/local-print/", true],
+    ["external-runtime/claude-stream-json/claude/fixture", false],
+    ["external-runtime/codex-app-server/local-print/fixture", false],
+    ["external-runtime/acp/local-print/", false],
+    ["claude-code/sonnet", false],
+    ["anthropic/claude-3", false],
+  ])("uses the wire launch policy for %s", (key, requiresStart) => {
+    expect(requiresExternalRuntimeTurnStart(key)).toBe(requiresStart);
+  });
+
   test("parses a runtime key into kind + model", () => {
     expect(parseExternalRuntimeModelKey("codex/gpt-6-astra")).toEqual({
       kind: "codex",
@@ -115,9 +133,11 @@ describe("external runtime model keys", () => {
     );
   });
 
-  test("both runtimes accept image attachments", () => {
+  test("Codex fallback models require model discovery before advertising image input", () => {
     const entries = externalRuntimeModelEntries(["codex", "claude-code"]);
-    expect(entries.every((entry) => entry.supportsVision === true)).toBe(true);
+    expect(entries.every((entry) => entry.supportsVision === (entry.kind === "claude-code"))).toBe(
+      true,
+    );
   });
 
   test("offers GPT-6.2 Sol first and keeps the GPT-5.6 choices", () => {

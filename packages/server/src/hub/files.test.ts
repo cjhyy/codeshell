@@ -67,12 +67,30 @@ async function fixture(onAuthorize?: (cwd: string, call: number) => boolean) {
   return { root, cwd, request, origin };
 }
 
+test("HTTP file routes accept slash paths independently of the sender's native separator", async () => {
+  const f = await fixture();
+  mkdirSync(join(f.cwd, "docs"));
+  writeFileSync(join(f.cwd, "docs", "notes.txt"), "fixture");
+  writeFileSync(join(f.root, "outside.txt"), "sibling");
+  const file = await f.request("docs/notes.txt", "content");
+  expect(file.status).toBe(200);
+  expect(await file.text()).toBe("fixture");
+  const directory = await f.request("docs");
+  expect(directory.status).toBe(200);
+  expect(await directory.json()).toMatchObject({
+    files: [{ path: "docs/notes.txt", kind: "file" }],
+  });
+  expect((await f.request(String.raw`docs\notes.txt`, "content")).status).toBe(400);
+  expect((await f.request("../outside.txt", "content")).status).toBe(403);
+});
+
 test("workspace mentions return relative names, follow directory prefixes and recheck the read grant", async () => {
   let authorized = true;
   const { cwd, origin } = await fixture(() => authorized);
   mkdirSync(join(cwd, "src", "views"), { recursive: true });
   writeFileSync(join(cwd, "src", "views", "Account Panel.tsx"), "private file contents");
   writeFileSync(join(cwd, "Account.ts"), "source");
+  writeFileSync(join(cwd, "共享 名称.md"), "body-only-marker");
   writeFileSync(join(cwd, ".env"), "private");
   const find = (q: string, grant = true) =>
     fetch(origin + "/api/v1/files/mentions?q=" + encodeURIComponent(q), {
@@ -85,10 +103,42 @@ test("workspace mentions return relative names, follow directory prefixes and re
   ]);
   expect((await (await find("src/views/")).json()).files).toEqual([result.files[1]]);
   expect((await (await find("env")).json()).files).toEqual([]);
+  expect((await (await find("共享 名称")).json()).files).toEqual([
+    { path: "共享 名称.md", kind: "file" },
+  ]);
+  expect((await (await find("body-only-marker")).json()).files).toEqual([]);
   expect((await find("account", false)).status).toBe(401);
   authorized = false;
   expect((await find("account")).status).toBe(401);
 });
+
+test("mention revocation at the final HTTP authorization check returns no names", async () => {
+  const { cwd, origin } = await fixture((_cwd, call) => call === 1);
+  writeFileSync(join(cwd, "private-report.txt"), "");
+  const response = await fetch(origin + "/api/v1/files/mentions?q=report", {
+    headers: { authorization: "Bearer fixture" },
+  });
+  expect(response.status).toBe(401);
+  const body = await response.text();
+  expect(body).not.toContain("private-report.txt");
+  expect(JSON.parse(body)).not.toHaveProperty("files");
+});
+
+test.skipIf(process.platform === "win32")(
+  "mentions exclude control names and symlinks",
+  async () => {
+    const { cwd, origin } = await fixture();
+    writeFileSync(join(cwd, "report\nname.txt"), "");
+    symlinkSync(join(cwd, "report\nname.txt"), join(cwd, "report-link.txt"));
+    const find = (query: string) =>
+      fetch(origin + "/api/v1/files/mentions?q=" + encodeURIComponent(query), {
+        headers: { authorization: "Bearer fixture" },
+      });
+    expect(await (await find("report")).json()).toEqual({ files: [], truncated: false });
+    expect((await find("report\nname")).status).toBe(400);
+  },
+);
+
 test("mention selection is bounded and stays within its server-selected workspace", async () => {
   const { cwd, origin } = await fixture();
   for (let i = 0; i < 18; ++i) writeFileSync(join(cwd, "report-" + i), "document");
@@ -372,6 +422,27 @@ test("directory and HEAD metadata recheck workspace authorization after final pa
     expect(await response.text()).not.toContain("private-name");
     expect(response.headers.get("content-disposition")).toBeNull();
   }
+});
+
+test("HTML grants, downloads and directory reads keep the same workspace root identity", async () => {
+  const f = await fixture();
+  writeFileSync(join(f.cwd, "page.html"), "<p>original</p>");
+  const mint = () =>
+    fetch(f.origin + "/api/v1/files/html-preview?path=page.html", {
+      headers: { authorization: "Bearer fixture" },
+    });
+  const granted = await mint();
+  expect(granted.status).toBe(200);
+  const { url } = (await granted.json()) as { url: string };
+  expect(await (await fetch(f.origin + url)).text()).toBe("<p>original</p>");
+
+  renameSync(f.cwd, join(f.root, "moved"));
+  mkdirSync(f.cwd);
+  writeFileSync(join(f.cwd, "page.html"), "<p>replacement</p>");
+  expect((await f.request("")).status).toBe(409);
+  expect((await f.request("page.html", "content")).status).toBe(409);
+  expect((await mint()).status).toBe(409);
+  expect((await fetch(f.origin + url)).status).toBe(409);
 });
 
 test("an .html page renders from a sandboxed capability scoped to its own directory", async () => {

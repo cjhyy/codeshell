@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { act } from "react";
 import type { ExternalRuntimeModelEntry } from "../../shared/external-runtime-models";
+import type { RendererConfigurationTarget } from "../../shared/renderer-configuration";
 import { ensureMiniDom, renderHook } from "../test-utils/renderHook";
 import { useExternalRuntimeModels } from "./useExternalRuntimeModels";
 
@@ -31,6 +32,9 @@ describe("external runtime model refresh", () => {
   let hook: Awaited<ReturnType<typeof renderHook<ExternalRuntimeModelEntry[]>>> | null;
   let enabled: boolean;
   let revision: number;
+  let open: boolean;
+  let refreshRevision: number;
+  let target: RendererConfigurationTarget | undefined;
   let bridgeBefore: PropertyDescriptor | undefined;
   let hiddenBefore: PropertyDescriptor | undefined;
   let fetchModels: ReturnType<typeof mock<() => Promise<ExternalRuntimeModelEntry[]>>>;
@@ -43,6 +47,9 @@ describe("external runtime model refresh", () => {
     hook = null;
     enabled = true;
     revision = 0;
+    open = true;
+    refreshRevision = 0;
+    target = undefined;
     bridgeBefore = Object.getOwnPropertyDescriptor(window, "codeshell");
     hiddenBefore = Object.getOwnPropertyDescriptor(document, "hidden");
     Object.defineProperty(document, "hidden", {
@@ -73,13 +80,181 @@ describe("external runtime model refresh", () => {
   });
 
   const mount = async () => {
-    hook = await renderHook(() => useExternalRuntimeModels(enabled, revision));
+    hook = await renderHook(() =>
+      useExternalRuntimeModels(enabled, revision, open, refreshRevision, target),
+    );
   };
   const focus = async () => {
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
     });
   };
+
+  test("closed workspace does no discovery until open or explicit refresh", async () => {
+    open = false;
+    await mount();
+    await focus();
+    revision++;
+    await hook!.rerender();
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    expect(fetchModels).not.toHaveBeenCalled();
+    expect(timeoutSpy).not.toHaveBeenCalled();
+    open = true;
+    await hook!.rerender();
+    expect(fetchModels).toHaveBeenCalledTimes(1);
+    expect(hook!.result.current).toEqual(oldModels);
+    open = false;
+    await hook!.rerender();
+    await focus();
+    await act(async () => pollCallback());
+    expect(fetchModels).toHaveBeenCalledTimes(1);
+    expect(hook!.result.current).toEqual(oldModels);
+    fetchModels.mockResolvedValueOnce(newModels);
+    refreshRevision++;
+    await hook!.rerender();
+    expect(fetchModels).toHaveBeenCalledTimes(2);
+    expect(hook!.result.current).toEqual(newModels);
+    expect(timeoutSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("revocation drops a local choice and fences earlier discovery without issuing a probe", async () => {
+    const local = { ...oldModels[0], key: "external-runtime/codex-app-server/local/pick", provider: "local" };
+    let invalidate: () => void = () => {};
+    Object.defineProperty(window, "codeshell", {
+      configurable: true,
+      value: {
+        externalRuntime: {
+          models: fetchModels,
+          onCatalogChanged: (listener: () => void) => {
+            invalidate = listener;
+            return () => {};
+          },
+        },
+      },
+    });
+    fetchModels.mockResolvedValueOnce([...oldModels, local]);
+    await mount();
+    expect(hook!.result.current).toEqual([...oldModels, local]);
+    const pending = deferred<ExternalRuntimeModelEntry[]>();
+    fetchModels.mockImplementationOnce(() => pending.promise);
+    await focus();
+    await act(async () => invalidate());
+    expect(hook!.result.current).toEqual(oldModels);
+    await act(async () => pending.resolve([...oldModels, local]));
+    expect(hook!.result.current).toEqual(oldModels);
+    expect(fetchModels).toHaveBeenCalledTimes(2);
+  });
+
+  test("an open workbench drops a qualified row at its deadline without discovering again", async () => {
+    target = { projectId: "first" };
+    const now = Date.now();
+    const local = {
+      ...oldModels[0],
+      key: "external-runtime/codex-app-server/local/pick",
+      workspaceVersionExpiresAt: now + 30_000,
+    };
+    fetchModels.mockResolvedValueOnce([...oldModels, local]);
+    await mount();
+    expect(hook!.result.current).toEqual([...oldModels, local]);
+
+    const expiry = timeoutSpy.mock.calls.find(([, delay]) => delay! <= 30_000);
+    expect(expiry).toBeDefined();
+    const clock = spyOn(Date, "now").mockReturnValue(local.workspaceVersionExpiresAt);
+    try {
+      const expire = expiry?.[0] as () => void;
+      await act(async () => expire());
+      expect(hook!.result.current).toEqual(oldModels);
+      expect(fetchModels).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test("deadlines remove only dependent local rows from an open picker", async () => {
+    target = { projectId: "first" };
+    const clock = spyOn(Date, "now");
+    const now = Date.now();
+    const stable = { ...oldModels[0], key: "external-runtime/codex-app-server/stable/pick" };
+    const first = {
+      ...stable,
+      key: "external-runtime/codex-app-server/first/pick",
+      workspaceVersionExpiresAt: now + 10_000,
+    };
+    const second = {
+      ...stable,
+      key: "external-runtime/codex-app-server/second/pick",
+      workspaceVersionExpiresAt: now + 20_000,
+    };
+    clock.mockReturnValue(now);
+    try {
+      fetchModels.mockResolvedValueOnce([...oldModels, stable, first, second]);
+      await mount();
+      expect(hook!.result.current).toEqual([...oldModels, stable, first, second]);
+
+      for (const [deadline, remaining] of [[first, [second]], [second, []]] as const) {
+        const timer = timeoutSpy.mock.calls.find(([, delay]) => delay === 10_000);
+        expect(timer).toBeDefined();
+        timeoutSpy.mockClear();
+        clock.mockReturnValue(deadline.workspaceVersionExpiresAt);
+        await act(async () => (timer![0] as () => void)());
+        expect(hook!.result.current).toEqual([...oldModels, stable, ...remaining]);
+      }
+      expect(fetchModels).toHaveBeenCalledTimes(1);
+      expect(timeoutSpy.mock.calls.every(([, delay]) => delay !== 10_000)).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test("an open workspace passively re-reads changed eligibility and restores the qualified row", async () => {
+    target = { projectId: "first" };
+    const local = { ...oldModels[0], key: "external-runtime/codex-app-server/local/pick" };
+    let invalidate = () => {};
+    Object.defineProperty(window, "codeshell", {
+      configurable: true,
+      value: { externalRuntime: {
+        models: fetchModels,
+        onCatalogChanged: (listener: () => void) => {
+          invalidate = listener;
+          return () => {};
+        },
+      } },
+    });
+    fetchModels.mockResolvedValueOnce([local]);
+    await mount();
+    expect(hook!.result.current).toEqual([local]);
+    const late = deferred<ExternalRuntimeModelEntry[]>();
+    fetchModels.mockReturnValueOnce(late.promise).mockResolvedValueOnce([]);
+    await act(async () => invalidate());
+    expect(hook!.result.current).toEqual([]);
+    expect(fetchModels).toHaveBeenLastCalledWith(false, target, true);
+    await act(async () => invalidate());
+    await act(async () => late.resolve([local]));
+    expect(hook!.result.current).toEqual([]);
+    fetchModels.mockResolvedValueOnce([local]);
+    await act(async () => invalidate());
+    expect(fetchModels).toHaveBeenLastCalledWith(false, target, true);
+    expect(hook!.result.current).toEqual([local]);
+  });
+
+  test("switching workspaces drops prior availability and fences an outstanding refresh", async () => {
+    target = { projectId: "first" };
+    await mount();
+    expect(fetchModels).toHaveBeenLastCalledWith(false, target);
+    expect(hook!.result.current).toEqual(oldModels);
+
+    const previous = deferred<ExternalRuntimeModelEntry[]>();
+    fetchModels.mockReturnValueOnce(previous.promise);
+    await focus();
+
+    target = { projectId: "second" };
+    fetchModels.mockResolvedValueOnce(newModels);
+    await hook!.rerender();
+    expect(hook!.result.current).toEqual([]);
+    await act(async () => previous.resolve(oldModels));
+    expect(fetchModels).toHaveBeenLastCalledWith(false, target);
+    expect(hook!.result.current).toEqual(newModels);
+  });
 
   test("renders immediately while discovery is pending and coalesces focus events", async () => {
     const pending = deferred<ExternalRuntimeModelEntry[]>();
@@ -197,4 +372,74 @@ describe("external runtime model refresh", () => {
     expect(hook!.result.current).toEqual(oldModels);
     expect(timeoutSpy).toHaveBeenCalledTimes(1);
   });
+});
+
+test("model picker hook discovers through the production Host catalog and shares its cache", async () => {
+  const { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { ExternalRuntimeDirectory } =
+    await import("../../host/composition/external-runtime-directory");
+  const { externalRuntimeCatalogOperations } =
+    await import("../../host/composition/external-runtime-catalog");
+  ensureMiniDom();
+  const root = mkdtempSync(join(tmpdir(), "codeshell-model-picker-"));
+  const calls = join(root, "calls");
+  const previous = Object.getOwnPropertyDescriptor(window, "codeshell");
+  let hook: Awaited<ReturnType<typeof renderHook<ExternalRuntimeModelEntry[]>>> | undefined;
+  try {
+    writeFileSync(
+      join(root, "codex"),
+      `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (method === "initialize") console.log(JSON.stringify({ id, result: { userAgent: "fixture/0.200.0" } }));
+  if (method === "model/list") {
+    appendFileSync(${JSON.stringify(calls)}, "list\\n");
+    console.log(JSON.stringify({ id, result: { data: [{ model: "picker", displayName: "Fixture picker" }], nextCursor: null } }));
+  }
+});
+`,
+      { mode: 0o700 },
+    );
+    const directory = new ExternalRuntimeDirectory(root, { PATH: root });
+    const host = externalRuntimeCatalogOperations(directory, () => true);
+    const models = mock(() => host["external-runtime/models"]({ searchPath: root }));
+    Object.defineProperty(window, "codeshell", {
+      configurable: true,
+      value: { externalRuntime: { models } },
+    });
+    let open = false;
+    let revision = 0;
+    hook = await renderHook(() => useExternalRuntimeModels(true, revision, open));
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(models).not.toHaveBeenCalled();
+    expect(existsSync(calls)).toBe(false);
+    open = true;
+    await hook.rerender();
+    const complete = async () => {
+      await act(async () => {
+        await models.mock.results.at(-1)?.value;
+      });
+    };
+    await complete();
+    expect(hook.result.current.map(({ key }) => key)).toEqual(["codex/picker"]);
+    expect(readFileSync(calls, "utf8")).toBe("list\n");
+    expect(await host["external-runtime/models"]({ searchPath: root })).toEqual(
+      hook.result.current,
+    );
+    expect(readFileSync(calls, "utf8")).toBe("list\n");
+    directory.models.invalidate();
+    revision++;
+    await hook.rerender();
+    await complete();
+    expect(readFileSync(calls, "utf8")).toBe("list\nlist\n");
+  } finally {
+    await hook?.unmount();
+    if (previous) Object.defineProperty(window, "codeshell", previous);
+    else Reflect.deleteProperty(window, "codeshell");
+    rmSync(root, { recursive: true, force: true });
+  }
 });

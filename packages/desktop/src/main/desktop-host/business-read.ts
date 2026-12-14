@@ -1,8 +1,24 @@
+import { isDeepStrictEqual } from "node:util";
 import { hostSessionVisible, type ListSessions } from "../../shared/disk-session-query.js";
 import { HostRevokedError } from "./authority.js";
 import type { DesktopBusinessReads } from "../../shared/desktop-business-contracts.js";
 import type { HostRequestContext } from "./authority.js";
 import { InvalidParams, type DesktopHostMethod } from "./server.js";
+
+/** Discard reads if the registered mount, project revision or session workspace
+ * changed while filesystem or git I/O was outstanding. */
+export async function readCurrentWorkspace<T, R>(
+  lookup: () => Promise<T>,
+  ctx: Pick<HostRequestContext, "assertCurrent">,
+  read: (authority: T) => Promise<R>,
+) {
+  const before = await lookup();
+  ctx.assertCurrent();
+  const result = await read(before);
+  if (!isDeepStrictEqual(before, await lookup())) throw new HostRevokedError();
+  ctx.assertCurrent();
+  return result;
+}
 
 /** DesktopHostServer captures the authorized document before calling run and
  * rechecks it after completion. A service can recheck between await points. */
@@ -68,6 +84,7 @@ export function scopedBusinessRead<K extends keyof DesktopBusinessReads>(
   read: (
     input: DesktopBusinessReads[K]["params"],
     ctx: HostRequestContext,
+    assertScope: () => Promise<void>,
   ) => DesktopBusinessReads[K]["result"] | Promise<DesktopBusinessReads[K]["result"]>,
 ): [K, DesktopHostMethod] {
   const [, method] = businessRead(name, parse, async (input, ctx) => {
@@ -78,7 +95,7 @@ export function scopedBusinessRead<K extends keyof DesktopBusinessReads>(
       ctx.assertCurrent();
     };
     await check();
-    const result = await read(input, ctx);
+    const result = await read(input, ctx, check);
     await check();
     return result;
   });

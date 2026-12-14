@@ -1,3 +1,6 @@
+import { desktopClaudeWriters } from "./claude-session-writer.js";
+import { desktopCodexThreadWriter } from "./codex-thread-writer.js";
+import type { ExternalRuntimeDirectory } from "./external-runtime-directory.js";
 import { canonicalKey } from "@cjhyy/code-shell-core/internal";
 import type { FeatureFlagOverrides } from "@cjhyy/code-shell-core/extension";
 import { ExternalRuntimeLifecycle } from "../../main/external-runtime-lifecycle.js";
@@ -23,11 +26,28 @@ export function createHostedExternalRuntime(
     import("../../main/external-runtime-service-deps.js").ExternalRuntimeServiceDeps["readMemoryIndex"]
   >,
   immediateDelegation?: import("@cjhyy/code-shell-pet/protocol").ImmediateDelegationRequest,
+  runtimeDirectory?: ExternalRuntimeDirectory,
+  legacyRoomProcesses?: string,
+  mimiSessionsRead?: import("../../main/external-runtime-tool-presets.js").ExternalMimiSessionsRead,
 ) {
+  const claude = desktopClaudeWriters(legacyRoomProcesses);
   return new ExternalRuntimeLifecycle(
     {
       featureFlags,
+      admitRuntime: runtimeDirectory?.admit.bind(runtimeDirectory),
+      runtimeDirectory,
+      startSession: claude.startSession,
+      codexThreadWriter: () => desktopCodexThreadWriter(undefined, legacyRoomProcesses),
+      isLocalRuntimeOwner: (request) => {
+        const proof = scopes.startingScope().localRuntimeOwner;
+        return (
+          !!proof &&
+          proof.runtimeId === request.runtimeId &&
+          proof.owner === request.ownerWebContentsId
+        );
+      },
       immediateDelegation,
+      mimiSessionsRead,
       readMemoryIndex,
       mainCallbacks: callbacks,
       memory: new ExternalRuntimeMemory(),
@@ -36,7 +56,10 @@ export function createHostedExternalRuntime(
       beforeInterrupt: callbacks.beforeInterrupt,
       sessionStateChanged: callbacks.stateChanged,
       userTurnStarted: (id) => scopes.forSession(id).port.userStarted(),
-      assertRunAdmissible: (id) => scopes.forSession(id).port.admitRun(),
+      assertRunAdmissible: async (id) => {
+        await scopes.forSession(id).port.admitRun();
+        claude.assertAvailable(id);
+      },
       registerSession: (id, cwd, owner) => scopes.register(id, cwd, owner),
       releaseSession: (id) => scopes.release(id),
       emit: (sessionId, event, queuedAtTerminal) => {

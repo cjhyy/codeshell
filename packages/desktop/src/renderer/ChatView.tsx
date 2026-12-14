@@ -1,3 +1,4 @@
+import { isExternalRuntimeModelKey } from "../shared/external-runtime-models";
 import React, {
   useCallback,
   useEffect,
@@ -30,6 +31,7 @@ import { GoalBar } from "./chat/GoalBar";
 import { goalReplyKey } from "../shared/goal-questions";
 import { goalQuestionOf } from "./goalClock";
 import { ModelPill, type ModelOption } from "./chat/ModelPill";
+import { WorkspaceRuntimeVersionControls } from "./chat/WorkspaceRuntimeVersionControls";
 import { Lightbox, type LightboxItem } from "./chat/Lightbox";
 import { QueuedInputCard, type QueuedInputPreview } from "./chat/QueuedInputCard";
 import { ContextRing } from "./chat/ContextRing";
@@ -153,6 +155,8 @@ interface Props {
   onViewSubagent?: (selection: SubagentSelection) => void;
   contextSelectionRequest?: number;
   sendBucket?: string;
+  /** Retain the operation ID of a draft restored before delivery. */
+  draftClientMessageId?: string;
   /** Explicit file-read clicks are checked against the owner's live active-session ref. */
   onReadLinkResource?: ChatLinkReadHandler;
   /** Resolves and, for a draft, materializes the live target before registering a submit. */
@@ -168,7 +172,7 @@ interface Props {
       continueGoal?: boolean;
       goalReplyKey?: string;
     },
-  ) => void | Promise<void>;
+  ) => false | void | Promise<void>;
   onQueueInput?: (
     text: string,
     opts?: {
@@ -251,8 +255,11 @@ interface Props {
   onGoalPausedChange?: (paused: boolean) => void;
   onDeleteGoal?: () => void;
   modelOptions: ModelOption[];
+  onModelPickerOpenChange?: (open: boolean) => void;
+  sessionModelError?: string;
+  selectedExternalModel?: ModelOption;
   activeModelKey: string | null;
-  onModelChange: (opt: ModelOption) => void;
+  onModelChange: (opt: ModelOption, signal: AbortSignal) => void | boolean | Promise<void | boolean>;
   contextTokens: number;
   contextMax?: number;
   singleTurnPromptTokens?: number;
@@ -448,6 +455,7 @@ export function ChatView({
   onViewSubagent,
   contextSelectionRequest,
   sendBucket,
+  draftClientMessageId,
   onReadLinkResource,
   onPrepareLinkSubmission,
   onSend,
@@ -485,7 +493,10 @@ export function ChatView({
   onGoalPausedChange,
   onDeleteGoal,
   modelOptions,
+  onModelPickerOpenChange,
   activeModelKey,
+  sessionModelError,
+  selectedExternalModel,
   onModelChange,
   contextTokens,
   contextMax,
@@ -644,7 +655,7 @@ export function ChatView({
         sameLinkIntent(intent, target) ? { ...intent, resumeConnection } : intent,
       ),
     );
-  const rememberLinkSubmission = (text: string, expectedBucket?: string) => {
+  const rememberLinkSubmission = (text: string, expectedBucket?: string, retryId?: string) => {
     if (variant !== "main" || !sendBucket || !onReadLinkResource) return {};
     const resources = composerLinkResources(text);
     if (!resources.length) return {};
@@ -655,7 +666,7 @@ export function ChatView({
     if (expectedBucket && prepared.bucket !== expectedBucket) return {};
     const targetBucket = prepared.bucket;
     const cwd = prepared.cwd;
-    const clientMessageId = crypto.randomUUID();
+    const clientMessageId = retryId ?? crypto.randomUUID();
     const submitted = resources.map((resource) => ({
       ...resource,
       clientMessageId,
@@ -959,7 +970,19 @@ export function ChatView({
   const pluginCommands =
     commandResult?.request === commandRequest ? commandResult.commands : EMPTY_PLUGIN_COMMANDS;
 
-  const activeModel = modelOptions.find((o) => o.key === activeModelKey) ?? null;
+  const externalSelection = isExternalRuntimeModelKey(activeModelKey);
+  const activeModel = externalSelection
+    ? selectedExternalModel ?? modelOptions.find((o) => o.key === activeModelKey && o.provider)
+    : modelOptions.find((o) => o.key === activeModelKey);
+  const activePermissionModes =
+    activeModel?.permissionModes ?? (externalSelection && !activeModel ? (["default"] as const) : undefined);
+  const activeSupportsGoal = activeModel ? activeModel.supportsGoal !== false : !externalSelection;
+  const externalPolicyError =
+    externalSelection && !activeSupportsGoal && (goalEnabled || (activeGoal && !activeGoal.paused))
+      ? t("chat.model.noGoal")
+      : activePermissionModes && !activePermissionModes.includes(permissionMode ?? "default")
+        ? t("chat.model.permissionMismatch")
+        : undefined;
   const activeSupportsVision = activeModel?.supportsVision === true;
   const slashCommands = useMemo<SlashCommandItem[]>(() => {
     const commands: SlashCommandItem[] = [];
@@ -1290,6 +1313,7 @@ export function ChatView({
 
   const submit = (): void => {
     if (inputDisabled) return;
+    if (sessionModelError || externalPolicyError) return;
     if (commandRequest && commandResult?.request !== commandRequest) {
       pendingSlashSubmit.current = { owner: draftOwner, draft };
       return;
@@ -1352,8 +1376,13 @@ export function ChatView({
     // Attachment paths, injected prompts, tool results and replayed messages cannot register one.
     const answering = goalQuestionOpen && !loopInvocation && (!busy || !goalQuestion?.parked);
     const answerKey = answering ? questionKey : undefined;
-    const linkSubmission = rememberLinkSubmission(text, answering ? sendBucket : undefined);
-    const routeOpts = { ...(sendBucket ? { bucket: sendBucket } : {}), ...linkSubmission };
+    const retryId = answering ? undefined : draftClientMessageId;
+    const linkSubmission = rememberLinkSubmission(text, answering ? sendBucket : undefined, retryId);
+    const routeOpts = {
+      ...(sendBucket ? { bucket: sendBucket } : {}),
+      ...(retryId ? { clientMessageId: retryId } : {}),
+      ...linkSubmission,
+    };
     if (compacting || (busy && (!answerKey || runAttachments.length > 0)))
       onQueueInput?.(withAnchors, {
         ...routeOpts,
@@ -1372,6 +1401,7 @@ export function ChatView({
         suppressGoal: loopInvocation !== null,
         ...(question ? { continueGoal: true, goalReplyKey: answerKey } : {}),
       });
+      if (sent === false) return;
       if (question) {
         setFailedGoalReply(null);
         void Promise.resolve(sent).catch(() => {
@@ -2185,7 +2215,10 @@ export function ChatView({
             </div>
           )}
           {compacting && (
-            <div role="status" className="mx-auto flex w-full items-center gap-3 px-3 py-2 text-xs text-muted-foreground">
+            <div
+              role="status"
+              className="mx-auto flex w-full items-center gap-3 px-3 py-2 text-xs text-muted-foreground"
+            >
               <span aria-hidden="true" className="h-px flex-1 bg-border" />
               <Loader2 aria-hidden="true" size={13} className="motion-safe:animate-spin" />
               {t("chat.composer.compacting")}
@@ -2235,6 +2268,7 @@ export function ChatView({
                   continueGoal: true,
                   goalReplyKey: questionKey,
                 });
+                if (sent === false) return;
                 setSendEpoch((epoch) => epoch + 1);
                 return sent;
               }}
@@ -2409,6 +2443,11 @@ export function ChatView({
                   {t("chat.composer.removeAllImages")}
                 </Button>
               </div>
+            )}
+            {(sessionModelError || externalPolicyError) && (
+              <p role="status" className="mb-2 text-xs text-status-warn">
+                {sessionModelError ?? externalPolicyError}
+              </p>
             )}
             {attachmentError && (
               <div className="mb-2 text-xs text-status-err">{attachmentError}</div>
@@ -2636,12 +2675,13 @@ export function ChatView({
                   {localRuntime && variant !== "pet" && (
                     <PermissionPill
                       value={permissionMode}
+                      availableModes={activePermissionModes}
                       onChange={onPermissionChange}
                       disabled={controlsDisabled}
                       compact={variant === "quickChat"}
                     />
                   )}
-                  {localRuntime && variant === "main" && (
+                  {localRuntime && variant === "main" && activeSupportsGoal && (
                     <GoalToggle
                       enabled={goalEnabled}
                       onToggle={onGoalToggle}
@@ -2649,7 +2689,11 @@ export function ChatView({
                     />
                   )}
                   {localRuntime && variant === "main" && engineSessionId && (
-                    <RunPermissionProfileButton key={engineSessionId} sessionId={engineSessionId} busy={busy} />
+                    <RunPermissionProfileButton
+                      key={engineSessionId}
+                      sessionId={engineSessionId}
+                      busy={busy}
+                    />
                   )}
                 </div>
 
@@ -2676,8 +2720,14 @@ export function ChatView({
                   )}
                   <ModelPill
                     activeKey={activeModelKey}
+                    activeLabel={externalSelection ? activeModel?.label ?? t("chat.model.externalUnavailable") : undefined}
                     options={modelOptions}
+                    onOpenChange={onModelPickerOpenChange}
                     onSelect={onModelChange}
+                    menuActions={variant === "main" && localRuntime && configurationAvailable &&
+                      !("noRepo" in pluginCommandTarget) && (
+                        <WorkspaceRuntimeVersionControls key={draftOwner} target={pluginCommandTarget} />
+                      )}
                     disabled={controlsDisabled}
                     compact={variant === "quickChat"}
                   />
@@ -2714,8 +2764,7 @@ export function ChatView({
                       // Disabled while transcribing, OR when no provider is configured
                       // (and not mid-recording — never block stopping an active take).
                       disabled={
-                        voiceState === "transcribing" ||
-                        (!sttAvailable && voiceState === "idle")
+                        voiceState === "transcribing" || (!sttAvailable && voiceState === "idle")
                       }
                     >
                       {voiceState === "recording" ? (
@@ -2740,6 +2789,7 @@ export function ChatView({
                         size="sm"
                         className="h-8 shrink-0 gap-1 rounded-full px-2.5 text-xs text-muted-foreground"
                         onClick={() => {
+                          if (sessionModelError) return;
                           if (attachments.some((img) => !img.path)) {
                             setAttachmentError(t("chat.attachment.missingPath"));
                             return;
@@ -2757,7 +2807,8 @@ export function ChatView({
                           ];
                           onForceSend(withAnchors, {
                             ...(sendBucket ? { bucket: sendBucket } : {}),
-                            ...rememberLinkSubmission(draft.trim()),
+                            ...(draftClientMessageId ? { clientMessageId: draftClientMessageId } : {}),
+                            ...rememberLinkSubmission(draft.trim(), undefined, draftClientMessageId),
                             attachments: runAttachments,
                             displayText: displayPayload,
                           });
@@ -2810,8 +2861,12 @@ export function ChatView({
                         composerDisabled ||
                         (attachments.length > 0 && !activeSupportsVision)
                       }
-                      aria-label={t(compacting ? "chat.composer.queueAfterCompact" : "chat.composer.send")}
-                      title={t(compacting ? "chat.composer.queueAfterCompact" : "chat.composer.sendTitle")}
+                      aria-label={t(
+                        compacting ? "chat.composer.queueAfterCompact" : "chat.composer.send",
+                      )}
+                      title={t(
+                        compacting ? "chat.composer.queueAfterCompact" : "chat.composer.sendTitle",
+                      )}
                     >
                       <ArrowUp size={16} />
                     </Button>

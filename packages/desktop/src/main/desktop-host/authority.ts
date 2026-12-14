@@ -20,6 +20,8 @@ export class HostSessionAuthority {
     Set<{ owner: number; claimed: boolean; current: boolean; externalRelease: boolean }>
   >();
   private readonly streamViews = new Map<string, object>();
+  private readonly sessionReads = new Map<string, Set<{ windowId: number; current: boolean }>>();
+  private visibilityRevision = 0;
   private readonly historicalReads = new Map<string, { readers: number }>();
 
   setOwner(sessionId: string, owner: number | null, externalRelease = false): void {
@@ -65,6 +67,7 @@ export class HostSessionAuthority {
     if (this.streamViews.has(sessionId)) this.streamViews.set(sessionId, {});
     if (owner === null && !deleting) this.sessions.delete(sessionId);
     else this.sessions.set(sessionId, { owner, deleting });
+    this.sessionVisibilityChanged(sessionId);
   }
 
   isUnowned(sessionId: string): boolean {
@@ -86,6 +89,55 @@ export class HostSessionAuthority {
     if (enabled) this.streamViews.set(sessionId, {});
     else this.streamViews.delete(sessionId);
     this.historicalReads.delete(sessionId);
+    this.sessionVisibilityChanged(sessionId);
+  }
+
+  private sessionVisibilityChanged(sessionId: string) {
+    this.visibilityRevision++;
+    // A pending v2 read follows the current grant while access is continuous.
+    // A competing owner, deletion, or loss of a shared view breaks that lease.
+    for (const read of this.sessionReads.get(sessionId) ?? []) {
+      if (!this.allowsSessionV2Read(sessionId, read.windowId)) read.current = false;
+    }
+  }
+
+  sessionV2WorkspaceChanged(sessionId?: string) {
+    this.visibilityRevision++;
+    const groups =
+      sessionId === undefined ? this.sessionReads.values() : [this.sessionReads.get(sessionId)];
+    for (const group of groups) {
+      for (const read of group ?? []) read.current = false;
+    }
+  }
+
+  sessionV2VisibilityRevision() {
+    return this.visibilityRevision;
+  }
+
+  allowsSessionV2Read(sessionId: string, windowId: number) {
+    const entry = this.sessions.get(sessionId);
+    return (
+      !entry?.deleting &&
+      (entry?.owner == null || entry.owner === windowId || this.streamViews.has(sessionId))
+    );
+  }
+
+  captureSessionV2Read(sessionId: string, windowId: number) {
+    if (!this.allowsSessionV2Read(sessionId, windowId)) throw new HostRevokedError();
+    let group = this.sessionReads.get(sessionId);
+    if (!group) this.sessionReads.set(sessionId, (group = new Set()));
+    const read = { windowId, current: true };
+    group.add(read);
+    return {
+      assertCurrent: () => {
+        if (!read.current) throw new HostRevokedError();
+      },
+      release: () => {
+        read.current = false;
+        if (!group.delete(read)) return;
+        if (!group.size) this.sessionReads.delete(sessionId);
+      },
+    };
   }
 
   captureOutput(sessionId: string, webContentsId: number): () => void {
@@ -204,21 +256,23 @@ export class HostPortAuthority {
   }
   captureHistoryRead(
     sessionId: string,
-    mode: "output" | "admission" | "operation" | "external-lifecycle" = "output",
+    mode: "output" | "admission" | "operation" | "external-lifecycle" | "session-v2" = "output",
   ): HostRequestContext {
     const frame = this.capture();
     const lease =
-      mode === "admission" || mode === "external-lifecycle"
-        ? this.sessions.captureAdmission(
-            sessionId,
-            this.identity.webContentsId,
-            mode === "external-lifecycle",
-          )
-        : this.sessions.captureHistoryRead(
-            sessionId,
-            this.identity.webContentsId,
-            mode === "output",
-          );
+      mode === "session-v2"
+        ? this.sessions.captureSessionV2Read(sessionId, this.identity.webContentsId)
+        : mode === "admission" || mode === "external-lifecycle"
+          ? this.sessions.captureAdmission(
+              sessionId,
+              this.identity.webContentsId,
+              mode === "external-lifecycle",
+            )
+          : this.sessions.captureHistoryRead(
+              sessionId,
+              this.identity.webContentsId,
+              mode === "output",
+            );
     return {
       ...lease,
       identity: frame.identity,

@@ -1,15 +1,401 @@
 import assert from "node:assert/strict";
 import { afterEach, expect, test } from "bun:test";
 import { DesktopHostClient, routeLocalProviders } from "./desktop-host-client";
+import { memorySessionInputAttempts } from "./session-input-attempts";
 import { createWorkbenchRooms } from "./workbench-rooms.js";
 import type { DesktopHostStatus } from "./types";
 import { DesktopHostErrors, type RpcRequest } from "../shared/desktop-host-protocol";
+import type { SessionInputReceipt } from "@cjhyy/code-shell-core/session-v2";
 
 const capabilities = {
   protocolVersion: "2.0",
   host: { kind: "electron", version: "0.12.0" },
   methods: ["links/listLocalProviders"],
 };
+
+function upgradeInputClient(attempts: ReturnType<typeof memorySessionInputAttempts>) {
+  const client = new DesktopHostClient(undefined, undefined, attempts);
+  cleanups.push(() => client.disconnect("unavailable"));
+  const scope = {
+    hostId: "upgrade-host",
+    projectId: "original-project",
+    sessionId: "upgrade-session",
+  };
+  client.initializeSessionV2 = async () => ({
+    hostId: scope.hostId,
+    sessionVersion: 2,
+    capabilities: { methods: [], maxPageFrames: 64, inputReceipts: true },
+  });
+  client.sessionV2.resolveSession = async () => ({ kind: "v2", projectId: scope.projectId });
+  return {
+    client,
+    key: (id: string) => ({ ...scope, inputId: id, operationId: id }),
+    slot: (id: string) => JSON.stringify([scope.sessionId, id]),
+    send: (id: string, projectId = scope.projectId) =>
+      client.submitWorkInput(
+        "native",
+        { sessionId: scope.sessionId, clientMessageId: id, projectId, task: "Original body" },
+        () => Promise.reject(new Error("Unexpected legacy submission")),
+      ),
+  };
+}
+
+test("a legacy digest can be superseded only by a scoped terminal Host receipt", async () => {
+  const pending = new Map();
+  const { client, key, slot, send } = upgradeInputClient(memorySessionInputAttempts(pending));
+  const old = { key: key("old"), digest: "a".repeat(64) };
+  pending.set(slot("old"), old);
+  client.sessionV2.resolveSession = async () => {
+    throw new Error("Unexpected fresh session resolution for recorded input");
+  };
+  const attempts: Array<{ inputDigest?: string }> = [];
+  const get = async ({ inputDigest, ...request }) => {
+    expect(request).toEqual(old.key);
+    expect(inputDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(inputDigest).not.toBe(old.digest);
+    attempts.push({ inputDigest });
+    return request;
+  };
+  client.sessionV2.submitInput = async () => {
+    throw new Error("Unexpected resubmission");
+  };
+  for (const status of ["missing", "unknown"] as const) {
+    client.sessionV2.getInputReceipt = async (params) => ({ ...(await get(params)), status });
+    await expect(send("old")).rejects.toThrow();
+    expect(pending.get(slot("old"))).toEqual(old);
+  }
+  for (const code of [-32022, -32010, -32011]) {
+    client.sessionV2.getInputReceipt = async (params) => {
+      await get(params);
+      throw Object.assign(new Error("Read failed"), { code });
+    };
+    await expect(send("old")).rejects.toMatchObject({ code });
+    expect(pending.get(slot("old"))).toEqual(old);
+  }
+  await expect(send("old", "wrong-project")).rejects.toMatchObject({ code: -32010 });
+  for (const field of ["projectId", "sessionId", "operationId", "inputId"] as const) {
+    const unrelated = { ...old, key: { ...old.key, [field]: "unrelated" } };
+    pending.set(slot("old"), unrelated);
+    await expect(send("old")).rejects.toMatchObject({ code: -32010 });
+    expect(pending.get(slot("old"))).toEqual(unrelated);
+  }
+  const oldHost = { ...old, key: { ...old.key, hostId: "old-host" } };
+  pending.set(slot("old"), oldHost);
+  client.sessionV2.getInputReceipt = async ({ inputDigest: _digest, ...request }) => {
+    expect(request).toEqual(oldHost.key);
+    throw Object.assign(new Error("Host changed"), { code: -32010 });
+  };
+  await expect(send("old")).rejects.toMatchObject({ code: -32010 });
+  expect(pending.get(slot("old"))).toEqual(oldHost);
+  pending.set(slot("old"), old);
+  expect(attempts).toHaveLength(5);
+
+  const accepted = { ...old.key, status: "accepted" as const, turnId: "existing-turn" };
+  client.sessionV2.getInputReceipt = async (params) => {
+    await get(params);
+    return accepted;
+  };
+  await expect(send("old")).resolves.toMatchObject({ receipt: accepted });
+  expect(pending.has(slot("old"))).toBe(false);
+
+  pending.set(slot("old"), old);
+  const rejected = { ...old.key, status: "rejected" as const, message: "Host rejected the input" };
+  client.sessionV2.getInputReceipt = async (params) => {
+    await get(params);
+    return rejected;
+  };
+  await expect(send("old")).resolves.toMatchObject({ reason: "input_rejected", receipt: rejected });
+  expect(pending.has(slot("old"))).toBe(false);
+  expect(new Set(attempts.map(({ inputDigest }) => inputDigest)).size).toBe(1);
+  expect(attempts).toHaveLength(7);
+});
+
+test("legacy protection survives capacity pressure and a late confirmed reader", async () => {
+  const pending = new Map();
+  const attempts = memorySessionInputAttempts(pending);
+  const { client, key, slot, send } = upgradeInputClient(attempts);
+  const other = upgradeInputClient(attempts);
+  const digest = "a".repeat(64);
+  for (let index = 0; index < 128; index++) {
+    const id = `legacy-${index}`;
+    pending.set(slot(id), { key: key(id), digest });
+  }
+  const legacy = [...pending];
+  const writes: string[] = [];
+  client.sessionV2.getInputReceipt = async ({ inputDigest: _digest, ...key }) => ({
+    ...key,
+    status: "missing",
+  });
+  client.sessionV2.submitInput = async ({ inputId }) => {
+    writes.push(inputId);
+    return { receipt: { ...key(inputId), status: "unknown" } };
+  };
+  await expect(send("legacy-1")).rejects.toThrow();
+  expect(writes).toEqual([]);
+  await expect(send("first-modern")).rejects.toThrow("awaiting confirmation");
+  expect(writes).toEqual(["first-modern"]);
+  for (let index = 1; index < 128; index++) {
+    const id = `modern-${index}`;
+    expect(await attempts.claim(slot(id), { key: key(id), digest })).toMatchObject({
+      status: "claimed",
+    });
+  }
+  await expect(send("modern-overflow")).rejects.toThrow("Too many");
+  expect(writes).toEqual(["first-modern"]);
+  expect([...pending].slice(0, 128)).toEqual(legacy);
+  expect(pending.size).toBe(256);
+
+  const query = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const accepted = { ...key("legacy-0"), status: "accepted" as const, turnId: "old-turn" };
+  other.client.sessionV2.getInputReceipt = async () => {
+    query.resolve();
+    await resume.promise;
+    return accepted;
+  };
+  const late = other.send("legacy-0");
+  await Promise.race([query.promise, late]);
+  client.sessionV2.getInputReceipt = async () => accepted;
+  await expect(send("legacy-0")).resolves.toMatchObject({ receipt: accepted });
+  const replacement = { key: key("legacy-0"), digest: "b".repeat(64) };
+  pending.set(slot("legacy-0"), replacement);
+  resume.resolve();
+  await expect(late).resolves.toMatchObject({ receipt: accepted });
+  expect(pending.get(slot("legacy-0"))).toEqual(replacement);
+  expect(writes).toEqual(["first-modern"]);
+});
+
+test("Desktop input recovery uses the original receipt after a lost reply and preload restart", async () => {
+  const attempts = memorySessionInputAttempts();
+  const frames: string[] = [];
+  const hostId = "fixture-host";
+  let lookup: "missing" | "unknown" | "failed" | "accepted" = "missing";
+  const setup = () => {
+    const client = new DesktopHostClient(undefined, undefined, attempts);
+    cleanups.push(() => client.disconnect("unavailable"));
+    client.initializeSessionV2 = async () => ({
+      hostId,
+      sessionVersion: 2,
+      capabilities: { methods: [], maxPageFrames: 64, inputReceipts: true },
+    });
+    client.sessionV2.resolveSession = async () => ({ kind: "v2", projectId: "project" });
+    client.sessionV2.getInputReceipt = async ({ inputDigest, ...key }) => {
+      expect(inputDigest).toMatch(/^[a-f0-9]{64}$/);
+      frames.push(`get ${key.projectId}/${key.sessionId}/${key.inputId}`);
+      if (lookup === "failed") throw new Error("receipt unavailable");
+      const receipt: SessionInputReceipt =
+        lookup === "accepted"
+          ? { ...key, status: lookup, turnId: "turn" }
+          : { ...key, status: lookup };
+      return receipt;
+    };
+    client.sessionV2.submitInput = async (input) => {
+      frames.push(`submit ${input.projectId}/${input.sessionId}/${input.inputId}`);
+      lookup = "failed";
+      throw new Error("reply lost");
+    };
+    return client;
+  };
+  const opts = { sessionId: "session", clientMessageId: "input", task: "sample" };
+  const send = (client: DesktopHostClient, params = opts) =>
+    client.submitWorkInput("native", params, async () => {
+      throw new Error("legacy submission");
+    });
+  const first = setup();
+  await expect(send(first)).rejects.toThrow("reply lost");
+  lookup = "unknown";
+  await expect(send(first)).rejects.toThrow("awaiting confirmation");
+  first.disconnect("reconnecting");
+
+  const reopened = setup();
+  reopened.sessionV2.resolveSession = async () => ({ kind: "legacy" });
+  lookup = "failed";
+  await expect(send(reopened)).rejects.toThrow("receipt unavailable");
+  lookup = "missing";
+  await expect(send(reopened)).rejects.toThrow("awaiting confirmation");
+  await expect(send(reopened, { ...opts, task: "different" })).rejects.toMatchObject({
+    code: -32022,
+  });
+  lookup = "accepted";
+  await expect(send(reopened)).resolves.toMatchObject({
+    reason: "replay_incomplete",
+    receipt: { inputId: "input", operationId: "input", turnId: "turn" },
+  });
+  expect(frames).toEqual([
+    "get project/session/input",
+    "submit project/session/input",
+    "get project/session/input",
+    "get project/session/input",
+    "get project/session/input",
+    "get project/session/input",
+    "get project/session/input",
+  ]);
+});
+
+test("Desktop input recovery retires only settled or provably unsent attempts", async () => {
+  const attempts = memorySessionInputAttempts();
+  const client = new DesktopHostClient(undefined, undefined, attempts);
+  cleanups.push(() => client.disconnect("unavailable"));
+  const scope = { hostId: "fixture-host", projectId: "project", sessionId: "session" };
+  client.initializeSessionV2 = async () => ({
+    hostId: scope.hostId,
+    sessionVersion: 2,
+    capabilities: { methods: [], maxPageFrames: 64, inputReceipts: true },
+  });
+  client.sessionV2.resolveSession = async () => ({ kind: "v2", projectId: scope.projectId });
+  const key = (id: string) => ({ ...scope, operationId: id, inputId: id });
+  const slot = (id: string) => JSON.stringify([scope.sessionId, id]);
+  const send = (id: string, task = "sample") =>
+    client.submitWorkInput(
+      "native",
+      { sessionId: scope.sessionId, clientMessageId: id, task },
+      () => Promise.reject(new Error("Unexpected legacy submission")),
+    );
+  const frames: string[] = [];
+  const conflict = Object.assign(new Error("Conflict"), { code: -32022 });
+  const invalid = Object.assign(new Error("Invalid input"), { code: -32602 });
+  let conflicting = true;
+  let preflightLost = true;
+  let uncertain = false;
+  client.sessionV2.getInputReceipt = async ({ inputDigest, ...input }) => {
+    expect(inputDigest).toMatch(/^[a-f0-9]{64}$/);
+    frames.push(`get ${input.inputId}`);
+    if (input.inputId === "accepted") {
+      if (conflicting) throw conflict;
+      return { ...input, status: "accepted", turnId: "turn" };
+    }
+    if (input.inputId === "preflight" && preflightLost) throw new Error("Read connection lost");
+    if (input.inputId === "uncertain" && uncertain) return { ...input, status: "unknown" };
+    return { ...input, status: "missing" };
+  };
+  client.sessionV2.submitInput = async ({ inputId }) => {
+    frames.push(`submit ${inputId}`);
+    if (inputId === "invalid") throw invalid;
+    if (inputId === "uncertain") {
+      uncertain = true;
+      throw invalid;
+    }
+    return { receipt: { ...key(inputId), status: "rejected", message: "Rejected by Host" } };
+  };
+
+  await expect(send("accepted", "wrong")).rejects.toMatchObject({ code: -32022 });
+  expect(await attempts.get(slot("accepted"))).toBeUndefined();
+  conflicting = false;
+  await expect(send("accepted")).resolves.toMatchObject({ receipt: { turnId: "turn" } });
+  await expect(send("preflight")).rejects.toThrow("Read connection lost");
+  expect(await attempts.get(slot("preflight"))).toBeUndefined();
+  preflightLost = false;
+  await expect(send("preflight")).rejects.toThrow("Rejected by Host");
+  expect(await attempts.get(slot("preflight"))).toBeUndefined();
+  await expect(send("invalid")).rejects.toMatchObject({ code: -32602 });
+  expect(await attempts.get(slot("invalid"))).toBeUndefined();
+  await expect(send("uncertain")).rejects.toMatchObject({ code: -32602 });
+  const pending = await attempts.get(slot("uncertain"));
+  expect(pending?.key).toEqual(key("uncertain"));
+  await expect(send("uncertain")).rejects.toThrow("awaiting confirmation");
+  expect(await attempts.get(slot("uncertain"))).toEqual(pending);
+  expect(frames).toEqual([
+    "get accepted",
+    "get accepted",
+    "get preflight",
+    "get preflight",
+    "submit preflight",
+    "get invalid",
+    "submit invalid",
+    "get invalid",
+    "get uncertain",
+    "submit uncertain",
+    "get uncertain",
+    "get uncertain",
+  ]);
+});
+
+test("a retiring reader cannot remove a newer claim for the same input", async () => {
+  const attempts = memorySessionInputAttempts();
+  const intent = {
+    key: {
+      hostId: "fixture-host",
+      projectId: "project",
+      sessionId: "session",
+      operationId: "input",
+      inputId: "input",
+    },
+    digest: "a".repeat(64),
+  };
+  const slot = JSON.stringify(["session", "input"]);
+  const first = await attempts.claim(slot, intent);
+  assert(first.status === "claimed");
+  const reader = await attempts.claim(slot, intent);
+  assert(reader.status === "existing");
+  await attempts.forget(slot, first.attempt);
+  const replacement = await attempts.claim(slot, intent);
+  assert(replacement.status === "claimed");
+  await attempts.forget(slot, reader.attempt);
+  expect(await attempts.get(slot)).toEqual(replacement.attempt);
+});
+
+test("a local MessagePort post failure releases the input claim before a manual retry", async () => {
+  const attempts = memorySessionInputAttempts();
+  const client = new DesktopHostClient(500, undefined, attempts);
+  const { port1, port2 } = new MessageChannel();
+  cleanups.push(() => client.disconnect("unavailable"), () => port2.close());
+  const key = {
+    hostId: "fixture",
+    projectId: "project",
+    sessionId: "session",
+    inputId: "input",
+    operationId: "input",
+  };
+  const replies = {
+    "session-v2/resolve": { kind: "v2", projectId: key.projectId },
+    "session-v2/sessions/getInputReceipt": { ...key, status: "missing" },
+    "session-v2/sessions/submitInput": { receipt: { ...key, status: "accepted", turnId: "turn" } },
+  };
+  const frames: string[] = [];
+  const reply = async (method: string, result: unknown) => {
+    const request = await nextRequest(port2);
+    expect(request.method).toBe(method);
+    frames.push(method);
+    port2.postMessage({ jsonrpc: "2.0", id: request.id, result });
+  };
+  const hello = reply("initialize", capabilities);
+  await Promise.all([hello, client.attach(port1)]);
+  const post = port1.postMessage;
+  let failPost = true;
+  port1.postMessage = (request: RpcRequest) => {
+    if (failPost && request.method === "session-v2/sessions/submitInput") {
+      throw new DOMException("Could not clone input", "DataCloneError");
+    }
+    post.call(port1, request, []);
+  };
+  const send = () =>
+    client.submitWorkInput(
+      "native",
+      { sessionId: key.sessionId, clientMessageId: key.inputId, task: "sample" },
+      () => Promise.reject(new Error("Unexpected legacy submission")),
+    );
+  const failed = send().catch((error: unknown) => error);
+  await reply("initialize", {
+    hostId: key.hostId,
+    sessionVersion: 2,
+    capabilities: { methods: [], maxPageFrames: 64, inputReceipts: true },
+  });
+  await reply("session-v2/resolve", replies["session-v2/resolve"]);
+  await reply("session-v2/sessions/getInputReceipt", replies["session-v2/sessions/getInputReceipt"]);
+  expect(await failed).toMatchObject({ message: "Session input could not be posted to the Host" });
+  expect(await attempts.get(JSON.stringify([key.sessionId, key.inputId]))).toBeUndefined();
+  failPost = false;
+  const retried = send();
+  await reply("session-v2/resolve", replies["session-v2/resolve"]);
+  await reply("session-v2/sessions/getInputReceipt", replies["session-v2/sessions/getInputReceipt"]);
+  await reply("session-v2/sessions/submitInput", replies["session-v2/sessions/submitInput"]);
+  expect(await retried).toMatchObject({ receipt: { status: "accepted", turnId: "turn" } });
+  expect(frames.filter((method) => method.startsWith("session-v2/sessions/"))).toEqual([
+    "session-v2/sessions/getInputReceipt",
+    "session-v2/sessions/getInputReceipt",
+    "session-v2/sessions/submitInput",
+  ]);
+});
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {

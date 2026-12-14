@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { lstat, open, opendir } from "node:fs/promises";
 import { join } from "node:path";
+import { sessionProfileName } from "./profile-choice.js";
 
 const MAX_STATE_BYTES = 1024 * 1024;
 
@@ -60,17 +61,16 @@ export async function* iterateProfileReferences(
       if (length !== opened.size) {
         throw new Error(`Session state changed during profile reference scan: ${entry.name}`);
       }
-      let state: { workspaceProfile?: unknown; archivedAt?: unknown };
       try {
-        state = JSON.parse(bytes.subarray(0, length).toString("utf8"));
+        const state = JSON.parse(bytes.subarray(0, length).toString("utf8"));
+        if (!state || typeof state !== "object" || Array.isArray(state)) continue;
+        matches =
+          sessionProfileName(state) === target &&
+          (options.includeArchived !== false || typeof state.archivedAt !== "number");
       } catch {
         // Match the existing reference query's treatment of corrupt states.
         continue;
       }
-      if (!state || typeof state !== "object" || Array.isArray(state)) continue;
-      matches =
-        state.workspaceProfile === target &&
-        (options.includeArchived !== false || typeof state.archivedAt !== "number");
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") throw error;

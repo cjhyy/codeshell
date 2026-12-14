@@ -212,7 +212,9 @@ function switchedOffProject(): string {
   mkdirSync(join(project, ".code-shell"), { recursive: true });
   writeFileSync(
     join(project, ".code-shell", "settings.json"),
-    JSON.stringify({ capabilityOverrides: { pet: { showExternalClaudeSessions: "off" } } }),
+    JSON.stringify({
+      capabilityOverrides: { pet: { "externalSessions.visible.claude-code": "off" } },
+    }),
   );
   return project;
 }
@@ -225,7 +227,10 @@ async function withClaudeShown(run: () => Promise<void>): Promise<void> {
   const file = join(home, "settings.json");
   const before = existsSync(file) ? readFileSync(file, "utf8") : undefined;
   try {
-    writeFileSync(file, JSON.stringify({ pet: { showExternalClaudeSessions: true } }));
+    writeFileSync(
+      file,
+      JSON.stringify({ pet: { externalSessions: { visible: { "claude-code": true } } } }),
+    );
     await run();
   } finally {
     if (before === undefined) rmSync(file, { force: true });

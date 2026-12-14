@@ -18,15 +18,18 @@ export function sessionModelKeyFromSettings(settings: unknown): string | null {
   return isSessionModelKey(model) ? model : null;
 }
 
-/** New sessions retain the native connection default until a host preference is set. */
-export function defaultSessionModelKeyFromSettings(settings: unknown): string | null {
-  const selected = sessionModelKeyFromSettings(settings);
-  if (selected) return selected;
+/** The native connection default is independent of the workbench override. */
+export function nativeSessionModelKeyFromSettings(settings: unknown): string | null {
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) return null;
   const defaults = (settings as Record<string, unknown>).defaults;
   if (!defaults || typeof defaults !== "object" || Array.isArray(defaults)) return null;
   const model = (defaults as Record<string, unknown>).text;
   return isSessionModelKey(model) ? model : null;
+}
+
+/** New sessions retain the native connection default until a host preference is set. */
+export function defaultSessionModelKeyFromSettings(settings: unknown): string | null {
+  return sessionModelKeyFromSettings(settings) ?? nativeSessionModelKeyFromSettings(settings);
 }
 
 /** Resolve raw layers with the same nested inheritance/deletion rules as settings merge. */

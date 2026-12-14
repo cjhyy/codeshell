@@ -1,5 +1,5 @@
-import { SettingsManager } from "@cjhyy/code-shell-core";
-import { resolveNoRepoCwd } from "../../main/no-repo-cwd.js";
+import { codeShellHome, SettingsManager } from "@cjhyy/code-shell-core";
+import { join } from "node:path";
 import {
   resolveExternalDiscoveryScopes,
   type SettingsRecord,
@@ -14,6 +14,10 @@ import type { FocusDigestRequest } from "../../shared/focus-log.js";
 import { readFocusDigests, type FocusDigestsRead, type FocusReadNote } from "./focus-digests.js";
 import type { FocusNativeSession } from "./focus-native-sessions.js";
 import { externalSessionPage, readMimiRecentSessions } from "./mimi-recent-sessions.js";
+import {
+  readMimiSessionDirectory,
+  type MimiSessionDirectoryRead,
+} from "./mimi-session-directory.js";
 
 /** One organize run's read: the request, and the CodeShell sessions the Host listed for it. */
 export interface FocusDigestWork {
@@ -30,6 +34,8 @@ export function createMimiExternalActivity(
   options: {
     readRecent?: typeof readMimiRecentSessions;
     readDigests?: typeof readFocusDigests;
+    readSettings?: (cwd: string, scope: "user" | "project") => SettingsRecord;
+    recentOptions?: Omit<Parameters<typeof readMimiRecentSessions>[0], "scopes" | "sinceDays">;
   } = {},
 ) {
   /**
@@ -40,16 +46,18 @@ export function createMimiExternalActivity(
   let projectCwds: string[] | undefined;
   /** What earlier organize reads saw, so a session the organizer has caught up with is not read again. */
   const readBefore = new Map<string, FocusReadNote>();
-  const settings = (cwd: string, scope: "user" | "project"): SettingsRecord => {
-    try {
-      return new SettingsManager(cwd, "full").getForScope(
-        scope,
-        scope === "project" ? cwd : undefined,
-      ) as SettingsRecord;
-    } catch {
-      return {};
-    }
-  };
+  const settings =
+    options.readSettings ??
+    ((cwd: string, scope: "user" | "project"): SettingsRecord => {
+      try {
+        return new SettingsManager(cwd, "full").getForScope(
+          scope,
+          scope === "project" ? cwd : undefined,
+        ) as SettingsRecord;
+      } catch {
+        return {};
+      }
+    });
   /**
    * Which external sessions the owner chose to see under these project roots:
    * by default the ones the projection last reported, which every reader here
@@ -57,7 +65,7 @@ export function createMimiExternalActivity(
    */
   const scopes = (roots: readonly string[] = projectCwds ?? []) =>
     resolveExternalDiscoveryScopes(
-      settings(resolveNoRepoCwd(), "user"),
+      settings(join(codeShellHome(), "no-repo"), "user"),
       new Map(roots.map((cwd) => [cwd, settings(cwd, "project")] as const)),
     );
   return {
@@ -66,11 +74,39 @@ export function createMimiExternalActivity(
       if (input.projectCwds) projectCwds = [...input.projectCwds];
       return [];
     },
-    recent(input: { sinceDays: MimiRecentRange }): Promise<MimiRecentSessionsSnapshot> {
-      return (options.readRecent ?? readMimiRecentSessions)({
-        sinceDays: input.sinceDays,
-        scopes: scopes(),
+    async recent(input: { sinceDays: MimiRecentRange }): Promise<MimiRecentSessionsSnapshot> {
+      const read = options.readRecent ?? readMimiRecentSessions;
+      const atStart = scopes();
+      const known = projectCwds !== undefined;
+      const result = await read({
+        ...options.recentOptions,
+        ...input,
+        scopes: atStart,
+        projectScopeKnown: known,
       });
+      const current = scopes();
+      if (
+        known === (projectCwds !== undefined) &&
+        JSON.stringify(atStart) === JSON.stringify(current)
+      )
+        return result;
+      // The workbench may be waiting on a status probe while visibility changes.
+      // Do not deliver rows from a scope that was revoked during that wait.
+      return read({
+        ...options.recentOptions,
+        ...input,
+        scopes: current,
+        projectScopeKnown: projectCwds !== undefined,
+        liveStatus: false,
+      });
+    },
+    directory(input: MimiSessionDirectoryRead, sessionsDir: string) {
+      return readMimiSessionDirectory(
+        options.recentOptions ?? {},
+        () => (projectCwds ? scopes() : { claude: null, codex: null }),
+        sessionsDir,
+        input,
+      );
     },
     /** Session excerpts for one Focus organize run, under the visibility `recent` uses. */
     async digests(input: FocusDigestWork, sessionsDir: string): Promise<FocusDigestsRead> {
@@ -83,7 +119,7 @@ export function createMimiExternalActivity(
       return { ...digests, sources: { claude: waiting(), codex: waiting() } };
     },
     page: ({ request, roots }: { request: ExternalSessionPageRequest; roots: string[] }) =>
-      externalSessionPage(request, scopes(roots)),
+      externalSessionPage(request, scopes(roots), options.recentOptions),
     close() {},
   };
 }

@@ -20,7 +20,12 @@ import type { ClaudeRuntimeOptions } from "./claude-code/runtime.js";
  * Teardown reverses it, and unregisters before disposing the host so a late
  * request finds nothing rather than a disposed host (§13.4).
  */
-import type { PermissionRule, StreamEvent, ToolDefinition } from "@cjhyy/code-shell-core/extension";
+import type {
+  PermissionMode,
+  PermissionRule,
+  StreamEvent,
+  ToolDefinition,
+} from "@cjhyy/code-shell-core/extension";
 import {
   createSessionToolHost,
   deriveExternalToolExposure,
@@ -36,33 +41,28 @@ import {
 } from "./shared/mcp-bridge.js";
 import { SessionContextStore } from "./shared/session-context-store.js";
 import type { ExternalHostMcpServer } from "./shared/host-mcp-servers.js";
-import { CodexRuntime, type CodexRuntimeHooks, type CodexRuntimeOptions } from "./codex/runtime.js";
-import { ClaudeCodeRuntime, type ClaudeRuntimeHooks } from "./claude-code/runtime.js";
-import { CLAUDE_MCP_SERVER_NAME } from "./claude-code/mcp-config.js";
-import {
-  CLAUDE_PERMISSION_PROMPT_TOOL,
-  claudeModeUsesPermissionPrompt,
-  claudePermissionModeFor,
-  rememberClaudePermissionGrants,
-  withClaudePermissionPrompt,
-  type ClaudePermissionMode,
-} from "./claude-code/permissions.js";
+import type { CodexRuntime, CodexRuntimeHooks, CodexRuntimeOptions } from "./codex/runtime.js";
+import type { ClaudeCodeRuntime, ClaudeRuntimeHooks } from "./claude-code/runtime.js";
+import type { ClaudePermissionMode } from "./claude-code/permissions.js";
 import type { ExternalRuntimeTurnInput } from "./turn-input.js";
+import type { AcpSessionCapabilities } from "./acp/session.js";
+import type { StructuredQuestionHandler } from "./acp/structured-questions.js";
+import {
+  protocolAdapterFor,
+  type ProtocolSession,
+  type RuntimeConnection,
+} from "./adapters/index.js";
+import { builtinExternalRuntimes, validateRuntimeImplementation } from "./registry/registry.js";
+import {
+  RUNTIME_CAPABILITIES,
+  RUNTIME_PROTOCOL_KIND,
+  type ExternalRuntimeAdmission,
+  type ExternalRuntimeKind,
+  type RuntimeCapabilities,
+  type RuntimeOption,
+} from "./registry/descriptor.js";
 
-export type ExternalRuntimeKind = "codex" | "claude-code";
-
-/**
- * Whether each runtime's model receives MCP image content from a tool result.
- *
- * Both runtimes drive vision-capable model families and forward MCP `image`
- * content to the model. Without a declaration the host has no `llmConfig` to
- * infer this from (the runtime picks and calls its own model), so image tools
- * such as browser_observe(vision) failed closed and never captured pixels.
- */
-const RUNTIME_ACCEPTS_TOOL_IMAGES: Readonly<Record<ExternalRuntimeKind, boolean>> = Object.freeze({
-  codex: true,
-  "claude-code": true,
-});
+export type { ExternalRuntimeKind } from "./registry/descriptor.js";
 
 /**
  * Everything the host must decide. Deliberately no defaults for the
@@ -72,7 +72,7 @@ const RUNTIME_ACCEPTS_TOOL_IMAGES: Readonly<Record<ExternalRuntimeKind, boolean>
  */
 type ProviderKeys = "runtimeSessionId" | "resolvedModel" | "send" | "interrupt" | "close";
 export type CodexProvider = Pick<CodexRuntime, ProviderKeys | "start"> &
-  Partial<Pick<CodexRuntime, "steer">>;
+  Partial<Pick<CodexRuntime, "steer" | "threadSandbox">>;
 export type ClaudeProvider = Pick<ClaudeCodeRuntime, ProviderKeys | "releaseIdle">;
 /** A desktop Host may own provider processes while the same scoped MCP bridge authorizes tools. */
 export interface ExternalProviderFactories {
@@ -89,6 +89,9 @@ export interface ExternalProviderFactories {
 }
 
 export interface ExternalRuntimeSessionOptions {
+  admission?: ExternalRuntimeAdmission;
+  /** Current Host grant may only narrow the session's effective operations. */
+  getRuntimeAuthorization?: () => RuntimeCapabilities;
   providerFactories?: ExternalProviderFactories;
   onProviderDisconnect?: () => void;
   kind: ExternalRuntimeKind;
@@ -110,7 +113,11 @@ export interface ExternalRuntimeSessionOptions {
    * an undeclared, changed or unreviewed tool.
    */
   exposure?: ExternalToolExposurePolicy;
+  /** Current Host permission to offer and serve tools through a negotiated bridge. */
+  getRuntimeToolAuthorization?: () => boolean;
   approvalBackend?: Parameters<typeof createSessionToolHost>[0]["approvalBackend"];
+  /** Host-scoped, once-only decisions for advisory ACP permission requests. */
+  acpApprovalBackend?: Parameters<typeof createSessionToolHost>[0]["approvalBackend"];
   /** Host seams the tools need (panels, browser, askUser, …). */
   contextOverrides?: Parameters<typeof createSessionToolHost>[0]["contextOverrides"];
   captureRunContext?: Parameters<typeof createSessionToolHost>[0]["captureRunContext"];
@@ -157,6 +164,19 @@ export interface ExternalRuntimeSessionOptions {
   /** Claude Code only: extra CLI args. */
   claudeExtraArgs?: readonly string[];
   /**
+   * Claude Code only: a Host-owned launcher for each turn's process. Desktop
+   * rooms use it to publish the same process-ownership claims as their
+   * previous driver. Not available to an admitted (described) runtime.
+   */
+  claudeSpawn?: ClaudeRuntimeOptions["spawnProcess"];
+  /**
+   * Claude Code only: also route asks under `bypassPermissions` to
+   * `hooks.onClaudePermissionPrompt`. The CLI asks nothing there except
+   * interactive tools such as AskUserQuestion, which a room must answer the
+   * way its previous stdio driver did. Plan and dontAsk never prompt.
+   */
+  claudePermissionPromptAlways?: true;
+  /**
    * Claude Code only: `--permission-mode` for its native tools. Defaults to
    * `claudePermissionModeFor({ permissionMode, planMode })`. A host whose
    * user-facing selection differs from the host-tool `permissionMode` it passes
@@ -170,17 +190,31 @@ export interface ExternalRuntimeSessionOptions {
    * against a fake runtime — a composition root that can only be exercised with a
    * logged-in binary is a composition root nobody tests.
    */
+  /** Host-pinned command and environment; the adapter supplies its own protocol args. */
+  providerLaunch?: { command: string; env?: NodeJS.ProcessEnv };
+  /** Original user choice, before Host tool permission mapping. */
+  nativePermissionMode?: PermissionMode;
   codexClient?: CodexRuntimeOptions["client"];
+  codexThreadWriter?: () => NonNullable<CodexRuntimeOptions["threadWriter"]>;
   claudeCommand?: string;
-  hooks?: CodexRuntimeHooks & ClaudeRuntimeHooks;
+  hooks?: CodexRuntimeHooks &
+    ClaudeRuntimeHooks & {
+      onStructuredQuestion?: StructuredQuestionHandler;
+      /** The turn sink must acknowledge each question record and fence its pending output. */
+      requireStructuredQuestionRecording?: true;
+    };
   log?: (event: string, data: Record<string, unknown>) => void;
 }
 
 export interface ExternalRuntimeSession {
   readonly kind: ExternalRuntimeKind;
+  readonly runtimeId?: string;
+  readonly capabilities?: RuntimeCapabilities;
+  readonly acpCapabilities?: AcpSessionCapabilities;
   readonly businessSessionId: string;
   /** Runtime-side id (Codex thread / Claude session). Resume + routing only. */
   readonly runtimeSessionId: string | undefined;
+  readonly continuation?: RuntimeConnection["continuation"];
   /** Latest CLI-reported model; requested model is the fallback when unavailable. */
   readonly resolvedModel?: string;
   /** Tools actually exposed, after the allowlist and visibility guards. */
@@ -217,9 +251,58 @@ export interface ExternalRuntimeSession {
  * (an extra port per session) is the price.
  */
 export async function startExternalRuntimeSession(
-  options: ExternalRuntimeSessionOptions,
+  requested: ExternalRuntimeSessionOptions,
 ): Promise<ExternalRuntimeSession> {
+  const admission = requested.admission;
+  const descriptor = admission?.descriptor ?? builtinExternalRuntimes.get(requested.kind);
+  if (!descriptor || RUNTIME_PROTOCOL_KIND[descriptor.protocol] !== requested.kind)
+    throw new Error("Unknown or incompatible external runtime");
+  validateRuntimeImplementation(descriptor);
+  const adapter = protocolAdapterFor(descriptor.protocol)!;
+  if (admission) {
+    admission.assertCurrent();
+    const requireOption = (used: unknown, option: RuntimeOption) => {
+      if (used && !descriptor.options.includes(option))
+        throw new Error(`Runtime ${descriptor.id} does not support ${option}`);
+    };
+    requireOption(requested.model, "model");
+    requireOption(requested.resumeRuntimeSessionId, "resume");
+    requireOption(requested.developerInstructions || requested.initialContext, "instructions");
+    requireOption(requested.planMode, "plan");
+    if (
+      requested.model &&
+      descriptor.modelSource === "static" &&
+      !descriptor.models.some(({ id }) => id === requested.model)
+    )
+      throw new Error("The selected model is unavailable for this runtime");
+    if (
+      requested.providerFactories ||
+      requested.claudeCommand ||
+      requested.claudeExtraArgs ||
+      requested.claudeSpawn ||
+      requested.claudePermissionPromptAlways ||
+      requested.codexClient ||
+      requested.providerLaunch ||
+      requested.pathAccess === "full" ||
+      (requested.permissionMode !== "default" && requested.permissionMode !== "plan") ||
+      descriptor.permissions !== "reviewed-bridge" ||
+      descriptor.nativeTools !== "disabled"
+    )
+      throw new Error("The requested runtime cannot honor this launch authority");
+  }
+  adapter.validateStart?.(requested);
+  const options = admission
+    ? {
+        ...requested,
+        disableNativeTools: true,
+        configuredMcp: false,
+        sandbox: "read-only",
+        approvalPolicy: "never",
+        claudePermissionMode: "dontAsk" as const,
+      }
+    : requested;
   const log = options.log ?? (() => {});
+  const selectedModel = descriptor.models.find(({ id }) => id === options.model);
   const configuredMcp =
     options.configuredMcp === true &&
     options.projectTrusted &&
@@ -245,27 +328,66 @@ export async function startExternalRuntimeSession(
   });
 
   let host: SessionToolHost | undefined;
-  let runtime: CodexProvider | ClaudeProvider | undefined;
-  let claudeGrants: ReturnType<typeof rememberClaudePermissionGrants> | undefined;
-  let closed = false;
-  let turnSink: ((event: StreamEvent) => void) | undefined;
-
-  const close = async (): Promise<void> => {
-    if (closed) return;
-    closed = true;
-    // Unregister BEFORE disposing: a late request must find nothing rather than a
-    // disposed host (§13.4).
-    store.unregister(pinnedThreadId);
-    try {
-      await runtime?.close();
-    } finally {
-      try {
-        await host?.dispose();
-      } finally {
-        claudeGrants?.clear();
-        await bridge.close();
-      }
+  let runtime: RuntimeConnection | undefined;
+  let protocolSession: ProtocolSession | undefined;
+  // Once a started connection or a current grant disallows a capability it
+  // cannot reappear on this physical session.
+  const narrowed = new Set<(typeof RUNTIME_CAPABILITIES)[number]>();
+  const effectiveCapabilities = (): RuntimeCapabilities => {
+    if (closed) return {};
+    const authorization = options.getRuntimeAuthorization?.();
+    const result: Partial<Record<(typeof RUNTIME_CAPABILITIES)[number], boolean>> = {};
+    for (const operation of RUNTIME_CAPABILITIES) {
+      if (
+        (authorization !== undefined && authorization[operation] !== true) ||
+        runtime?.negotiatedCapabilities?.[operation] === false
+      )
+        narrowed.add(operation);
+      const methodMissing =
+        operation !== "toolResultImages" && typeof runtime?.[operation] !== "function";
+      result[operation] =
+        descriptor.capabilities[operation] === true &&
+        !narrowed.has(operation) &&
+        !methodMissing &&
+        (runtime?.negotiatedCapabilities?.[operation] === true ||
+          (!admission && adapter.intrinsicCapabilities?.[operation] === true)) &&
+        (operation !== "toolResultImages" ||
+          (options.modelSupportsVision !== false && selectedModel?.supportsVision !== false));
     }
+    return Object.freeze(result);
+  };
+  let closed = false;
+  let closing: Promise<void> | undefined;
+  let turnSink: ((event: StreamEvent) => void) | undefined;
+  let turnActive = false;
+
+  const close = (): Promise<void> => {
+    if (closing) return closing;
+    closed = true;
+    admission?.signal?.removeEventListener("abort", closeOnRevocation);
+    // A late request finds no registration before disposal can yield.
+    store.unregister(pinnedThreadId);
+    closing = Promise.resolve().then(async () => {
+      try {
+        await runtime?.close();
+      } finally {
+        try {
+          await host?.dispose();
+        } finally {
+          try {
+            protocolSession?.dispose?.();
+          } finally {
+            await bridge.close();
+          }
+        }
+      }
+    });
+    return closing;
+  };
+  const closeOnRevocation = () => {
+    void close().catch((error) =>
+      log("runtime.revocation_cleanup_failed", { error: String(error) }),
+    );
   };
 
   const disconnected = () => {
@@ -281,6 +403,8 @@ export async function startExternalRuntimeSession(
   };
 
   try {
+    admission?.signal?.throwIfAborted();
+    admission?.signal?.addEventListener("abort", closeOnRevocation, { once: true });
     // 2. Host — the authorization boundary for every tool call the runtime makes.
     host = createSessionToolHost({
       businessSessionId: options.businessSessionId,
@@ -292,11 +416,20 @@ export async function startExternalRuntimeSession(
       projectTrusted: options.projectTrusted,
       planMode: options.planMode,
       exposure,
-      getExposure: () =>
-        intersectExternalToolExposure(
+      getExposure: () => {
+        const live = intersectExternalToolExposure(
           deriveExternalToolExposure(options.registry, hostControllers),
           options.exposure,
-        ),
+        );
+        const offered = runtime?.offeredHostToolNames;
+        if (offered === undefined) return live;
+        return intersectExternalToolExposure(live, {
+          mode: "allowlist",
+          toolNames: new Set(
+            closed || options.getRuntimeToolAuthorization?.() === false ? [] : offered,
+          ),
+        });
+      },
       visibility: options.visibility,
       ...(options.approvalBackend ? { approvalBackend: options.approvalBackend } : {}),
       ...(options.contextOverrides ? { contextOverrides: options.contextOverrides } : {}),
@@ -310,133 +443,50 @@ export async function startExternalRuntimeSession(
       ...(options.mcpServers ? { mcpServers: options.mcpServers } : {}),
       ...(configuredMcp ? { configuredMcp: true } : {}),
       resolveConfiguredMcpServers: options.resolveConfiguredMcpServers,
-      modelSupportsVision: options.modelSupportsVision ?? RUNTIME_ACCEPTS_TOOL_IMAGES[options.kind],
+      getModelSupportsVision: () => effectiveCapabilities().toolResultImages === true,
       // `hooks` is deliberately not passed: the host then loads the same
       // settings/plugin tool hooks a Native Engine registers for this cwd,
       // filtered by `projectTrusted` and `settingsScope`. The runtime's own
       // native hooks (Codex/Claude config) are separate and unaffected.
     });
 
-    // Claude's NATIVE tools: an explicit mode always, and — only where the mode
-    // asks and the host can answer — a prompt tool on this session's bridge.
-    const claudePermissionMode =
-      options.claudePermissionMode ??
-      claudePermissionModeFor({
-        permissionMode: options.permissionMode,
-        planMode: options.planMode,
-      });
-    // "Allow for this session" on a native Claude tool lives as long as this
-    // runtime session, like the Host Tool grants the host itself remembers.
-    if (options.hooks?.onClaudePermissionPrompt)
-      claudeGrants = rememberClaudePermissionGrants(options.hooks.onClaudePermissionPrompt, {
-        sessionId: options.businessSessionId,
-        cwd: options.cwd,
-      });
-    const onClaudePermissionPrompt = claudeGrants?.decide;
-    const claudePromptTool =
-      options.kind === "claude-code" &&
-      onClaudePermissionPrompt &&
-      claudeModeUsesPermissionPrompt(claudePermissionMode)
-        ? CLAUDE_PERMISSION_PROMPT_TOOL
-        : undefined;
+    protocolSession = adapter.prepare({ descriptor, options, host });
+    const bridgeHost = protocolSession.bridgeHost;
+    store.register(pinnedThreadId, {
+      businessSessionId: options.businessSessionId,
+      listTools: () => {
+        admission?.assertCurrent();
+        return bridgeHost.listTools();
+      },
+      execute: async (...args) => {
+        admission?.assertCurrent();
+        const outcome = await bridgeHost.execute(...args);
+        admission?.assertCurrent();
+        if (outcome.contentBlocks && effectiveCapabilities().toolResultImages !== true) {
+          return {
+            ...outcome,
+            contentBlocks: outcome.contentBlocks.filter(({ type }) => type !== "image"),
+          };
+        }
+        return outcome;
+      },
+    });
 
-    // 3. Register before the runtime starts, so a tool call on the very first
-    //    turn is already routable (§13.1).
-    store.register(
-      pinnedThreadId,
-      claudePromptTool && onClaudePermissionPrompt
-        ? withClaudePermissionPrompt(host, onClaudePermissionPrompt, CLAUDE_MCP_SERVER_NAME)
-        : host,
-    );
-
-    // 4. Runtime.
-    const exposedToolNames = host.listTools().map((definition) => definition.name);
-    // Restricted sessions keep the reviewed bridge as their only tool channel.
-    const hostMcpServers =
-      options.disableNativeTools || options.planMode ? [] : (options.hostMcpServers ?? []);
-    const approvalBackend = options.approvalBackend;
-    if (options.kind === "codex") {
-      const createCodex =
-        options.providerFactories?.codex ?? ((opts, hooks) => new CodexRuntime(opts, hooks));
-      const codex = await createCodex(
-        {
-          cwd: options.cwd,
-          businessSessionId: options.businessSessionId,
-          bridge,
-          ...(options.model ? { model: options.model } : {}),
-          ...(options.resumeRuntimeSessionId
-            ? { resumeRuntimeSessionId: options.resumeRuntimeSessionId }
-            : {}),
-          ...(options.initialContext ? { initialContext: options.initialContext } : {}),
-          ...(options.developerInstructions
-            ? { developerInstructions: options.developerInstructions }
-            : {}),
-          ...(options.sandbox ? { sandbox: options.sandbox } : {}),
-          ...(options.approvalPolicy ? { approvalPolicy: options.approvalPolicy } : {}),
-          ...(options.disableNativeTools ? { disableNativeTools: true } : {}),
-          ...(hostMcpServers.length ? { hostMcpServers } : {}),
-          ...(options.codexClient ? { client: options.codexClient } : {}),
-          log,
-        },
-        {
-          // No approval backend means no hook: the runtime then declines.
-          ...(approvalBackend
-            ? {
-                onHostMcpApproval: async (request) =>
-                  (
-                    await approvalBackend.requestApproval({
-                      sessionId: options.businessSessionId,
-                      toolName: `mcp__${request.serverName}__${request.toolName ?? "tool"}`,
-                      args: request.args ?? {},
-                      description:
-                        request.message ??
-                        `Codex wants to use ${request.toolName ?? "a tool"} on ${request.serverName}.`,
-                      riskLevel: "high",
-                    })
-                  ).approved === true,
-              }
-            : {}),
-          ...options.hooks,
-        },
-        disconnected,
-      );
-      // Own the process before its handshake can fail, so the catch path also
-      // closes an app-server that launched but could not initialize a thread.
-      runtime = codex;
-      await codex.start();
-    } else {
-      const createClaude =
-        options.providerFactories?.claude ?? ((opts, hooks) => new ClaudeCodeRuntime(opts, hooks));
-      runtime = await createClaude(
-        {
-          cwd: options.cwd,
-          businessSessionId: options.businessSessionId,
-          bridge,
-          exposedToolNames,
-          ...(options.model ? { model: options.model } : {}),
-          ...(options.resumeRuntimeSessionId
-            ? { resumeRuntimeSessionId: options.resumeRuntimeSessionId }
-            : {}),
-          ...(options.initialContext ? { initialContext: options.initialContext } : {}),
-          ...(options.developerInstructions
-            ? { developerInstructions: options.developerInstructions }
-            : {}),
-          permissionMode: claudePermissionMode,
-          ...(claudePromptTool ? { permissionPromptTool: claudePromptTool } : {}),
-          ...(hostMcpServers.length ? { hostMcpServers } : {}),
-          ...(options.disableNativeTools
-            ? { extraArgs: [...(options.claudeExtraArgs ?? []), "--tools", ""] }
-            : options.claudeExtraArgs
-              ? { extraArgs: options.claudeExtraArgs }
-              : {}),
-          ...(options.claudeCommand ? { command: options.claudeCommand } : {}),
-          log,
-        },
-        options.hooks ?? {},
-        disconnected,
-      );
-      // Claude Code is one process per turn; the first send() is the start.
-    }
+    admission?.assertCurrent();
+    admission?.assertLaunchCurrent?.();
+    runtime = await protocolSession.connect({
+      bridge,
+      exposedToolNames: host.listTools().map(({ name }) => name),
+      hostMcpServers:
+        options.disableNativeTools || options.planMode ? [] : (options.hostMcpServers ?? []),
+      disconnected,
+      own: (connection) => {
+        runtime = connection;
+      },
+      log,
+    });
+    admission?.assertCurrent();
+    effectiveCapabilities();
   } catch (error) {
     // A runtime that failed to start must not leave an orphaned bridge holding a
     // port and a live token (§13.1).
@@ -446,18 +496,59 @@ export async function startExternalRuntimeSession(
 
   const activeHost = host;
   const activeRuntime = runtime;
+  const listTools = (): readonly ToolDefinition[] => {
+    if (activeRuntime.offeredHostToolNames === undefined) {
+      admission?.assertCurrent();
+      return activeHost.listTools();
+    }
+    if (closed || admission?.signal?.aborted) return [];
+    try {
+      admission?.assertCurrent();
+      return activeHost.listTools();
+    } catch {
+      return [];
+    }
+  };
   return {
     kind: options.kind,
+    runtimeId: descriptor.id,
+    get capabilities() {
+      admission?.assertCurrent();
+      return effectiveCapabilities();
+    },
+    get acpCapabilities(): AcpSessionCapabilities | undefined {
+      const acp = activeRuntime.acpCapabilities;
+      if (!acp || closed || admission?.signal?.aborted) return undefined;
+      const tools = listTools();
+      if (closed || admission?.signal?.aborted) return undefined;
+      return {
+        ...acp,
+        continuation: descriptor.options.includes("resume") ? acp.continuation : "unsupported",
+        reviewedTools: tools.length ? "offered" : "unsupported",
+        structuredQuestions:
+          acp.structuredQuestions === "elicitation"
+            ? "elicitation"
+            : tools.some(({ name }) => name === "AskUserQuestion")
+              ? "host-tool"
+              : "unsupported",
+      };
+    },
     businessSessionId: options.businessSessionId,
     get runtimeSessionId() {
       return activeRuntime.runtimeSessionId;
     },
+    get continuation() {
+      return activeRuntime.continuation;
+    },
     get resolvedModel() {
       return activeRuntime.resolvedModel;
     },
-    listTools: () => activeHost.listTools(),
+    listTools,
     send: async (input, onEvent) => {
-      if (turnSink) throw new Error("An external runtime turn is already running");
+      admission?.assertCurrent();
+      if (closed) throw new Error("External runtime is closed");
+      if (turnActive) throw new Error("An external runtime turn is already running");
+      turnActive = true;
       const sink = onEvent ?? options.hooks?.onEvent;
       turnSink = sink;
       try {
@@ -465,21 +556,35 @@ export async function startExternalRuntimeSession(
         return {
           ...("accepted" in turn && turn.accepted === true ? { accepted: true as const } : {}),
           done: turn.done.finally(() => {
-            if (turnSink === sink) turnSink = undefined;
+            turnSink = undefined;
+            turnActive = false;
           }),
         };
       } catch (error) {
-        if (turnSink === sink) turnSink = undefined;
+        turnSink = undefined;
+        turnActive = false;
         throw error;
       }
     },
-    ...(options.kind === "codex" && "steer" in activeRuntime && activeRuntime.steer
-      ? { steer: activeRuntime.steer.bind(activeRuntime) }
-      : {}),
+    get steer() {
+      admission?.assertCurrent();
+      if (!effectiveCapabilities().steer) return undefined;
+      return async (text: string) => {
+        admission?.assertCurrent();
+        if (!effectiveCapabilities().steer) throw new Error("Runtime steering is unavailable");
+        await activeRuntime.steer!(text);
+      };
+    },
     interrupt: () => activeRuntime.interrupt(),
-    ...("releaseIdle" in activeRuntime
-      ? { releaseIdle: (sticky?: boolean) => activeRuntime.releaseIdle(sticky) }
-      : {}),
+    get releaseIdle() {
+      // Releasing is also used during teardown. Losing admission must not
+      // prevent interrupt/close from disposing an existing provider.
+      if (!effectiveCapabilities().releaseIdle) return undefined;
+      return async (sticky?: boolean) => {
+        if (!effectiveCapabilities().releaseIdle) return false;
+        return activeRuntime.releaseIdle!(sticky);
+      };
+    },
     close,
   };
 }

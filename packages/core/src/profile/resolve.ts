@@ -7,12 +7,14 @@
 import { logger } from "../logging/logger.js";
 import type { SettingsManager } from "../settings/manager.js";
 import type { WorkspaceProfileSubtree } from "./activation.js";
+import { parseProfileChoice, type ProfileChoice } from "../session/profile-choice.js";
 import { readWorkspaceProfile } from "./store.js";
 import type { WorkspaceProfile } from "./types.js";
 
 export interface ResolveActiveWorkspaceProfileInput {
   /** Session-bound digital-human profile; wins over the project default. */
   sessionProfile?: string;
+  profileChoice?: ProfileChoice;
   cwd: string;
   settings: SettingsManager;
 }
@@ -36,11 +38,22 @@ export function resolveActiveWorkspaceProfileSelection(input: ResolveActiveWorks
   name?: string;
   profile?: WorkspaceProfile;
 } {
-  const name = input.sessionProfile ?? readSubtree(input.settings, input.cwd)?.active;
+  const choice =
+    input.profileChoice === undefined ? undefined : parseProfileChoice(input.profileChoice);
+  if (choice?.kind === "none") return {};
+  const pinned = choice
+    ? choice.kind === "profile"
+      ? choice.name
+      : undefined
+    : input.sessionProfile;
+  const name = pinned ?? readSubtree(input.settings, input.cwd)?.active;
   if (!name) return {};
   let workspaceProfile: WorkspaceProfile | undefined;
   try {
     workspaceProfile = readWorkspaceProfile(name);
+    if (workspaceProfile && workspaceProfile.name !== name) {
+      throw new Error("Workspace profile name does not match its library entry");
+    }
   } catch (error) {
     logger.warn("profile.active_invalid", {
       cat: "profile",

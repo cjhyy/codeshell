@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import { isPetChatModelKey, PET_MODEL_RESELECT } from "../../shared/pet-settings.js";
+import { parseMimiSessionSelection } from "./pet-session-reference-context.js";
 import type {
   PetDispatchCommand,
   PetDispatchOptions,
@@ -29,8 +31,13 @@ interface PetActiveChatTurn {
   executor: "native" | "external";
   /** Pending user run on the selected executor; native runs alone accept steers. */
   workerRunPending: boolean;
+  /** The worker or external adapter has received this input. */
+  runDispatched?: true;
+  externalStop?: Promise<unknown>;
   /** From admission until completion: native same-route input may join this turn. */
   acceptingFollowers: boolean;
+  /** Referenced inputs own a turn, including the read before the worker starts. */
+  referenceInput: boolean;
   /** True after this exact worker loop can receive input, false if it ends first. */
   steerReady: Promise<boolean>;
   resolveSteerReady: (started: boolean) => void;
@@ -54,6 +61,12 @@ interface PetActiveChatTurn {
 }
 
 type PetChatCommand = Extract<PetDispatchCommand, { type: "chat" }>;
+
+export interface PetChatRun {
+  ready(): void;
+  cancelled(): boolean;
+  start(): boolean;
+}
 
 export function petChatRouteKey(command: PetChatCommand): string {
   if (!command.source) return "desktop";
@@ -214,6 +227,7 @@ export class PetManagerTurnScheduler {
     sessionId: string,
     clientMessageId?: string,
     executor: "native" | "external" = "native",
+    referenceInput = false,
   ): PetActiveChatTurn {
     let resolveRunDone!: () => void;
     let resolveSteerReady!: (started: boolean) => void;
@@ -224,7 +238,8 @@ export class PetManagerTurnScheduler {
       clientMessageId,
       executor,
       workerRunPending: false,
-      acceptingFollowers: true,
+      acceptingFollowers: !referenceInput,
+      referenceInput,
       steerReady: new Promise<boolean>((resolve) => {
         resolveSteerReady = resolve;
       }),
@@ -253,7 +268,8 @@ export class PetManagerTurnScheduler {
       active.resolveSteersDrained?.();
       active.resolveSteersDrained = undefined;
     }
-    if (!active.runSettled || active.followerCount > 0) return;
+    // A session-scoped stop still owns the seat while its reply is pending.
+    if (!active.runSettled || active.followerCount > 0 || active.externalStop) return;
     if (this.activeChatTurn === active) this.activeChatTurn = undefined;
     active.resolveFullyDone();
   }
@@ -270,6 +286,15 @@ export class PetManagerTurnScheduler {
   }
 
   async dispatchChat(command: PetChatCommand): Promise<PetDispatchResult> {
+    if (command.recentSessions) {
+      try {
+        if (command.source || command.hostWake || command.entrance || isPetContextControl(command))
+          return { ok: false, code: "invalid-command" };
+        command = { ...command, recentSessions: parseMimiSessionSelection(command.recentSessions) };
+      } catch (error) {
+        return { ok: false, code: "invalid-command", message: (error as Error).message };
+      }
+    }
     command = { ...command, clientMessageId: command.clientMessageId ?? `pet-${randomUUID()}` };
     const key = `${petChatRouteKey(command)}\0${command.clientMessageId}`;
     const existing = this.chatInputs.get(key);
@@ -305,7 +330,14 @@ export class PetManagerTurnScheduler {
     const routeKey = petChatRouteKey(command);
     // Pin the selected manager before admission. External turns cannot consume
     // native steers, including while their manager context is still being built.
-    const model = command.model ?? (await this.options.managerModel?.());
+    const configured = await this.options.managerModel?.();
+    const model = command.model ?? configured;
+    if (
+      (configured != null && !isPetChatModelKey(configured)) ||
+      (model != null && !isPetChatModelKey(model))
+    ) {
+      return { ok: false, code: "worker-error", message: PET_MODEL_RESELECT };
+    }
     command = { ...command, ...(model ? { model } : {}) };
     const executor = parseExternalRuntimeModelKey(model) ? "external" : "native";
     const inputState = (state: "queued" | "merged" | null) => {
@@ -326,6 +358,7 @@ export class PetManagerTurnScheduler {
             sessionId,
             command.clientMessageId,
             executor,
+            !!command.recentSessions,
           );
           this.activeChatTurn = leader;
           releaseSeat();
@@ -337,6 +370,7 @@ export class PetManagerTurnScheduler {
           executor === "native" &&
           active.acceptingFollowers &&
           !active.stopRequested &&
+          !command.recentSessions &&
           !isPetContextControl(command)
         ) {
           const id = command.clientMessageId ?? `pet-steer-${randomUUID()}`;
@@ -395,10 +429,12 @@ export class PetManagerTurnScheduler {
       await this.rememberFollower(command);
       const outcome = await resolveSteerOutcome({
         steer: async () => {
+          if (!(await admission.active.steerReady)) return { accepted: false };
+          const configured = await this.options.managerModel?.();
           if (
-            !(await admission.active.steerReady) ||
             !admission.active.workerRunPending ||
-            admission.active.stopRequested
+            admission.active.stopRequested ||
+            (configured != null && !isPetChatModelKey(configured))
           )
             return { accepted: false };
           const response = await this.options.worker.requestWorker(
@@ -506,19 +542,28 @@ export class PetManagerTurnScheduler {
 
   async runChat<T>(
     clientMessageId: string | undefined,
-    run: (ready?: () => void) => Promise<T>,
+    run: (turn?: PetChatRun) => Promise<T>,
   ): Promise<T> {
     const active = this.activeChatTurn;
     if (!active || active.clientMessageId !== clientMessageId) return run();
     active.workerRunPending = true;
+    const cancelled = () => this.activeChatTurn !== active || active.stopRequested;
     try {
-      return await run(() => {
-        if (
-          this.activeChatTurn === active &&
-          active.executor === "native" &&
-          active.workerRunPending
-        )
-          active.resolveSteerReady(true);
+      return await run({
+        cancelled,
+        start: () => {
+          if (cancelled()) return false;
+          active.runDispatched = true;
+          return true;
+        },
+        ready: () => {
+          if (
+            this.activeChatTurn === active &&
+            active.executor === "native" &&
+            active.workerRunPending
+          )
+            active.resolveSteerReady(true);
+        },
       });
     } finally {
       active.workerRunPending = false;
@@ -550,19 +595,32 @@ export class PetManagerTurnScheduler {
     const active = this.activeChatTurn;
     if (
       !active?.clientMessageId ||
-      !active.workerRunPending ||
       (clientMessageId !== undefined && active.clientMessageId !== clientMessageId)
     ) {
       return { ok: true, type: "chat_stopped", stopped: false };
     }
+    if (!active.workerRunPending) {
+      if (!active.referenceInput || active.runDispatched || active.runSettled)
+        return { ok: true, type: "chat_stopped", stopped: false };
+      active.stopRequested = true;
+      active.stopConfirmed = true;
+      return { ok: true, type: "chat_stopped", stopped: true };
+    }
     active.stopRequested = true;
+    if (active.executor === "native" && !active.runDispatched) {
+      active.stopConfirmed = true;
+      active.resolveSteerReady(false);
+      return { ok: true, type: "chat_stopped", stopped: true };
+    }
+    let externalStop: Promise<unknown> | undefined;
     try {
       if (active.executor === "external") {
         if (!this.options.externalRuntime) {
           active.stopRequested = false;
           return { ok: false, code: "worker-error", message: "Mimi 外部 provider 不可用" };
         }
-        await this.options.externalRuntime.stop(active.sessionId);
+        externalStop = active.externalStop ??= this.options.externalRuntime.stop(active.sessionId);
+        await externalStop;
         active.stopConfirmed = true;
         return { ok: true, type: "chat_stopped", stopped: true };
       }
@@ -594,6 +652,11 @@ export class PetManagerTurnScheduler {
         code: "worker-error",
         message: error instanceof Error ? error.message : String(error),
       };
+    } finally {
+      if (externalStop && active.externalStop === externalStop) {
+        active.externalStop = undefined;
+        this.finishActiveChatTurnIfDrained(active);
+      }
     }
   }
 }

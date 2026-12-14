@@ -6,6 +6,7 @@ interface MimiTurnOperations {
   prepareDelegation: PetHostActionReceiptStore["prepareDelegation"];
   delegationReceipts: PetHostActionReceiptStore["delegationReceipts"];
   loadReceipts: PetHostActionReceiptStore["load"];
+  findReceipt: PetHostActionReceiptStore["find"];
   claim: PetHostActionReceiptStore["claim"];
   complete: PetHostActionReceiptStore["record"];
   rememberAttachments: PetChatAttachmentContext["remember"];
@@ -30,6 +31,7 @@ export function mimiTurnStores(send: (command: MimiTurnStorageCommand) => Promis
       prepareDelegation: method("prepareDelegation"),
       delegationReceipts: method("delegationReceipts"),
       load: method("loadReceipts"),
+      find: method("findReceipt"),
       claim: method("claim"),
       record: method("complete"),
     },

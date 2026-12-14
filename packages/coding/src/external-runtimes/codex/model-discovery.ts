@@ -26,9 +26,9 @@ function nonemptyString(value: unknown): value is string {
  * caching and fallback policy; a valid empty catalog is distinct from failure.
  */
 export async function discoverCodexModels(
-  options: AppServerClientOptions & { timeoutMs?: number } = {},
+  options: AppServerClientOptions & { timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<CodexDiscoveredModel[]> {
-  const { timeoutMs = DEFAULT_TIMEOUT_MS, ...clientOptions } = options;
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, signal, ...clientOptions } = options;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error("Codex model discovery requires a positive timeout");
   }
@@ -45,8 +45,13 @@ export async function discoverCodexModels(
   });
   client.onNotification(() => {});
   client.onServerRequest(() => undefined);
+  const abort = () => {
+    void client.close().catch(() => {});
+  };
 
   try {
+    signal?.throwIfAborted();
+    signal?.addEventListener("abort", abort, { once: true });
     client.start();
     await client.request(
       "initialize",
@@ -74,6 +79,7 @@ export async function discoverCodexModels(
           !nonemptyString(entry.displayName) ||
           (entry.isDefault !== undefined && typeof entry.isDefault !== "boolean") ||
           (entry.hidden !== undefined && typeof entry.hidden !== "boolean") ||
+          (entry.supportsVision !== undefined && typeof entry.supportsVision !== "boolean") ||
           (entry.inputModalities !== undefined && !Array.isArray(entry.inputModalities))
         ) {
           throw new Error("Invalid Codex model/list entry");
@@ -83,13 +89,18 @@ export async function discoverCodexModels(
           model: entry.model,
           displayName: entry.displayName,
           isDefault: entry.isDefault === true,
-          ...(Array.isArray(entry.inputModalities)
-            ? { supportsImages: entry.inputModalities.includes("image") }
-            : {}),
+          supportsImages:
+            entry.supportsVision === false ||
+            (Array.isArray(entry.inputModalities) && !entry.inputModalities.includes("image"))
+              ? false
+              : entry.supportsVision === true || Array.isArray(entry.inputModalities)
+                ? true
+                : undefined,
         });
       }
 
       if (result.nextCursor === null || result.nextCursor === undefined) {
+        signal?.throwIfAborted();
         return [...models.values()];
       }
       if (!nonemptyString(result.nextCursor) || cursors.has(result.nextCursor)) {
@@ -100,6 +111,7 @@ export async function discoverCodexModels(
     }
     throw new Error("Codex model/list exceeded the pagination limit");
   } finally {
+    signal?.removeEventListener("abort", abort);
     await client.close();
   }
 }

@@ -95,8 +95,10 @@ test.each([
       setGoalOverrides: noop,
       modelOverrides: {},
       setModelOverrides: noop,
-      defaultActiveModelKey: null,
       quickChatDefaultModelKey: null,
+      workbenchModelRoute: (target) =>
+        target === bucket ? { key: "fixture-native" } : { reason: "reselect" },
+      externalHandoffPending: false,
     },
     runtime: {
       setBusyForKey: (_key, value) => {

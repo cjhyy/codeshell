@@ -13,6 +13,8 @@ import {
   listNativePlugins,
   reviewNativePlugin,
   revokePlugin,
+  setNativePluginCoreCapability,
+  setNativePluginHostCapability,
 } from "./approval.js";
 
 describe("native plugin approval", () => {
@@ -76,6 +78,64 @@ describe("native plugin approval", () => {
       tools: ["lookup"],
     });
     expect(approvePlugin("demo")[0]?.changed).toBe(false);
+  });
+
+  test("reads declared grants from the reviewed version and fences stale or revoked writes", async () => {
+    writeManifest({
+      coreCapabilities: ["events", "future.core"],
+      hostCapabilities: ["panel:companion", "panels"],
+    });
+    await installPluginFromPath(source, "demo", "t1");
+    const installKey = "demo@local";
+    const review = () => reviewNativePlugin(installKey)[0]!;
+    expect(review()).toMatchObject({
+      state: "pending",
+      capabilityGrants: {
+        core: { events: "not-granted", "future.core": "unsupported" },
+        host: { "panel:companion": "not-granted", panels: "not-granted" },
+      },
+    });
+    expect(review().capabilityGrantDigest).toBeUndefined();
+    approvePlugin(installKey);
+    const expectedDigest = review().capabilityGrantDigest!;
+    const revoked = () => {
+      throw new Error("document revoked");
+    };
+    expect(() =>
+      setNativePluginCoreCapability(installKey, "events", true, {
+        expectedDigest,
+        beforeCommit: revoked,
+      }),
+    ).toThrow("document revoked");
+    expect(review().capabilityGrants?.core.events).toBe("not-granted");
+
+    setNativePluginCoreCapability(installKey, "events", true);
+    setNativePluginHostCapability(installKey, "panel:companion", true);
+    expect(review().capabilityGrants).toEqual({
+      core: { events: "granted", "future.core": "unsupported" },
+      host: { "panel:companion": "granted", panels: "not-granted" },
+    });
+    let commits = 0;
+    const write = {
+      expectedDigest,
+      beforeCommit: () => {
+        commits++;
+      },
+    };
+    setNativePluginCoreCapability(installKey, "events", false, write);
+    expect(commits).toBe(1);
+    expect(review().capabilityGrants?.core.events).toBe("not-granted");
+    expect(review().capabilityGrants?.host["panel:companion"]).toBe("granted");
+
+    // Replace the displayed version while the confirmation is open.
+    writeFileSync(join(source, "dist", "index.js"), "export default { setup() {} }; // next\n");
+    await updatePluginByName("demo", "t2", true);
+    approvePlugin(installKey);
+    expect(entry().contentDigest).not.toBe(expectedDigest);
+    expect(() =>
+      setNativePluginHostCapability(installKey, "panel:companion", false, write),
+    ).toThrow("The installed plugin changed");
+    expect(commits).toBe(1);
   });
 
   test("a plugin without a native entry is none, and the list only holds native ones", async () => {

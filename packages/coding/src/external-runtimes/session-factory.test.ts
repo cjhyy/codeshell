@@ -17,6 +17,9 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
+import { CODING_TOOLS } from "../index.capability.js";
+import { assembleRunToolDefs } from "../../../core/src/engine/run-tooling.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ToolRegistry } from "@cjhyy/code-shell-core";
@@ -31,7 +34,7 @@ afterEach(async () => {
 });
 
 /** A fake `codex app-server` that answers the handshake and nothing else. */
-function fakeCodex(body = "", resolvedModel?: string): string[] {
+function fakeCodex(body = "", resolvedModel?: string, capabilities?: object): string[] {
   const dir = mkdtempSync(join(tmpdir(), "codeshell-factory-"));
   dirs.push(dir);
   const file = join(dir, "server.mjs");
@@ -41,7 +44,7 @@ function fakeCodex(body = "", resolvedModel?: string): string[] {
 const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 createInterface({ input: process.stdin }).on("line", (l) => {
   let m; try { m = JSON.parse(l); } catch { return; }
-  if (m.method === "initialize") return send({ id: m.id, result: {} });
+  if (m.method === "initialize") return send({ id: m.id, result: ${JSON.stringify({ capabilities })} });
   if (m.method === "thread/start") return send({ id: m.id, result: { thread: { id: "t-fake" }, model: ${JSON.stringify(resolvedModel)} } });
   ${body}
 });
@@ -115,6 +118,98 @@ const BASE = {
 function registry(): ToolRegistry {
   return new ToolRegistry({ builtinTools: ["Panel"] });
 }
+
+test("native, Claude Code and Codex keep their reviewed exposure fingerprints", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "cs-external-fingerprint-"));
+  dirs.push(cwd);
+  const tools = () => new ToolRegistry({ toolCatalog: [...BUILTIN_TOOLS, ...CODING_TOOLS] });
+  const native = assembleRunToolDefs({
+    toolCtx: { cwd, sessionId: "fingerprint-native" } as Parameters<
+      typeof assembleRunToolDefs
+    >[0]["toolCtx"],
+    toolRegistry: tools(),
+    guardCwd: cwd,
+    settingsScope: "isolated",
+    builtinToolHost: "desktop",
+    isSubAgent: false,
+    hasRunnableGoal: false,
+    behaviorProfileId: undefined,
+    profileMeta: undefined,
+    builtinOverride: undefined,
+    mcpServers: {},
+    mcpDisabled: true,
+    featureFlags: undefined,
+    profileAllowedToolNames: undefined,
+    runPlanMode: false,
+  });
+  const codex = await startExternalRuntimeSession({
+    ...BASE,
+    kind: "codex",
+    cwd,
+    registry: tools(),
+    visibility: { ...BASE.visibility, cwd },
+    codexClient: { command: process.execPath, args: fakeCodex() },
+  });
+  sessions.push(codex);
+  const fixture = fakeClaudeCli();
+  const claude = await startExternalRuntimeSession({
+    ...BASE,
+    kind: "claude-code",
+    cwd,
+    registry: tools(),
+    visibility: { ...BASE.visibility, cwd },
+    claudeCommand: fixture.command,
+  });
+  sessions.push(claude);
+  await (
+    await claude.send({ text: "fixture only" })
+  ).done;
+  expect(readCaptures(fixture.capture)[0]?.argv).toContain("--strict-mcp-config");
+  const fingerprint = (definitions: typeof native | ReturnType<typeof codex.listTools>) =>
+    createHash("sha256")
+      .update(
+        JSON.stringify(
+          definitions
+            .map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
+            .sort((a, b) => a.name.localeCompare(b.name)),
+        ),
+      )
+      .digest("hex");
+  expect({
+    native: fingerprint(native),
+    claudeCode: fingerprint(claude.listTools()),
+    codex: fingerprint(codex.listTools()),
+  }).toEqual({
+    native: "90a7cfa04e6cdb44c22c43e060ec1d82f62bdd7bd8a06fda8598355ecd101e3d",
+    claudeCode: "322a8c6c86a1af18f04ed70d65753398a533be36f6663050ad839fad314e966c",
+    codex: "322a8c6c86a1af18f04ed70d65753398a533be36f6663050ad839fad314e966c",
+  });
+});
+
+test("effective capabilities narrow permanently with the Host grant and stale handles recheck it", async () => {
+  let steer = true;
+  const session = await startExternalRuntimeSession({
+    ...BASE,
+    kind: "codex",
+    registry: registry(),
+    codexClient: {
+      command: process.execPath,
+      args: fakeCodex("", undefined, { steer: true, toolResultImages: true }),
+    },
+    getRuntimeAuthorization: () => ({ steer, toolResultImages: true }),
+  });
+  sessions.push(session);
+  expect(session.capabilities).toMatchObject({
+    steer: true,
+    toolResultImages: true,
+    releaseIdle: false,
+  });
+  const stale = session.steer!;
+  steer = false;
+  await expect(stale("local test")).rejects.toThrow(/steering is unavailable/);
+  steer = true;
+  expect(session.steer).toBeUndefined();
+});
 
 describe("startExternalRuntimeSession", () => {
   test("a trusted external session discovers and calls configured MCP through the Host", async () => {

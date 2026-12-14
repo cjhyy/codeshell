@@ -45,6 +45,20 @@ describe("translate", () => {
     expect(translate("en", "count.n", { n: 3 }, dict)).toBe("3 items");
   });
 
+  test("formats external runtime launch arguments in both languages", () => {
+    for (const count of [0, 1, 3]) {
+      const key = count === 1 ? "runtimeSettings.argumentsOne" : "runtimeSettings.arguments";
+      expect(translate("zh", key, { count })).toBe(
+        `${count} 个启动参数，请在本地描述文件核对参数内容。`,
+      );
+      expect(translate("en", key, { count })).toBe(
+        count === 1
+          ? "1 launch argument. Review its contents in the local description file."
+          : `${count} launch arguments. Review their contents in the local description file.`,
+      );
+    }
+  });
+
   test("leaves unknown placeholders intact", () => {
     const dict = {
       zh: { x: { y: "{a} 和 {b}" } },

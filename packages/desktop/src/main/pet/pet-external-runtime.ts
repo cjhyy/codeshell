@@ -25,11 +25,21 @@ import { removeExternalRuntimeBinding } from "../external-runtime-binding.js";
 import { buildExternalRuntimeHandoffFromEvents } from "../external-runtime-handoff.js";
 import { getSessionEvents } from "../rawTranscript.js";
 import { assertDesktopSessionId } from "../session-validation.js";
+import type { ExternalRuntimeReceipt } from "../external-runtime-receipt.js";
+import { readPetExternalOutput } from "./pet-external-output.js";
 import { readPetStagedImage } from "./pet-delegation-attachments.js";
 import { stringifyBoundedPetWorld } from "./pet-dispatch-helpers.js";
 
 type Service = Pick<ExternalRuntimeControl, "ensure" | "send" | "stop">;
-type Response = { ok: true; result: EngineResult } | { ok: false; message: string };
+type Response =
+  | { ok: true; result: EngineResult }
+  | { ok: false; message: string; reason?: "replay_incomplete" };
+
+const unknownOutput = (): Response => ({
+  ok: false,
+  reason: "replay_incomplete",
+  message: "原外部聊天已接纳，完整回复无法恢复。请查看原会话。",
+});
 
 function includesStagedPixels(file: InputAttachmentMeta): boolean {
   return (
@@ -90,6 +100,11 @@ export function createPetExternalRuntime(deps: {
   const tails = new Map<string, Promise<unknown>>();
   const generations = new Map<string, number>();
 
+  function restoreOutput(result: EngineResult, receipt: ExternalRuntimeReceipt): Response {
+    const text = readPetExternalOutput(receipt, manager.getStorageDir());
+    return text === undefined ? unknownOutput() : { ok: true, result: { ...result, text } };
+  }
+
   function session(sessionId: string) {
     assertDesktopSessionId(sessionId);
     return manager.exists(sessionId)
@@ -114,7 +129,8 @@ export function createPetExternalRuntime(deps: {
   ): Promise<Response> {
     const model = typeof params.model === "string" ? params.model : undefined;
     const parsed = parseExternalRuntimeModelKey(model);
-    if (!parsed || !parsed.model) throw new Error("请选择有效的外部聊天模型。");
+    if (!parsed?.model || parsed.runtimeId !== undefined)
+      throw new Error("请选择有效的外部聊天模型。");
     const invalid = validatePetRunParams(params);
     if (invalid) throw new Error(invalid);
     const sessionId = params.sessionId;
@@ -164,8 +180,9 @@ export function createPetExternalRuntime(deps: {
       typeof params.clientMessageId === "string" ? params.clientMessageId : undefined;
     const bundle = session(sessionId);
     if (clientMessageId) {
-      const prior = bundle.transcript.findRunResultByClientMessageId(clientMessageId);
-      if (prior) {
+      const saved = bundle.transcript.findRunResultByClientMessageId(clientMessageId);
+      if (saved) {
+        const prior: EngineResult = { ...saved, replayed: true };
         const priorHash = prior.extensions?.externalManagerInputHash;
         if (
           priorHash &&
@@ -183,18 +200,45 @@ export function createPetExternalRuntime(deps: {
         )
           throw new Error("同一消息的内容发生变化，未重复执行。");
         const failure = prior.extensions?.externalRuntimeFailure;
-        return typeof failure === "string"
-          ? { ok: false, message: failure }
-          : { ok: true, result: prior };
+        if (typeof failure === "string")
+          return prior.reason === "replay_incomplete"
+            ? unknownOutput()
+            : { ok: false, message: failure };
+        if (prior.reason === "completed" && prior.text === "") {
+          const runId = prior.extensions?.externalManagerOutputRunId;
+          if (typeof runId === "string")
+            return restoreOutput(prior, { operationId: clientMessageId, sessionId, turnId: runId });
+          const accepted = bundle.transcript.findMessageByClientId(clientMessageId);
+          const reference =
+            accepted &&
+            bundle.transcript
+              .getEvents("external_run_result")
+              .some(
+                ({ data }) =>
+                  data.version === 1 &&
+                  data.turnId === accepted.id &&
+                  data.operationId === clientMessageId &&
+                  data.outputReferenced === true,
+              );
+          if (reference) {
+            return restoreOutput(prior, {
+              operationId: clientMessageId,
+              sessionId,
+              turnId: accepted.id,
+            });
+          }
+        }
+        return { ok: true, result: prior };
       }
-      if (bundle.transcript.hasClientMessageId(clientMessageId))
-        throw new Error(
-          "这条消息的外部执行结果尚未确认，未重复执行，也未切换到 API 模型。请查看原会话。",
-        );
+      if (bundle.transcript.hasClientMessageId(clientMessageId)) return unknownOutput();
     }
     const service = deps.service();
     if (!service) throw new Error("外部聊天运行时尚未就绪；未切换到 API 模型。");
 
+    const allProfileParams = (params.profileParams ?? {}) as Record<string, unknown>;
+    const { sessionReferenceContext: _sessionReferenceContext, ...turnToolParams } =
+      allProfileParams;
+    const referenceContext = PET_BEHAVIOR_PROFILE.buildTransientContext?.(allProfileParams);
     const toolProfile: ExternalRuntimeToolPreset = {
       preset: "pet-manager",
       ...(Array.isArray(params.toolAllowlist)
@@ -202,7 +246,7 @@ export function createPetExternalRuntime(deps: {
             tools: params.toolAllowlist.filter((name): name is string => typeof name === "string"),
           }
         : {}),
-      profileParams: (params.profileParams ?? {}) as Record<string, unknown>,
+      profileParams: turnToolParams,
     };
     // External providers receive the same bounded world the native manager
     // uses, rendered here with both sets of fields for their text input.
@@ -265,7 +309,7 @@ export function createPetExternalRuntime(deps: {
       removeExternalRuntimeBinding(sessionId, true);
     }
     const initialContext = buildExternalRuntimeHandoffFromEvents(visibleEvents);
-    await service.ensure({
+    const started = await service.ensure({
       kind: parsed.kind,
       sessionId,
       cwd: deps.cwd,
@@ -288,9 +332,11 @@ export function createPetExternalRuntime(deps: {
     const outcome = await withGatewayImages(images, { cwd: deps.cwd, sessionId }, (verified) => {
       assertCurrent();
       return service.send(sessionId, {
-        text: `${PET_BEHAVIOR_PROFILE.runtimeContextHeading}\n<pet-world>\n${runtimeContext}\n</pet-world>\n\n${task}`,
+        ...(started.submissionTarget ? { submissionTarget: started.submissionTarget } : {}),
+        text: `${PET_BEHAVIOR_PROFILE.runtimeContextHeading}\n<pet-world>\n${runtimeContext}\n</pet-world>\n\n${referenceContext ? `${referenceContext}\n\n` : ""}${task}`,
         displayText,
         transcriptContent: displayText,
+        ...(referenceContext ? { omitTraceContent: true } : {}),
         ...(verified.length ? { attachments: verified } : {}),
         ...(clientMessageId ? { clientMessageId } : {}),
         ...(params.injected === true ? { injected: true } : {}),
@@ -305,6 +351,12 @@ export function createPetExternalRuntime(deps: {
       (outcome.reason === "max_turns"
         ? "外部聊天已达到最大轮数，未切换到 API 模型。"
         : "外部聊天执行失败，未切换到 API 模型。");
+    const reference = outcome.ok && outcome.receipt?.outputReferenced ? outcome.receipt : undefined;
+    if (
+      reference &&
+      (reference.sessionId !== sessionId || reference.operationId !== clientMessageId)
+    )
+      return unknownOutput();
     const finalState = manager.readSessionState(sessionId);
     const promptTokens = Math.max(
       0,
@@ -325,6 +377,7 @@ export function createPetExternalRuntime(deps: {
       extensions: {
         externalManagerModel: model,
         externalManagerInputHash: inputHash,
+        ...(reference ? { externalManagerOutputRunId: reference.turnId } : {}),
         ...(!failed && outcome.profileResult ? { pet: outcome.profileResult } : {}),
         ...(failed ? { externalRuntimeFailure: failure } : {}),
       },
@@ -338,7 +391,10 @@ export function createPetExternalRuntime(deps: {
       if (transcript.flushFailed())
         throw new Error("外部聊天回复未能保存，请查看原会话；未重复执行。");
     }
-    return failed ? { ok: false, message: failure } : { ok: true, result };
+    if (outcome.reason === "replay_incomplete") return unknownOutput();
+    if (failed) return { ok: false, message: failure };
+    if (reference) return restoreOutput(result, reference);
+    return { ok: true, result };
   }
 
   return {

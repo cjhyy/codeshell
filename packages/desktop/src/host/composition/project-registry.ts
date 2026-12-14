@@ -15,6 +15,7 @@ import type { BusinessGrant, BusinessMethods } from "./business-calls.js";
 export function projectRegistryOperations(
   storage: Promise<StateStorage>,
   changed: (id: string, projects: LocalProject[]) => void,
+  workspaceChanged: (sessionId?: string) => void,
 ) {
   function route<K extends ProjectRegistryCommand>(command: K) {
     return async (input: ProjectRegistryOperations[K]["input"], grant: BusinessGrant) => {
@@ -34,6 +35,7 @@ export function projectRegistryOperations(
       ) {
         changed(grant.requestId, receipt.projects);
       }
+      if (command === "projects/remove" || command === "projects/removeRoot") workspaceChanged();
       return receipt.result;
     };
   }
@@ -49,9 +51,14 @@ export function projectRegistryOperations(
       return receipt.value;
     };
   }
+  const settleMigration = migration("projects/settleMigration");
   return {
     "projects/prepareMigration": migration("projects/prepareMigration"),
-    "projects/settleMigration": migration("projects/settleMigration"),
+    async "projects/settleMigration"(input, grant) {
+      const result = await settleMigration(input, grant);
+      workspaceChanged(result.sessionId);
+      return result;
+    },
     "projects/releaseMigration": migration("projects/releaseMigration"),
     "projects/removalPath": migration("projects/removalPath"),
     "projects/restoreHistoricalCwd": route("projects/restoreHistoricalCwd"),

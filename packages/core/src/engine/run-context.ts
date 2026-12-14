@@ -12,6 +12,8 @@ import type {
   Message,
   PromptTokenConfidence,
   PromptTokenSource,
+  SessionState,
+  StreamEvent,
 } from "../types.js";
 import type { RunBehaviorProfile } from "./run-types.js";
 
@@ -19,6 +21,22 @@ export interface RunContextSeed {
   tokens: number;
   source: PromptTokenSource;
   confidence: PromptTokenConfidence;
+}
+
+export function sessionStartedEvent(
+  state: SessionState,
+  seed: RunContextSeed,
+  created: boolean,
+): Extract<StreamEvent, { type: "session_started" }> {
+  const register = created && state.sessionV2CreatedAt === state.startedAt;
+  return {
+    type: "session_started",
+    sessionId: state.sessionId,
+    ...(register && { createdSessionAt: state.startedAt }),
+    promptTokens: seed.tokens,
+    promptTokensSource: seed.source,
+    promptTokensConfidence: seed.confidence,
+  };
 }
 
 /** engine.ts L1547-1595:ContextManager + anchor 兼容播种 + 首帧 ctx seed。 */
@@ -169,5 +187,7 @@ export function runSystemPromptTail(args: {
     const block = runtimeContextBlock(args.profile, args.profileParams);
     if (block) parts.push({ name: "profile_runtime_context", text: block });
   }
+  const transient = args.profile?.buildTransientContext?.(args.profileParams);
+  if (transient) parts.push({ name: "profile_transient_context", text: transient });
   return parts;
 }

@@ -2,7 +2,7 @@ import type {
   RoomHistoryPage,
   RoomHistoryRequest,
   RoomMessage,
-} from "@cjhyy/code-shell-server/mobile-remote";
+} from "@cjhyy/code-shell-host/external-rooms";
 
 export interface RoomHistoryOperations {
   "rooms/messages": {

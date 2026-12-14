@@ -1,9 +1,7 @@
 import { SessionManager, SettingsManager, type SettingsScope } from "@cjhyy/code-shell-core";
 import type { ToolContext } from "@cjhyy/code-shell-core/extension";
-import {
-  canonicalKey,
-  resolveActiveWorkspaceProfileSelection,
-} from "@cjhyy/code-shell-core/internal";
+import { canonicalKey } from "@cjhyy/code-shell-core/internal";
+import { resolveExternalRuntimeSessionProfile } from "./external-runtime-profile.js";
 
 export type ExternalRuntimeSourceContext = Pick<ToolContext, "workspaceProfileName"> &
   Required<Pick<ToolContext, "isSourceProfileCurrent">>;
@@ -28,24 +26,24 @@ export function createExternalRuntimeSourceContext(input: {
       !state.cwd ||
       !Number.isFinite(state.startedAt) ||
       canonicalKey(state.cwd) !== cwdKey ||
-      canonicalKey(cwd) !== cwdKey ||
-      (state.workspaceProfile !== undefined &&
-        (typeof state.workspaceProfile !== "string" || !state.workspaceProfile))
+      canonicalKey(cwd) !== cwdKey
     ) {
       return undefined;
     }
-    const selection = resolveActiveWorkspaceProfileSelection({
+    const { choice, ...selection } = resolveExternalRuntimeSessionProfile(
+      state,
       cwd,
-      settings: new SettingsManager(cwd, settingsScope),
-      sessionProfile: state.workspaceProfile,
-    });
-    // An unavailable pin must never fall back to the project's broader profile.
+      new SettingsManager(cwd, settingsScope),
+    );
+    // An unavailable selection revokes source access.
     if (selection.name && !selection.profile) return undefined;
     return {
-      name: selection.name,
+      // The source tools' legacy field treats undefined as project inheritance.
+      // An empty override suppresses that lookup; the Session still stores { kind: "none" }.
+      name: choice?.kind === "none" ? "" : selection.name,
       fingerprint: JSON.stringify({
         startedAt: state.startedAt,
-        pin: state.workspaceProfile,
+        choiceKind: choice?.kind,
         selection,
       }),
     };

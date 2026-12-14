@@ -4,8 +4,10 @@ import { createRoot } from "react-dom/client";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 
 ensureMiniDom();
+Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { value() {} });
 const scenario = process.argv[2];
 let deniedFetches = 0;
+let discoveries = 0;
 globalThis.fetch = (async () => {
   deniedFetches += 1;
   throw new Error("No network allowed in this fixture");
@@ -65,8 +67,9 @@ Object.defineProperty(window, "codeshell", {
       },
     ],
     externalRuntime: {
-      models: async () =>
-        scenario === "unavailable"
+      models: async () => {
+        discoveries++;
+        return scenario === "unavailable"
           ? []
           : [
               {
@@ -76,7 +79,8 @@ Object.defineProperty(window, "codeshell", {
                 kind: "codex",
                 maxContextTokens: 1_000_000,
               },
-            ],
+            ];
+      },
     },
   },
 });
@@ -116,6 +120,27 @@ function optionValues() {
 }
 assert.ok(textOf(container).includes(scope === "project" ? "全局新会话默认" : "微信和 Mimi"));
 assert.ok(optionValues().includes("api-model"), "Configured API models remain available");
+assert.equal(discoveries, 0, "Settings mount does not query the external catalog");
+if (scenario === "unavailable") {
+  assert.equal(props(select()).value, modelKey);
+  assert.ok(
+    !textOf(container).includes("当前不可用"),
+    "An unprobed model has unknown availability",
+  );
+}
+const trigger = nodes(container).find((node) => props(node).role === "combobox");
+assert.ok(trigger, "The visible selector must be keyboard-accessible");
+await act(async () => {
+  props(trigger).onKeyDown({
+    key: "ArrowDown",
+    currentTarget: trigger,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+  });
+  await flushMicrotasks();
+});
+assert.equal(discoveries, 1, "Opening the selector queries the external catalog");
 if (scenario === "unavailable") {
   assert.equal(props(select()).value, modelKey);
   assert.ok(

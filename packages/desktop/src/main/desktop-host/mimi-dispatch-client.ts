@@ -192,6 +192,9 @@ export class NativeMimiDispatch implements MimiDispatchService {
   ) {
     return this.invoke("requestImmediateDelegation", args);
   }
+  readSessions(...args: Parameters<MimiDispatchService["readSessions"]>) {
+    return this.invoke("readSessions", args);
+  }
   getSessionId() {
     return this.invoke("getSessionId", []);
   }

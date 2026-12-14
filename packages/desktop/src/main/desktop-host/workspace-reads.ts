@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { hostRuntimePath } from "../../host/runtime-path.js";
 import type { ExternalGitBlobRef } from "@cjhyy/code-shell-core";
-import { isDeepStrictEqual } from "node:util";
 import type { ListSessions } from "../../shared/disk-session-query.js";
 import { isDesktopSessionId } from "../../shared/disk-session-query.js";
 import type {
@@ -11,7 +10,7 @@ import type {
 } from "../../shared/review.js";
 import type { FileRoot } from "../../shared/workspace-read-contracts.js";
 import { fileExists, readDirectory, readFile } from "../fs-service.js";
-import { searchProjectFiles } from "../file-search-service.js";
+import { searchFiles, searchProjectFiles } from "../file-search-service.js";
 import { readGitBlobVersion } from "../file-version-service.js";
 import { getGitBranches, getGitHead, getGitStatus } from "../git-services.js";
 import { requireMountedProjectRoot } from "../mounted-project-root.js";
@@ -44,6 +43,7 @@ import { HostRevokedError, type HostRequestContext } from "./authority.js";
 import {
   businessArguments,
   businessRead,
+  readCurrentWorkspace,
   scopedBusinessRead,
   textArgument,
 } from "./business-read.js";
@@ -75,20 +75,6 @@ const session = (input: unknown) => ({
   sessionId: sessionId(businessArguments(input, ["sessionId"]).sessionId),
 });
 
-/** Discard reads if the registered mount, project revision or session workspace
- * changed while filesystem or git I/O was outstanding. */
-export async function readCurrentWorkspace<T, R>(
-  lookup: () => Promise<T>,
-  ctx: HostRequestContext,
-  read: (authority: T) => Promise<R>,
-) {
-  const before = await lookup();
-  ctx.assertCurrent();
-  const result = await read(before);
-  if (!isDeepStrictEqual(before, await lookup())) throw new HostRevokedError();
-  ctx.assertCurrent();
-  return result;
-}
 
 async function resolveFileRoot({ owner, rootId }: FileRoot) {
   if ("projectId" in owner) {
@@ -167,7 +153,10 @@ export function projectFileSearchRead(lookupProject = requireRendererProject) {
           return { revision: p.revision, roots };
         },
         ctx,
-        ({ roots }) => searchProjectFiles(roots, query),
+        ({ roots }) =>
+          searchProjectFiles(roots, query, (cwd, term) =>
+            searchFiles(cwd, term, ctx.documentSignal),
+          ),
       ),
   );
 }

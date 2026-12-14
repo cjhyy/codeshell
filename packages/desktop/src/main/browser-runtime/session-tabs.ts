@@ -28,8 +28,6 @@ export interface SessionPanelTabs {
   list(sessionId: string): BrowserTab[];
   /** The guest behind a tab id of this Session's browser, or undefined. */
   guestIdFor(sessionId: string, tabId: string | undefined): number | undefined;
-  /** The panel tab the user most recently looked at. */
-  focusedGuestId(sessionId: string): number | undefined;
   /** Open a URL in the panel; resolves with the new tab's guest, or undefined. */
   open(sessionId: string, url: string): Promise<number | undefined>;
 }
@@ -80,10 +78,6 @@ export function createSessionPanelTabs(deps: Partial<SessionPanelTabsDeps> = {})
       }));
     },
     guestIdFor,
-    focusedGuestId(sessionId) {
-      const bucket = bucketForSession(sessionId);
-      return bucket ? activeGuestForBucket(bucket)?.guestId : undefined;
-    },
     async open(sessionId, url) {
       const bucket = bucketForSession(sessionId);
       if (!bucket) return undefined;

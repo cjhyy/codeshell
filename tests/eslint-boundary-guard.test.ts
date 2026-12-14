@@ -92,6 +92,7 @@ describe("ESLint CodeShell package boundary guards", () => {
         [
           'export type { StreamEvent } from "@cjhyy/code-shell-core";',
           'export { type EngineConfig } from "@cjhyy/code-shell-core/internal";',
+          'export { sessionV2 } from "@cjhyy/code-shell-core/session-v2";',
           'export { Engine } from "@cjhyy/code-shell-core";',
           'export async function load() { return import("@cjhyy/code-shell-core/internal"); }',
         ].join("\n"),

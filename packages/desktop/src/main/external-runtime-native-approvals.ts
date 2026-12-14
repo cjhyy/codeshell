@@ -1,3 +1,5 @@
+import { askUserApprovalRequest } from "./external-runtime-approvals.js";
+import type { ExternalRuntimeServiceDeps } from "./external-runtime-service-deps.js";
 import type { startExternalRuntimeSession } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import type {
   ExternalNativeRuntimePolicy,
@@ -6,6 +8,7 @@ import type {
 } from "../shared/external-runtime-native-policy.js";
 import type { ExternalApprovalResult } from "../shared/external-runtime-port.js";
 import {
+  answerCodexUserInput,
   codexNativeApprovalAnswer,
   codexNativeApprovalPresentation,
   codexNativeSessionGrantable,
@@ -86,4 +89,152 @@ export function externalNativeApprovalHooks({
         : { approved: false, ...(decision.reason ? { reason: decision.reason } : {}) };
     },
   };
+}
+
+type SessionOptions = Parameters<typeof startExternalRuntimeSession>[0];
+type Ask = NonNullable<ExternalRuntimeServiceDeps["requestApproval"]>;
+
+export function externalRuntimeApprovalOptions({
+  sessionId,
+  policy,
+  offer,
+  readOnly,
+  current,
+  approval,
+  ask,
+  onEvent,
+}: {
+  sessionId: string;
+  policy: ExternalNativeRuntimePolicy;
+  offer?: NativeRuntimeOffer;
+  readOnly: boolean;
+  current(): boolean;
+  approval?: {
+    requestApproval(request: Parameters<Ask>[1], options?: Parameters<Ask>[2]): ReturnType<Ask>;
+  };
+  ask?: (request: Parameters<Ask>[1], options?: Parameters<Ask>[2]) => ReturnType<Ask>;
+  onEvent: NonNullable<Hooks["onEvent"]>;
+}): Pick<SessionOptions, "approvalBackend" | "acpApprovalBackend" | "hooks"> {
+  const revoked = { approved: false, reason: "External runtime authority was revoked" };
+  return {
+    ...(approval
+      ? {
+          approvalBackend: {
+            requestApproval: async (request, withdraw) => {
+              if (!current()) return revoked;
+              const card = await policy.presentCodex(sessionId, { ...request });
+              if (!current()) return revoked;
+              const decision = await approval.requestApproval(card, withdraw);
+              return current() ? decision : revoked;
+            },
+          },
+          acpApprovalBackend: {
+            requestApproval: async (request, withdraw) => {
+              if (!current()) return { approved: false, failure: "unavailable" };
+              const decision = await approval.requestApproval(
+                { ...request, onceOnly: true, reportFailure: true },
+                withdraw,
+              );
+              if (!current() || withdraw?.signal?.aborted)
+                return { approved: false, failure: "cancelled" };
+              return decision.approved
+                ? { approved: true }
+                : { approved: false, reason: decision.reason, failure: decision.failure };
+            },
+          },
+        }
+      : {}),
+    hooks: {
+      onEvent,
+      ...externalNativeApprovalHooks({
+        sessionId,
+        readOnly,
+        current,
+        offer,
+        policy,
+        ask: approval?.requestApproval,
+      }),
+      ...(ask
+        ? {
+            requireStructuredQuestionRecording: true,
+            onStructuredQuestion: async ({
+              businessSessionId,
+              question,
+              signal,
+              maxAnswerLength,
+              ...presentation
+            }) => {
+              if (businessSessionId !== sessionId || signal.aborted || !current())
+                return { status: "cancelled" };
+              const decision = await ask(
+                {
+                  ...askUserApprovalRequest(question, {
+                    ...presentation,
+                    ...(maxAnswerLength !== undefined
+                      ? { maxAnswerLength, structuredQuestion: "acp", skippable: true }
+                      : {}),
+                  }),
+                  reportFailure: true,
+                },
+                { signal },
+              );
+              if (signal.aborted || !current()) return { status: "cancelled" };
+              if (decision.failure === "timed_out") return { status: "timed_out" };
+              if (decision.failure) return { status: "cancelled" };
+              return decision.approved &&
+                typeof decision.answer === "string" &&
+                decision.answer.trim()
+                ? { status: "answered", answer: decision.answer }
+                : { status: "skipped" };
+            },
+            onUserInput: (request) =>
+              answerCodexUserInput(
+                request.params,
+                (text, options) => ask(askUserApprovalRequest(text, options)),
+                current,
+              ),
+          }
+        : {}),
+    },
+  };
+}
+
+/** Host grant selection stays independent of the provider approval dialect callbacks. */
+export async function prepareExternalRuntimeApprovals({
+  request,
+  fullAccess,
+  restricted,
+  requestApproval,
+  policy,
+  featureFlags,
+}: {
+  request: Pick<
+    import("./external-runtime-lifecycle.js").ExternalRuntimeStartRequest,
+    "sessionId" | "permissionMode" | "planMode"
+  >;
+  fullAccess: boolean;
+  restricted: boolean;
+  requestApproval?: Ask;
+  policy: ExternalNativeRuntimePolicy;
+  featureFlags: ExternalRuntimeServiceDeps["featureFlags"];
+}) {
+  const toolApprovalBackend = fullAccess
+    ? { requestApproval: async () => ({ approved: true }) }
+    : request.permissionMode !== "dontAsk" && requestApproval
+      ? {
+          requestApproval: (approval: Parameters<Ask>[1], withdraw?: Parameters<Ask>[2]) =>
+            requestApproval(request.sessionId, approval, withdraw),
+        }
+      : undefined;
+  const nativeOffer = await policy.offer(
+    {
+      sessionId: request.sessionId,
+      restricted,
+      planMode: request.planMode,
+      permissionMode: request.permissionMode,
+      canPrompt: !!toolApprovalBackend,
+    },
+    featureFlags(),
+  );
+  return { toolApprovalBackend, nativeOffer };
 }

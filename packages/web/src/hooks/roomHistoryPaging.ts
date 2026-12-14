@@ -1,4 +1,10 @@
-import type { MobileClientEvent, MobileServerEvent } from "@cjhyy/code-shell-core";
+import type {
+  CcHistoryMessage,
+  CcTranscriptSnapshot,
+  MobileClientEvent,
+  MobileServerEvent,
+} from "@cjhyy/code-shell-core";
+import { ccHistoryToEvents } from "../lib/messageMappers.js";
 
 /**
  * Earlier-history paging for an external CLI room (Claude Code / Codex).
@@ -17,6 +23,7 @@ export const MAX_ROOM_HISTORY_PREPENDED = 2_000;
 const PAGE_TIMEOUT_MS = 30_000;
 
 type ReadHistory = Extract<MobileClientEvent, { type: "ccRoom.readHistory" }>;
+type RoomActivity = NonNullable<CcTranscriptSnapshot["roomActivity"]>;
 type ReadHistoryOk = Extract<MobileServerEvent, { type: "ccRoom.readHistory.ok" }>;
 
 export interface RoomHistoryWindow {
@@ -46,6 +53,7 @@ export function roomHistoryHasEarlier(
 
 export class RoomHistoryPager {
   private current?: RoomHistoryWindow;
+  private roomActivity: RoomActivity = [];
   private pending?: {
     resolve(): void;
     reject(error: Error): void;
@@ -61,16 +69,22 @@ export class RoomHistoryPager {
   /** A transcript snapshot (or legacy backlog) is now the bottom of the view. */
   start(
     room: Pick<RoomHistoryWindow, "roomId" | "sessionId" | "cwd" | "kind">,
-    snapshot: { messages: readonly unknown[]; totalCount: number; startIndex?: number },
-  ): void {
+    snapshot: Pick<CcTranscriptSnapshot, "messages" | "totalCount" | "startIndex" | "roomActivity">,
+  ): unknown[] {
     this.settle(new Error("superseded"));
+    this.roomActivity = Array.isArray(snapshot.roomActivity) ? snapshot.roomActivity : [];
+    const startIndex =
+      snapshot.startIndex ?? Math.max(0, snapshot.totalCount - snapshot.messages.length);
     this.set({
       ...room,
-      startIndex:
-        snapshot.startIndex ?? Math.max(0, snapshot.totalCount - snapshot.messages.length),
+      startIndex,
       prepended: 0,
       loading: false,
     });
+    return ccHistoryToEvents(
+      snapshot.messages,
+      this.takeActivity(snapshot.messages, startIndex > 0),
+    );
   }
 
   /** Request the page before the earliest shown message. */
@@ -109,7 +123,7 @@ export class RoomHistoryPager {
   accept(
     reply: ReadHistoryOk,
     roomId: string | undefined,
-    prepend: (messages: ReadHistoryOk["messages"], key: string) => void,
+    prepend: (events: unknown[], key: string) => void,
   ): boolean {
     const window = this.current;
     if (
@@ -122,13 +136,21 @@ export class RoomHistoryPager {
       return false;
     if (
       typeof reply.startIndex !== "number" ||
-      reply.startIndex > window.startIndex ||
-      reply.messages.length > window.startIndex - reply.startIndex
+      !Number.isSafeInteger(reply.startIndex) ||
+      reply.startIndex < 0 ||
+      reply.messages.length !== window.startIndex - reply.startIndex
     ) {
       this.settle(this.fail("此电脑不支持分页读取 CLI 记录，请更新桌面端。"));
       return true;
     }
-    if (reply.messages.length) prepend(reply.messages, `${window.sessionId}-${reply.startIndex}`);
+    const canPageFurther =
+      reply.startIndex > 0 && window.prepended + reply.messages.length < MAX_ROOM_HISTORY_PREPENDED;
+    const activity = this.takeActivity(reply.messages, canPageFurther);
+    if (reply.messages.length || activity.length)
+      prepend(
+        ccHistoryToEvents(reply.messages, activity),
+        `${window.sessionId}-${reply.startIndex}`,
+      );
     this.set({
       ...window,
       startIndex: reply.startIndex,
@@ -137,6 +159,17 @@ export class RoomHistoryPager {
     });
     this.settle();
     return true;
+  }
+
+  private takeActivity(
+    messages: readonly CcHistoryMessage[],
+    canPageFurther: boolean,
+  ): RoomActivity {
+    const first = canPageFurther ? messages[0]?.ts : undefined;
+    if (typeof first !== "number" || !Number.isFinite(first)) return this.roomActivity.splice(0);
+    const current = this.roomActivity.filter((row) => row && row.ts >= first);
+    this.roomActivity = this.roomActivity.filter((row) => row && row.ts < first);
+    return current;
   }
 
   private fail(message: string): Error {

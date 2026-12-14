@@ -5,9 +5,27 @@ import type {
 } from "../../preload/types";
 import { normalizeLocalFilePaths } from "../chat/localFilePaths";
 import { bufferPetProjectionEvent } from "./petReliability";
+import {
+  MAX_MIMI_SESSION_REFERENCES,
+  mimiSessionReferenceKey,
+  type MimiReferenceStatus,
+  type MimiSessionReference,
+  type MimiSessionSelection,
+} from "../../shared/mimi-session-references";
 
 export type PetOverviewFilter = "all" | "pending" | "running";
 export type PetProjectionStatus = "loading" | "ready" | "reconciling" | "error";
+
+export interface PetDraftSessionReference extends MimiSessionReference {
+  title?: string;
+}
+
+export interface PetChatReferenceInput {
+  selection: MimiSessionSelection;
+  status?: MimiReferenceStatus;
+}
+
+type ReferenceNotice = "limit" | "switched";
 
 export interface PetState {
   projection: PetProjectionSnapshot | null;
@@ -21,6 +39,10 @@ export interface PetState {
   overviewFocus: string | null;
   chatDraft: string;
   chatPathAttachments: string[];
+  chatReferenceSessionId: string | null;
+  chatReferences: PetDraftSessionReference[];
+  chatReferenceNotice?: ReferenceNotice;
+  chatReferenceInputs: ReadonlyMap<string, ReadonlyMap<string, PetChatReferenceInput>>;
   chatTranscript: unknown[];
   /** The last prompt a suggestion or follow-up inserted, so the next one can replace it. */
   chatInsertedPrompt?: string;
@@ -36,6 +58,9 @@ export const initialPetState: PetState = {
   overviewFocus: null,
   chatDraft: "",
   chatPathAttachments: [],
+  chatReferenceSessionId: null,
+  chatReferences: [],
+  chatReferenceInputs: new Map(),
   chatTranscript: [],
 };
 
@@ -49,8 +74,20 @@ export type PetStateAction =
   | { type: "set-chat-draft"; draft: string }
   | { type: "set-chat-path-attachments"; paths: string[] }
   | { type: "clear-chat-draft" }
-  | { type: "restore-chat-draft"; draft: string; paths: string[] }
+  | {
+      type: "restore-chat-draft";
+      draft: string;
+      paths: string[];
+      recentSessions?: {
+        petSessionId: string;
+        references: PetDraftSessionReference[];
+      };
+    }
   | { type: "insert-chat-prompt"; draft: string }
+  | { type: "set-chat-reference-session"; petSessionId: string }
+  | { type: "add-chat-reference"; reference: PetDraftSessionReference }
+  | { type: "remove-chat-reference"; key: string }
+  | { type: "chat-reference-input"; clientMessageId: string; input: PetChatReferenceInput }
   | { type: "set-chat-transcript"; transcript: unknown[] };
 
 function requireSnapshot(state: PetState, event?: PetProjectionEvent): PetState {
@@ -172,10 +209,57 @@ export function petStateReducer(state: PetState, action: PetStateAction): PetSta
       return { ...state, chatDraft: action.draft };
     case "set-chat-path-attachments":
       return { ...state, chatPathAttachments: normalizeLocalFilePaths(action.paths) };
-    case "clear-chat-draft":
-      return { ...state, chatDraft: "", chatPathAttachments: [] };
-    case "restore-chat-draft":
+    case "set-chat-reference-session":
+      if (action.petSessionId === state.chatReferenceSessionId) return state;
       return {
+        ...state,
+        chatReferenceSessionId: action.petSessionId,
+        chatReferences: [],
+        chatReferenceNotice: state.chatReferences.length ? "switched" : undefined,
+      };
+    case "add-chat-reference": {
+      const key = mimiSessionReferenceKey(action.reference);
+      if (
+        !state.chatReferenceSessionId ||
+        state.chatReferences.some((ref) => mimiSessionReferenceKey(ref) === key)
+      )
+        return state;
+      if (state.chatReferences.length >= MAX_MIMI_SESSION_REFERENCES)
+        return { ...state, chatReferenceNotice: "limit" };
+      return {
+        ...state,
+        chatReferences: [...state.chatReferences, action.reference],
+        chatReferenceNotice: undefined,
+      };
+    }
+    case "remove-chat-reference":
+      return {
+        ...state,
+        chatReferences: state.chatReferences.filter(
+          (ref) => mimiSessionReferenceKey(ref) !== action.key,
+        ),
+        chatReferenceNotice: undefined,
+      };
+    case "chat-reference-input": {
+      const { clientMessageId, input } = action;
+      const { petSessionId } = input.selection;
+      const inputs = new Map(state.chatReferenceInputs.get(petSessionId));
+      inputs.set(clientMessageId, input);
+      return {
+        ...state,
+        chatReferenceInputs: new Map(state.chatReferenceInputs).set(petSessionId, inputs),
+      };
+    }
+    case "clear-chat-draft":
+      return {
+        ...state,
+        chatDraft: "",
+        chatPathAttachments: [],
+        chatReferences: [],
+        chatReferenceNotice: undefined,
+      };
+    case "restore-chat-draft": {
+      let restored: PetState = {
         ...state,
         chatDraft:
           state.chatDraft.trim() && state.chatDraft !== action.draft
@@ -186,6 +270,14 @@ export function petStateReducer(state: PetState, action: PetStateAction): PetSta
           ...action.paths,
         ]),
       };
+      if (action.recentSessions) {
+        if (action.recentSessions.petSessionId !== state.chatReferenceSessionId)
+          return { ...restored, chatReferenceNotice: "switched" };
+        for (const reference of action.recentSessions.references)
+          restored = petStateReducer(restored, { type: "add-chat-reference", reference });
+      }
+      return restored;
+    }
     case "insert-chat-prompt": {
       // Replace an empty draft or the previous inserted prompt; never stack the
       // same prompt twice, and keep anything the user typed by appending.

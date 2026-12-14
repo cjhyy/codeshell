@@ -7,9 +7,14 @@ import {
   type MimiChatWork,
 } from "../../shared/mimi-chat";
 import type { PetDelegationReceipt, PetDelegationReceiptGroup } from "../../preload/pet-api";
+import type {
+  MimiReferenceStatus,
+  MimiSessionSelection,
+} from "../../shared/mimi-session-references";
 import type { Message } from "../types";
 import { visiblePetAssistantText } from "./petChatRouting";
 import type { PetChatFailure, PetChatSubmission } from "./petChatSubmission";
+import type { PetChatReferenceInput } from "./petStateReducer";
 
 /**
  * Tools whose outcome the host confirms: once Mimi used one in a turn, what she
@@ -48,6 +53,7 @@ export interface PetChatRow {
   files?: PetChatFile[];
   delegation?: PetDelegationReceipt;
   inputStatus?: "queued" | "merged";
+  referenceStatus?: MimiReferenceStatus;
   /** A send that never reached Mimi's chat. */
   failure?: PetChatFailure;
   /** What Mimi said before a tool call. */
@@ -62,7 +68,7 @@ export interface PetChatRow {
   /** A failed turn's raw error. */
   error?: string;
   /** The owner message a failed turn answers, to send again. */
-  retry?: { text: string };
+  retry?: { text: string; selection?: MimiSessionSelection; needsReferences?: true };
 }
 
 /** A message sent from this window that Mimi's chat does not show yet. */
@@ -143,15 +149,18 @@ function entryRow(
   entry: MimiChatEntry,
   view: MimiChatView,
   sourceLabel: (from: string) => string | undefined,
+  referenceInputs: ReadonlyMap<string, PetChatReferenceInput> | undefined,
 ): PetChatRow {
   const base = { id: entry.id, text: entry.text, ...media(entry.attachments) };
   if (entry.who === "you") {
     const source = entry.from ? sourceLabel(entry.from) : undefined;
+    const referenceStatus = referenceInputs?.get(entry.id)?.status;
     return {
       ...base,
       role: "user",
       ...(source && { source }),
       ...(entry.input && { inputStatus: entry.input }),
+      ...(referenceStatus && { referenceStatus }),
     };
   }
   if (entry.kind === "divider")
@@ -171,6 +180,7 @@ function entryRow(
     };
   if (entry.who === "system") {
     const owner = entry.answers ? view.entries.get(entry.answers) : undefined;
+    const selection = owner && referenceInputs?.get(owner.id)?.selection;
     return {
       ...base,
       role: "system",
@@ -178,7 +188,16 @@ function entryRow(
       ...(entry.error &&
         owner?.who === "you" &&
         owner.from === "desktop" &&
-        owner.text.trim() && { retry: { text: owner.text } }),
+        owner.text.trim() && {
+          retry: {
+            text: owner.text,
+            ...(selection
+              ? { selection }
+              : owner.hadSessionReferences
+                ? { needsReferences: true }
+                : {}),
+          },
+        }),
     };
   }
   return {
@@ -191,12 +210,13 @@ function entryRow(
   };
 }
 
-function pendingRow(send: PetPendingSend): PetChatRow {
+function pendingRow(send: PetPendingSend, referenceStatus?: MimiReferenceStatus): PetChatRow {
   const { failure, queued, ...submission } = send;
   return {
     id: send.clientMessageId,
     role: "user",
     text: send.message,
+    ...(referenceStatus && { referenceStatus }),
     ...(queued && !failure && { inputStatus: "queued" as const }),
     ...(failure && { failure: { ...submission, ...failure } }),
   };
@@ -212,13 +232,21 @@ export function selectMimiChatRows(input: {
   pending?: readonly PetPendingSend[];
   draft?: PetChatDraft | null;
   sourceLabel?: (from: string) => string | undefined;
+  referenceSessionId?: string | null;
+  referenceInputs?: ReadonlyMap<string, PetChatReferenceInput>;
 }): PetChatRow[] {
-  const { view, pending = [], draft } = input;
+  const { view, pending = [], draft, referenceSessionId, referenceInputs } = input;
   const sourceLabel = input.sourceLabel ?? (() => undefined);
   const entries = mimiChatRows(view);
-  const rows = entries.map((entry) => entryRow(entry, view, sourceLabel));
+  const rows = entries.map((entry) => entryRow(entry, view, sourceLabel, referenceInputs));
   for (const send of pending)
-    if (!view.entries.has(send.clientMessageId)) rows.push(pendingRow(send));
+    if (
+      !view.entries.has(send.clientMessageId) &&
+      (referenceSessionId === undefined ||
+        !send.recentSessions ||
+        send.recentSessions.petSessionId === referenceSessionId)
+    )
+      rows.push(pendingRow(send, referenceInputs?.get(send.clientMessageId)?.status));
   if (!draft?.segments.length) return rows;
   // Only an owner message's turn is drafted: internal turns show as busy.
   const owned =

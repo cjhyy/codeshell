@@ -3,13 +3,22 @@ import { CC_COST_GUARD_PROMPT } from "@cjhyy/code-shell-capability-coding/orches
 import {
   CodexRoomAgent,
   ResidentAgentProcess,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/legacy-rooms";
+import {
+  assertRoomProcessAvailable,
   roomProcessLauncher,
+  roomProcessTransport,
   RoomManager,
-  type MobileServerEvent,
+  RoomStateChangedError,
+  type CodexThreadWriter,
   type RoomMeta,
-  type RoomPublic,
-} from "@cjhyy/code-shell-server/mobile-remote";
-import { publishRoomEnded } from "../../main/mobile-remote/lifecycle.js";
+  type RoomProcessLauncher,
+} from "@cjhyy/code-shell-host/external-rooms";
+import type { MobileServerEvent, RoomPublic } from "@cjhyy/code-shell-core";
+import { claudeProcessOwner } from "../composition/claude-session-writer.js";
+import { publishRoomEnded } from "./lifecycle.js";
+import { CodexSessionRoomAgent, type CodexRoomLaunch } from "./codex-session-agent.js";
+import { ClaudeSessionRoomAgent, type ClaudeRoomLaunch } from "./claude-session-agent.js";
 import { ApprovalBridge } from "../../main/cc-room/approval-bridge.js";
 import { assertExternalSessionIdle } from "../../main/cc-room/background-work-ipc.js";
 import { resolveLinkedSessionFromDisk } from "../../main/cc-room/linked-session-resolver.js";
@@ -44,6 +53,14 @@ export function createOwnedRooms(
     sessions: string;
     emit(event: RoomRuntimeEvent): void;
     createAgent?: AgentFactory;
+    codexRoomLaunch?: CodexRoomLaunch;
+    /**
+     * The production Claude Code room driver. Without it (tests and fixtures
+     * only) a room keeps the previous resident stdio process.
+     */
+    claudeRoomLaunch?: ClaudeRoomLaunch;
+    codexThreadWriter?: (room?: { directory: string; identities: string[] }) => CodexThreadWriter;
+    launchRoomProcess?: (directory: string, owners: string[]) => RoomProcessLauncher;
   },
 ) {
   const { emit } = options;
@@ -52,13 +69,63 @@ export function createOwnedRooms(
     onResolve: (roomId, requestId, decision) =>
       emit({ type: "ccRoom.approvalResolved", roomId, requestId, decision }),
   });
+  const processDirectory = join(options.directory, "room-processes");
+  const ownerKeys = (room: Readonly<RoomMeta>) => [
+    "room:" + room.id,
+    ...(room.claudeSessionId ? [JSON.stringify([room.kind, room.claudeSessionId])] : []),
+  ];
   const createAgent: AgentFactory = (room, onEvent) => {
-    const launch = roomProcessLauncher(join(options.directory, "room-processes"), [
-      "room:" + room.id,
-      ...(room.claudeSessionId ? [JSON.stringify([room.kind, room.claudeSessionId])] : []),
-    ]);
+    const createWriter = options.codexThreadWriter;
+    const sharedRoomClaim = "codex-room:" + room.id;
+    if (room.kind === "codex" && options.codexRoomLaunch)
+      return new CodexSessionRoomAgent(
+        room,
+        options.codexRoomLaunch,
+        approvals,
+        onEvent,
+        createWriter && (() => createWriter({
+          directory: processDirectory, identities: [sharedRoomClaim],
+        })),
+      );
+
+    const currentRoom = (thread?: string) => {
+      const target = manager.getRoom(room.id);
+      if (
+        !target || target.kind !== room.kind || target.cwd !== room.cwd ||
+        (target.kind === "codex" && target.claudeSessionId !== thread)
+      ) throw new RoomStateChangedError();
+      return target;
+    };
+    const launch = options.launchRoomProcess ?? roomProcessLauncher;
+    if (room.kind === "claude-code" && options.claudeRoomLaunch)
+      return new ClaudeSessionRoomAgent(
+        room,
+        options.claudeRoomLaunch,
+        {
+          ...claudeProcessOwner(
+            processDirectory,
+            {
+              id: room.id,
+              currentId: () => currentRoom().claudeSessionId,
+            },
+            { launch },
+          ),
+          bindSession(sessionId) {
+            const target = currentRoom();
+            if (target.claudeSessionId && target.claudeSessionId !== sessionId)
+              throw new RoomStateChangedError();
+            manager.setRoomSessionId(room.id, sessionId);
+          },
+        },
+        approvals,
+        onEvent,
+      );
+    const process = roomProcessTransport((command, args, spawnOptions) => {
+      const thread = args.at(-3) === "resume" ? args.at(-2) : undefined;
+      return launch(processDirectory, ownerKeys(currentRoom(thread)))(command, args, spawnOptions);
+    });
     const agentOptions = {
-      launch,
+      process,
       cwd: room.cwd,
       permissionMode: room.permissionMode,
       model: parseExternalRuntimeModelKey(room.modelKey)?.model,
@@ -69,10 +136,20 @@ export function createOwnedRooms(
           ...agentOptions,
           command: "codex",
           resumeThreadId: room.claudeSessionId,
+          codexThreadWriter: createWriter && !options.launchRoomProcess ? () => {
+            const writer = createWriter({
+              directory: processDirectory,
+              identities: ["room:" + room.id, sharedRoomClaim],
+            });
+            return {
+              ...writer,
+              launch(command, args, spawnOptions, thread) {
+                assertRoomProcessAvailable(processDirectory, ownerKeys(currentRoom(thread)));
+                return writer.launch(command, args, spawnOptions, thread);
+              },
+            };
+          } : undefined,
           onThreadId: (id) => manager.setRoomSessionId(room.id, id),
-          // The fork's output is this agent's own; stop following the
-          // original thread, which another Codex process keeps writing.
-          onFork: () => transcripts.endRoom(room.id),
         })
       : new ResidentAgentProcess({
           ...agentOptions,
@@ -90,6 +167,8 @@ export function createOwnedRooms(
     },
     resolveLinkedSession: resolveLinkedSessionFromDisk,
     assertExternalSessionAvailable: assertExternalSessionIdle,
+    assertRoomWriterAvailable: (room) =>
+      assertRoomProcessAvailable(processDirectory, ownerKeys(room)),
     authorizeStart: (room) => modes.authorizeStart(room),
     onRoomClosed: (roomId) => modes.revoke(roomId),
     onRoomStateChanged: (roomId) => changed(roomId),

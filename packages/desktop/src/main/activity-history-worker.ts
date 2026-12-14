@@ -11,7 +11,8 @@ import { isProfileWorkerRead, type ProfileWorkerReads } from "../shared/profile-
 import { readAgentDefinitions } from "./hosted-agent-definitions.js";
 import type { AgentDefinitionReads } from "../shared/agent-definitions.js";
 import { readProfileLibrary } from "./hosted-profile-library.js";
-import { assertSafeSessionId, RoomHistoryReader } from "@cjhyy/code-shell-server/storage";
+import { assertSafeSessionId } from "@cjhyy/code-shell-server/storage";
+import { RoomHistoryReader } from "@cjhyy/code-shell-host/external-rooms/history";
 import {
   petSegmentTranscript,
   type SegmentClosureInput,
@@ -43,7 +44,7 @@ if (!port) throw new Error("activity history requires a worker thread");
 const options = workerData as ActivityHistoryWorkerOptions;
 const store = new ModelTraceStore({ storageDir: join(options.sessionsDir, ".model-traces") });
 const history = createTraceHistoryService({ storageDir: store.storageDir, store });
-const externalActivity = createMimiExternalActivity();
+const externalActivity = createMimiExternalActivity({ recentOptions: options.mimiHistoryHomes });
 let rooms: RoomHistoryReader | undefined;
 let chat: MimiChatLog | undefined;
 let tail = Promise.resolve();
@@ -129,19 +130,24 @@ port.on("message", ({ id, method, input, permit }: ActivityHistoryWorkerRequest)
     );
     return;
   }
-  if (method === "mimiRecentSessions") {
+  if (method === "mimiRecentSessions" || method === "mimiSessionsDirectory") {
     // A read-only scan of other tools' files: it needs no ordering with this
-    // worker's writes, and its CLI status wait must not hold the queue.
-    void externalActivity
-      .recent(input as Parameters<typeof externalActivity.recent>[0])
-      .then(
-        (value) => port.postMessage({ id, value } satisfies ActivityHistoryWorkerReply),
-        (error: unknown) =>
-          port.postMessage({
-            id,
-            error: error instanceof Error ? error.message : String(error),
-          } satisfies ActivityHistoryWorkerReply),
-      );
+    // worker's writes, and the workbench's status wait must not hold the queue.
+    const read =
+      method === "mimiRecentSessions"
+        ? externalActivity.recent(input as Parameters<typeof externalActivity.recent>[0])
+        : externalActivity.directory(
+            input as Parameters<typeof externalActivity.directory>[0],
+            options.sessionsDir,
+          );
+    void read.then(
+      (value) => port.postMessage({ id, value } satisfies ActivityHistoryWorkerReply),
+      (error: unknown) =>
+        port.postMessage({
+          id,
+          error: error instanceof Error ? error.message : String(error),
+        } satisfies ActivityHistoryWorkerReply),
+    );
     return;
   }
   if (method === "focusDigests") {

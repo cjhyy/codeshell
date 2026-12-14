@@ -2,7 +2,7 @@ import {
   isRoomApprovalDecision,
   type RoomKind,
   type RoomMeta,
-} from "@cjhyy/code-shell-server/mobile-remote";
+} from "@cjhyy/code-shell-host/external-rooms";
 import { listBackgroundWorkForUI } from "@cjhyy/code-shell-core/internal";
 import {
   requireRendererLinkedSessionPath,
@@ -105,7 +105,9 @@ export function workbenchRoomActions(
         case "send":
           if (typeof call.text !== "string" || call.text.length > 512 * 1024)
             throw Error("invalid room message");
-          return m.send(call.roomId, call.text);
+          return m.sendTurn(call.roomId, call.text, [], undefined, {
+            assertCurrent: () => doc.assertCurrent(),
+          });
         case "settings":
           return roomSettingsState(m, call.roomId);
         case "openSession":

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,12 +8,13 @@ import {
   SettingsManager,
   ToolRegistry,
 } from "@cjhyy/code-shell-core";
-import { createSessionToolHost, type ToolContext } from "@cjhyy/code-shell-core/extension";
+import { createSessionToolHost } from "@cjhyy/code-shell-core/extension";
 import {
   activateWorkspaceProfile,
   bindSource,
   deactivateWorkspaceProfile,
   deleteWorkspaceProfile,
+  resolveEffectiveSourceAccess,
   saveSourceDefinition,
   saveWorkspaceProfile,
 } from "@cjhyy/code-shell-core/internal";
@@ -24,7 +25,13 @@ import {
   readSourceTool,
   registerBuiltinSourceAdapters,
 } from "../../../core/src/tool-system/builtin/sources.js";
+import {
+  bindExternalRuntimeProfile,
+  readExternalRuntimeProfileOverrides,
+} from "./external-runtime-profile.js";
 import { createExternalRuntimeSourceContext } from "./external-runtime-source-context.js";
+
+type ToolContext = NonNullable<Parameters<typeof readSourceTool>[1]>;
 
 let home: string;
 let cwd: string;
@@ -42,11 +49,11 @@ function saveProfile(name: string, scopes: string[]) {
   });
 }
 
-function context(): ToolContext {
+function context(manager = sessions): ToolContext {
   return {
     cwd,
     settingsScope: "full",
-    ...createExternalRuntimeSourceContext({ sessionId, cwd, sessions }),
+    ...createExternalRuntimeSourceContext({ sessionId, cwd, sessions: manager }),
   } as ToolContext;
 }
 
@@ -300,4 +307,122 @@ describe("external runtime source authority", () => {
       expect(ctx.isSourceProfileCurrent!()).toBe(false);
     },
   );
+});
+
+const readBeta = (ctx: ToolContext) =>
+  readSourceTool({ source: "docs", scope: "beta", resource: "beta/note-1" }, ctx);
+const readOverrides = () =>
+  readExternalRuntimeProfileOverrides({ sessionId, cwd, projectTrusted: true });
+
+describe("external runtime source Profile choice", () => {
+  test("none uses only workspace source bindings and survives a project default change", async () => {
+    activateWorkspaceProfile(settings, "limited", cwd);
+    sessions.setSessionProfileChoice(sessionId, { kind: "none" });
+    const cold = new SessionManager();
+    const ctx = context(cold);
+    expect(bindExternalRuntimeProfile({ sessionId, cwd, sessions: cold })).toEqual({});
+    expect(readOverrides()).toEqual({});
+    expect(ctx.isSourceProfileCurrent!()).toBe(true);
+    expect(await listSourcesTool({}, ctx)).toContain("beta");
+    expect(await readAlpha(ctx)).toContain("alpha doc one 内容");
+    expect(await readBeta(ctx)).toContain("beta note one content");
+    expect(
+      await readSourceTool({ source: "docs", scope: "outside", resource: "outside/data" }, ctx),
+    ).toMatch(/^Error:/);
+    const boundSource = resolveEffectiveSourceAccess({
+      cwd,
+      settings,
+      workspaceProfileName: ctx.workspaceProfileName,
+      credentialStatus: () => "missing",
+    }).find((source) => source.sourceId === "docs");
+    expect(boundSource?.scopes).toEqual(["alpha", "beta"]);
+    expect(boundSource?.profileRevision).toBeUndefined();
+
+    activateWorkspaceProfile(settings, "broad", cwd);
+    expect(ctx.isSourceProfileCurrent!()).toBe(true);
+    expect(await readBeta(ctx)).toContain("beta note one content");
+    deleteWorkspaceProfile("broad");
+    expect(ctx.isSourceProfileCurrent!()).toBe(true);
+    expect(await readBeta(ctx)).toContain("beta note one content");
+    bindSource(settings, cwd, { sourceId: "docs", scopes: ["alpha"], readPolicy: "ask" });
+    expect(ctx.isSourceProfileCurrent!()).toBe(true);
+    expect(await listSourcesTool({}, ctx)).not.toContain("beta");
+    expect(await readBeta(ctx)).toMatch(/^Error:/);
+    expect(await readAlpha(ctx)).toContain("alpha doc one 内容");
+  });
+
+  test("named legacy and explicit selections agree, while same-name inheritance revokes the Run", async () => {
+    activateWorkspaceProfile(settings, "limited", cwd);
+    const legacy = context();
+    sessions.setSessionProfileChoice(sessionId, { kind: "profile", name: "limited" });
+    expect(legacy.isSourceProfileCurrent!()).toBe(true);
+    expect(await readBeta(legacy)).toMatch(/^Error:/);
+    const named = context(new SessionManager());
+    expect(named.workspaceProfileName).toBe("limited");
+    expect(readOverrides()).toEqual({});
+
+    sessions.setSessionProfileChoice(sessionId, { kind: "inherit" });
+    expect(named.isSourceProfileCurrent!()).toBe(false);
+    expect(await listSourcesTool({}, named)).not.toContain("Docs");
+    expect(await readAlpha(named)).toMatch(/^Error:/);
+    const inherited = context(new SessionManager());
+    expect(inherited.workspaceProfileName).toBe("limited");
+    expect(bindExternalRuntimeProfile({ sessionId, cwd })).toEqual({ name: "limited" });
+    expect(readOverrides()).toBeUndefined();
+    expect(await readAlpha(inherited)).toContain("alpha doc one 内容");
+
+    sessions.setSessionProfileChoice(sessionId, { kind: "none" });
+    expect(inherited.isSourceProfileCurrent!()).toBe(false);
+    expect(await readAlpha(inherited)).toMatch(/^Error:/);
+    expect(await readBeta(context())).toContain("beta note one content");
+    sessions.setSessionProfileChoice(sessionId, { kind: "profile", name: "limited" });
+    expect(named.isSourceProfileCurrent!()).toBe(false);
+    expect(await readAlpha(context())).toContain("alpha doc one 内容");
+  });
+
+  test("implicit and explicit inheritance remain distinct even before the project selects a Profile", () => {
+    sessions.setSessionWorkspaceProfile(sessionId, undefined);
+    deactivateWorkspaceProfile(settings, cwd);
+    const implicit = context();
+    expect(implicit.workspaceProfileName).toBeUndefined();
+    expect(implicit.isSourceProfileCurrent!()).toBe(true);
+    sessions.setSessionProfileChoice(sessionId, { kind: "inherit" });
+    expect(implicit.isSourceProfileCurrent!()).toBe(false);
+    const inherited = context();
+    expect(inherited.workspaceProfileName).toBeUndefined();
+    expect(inherited.isSourceProfileCurrent!()).toBe(true);
+    expect(bindExternalRuntimeProfile({ sessionId, cwd })).toEqual({});
+    expect(readOverrides()).toBeUndefined();
+    activateWorkspaceProfile(settings, "limited", cwd);
+    expect(inherited.isSourceProfileCurrent!()).toBe(false);
+  });
+
+  test("an invalid or deleted explicit selection cannot use a valid stale pin or project default", async () => {
+    sessions.setSessionProfileChoice(sessionId, { kind: "profile", name: "limited" });
+    const prior = context();
+    const path = join(sessions.getStorageDir(), sessionId, "state.json");
+    const valid = readFileSync(path, "utf8");
+    const write = (fields: Record<string, unknown>) => {
+      writeFileSync(path, JSON.stringify({ ...JSON.parse(valid), workspaceProfile: "broad", ...fields }));
+    };
+    deleteWorkspaceProfile("limited");
+    write({});
+    expect(prior.isSourceProfileCurrent!()).toBe(false);
+    for (const choice of [{ kind: "profile", name: "limited" }, { kind: "unknown" }]) {
+      write({ profileChoice: choice });
+      const bytes = readFileSync(path, "utf8");
+      const revoked = context(new SessionManager());
+      expect(revoked.workspaceProfileName).toBeUndefined();
+      expect(revoked.isSourceProfileCurrent!()).toBe(false);
+      expect(await listSourcesTool({}, revoked)).not.toContain("Docs");
+      expect(await readAlpha(revoked)).toMatch(/^Error:/);
+      expect(() => bindExternalRuntimeProfile({ sessionId, cwd })).toThrow();
+      expect(readOverrides).toThrow();
+      expect(readFileSync(path, "utf8")).toBe(bytes);
+    }
+    saveProfile("limited", ["alpha"]);
+    writeFileSync(path, valid);
+    expect(prior.isSourceProfileCurrent!()).toBe(false);
+    expect(await readAlpha(context())).toContain("alpha doc one 内容");
+  });
 });

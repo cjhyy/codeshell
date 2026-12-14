@@ -67,6 +67,36 @@ describe("ExternalAgentSessionStore", () => {
     }
   });
 
+  it("normalizes legacy runtime identities and skips an unknown runtime in a mixed snapshot", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "external-agent-runtime-"));
+    try {
+      const file = join(dir, "sessions.json");
+      writeFileSync(
+        file,
+        JSON.stringify({
+          version: 2,
+          sessions: [
+            { cli: "claude", runtimeId: "claude", sessionId: "legacy", cwd: dir, updatedAt: 5 },
+            { cli: "codex", runtimeId: "other", sessionId: "unknown", cwd: dir, updatedAt: 5 },
+          ],
+        }),
+      );
+      const store = new ExternalAgentSessionStore(file);
+      expect(store.list().map(({ runtimeId }) => runtimeId)).toEqual(["claude-code"]);
+      await store.record({ cli: "claude", sessionId: "new", cwd: dir });
+      const stored = JSON.parse(readFileSync(file, "utf8"));
+      expect(stored.sessions).toHaveLength(2);
+      expect(
+        stored.sessions.every(
+          (binding: { cli: string; runtimeId: string }) =>
+            binding.cli === "claude" && binding.runtimeId === "claude-code",
+        ),
+      ).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("clears explicitly retired worktree fields in optimistic and persisted bindings", async () => {
     const dir = mkdtempSync(join(tmpdir(), "external-agent-clear-"));
     try {

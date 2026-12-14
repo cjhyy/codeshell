@@ -78,9 +78,16 @@ interface Props {
   onChange: (mode: PermissionMode) => void;
   disabled?: boolean;
   compact?: boolean;
+  availableModes?: readonly PermissionMode[];
 }
 
-export function PermissionPill({ value, onChange, disabled, compact = false }: Props) {
+export function PermissionPill({
+  value,
+  onChange,
+  disabled,
+  compact = false,
+  availableModes,
+}: Props) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
   const [focusedMode, setFocusedMode] = useState<PermissionMode>("default");
@@ -95,6 +102,7 @@ export function PermissionPill({ value, onChange, disabled, compact = false }: P
     align: "start",
     preferredSide: "top",
   });
+  const modes = availableModes ? MODES.filter(({ id }) => availableModes.includes(id)) : MODES;
   const cur = MODES.find((m) => m.id === value) ?? MODES[1];
 
   useLayoutEffect(() => {
@@ -151,7 +159,7 @@ export function PermissionPill({ value, onChange, disabled, compact = false }: P
   const openMenu = () => {
     if (disabled) return;
     popupOwned.current = true;
-    setFocusedMode(cur.id);
+    setFocusedMode(modes.some(({ id }) => id === cur.id) ? cur.id : modes[0].id);
     setOpen(true);
   };
   const closeMenu = (restore = false) => {
@@ -178,16 +186,16 @@ export function PermissionPill({ value, onChange, disabled, compact = false }: P
       closeMenu(true);
     } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
       event.preventDefault();
-      const index = MODES.findIndex((mode) => mode.id === focusedMode);
+      const index = modes.findIndex((mode) => mode.id === focusedMode);
       const next =
         event.key === "Home"
           ? 0
           : event.key === "End"
-            ? MODES.length - 1
+            ? modes.length - 1
             : event.key === "ArrowDown"
-              ? Math.min(index + 1, MODES.length - 1)
+              ? Math.min(index + 1, modes.length - 1)
               : Math.max(index - 1, 0);
-      setFocusedMode(MODES[next].id);
+      setFocusedMode(modes[next].id);
     }
   };
 
@@ -255,7 +263,7 @@ export function PermissionPill({ value, onChange, disabled, compact = false }: P
             onKeyDown={onMenuKeyDown}
             aria-label={t("chat.permission.currentLabel", { label: t(cur.labelKey) })}
           >
-            {MODES.map((m) => (
+            {modes.map((m) => (
               <li key={m.id} role="none">
                 <Button
                   id={`${popupId}-${m.id}`}

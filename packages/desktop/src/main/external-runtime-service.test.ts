@@ -1,3 +1,7 @@
+import { claudePermissionModeFor } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import { createExternalRendererCommands } from "./external-runtime-renderer-commands.js";
+import { createExternalRuntimeHostSubmission } from "./external-runtime-host-submission.js";
+import { createExternalRuntimeCommands } from "../host/composition/external-runtime-commands.js";
 import { inProcessControl } from "./__fixtures__/in-process-external-runtime.js";
 /**
  * Desktop is the layer that resolves the security-relevant inputs, so these tests
@@ -27,6 +31,7 @@ import {
   SettingsManager,
   UsageLedger,
   type StreamEvent,
+  type SessionState,
   type ToolRegistry,
 } from "@cjhyy/code-shell-core";
 import { goalReplyKey } from "../shared/goal-questions.js";
@@ -37,7 +42,10 @@ import {
   deleteWorkspaceProfile,
   ModelTraceStore,
   saveWorkspaceProfile,
+  OutputHistoryRecovery,
   SessionOutputCoverageStore,
+  SessionOutputJournal,
+  outputUserMessage,
   readOutputJournal,
   legacySingleRootWorkspace,
 } from "@cjhyy/code-shell-core/internal";
@@ -58,10 +66,22 @@ import type { ExternalRuntimeServiceDeps } from "./external-runtime-service.js";
 import { getProjectStore, ProjectStore } from "./project-store.js";
 import { mobileSessionCommandAuthority } from "./mobile-remote/output-recovery-authority.js";
 import { setProjectTrustWithRevocation } from "./project-trust-lifecycle.js";
+import { __setTrustFileForTest, setTrust } from "./trust-store.js";
 import { createExternalRuntimeSourceContext } from "./external-runtime-source-context.js";
 import { startMobileExternalRuntime } from "./mobile-remote/start-external-runtime.js";
 import { MobileExternalRuntimeCommands } from "./mobile-remote/external-runtime-commands.js";
+import {
+  MobileRemoteOrchestrator,
+  type AuthenticatedMobileClientEvent,
+} from "./mobile-remote-orchestrator.js";
+import {
+  RemoteHostManager,
+  TrustedDeviceStore,
+  PendingMobileApprovals,
+  type MobileServerEvent,
+} from "@cjhyy/code-shell-server/mobile-remote";
 import { rejects } from "node:assert/strict";
+import type { ExternalRuntimeTurnInput } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { MessageChannel } from "node:worker_threads";
 import { nodePrivatePort } from "../host/native-peer.js";
 import { serveExternalRuntimeControl } from "../host/composition/external-runtime-control-port.js";
@@ -99,12 +119,11 @@ const closed: string[] = [];
 let failNextSend = false;
 let failNextStart = false;
 let providerAcceptsTurn = true;
+let providerOmitsTerminal = false;
 let providerStart: (() => Promise<void>) | undefined;
-let providerSend:
-  | ((args: StartArgs, input: { text: string; injected?: boolean }) => Promise<void>)
-  | undefined;
+let providerSend: ((args: StartArgs, input: ExternalRuntimeTurnInput) => Promise<void>) | undefined;
 let providerInterrupt: (() => Promise<void>) | undefined;
-const providerInputs: Array<{ text: string; injected?: boolean }> = [];
+const providerInputs: ExternalRuntimeTurnInput[] = [];
 /** `releaseIdle(sticky)` calls the fake provider received. */
 const idleReleases: boolean[] = [];
 const streamEvents: StreamEvent[] = [];
@@ -126,6 +145,7 @@ async function parkOnBackground(
 
 /** A session stub that records what it was asked to do. */
 function fakeSession(args: StartArgs) {
+  let generation = 0;
   return {
     kind: args.kind,
     businessSessionId: args.businessSessionId,
@@ -136,25 +156,32 @@ function fakeSession(args: StartArgs) {
       const names = exposure ? [...(exposure.toolNames ?? [])] : ["Panel"];
       return names.map((name) => ({ name, description: "", inputSchema: {} }));
     },
-    send: async (
-      input: { text: string; injected?: boolean },
-      onEvent?: (event: StreamEvent) => void,
-    ) => {
+    send: async (input: ExternalRuntimeTurnInput, onEvent?: (event: StreamEvent) => void) => {
       providerInputs.push(input);
+      const turnGeneration = generation;
       if (failNextSend) {
         failNextSend = false;
         throw new Error("provider process exited");
       }
-      await providerSend?.(
-        onEvent ? { ...args, hooks: { ...(args.hooks as object), onEvent } } : args,
-        input,
-      );
+      let sawTerminal = false;
+      const hooks = args.hooks as { onEvent?: (event: StreamEvent) => void };
+      const emit = (event: StreamEvent) => {
+        if (event.type === "turn_complete") sawTerminal = true;
+        (onEvent ?? hooks.onEvent)?.(event);
+      };
+      await providerSend?.({ ...args, hooks: { ...hooks, onEvent: emit } }, input);
+      if (!sawTerminal && !providerOmitsTerminal)
+        emit({
+          type: "turn_complete",
+          reason: generation === turnGeneration ? "completed" : "aborted_streaming",
+        });
       return {
         done: Promise.resolve(),
         ...(providerAcceptsTurn ? { accepted: true as const } : {}),
       };
     },
     interrupt: async () => {
+      generation++;
       await providerInterrupt?.();
     },
     releaseIdle: async (sticky?: boolean) => {
@@ -162,6 +189,7 @@ function fakeSession(args: StartArgs) {
       return false;
     },
     close: async () => {
+      generation++;
       closed.push(String(args.businessSessionId));
     },
   };
@@ -227,7 +255,7 @@ function service(
     sessionStateChanged: (sessionId, active, ownerWebContentsId) =>
       stateChanges.push({ sessionId, active, ownerWebContentsId }),
     readMainAuthority: () => ({ projectTrusted: trust === "trusted" }),
-    prepareCodexLaunch: async () => ({ command: "/test/bin/codex", env: { PATH: "/test/bin" } }),
+    prepareRuntimeLaunch: async () => ({ command: "/test/bin/codex", env: { PATH: "/test/bin" } }),
     ...(requestApproval ? { requestApproval } : {}),
     ...overrides,
   });
@@ -407,6 +435,7 @@ beforeEach(() => {
   failNextSend = false;
   failNextStart = false;
   providerAcceptsTurn = true;
+  providerOmitsTerminal = false;
   providerStart = undefined;
   providerSend = undefined;
   providerInterrupt = undefined;
@@ -1331,7 +1360,7 @@ describe("ExternalRuntimeService", () => {
       release = resolve;
     });
     const svc = service({ external_agent_runtime: true }, undefined, {
-      prepareCodexLaunch: async () => {
+      prepareRuntimeLaunch: async () => {
         entered();
         await gate;
         return { command: "/test/bin/codex", env: { PATH: "/test/bin" } };
@@ -1363,6 +1392,13 @@ describe("ExternalRuntimeService", () => {
       const manager = new SessionManager();
       const modelKey = `${kind}/worktree-fixture`;
       const sessionId = manager.create(mainRoot, modelKey, kind).state.sessionId;
+      const { writeExternalRuntimeBinding } = await import("./external-runtime-binding.js");
+      writeExternalRuntimeBinding(sessionId, {
+        kind,
+        cwd,
+        model: "worktree-fixture",
+        runtimeSessionId: "runtime-1",
+      });
       manager.migrateSessionMainRoot(sessionId, projectBinding, mainRoot);
       const workspace = {
         kind: "worktree" as const,
@@ -1974,7 +2010,7 @@ describe("ExternalRuntimeService", () => {
         };
       if (delivery === "steer failed")
         session.steer = async () => {
-          throw Error("turn closed");
+          throw new runtimeExports.ExternalRuntimeSteerRejected("turn closed");
         };
       const question = "允许测试新的输入方式？";
       const response = "不同意";
@@ -3073,6 +3109,1825 @@ describe("ExternalRuntimeService", () => {
     }
   });
 
+  test.each([
+    "running",
+    "late-owner",
+    "parked",
+    "desktop-wins",
+    "revoked",
+    "parked-revised",
+    "parked-provider-unknown",
+    "parked-disconnected",
+    "running-partial-to-parked",
+    "running-partial-reconnect",
+    "running-legacy-history-only",
+    "running-wire-retry",
+    "running-wire-owner-change",
+    "running-wire-owner-rebound",
+    "running-wire-project-removed",
+    "running-wire-root-replaced",
+    "running-wire-trust-change",
+    "running-wire-trust-inflight",
+    "running-wire-reconnect",
+    "running-delayed-steer",
+    "running-unknown-steer",
+    "parked-main-handoff-success",
+    "parked-main-handoff-failure",
+    "parked-main-handoff-inflight",
+    "parked-main-handoff-conflict",
+    "parked-main-queued-inflight",
+    "parked-main-queued-conflict",
+    "parked-main-queued-preaccept-failure",
+    "parked-main-queued-stop",
+    "parked-main-queued-revoke",
+    "parked-preflight-profile-change",
+    "parked-main-profile-handoff",
+    "parked-main-profile-cold",
+    "parked-main-profile-admission",
+    "parked-main-profile-same-target",
+    "parked-stop-independent-slot",
+    "running-config-handoff",
+    "parked-main-cold-replay",
+    "parked-main-cold-inflight",
+    "parked-main-cold-conflict",
+    "parked-claim-retry",
+    "parked-claim-repaired-history",
+    "parked-claim-damaged-suffix",
+    "parked-claim-independent-views",
+    "parked-claim-reopen",
+    "parked-claim-revoked",
+    "parked-claim-revised",
+    "parked-claim-corrupt",
+    "parked-claim-unknown",
+  ] as const)(
+    "phone Goal consent uses the real Host and provider lifecycle (%s)",
+    async (scenario) => {
+      const parked = scenario.startsWith("parked");
+      const setupBlocked = Promise.withResolvers<void>();
+      const releaseSetup = Promise.withResolvers<void>();
+      let userStartCheck: (() => Promise<void>) | undefined;
+      let loseColdStartResult = false;
+      let competingDesktopReply: Promise<unknown> | undefined;
+      const cwd = join(realpathSync(testHome), "consent-project");
+      mkdirSync(cwd);
+      const project = await getProjectStore().createFromPath(cwd);
+      const projectBinding = { projectId: project.id, mainRootId: project.roots[0]!.id };
+      const manager = new SessionManager();
+      const modelKey = "codex/consent-fixture";
+      const {
+        state: { sessionId },
+      } = manager.create(cwd, modelKey, "codex");
+      manager.migrateSessionMainRoot(sessionId, projectBinding, cwd);
+      const other = manager.create(cwd, "fixture", "openai").state.sessionId;
+      manager.migrateSessionMainRoot(other, projectBinding, cwd);
+      const { state: readOnly } = manager.create(
+        cwd,
+        modelKey,
+        "codex",
+        undefined,
+        null,
+        "desktop",
+        "pet",
+      );
+      manager.migrateSessionMainRoot(readOnly.sessionId, projectBinding, cwd);
+      const repairedHistory =
+        scenario === "parked-claim-repaired-history" || scenario === "parked-claim-damaged-suffix";
+      if (repairedHistory) {
+        const root = sessionsRoot();
+        const { state, transcript } = manager.resume(sessionId);
+        const base = transcript.getEvents()[0]!.id;
+        const user = transcript.appendMessage("user", "Earlier question", {
+          clientMessageId: "before-repair",
+        });
+        manager.startSessionRun(state, user.id);
+        const journal = new SessionOutputJournal(root, sessionId, user.id, base);
+        journal.append(outputUserMessage(user.data, sessionId, cwd));
+        journal.append({ type: "session_started", sessionId, promptTokens: 0 });
+        transcript.appendMessage("assistant", "Earlier answer");
+        journal.append({ type: "text_delta", text: "Earlier answer" });
+        transcript.appendTurnBoundary();
+        transcript.sync();
+        journal.append({ type: "turn_complete", reason: "completed" });
+        manager.updateSessionState(sessionId, { status: "completed" });
+        new SessionOutputCoverageStore(() => root).record(sessionId, {
+          unpaired: true,
+          inputIds: [],
+        });
+        const recovery = new OutputHistoryRecovery(() => root);
+        const authority = { key: "consent-history-fixture", assertCurrent() {} };
+        const plan = recovery.plan(sessionId, authority);
+        expect(plan.status).toBe("ready");
+        if (plan.status !== "ready") throw new Error(plan.reason);
+        expect(
+          recovery.apply(sessionId, { planId: plan.planId, acceptHistoricalGap: true }, authority),
+        ).toMatchObject({ status: "applied", historicalGap: true });
+      }
+      let owner: number | undefined;
+      let ownerRevision = 1;
+      let onConsentFrame: (() => void) | undefined;
+      let svc!: Service;
+      const mirror = new ExternalRuntimeMirror();
+      const openHost = (epoch: number) => {
+        const { port1, port2 } = new MessageChannel();
+        const hosted = serveExternalRuntimeControl(nodePrivatePort(port1), (callbacks) => {
+          svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
+            mainCallbacks: callbacks,
+            userTurnStarted: (id: string) => (id === sessionId ? userStartCheck?.() : undefined),
+            readMainAuthority: () => ({ projectTrusted: true, projectBinding }),
+            registerSession: (_: string, _cwd: string, id?: number) => {
+              owner = id;
+            },
+            releaseSession: () => {
+              owner = undefined;
+            },
+          });
+          return svc;
+        });
+        const { control, close } = connectExternalRuntimeControl(
+          nodePrivatePort(port2),
+          hosted.call,
+          epoch,
+          () => true,
+          mirror,
+          () => {},
+        );
+        return {
+          control,
+          renderer: hosted.renderer,
+          close: async () => {
+            close();
+            await hosted.close();
+          },
+        };
+      };
+      let host = openHost(1);
+      const bridge = {
+        panelOwnerWebContentsId: (id: string) => (id === sessionId ? owner : undefined),
+        getLastRunContext: () => ({}),
+        sessionPanelOwnerRevision: () => ownerRevision,
+        isSessionRunning: () => false,
+      };
+      const devices = new TrustedDeviceStore(join(testHome, "fixture-devices.json"));
+      const remote = new RemoteHostManager({
+        devices,
+        onClientEvent: (event) => {
+          const handling = orchestrator.handleMobileClientEvent(
+            event as AuthenticatedMobileClientEvent,
+          );
+          if (event.type === "goal.consent.reply") onConsentFrame?.();
+          return handling;
+        },
+      });
+      const orchestrator = new MobileRemoteOrchestrator({
+        remote,
+        getBridge: () => bridge as never,
+        getExternalRuntimeControl: () => host.control,
+        externalRuntimeMirror: mirror,
+        uploads: {} as never,
+        pendingApprovals: new PendingMobileApprovals(),
+        approvalLog: {} as never,
+        broadcastToWindows: () => {},
+        startMobileRuntime: async (start) => {
+          await startMobileExternalRuntime(
+            {
+              control: () => host.control,
+              mirror,
+              bridge: () => bridge,
+              windows: () => [{ isDestroyed: () => false, webContents: { id: 77 } } as never],
+              history: async () => [],
+            },
+            start,
+          );
+          if (loseColdStartResult) {
+            loseColdStartResult = false;
+            throw new Error("fixture lost the cold runtime start result");
+          }
+        },
+      });
+
+      remote.on("viewer-offline", ({ viewerId }) => orchestrator.releaseViewer(viewerId));
+      const { url } = await remote.start({ host: "127.0.0.1", port: 0 });
+      const sockets: WebSocket[] = [];
+      async function connect(pairedId?: string) {
+        const ws = new WebSocket(url.replace("http:", "ws:") + "/ws");
+        sockets.push(ws);
+        const received: MobileServerEvent[] = [];
+        ws.addEventListener("message", (message) => received.push(JSON.parse(message.data)));
+        await new Promise<void>((resolve, reject) => {
+          ws.addEventListener("open", () => resolve(), { once: true });
+          ws.addEventListener("error", reject, { once: true });
+        });
+        const send = (event: object) => ws.send(JSON.stringify(event));
+        async function wait<T extends MobileServerEvent["type"]>(
+          type: T,
+          matches: (event: Extract<MobileServerEvent, { type: T }>) => boolean = () => true,
+          after = 0,
+        ): Promise<Extract<MobileServerEvent, { type: T }>> {
+          const deadline = Date.now() + 1800;
+          while (Date.now() < deadline) {
+            const found = received.find(
+              (event, index) =>
+                index >= after &&
+                event.type === type &&
+                matches(event as Extract<MobileServerEvent, { type: T }>),
+            );
+            if (found) return found as Extract<MobileServerEvent, { type: T }>;
+            await Bun.sleep(5);
+          }
+          throw new Error(
+            `Timed out waiting for ${type} (received: ${received.map((e) => e.type)})`,
+          );
+        }
+        const secretHash = "local-consent-test-secret";
+        let deviceId = pairedId;
+        if (!deviceId) {
+          const token = new URL(remote.createPairingUrl().url).searchParams.get("pairing");
+          send({ type: "pair.complete", token, name: "Fixture device", secretHash });
+          deviceId = (await wait("pair.ok")).device.id;
+        }
+        send({ type: "auth.device", deviceId, secretHash });
+        await wait("auth.ok");
+        return { ws, deviceId, send, wait, received };
+      }
+
+      __setTrustFileForTest(join(testHome, "consent-trust.json"));
+      const question = "可写入临时夹具吗？";
+      const initialCardReceived = Promise.withResolvers<void>();
+      const hold = Promise.withResolvers<void>();
+      let turn: ReturnType<Service["send"]> | undefined;
+      try {
+        await setTrust(cwd, "trusted");
+        const start = () =>
+          svc.start({ ...request, sessionId, cwd, modelKey, model: "consent-fixture" });
+        if (scenario !== "late-owner") await start();
+        const phone = await connect();
+        phone.send({ type: "session.select", sessionId, goalConsentId: "first" });
+        await phone.wait("permission.mode");
+        if (scenario === "late-owner") await start();
+        const observer = await connect(phone.deviceId);
+        observer.send({ type: "session.select", sessionId: other, goalConsentId: "other" });
+        await observer.wait("permission.mode");
+
+        providerSend = async (args) => {
+          const goal = svc.getGoal(sessionId);
+          const result = await (args.registry as ToolRegistry).executeTool("wait_for_user", {
+            goalId: goal.goalId,
+            revision: goal.revision,
+            question,
+            level: "consent",
+          });
+          expect(JSON.parse(result.result!)).toMatchObject({ ok: true });
+          // The fixture shares an event loop across Host, Main and the phone.
+          // Let the live card reach the phone before driving the rounds that park it.
+          await (parked ? initialCardReceived.promise : hold.promise);
+        };
+        turn = svc.send(sessionId, { text: "Start the offline fixture", goal: "Fixture Goal" }, 77);
+        void turn.catch(() => {});
+        const live = await phone.wait("goal.consent.state", (e) => !!e.consent);
+        expect(live).toMatchObject({
+          sessionId,
+          selectionId: "first",
+          consent: { text: question },
+        });
+        initialCardReceived.resolve();
+
+        const activeState = manager.readSessionState(sessionId)!;
+        manager.updateSessionState(readOnly.sessionId, {
+          goalLifecycle: activeState.goalLifecycle,
+        });
+        observer.send({
+          type: "session.select",
+          sessionId: readOnly.sessionId,
+          goalConsentId: "read-only",
+        });
+        await observer.wait("permission.mode", (e) => e.sessionId === readOnly.sessionId);
+        expect(observer.received.some((e) => e.type === "goal.consent.state")).toBe(false);
+
+        let answeringPhone = phone;
+        let snapshot = live;
+        if (parked) {
+          await turn;
+          expect(svc.getGoal(sessionId).waitingForUser).toBe(question);
+          await svc.stop(sessionId, 77); // Cold Host and a fresh socket recover from storage.
+          phone.ws.close();
+          answeringPhone = await connect(phone.deviceId);
+          answeringPhone.send({ type: "session.select", sessionId, goalConsentId: "reopened" });
+          snapshot = await answeringPhone.wait("goal.consent.state", (e) => !!e.consent);
+          expect(snapshot.consent).toMatchObject({ text: question });
+          expect(snapshot.consent?.requestId).not.toBe(live.consent?.requestId);
+        }
+        const { requestId, goalId, revision } = snapshot.consent!;
+        const reply = {
+          type: "goal.consent.reply",
+          sessionId,
+          selectionId: snapshot.selectionId,
+          requestId,
+          goalId,
+          revision,
+          decision: parked ? "disagree" : "agree",
+        };
+        observer.send(reply);
+        expect(await observer.wait("goal.consent.result")).toMatchObject({ ok: false });
+        const key = goalReplyKey({ goalId, revision }, question)!;
+
+        const wireReply = async (frame = reply, socket = answeringPhone) => {
+          const offset = socket.received.length;
+          socket.send(frame);
+          return await socket.wait(
+            "goal.consent.result",
+            (e) => e.requestId === frame.requestId,
+            offset,
+          );
+        };
+        const rowsFor = (operationId: string) =>
+          manager
+            .resume(sessionId)
+            .transcript.getEvents("message")
+            .filter((event) => event.data.clientMessageId === operationId);
+        const ownerWindow = () => ({ isDestroyed: () => false, webContents: { id: 77 } }) as never;
+        const startRequest = {
+          ...request,
+          sessionId,
+          cwd,
+          mainRoot: cwd,
+          modelKey,
+          model: "consent-fixture",
+        };
+        const mainSubmission = (
+          control = host.control,
+          initialContext: () => Promise<string | undefined> = async () => undefined,
+        ) =>
+          createExternalRuntimeHostSubmission({
+            control: () => control,
+            mirror,
+            ownerWindow,
+            sessions: manager,
+            initialContext,
+          });
+
+        if (scenario === "running-config-handoff") {
+          const live = liveSession(svc, sessionId)!;
+          const changed = { ...startRequest, permissionMode: "acceptEdits" as const };
+          const locked = { code: "EXTERNAL_RUNTIME_CONFIGURATION_LOCKED" };
+          await expect(host.control.ensureContinuation(changed)).rejects.toMatchObject(locked);
+          const second = Promise.withResolvers<void>();
+          const done = Promise.withResolvers<void>();
+          const epoch = mirror.runtimeEpoch(sessionId);
+          const startCount = starts.length;
+          const closeCount = closed.length;
+          const operationId = "config-race";
+          let openAfterIdle = false;
+          live.releaseIdle = async () => {
+            hold.resolve();
+            await second.promise;
+            openAfterIdle = mirror.isSessionRunning(sessionId);
+            return true;
+          };
+          providerSend = async (_args, input) => {
+            if (input.injected) {
+              second.resolve();
+              await done.promise;
+            }
+          };
+          try {
+            const result = await mainSubmission().run({
+              sessionId,
+              task: "New task",
+              clientMessageId: operationId,
+              permissionMode: changed.permissionMode,
+              requireExisting: true,
+            });
+            expect(result).toMatchObject({ ok: false, ...locked });
+            expect(openAfterIdle).toBe(true);
+            expect(mirror.runtimeEpoch(sessionId)).toBe(epoch);
+            expect(liveSession(svc, sessionId)).toBe(live);
+            expect(starts).toHaveLength(startCount);
+            expect(closed).toHaveLength(closeCount);
+            expect(rowsFor(operationId)).toHaveLength(0);
+            expect(
+              providerInputs.filter((input) => input.clientMessageId === operationId),
+            ).toHaveLength(0);
+          } finally {
+            done.resolve();
+          }
+          return;
+        }
+
+        if (scenario.startsWith("parked-main-queued-")) {
+          const operationId = "queued-admission-handoff";
+          const inputsBeforeAdmission = providerInputs.length;
+          const text = "Input taken while the retry is queued";
+          const conflict = scenario === "parked-main-queued-conflict";
+          const fail = scenario === "parked-main-queued-preaccept-failure";
+          const stop = scenario === "parked-main-queued-stop";
+          const revoke = scenario === "parked-main-queued-revoke";
+          const holderId = revoke ? "accepted-before-revocation" : operationId;
+          const queued = Promise.withResolvers<void>();
+          const entered = Promise.withResolvers<void>();
+          const timing: string[] = [];
+          let original: ReturnType<typeof host.control.send> | undefined;
+          let retryTurn: typeof original;
+          let queue: Set<object> | undefined;
+          let queuedTurn: object | undefined;
+          let restoreQueue = () => {};
+          const params = {
+            sessionId,
+            task: conflict ? "Different input for the same operation" : text,
+            clientMessageId: operationId,
+            requireExisting: true,
+          };
+          if (!revoke) {
+            userStartCheck = async () => {
+              timing.push("original holds admission");
+              setupBlocked.resolve();
+              await releaseSetup.promise;
+              userStartCheck = undefined;
+              if (fail) throw new Error("Original producer failed before acceptance");
+            };
+          }
+          providerSend = async (cli, input) => {
+            if (input.clientMessageId === holderId) {
+              timing.push("provider suspended");
+              entered.resolve();
+              await hold.promise;
+            }
+            if (revoke) return;
+            await (cli.registry as ToolRegistry).executeTool("complete_goal", {
+              goalId,
+              revision,
+              summary: "fixture",
+            });
+          };
+          const main = mainSubmission({
+            ...host.control,
+            send: async (...args) => {
+              original = host.control.send(
+                sessionId,
+                { ...(args[1] as { text: string }), text, clientMessageId: holderId },
+                77,
+              );
+              void original.catch(() => {});
+              await (revoke ? entered.promise : setupBlocked.promise);
+              const entry = (
+                svc as unknown as { sessions: Map<string, { queuedTurns: Set<object> }> }
+              ).sessions.get(sessionId)!;
+              queue = entry.queuedTurns;
+              const add = queue.add;
+              const added = spyOn(queue, "add").mockImplementation(function (item) {
+                const value = add.call(this, item);
+                queuedTurn = item;
+                timing.push("Main retry queued");
+                queued.resolve();
+                return value;
+              });
+              restoreQueue = () => added.mockRestore();
+              retryTurn = host.control.send(...args);
+              return retryTurn;
+            },
+          });
+          let returned = false;
+          const pending = main.run(params).then((result) => {
+            returned = true;
+            timing.push("Main retry returned");
+            return result;
+          });
+          try {
+            await Promise.race([
+              queued.promise,
+              pending.then(() => {
+                throw new Error("Main retry returned before it queued");
+              }),
+            ]);
+            expect(returned).toBe(false);
+            expect(rowsFor(operationId)).toHaveLength(0);
+            expect(
+              providerInputs.filter((input) => input.clientMessageId === operationId),
+            ).toHaveLength(0);
+            if (revoke) {
+              const accepted = rowsFor(holderId);
+              expect(accepted).toHaveLength(1);
+              const holderReceipt = { operationId: holderId, sessionId, turnId: accepted[0]!.id };
+              await setProjectTrustWithRevocation(cwd, "untrusted", {
+                setTrust,
+                revokeExternalRuntimeTrust: (path) => host.control.revokeProjectTrust(path),
+              });
+              expect(
+                await Promise.race([pending, Bun.sleep(750).then(() => "waited for provider")]),
+              ).toMatchObject({ ok: false, code: "EXTERNAL_RUNTIME_SUBMISSION_STOPPED" });
+              expect(queue?.size).toBe(0);
+              expect(queuedTurn).toMatchObject({ cancel: undefined, observeAcceptance: undefined });
+              hold.resolve();
+              expect(await original).toMatchObject({
+                ok: false,
+                reason: "aborted_streaming",
+                receipt: holderReceipt,
+              });
+              expect(rowsFor(holderId).map((row) => row.id)).toEqual([holderReceipt.turnId]);
+              expect(rowsFor(operationId)).toHaveLength(0);
+              expect(
+                providerInputs.slice(inputsBeforeAdmission).map((input) => input.clientMessageId),
+              ).toEqual([holderId]);
+              return;
+            }
+            if (stop) {
+              await host.control.interrupt(sessionId, 77);
+              expect(queue?.size).toBe(0);
+              expect(queuedTurn).toMatchObject({ cancel: undefined, observeAcceptance: undefined });
+              // Stop must settle the retry even while the original holds admission.
+              expect(await pending).toEqual({ ok: false });
+              releaseSetup.resolve();
+              expect(await original).toMatchObject({ ok: false, reason: "aborted_streaming" });
+              expect(rowsFor(operationId)).toHaveLength(0);
+              expect(
+                providerInputs.filter((input) => input.clientMessageId === operationId),
+              ).toHaveLength(0);
+              expect(svc.getGoal(sessionId).paused).toBe(true);
+              return;
+            }
+            releaseSetup.resolve();
+            await entered.promise;
+            if (fail)
+              await expect(original!).rejects.toThrow("Original producer failed before acceptance");
+
+            const rows = rowsFor(operationId);
+            expect(rows).toHaveLength(1);
+            const receipt = { operationId, sessionId, turnId: rows[0]!.id };
+            const cold = await mainSubmission().run(params);
+            expect(cold).toMatchObject(
+              conflict
+                ? { ok: false, code: "EXTERNAL_RUNTIME_OPERATION_CONFLICT" }
+                : { ok: false, uncertain: true, receipt },
+            );
+            expect(
+              await Promise.race([pending, Bun.sleep(750).then(() => "waited for provider")]),
+            ).toEqual(fail ? { ok: true, receipt } : cold);
+            expect(queue?.size).toBe(0);
+            expect(queuedTurn).toMatchObject({ cancel: undefined, observeAcceptance: undefined });
+            timing.push("provider released");
+            hold.resolve();
+            if (!fail) expect(await original).toMatchObject({ ok: true, receipt });
+            if (fail) expect(await retryTurn).toMatchObject({ ok: true, receipt });
+            expect(await mainSubmission().run({ ...params, task: text })).toEqual({
+              ok: true,
+              receipt,
+            });
+            expect(timing.indexOf("Main retry returned")).toBeLessThan(
+              timing.indexOf("provider released"),
+            );
+            expect(rowsFor(operationId).map((row) => row.id)).toEqual([receipt.turnId]);
+            expect(
+              providerInputs.filter((input) => input.clientMessageId === operationId),
+            ).toHaveLength(1);
+            expect(providerInputs).toHaveLength(inputsBeforeAdmission + 1);
+            console.info("MAIN_QUEUED_RECEIPT", { scenario, timing, receipt, rows: 1, inputs: 1 });
+          } finally {
+            releaseSetup.resolve();
+            hold.resolve();
+            restoreQueue();
+            await pending;
+            await original?.catch(() => {});
+          }
+          return;
+        }
+
+        if (scenario.startsWith("parked-main-handoff-")) {
+          const operationId = "admission-handoff";
+          const text = "Input taken by the competing producer";
+          const inFlight = scenario === "parked-main-handoff-inflight";
+          const fail = scenario === "parked-main-handoff-failure";
+          const conflict = scenario === "parked-main-handoff-conflict";
+          const entered = Promise.withResolvers<void>();
+          const interleaved = Promise.withResolvers<void>();
+          let original: ReturnType<typeof host.control.send> | undefined;
+          const input = { text: conflict ? "Changed input" : text, clientMessageId: operationId };
+          const params = {
+            sessionId,
+            task: input.text,
+            clientMessageId: operationId,
+            requireExisting: true,
+          };
+          const main = mainSubmission({
+            ...host.control,
+            send: async (...args) => {
+              providerSend = async (cli) => {
+                entered.resolve();
+                if (fail) throw new Error("controlled provider failure");
+                if (inFlight) await hold.promise;
+                await (cli.registry as ToolRegistry).executeTool("complete_goal", {
+                  goalId,
+                  revision,
+                  summary: "fixture",
+                });
+              };
+              original = host.control.send(sessionId, { ...(args[1] as typeof input), text }, 77);
+
+              await entered.promise;
+
+              if (!inFlight) await original;
+              const replay = host.control.send(...args);
+
+              interleaved.resolve();
+              return replay;
+            },
+          });
+          const pending = main.run(params);
+          try {
+            await Promise.race([
+              interleaved.promise,
+              pending.then((result) => {
+                throw new Error(JSON.stringify(result));
+              }),
+            ]);
+
+            const rows = rowsFor(operationId);
+            expect(rows).toHaveLength(1);
+            const receipt = { operationId, sessionId, turnId: rows[0]!.id };
+            const result = conflict
+              ? { ok: false, code: "EXTERNAL_RUNTIME_OPERATION_CONFLICT" }
+              : inFlight
+                ? { ok: false, uncertain: true, receipt }
+                : fail
+                  ? { ok: false, message: "controlled provider failure", receipt }
+                  : { ok: true, receipt };
+            expect(
+              await Promise.race([pending, Bun.sleep(750).then(() => "waited for provider")]),
+            ).toMatchObject(result);
+
+            expect(await mainSubmission().run(params)).toMatchObject(result);
+            if (conflict) {
+              await rejects(host.control.prepareSubmission(startRequest, input, undefined, true), {
+                code: "EXTERNAL_RUNTIME_OPERATION_CONFLICT",
+              });
+            } else {
+              expect(
+                await host.control.prepareSubmission(startRequest, input, undefined, true),
+              ).toMatchObject({
+                receipt: {
+                  ok: !inFlight && !fail,
+                  reason: inFlight ? "replay_incomplete" : fail ? "model_error" : "completed",
+                  receipt,
+                },
+              });
+            }
+            hold.resolve();
+            expect(await original).toMatchObject({ ok: !fail, receipt });
+            if (inFlight) expect(await mainSubmission().run(params)).toEqual({ ok: true, receipt });
+            expect(rowsFor(operationId)).toHaveLength(1);
+            expect(
+              providerInputs.filter((input) => input.clientMessageId === operationId),
+            ).toHaveLength(1);
+          } finally {
+            hold.resolve();
+            await pending;
+          }
+          return;
+        }
+        if (scenario === "parked-stop-independent-slot") {
+          userStartCheck = async () => {
+            setupBlocked.resolve();
+            await releaseSetup.promise;
+          };
+          const offset = answeringPhone.received.length;
+          answeringPhone.send(reply);
+          try {
+            await setupBlocked.promise;
+            const { state: otherWork } = manager.create(cwd, modelKey, "codex");
+            manager.migrateSessionMainRoot(otherWork.sessionId, projectBinding, cwd);
+            providerSend = async () => {};
+            const otherStarted = await host.control.ensure({
+              ...request,
+              sessionId: otherWork.sessionId,
+              cwd,
+              mainRoot: cwd,
+              modelKey,
+              model: "consent-fixture",
+            });
+            const otherResult = await host.control.send(
+              otherWork.sessionId,
+              {
+                text: "Independent Session",
+                clientMessageId: "independent",
+                submissionTarget: otherStarted.submissionTarget,
+              },
+              77,
+            );
+            const otherRows = manager
+              .resume(otherWork.sessionId)
+              .transcript.getEvents("message")
+              .filter((row) => row.data.clientMessageId === "independent");
+            expect(otherRows).toHaveLength(1);
+            expect(otherResult).toMatchObject({
+              ok: true,
+              receipt: {
+                operationId: "independent",
+                sessionId: otherWork.sessionId,
+                turnId: otherRows[0]!.id,
+              },
+            });
+            await host.renderer("external/interrupt", { sessionId }, 77, () => {});
+            releaseSetup.resolve();
+            const result = await answeringPhone.wait(
+              "goal.consent.result",
+              (event) => event.requestId === requestId,
+              offset,
+            );
+            const state = manager.readSessionState(sessionId);
+            const rows = manager
+              .resume(sessionId)
+              .transcript.getEvents("message")
+              .filter((e) => e.data.clientMessageId === requestId).length;
+
+            expect(result.ok).toBe(false);
+            expect(state?.goalLifecycle?.phase).toBe("paused");
+            expect(rows).toBe(0);
+            expect(
+              providerInputs.filter((input) => input.clientMessageId === requestId),
+            ).toHaveLength(0);
+          } finally {
+            releaseSetup.resolve();
+          }
+          return;
+        }
+        if (scenario.startsWith("parked-main-profile-")) {
+          for (const name of ["reviewer", "writer"]) {
+            saveWorkspaceProfile({
+              name,
+              label: name,
+              basePreset: "general",
+              mainInstruction: "Act as " + name,
+            });
+          }
+          const reviewer = { ...startRequest, workspaceProfile: "reviewer" };
+          const initial = await host.control.ensureContinuation(reviewer);
+          const preflight = Promise.withResolvers<void>();
+          const resume = Promise.withResolvers<void>();
+          const providerFinished = Promise.withResolvers<void>();
+          const op = "pending-original-profile";
+          const roles: string[] = [];
+          providerSend = async (args, input) => {
+            if (input.clientMessageId === op)
+              roles.push(
+                args.developerInstructions.includes("Act as writer") ? "writer" : "reviewer",
+              );
+            await (args.registry as ToolRegistry).executeTool("complete_goal", {
+              goalId,
+              revision,
+              summary: "fixture",
+            });
+            providerFinished.resolve();
+          };
+          const wait = async () => {
+            preflight.resolve();
+            await resume.promise;
+          };
+          const cold = scenario === "parked-main-profile-cold";
+          const admission = scenario === "parked-main-profile-admission";
+          const sameTarget = scenario === "parked-main-profile-same-target";
+          if (admission) userStartCheck = wait;
+          const control = { ...host.control };
+          if (cold)
+            control.lookupSubmission = async (...args) => {
+              await wait();
+              return host.control.lookupSubmission(...args);
+            };
+          if (sameTarget)
+            control.send = async (...args) => {
+              await wait();
+              return host.control.send(...args);
+            };
+          const main = mainSubmission(control, async () => {
+            if (!cold && !admission && !sameTarget) await wait();
+            return undefined;
+          });
+          const pending = main.runBound({
+            sessionId,
+            text: "Input for reviewer",
+            clientMessageId: op,
+          });
+          try {
+            await Promise.race([
+              preflight.promise,
+              pending.then((o) => {
+                throw Error(JSON.stringify(o));
+              }),
+            ]);
+            if (sameTarget) {
+              const replacement = await svc.start(reviewer);
+              expect(svc.view(sessionId)?.runtimeEpoch).not.toBe(initial.runtimeEpoch);
+              expect(svc.submissionTarget(replacement)).toBe(initial.submissionTarget);
+            } else {
+              await host.control.ensureContinuation({
+                ...startRequest,
+                workspaceProfile: "writer",
+              });
+            }
+            resume.resolve();
+            const result = await pending;
+            if (sameTarget) {
+              await providerFinished.promise;
+              const rows = rowsFor(op);
+              expect(rows).toHaveLength(1);
+              expect(result).toMatchObject({
+                started: true,
+                receipt: { operationId: op, sessionId, turnId: rows[0]!.id },
+              });
+              expect(roles).toEqual(["reviewer"]);
+            } else {
+              expect(result).toMatchObject({
+                started: false,
+                code: "EXTERNAL_RUNTIME_TARGET_CHANGED",
+              });
+              expect(roles).toEqual([]);
+              expect(rowsFor(op)).toHaveLength(0);
+              expect(providerInputs.filter((input) => input.clientMessageId === op)).toHaveLength(
+                0,
+              );
+            }
+          } finally {
+            resume.resolve();
+            await pending;
+          }
+          return;
+        }
+        if (scenario === "parked-preflight-profile-change") {
+          userStartCheck = async () => {
+            setupBlocked.resolve();
+            await releaseSetup.promise;
+          };
+          const pending = wireReply(reply);
+          await setupBlocked.promise;
+          saveWorkspaceProfile({ name: "reviewwriter", label: "Writer", basePreset: "general" });
+          manager.updateSessionState(sessionId, { workspaceProfile: "reviewwriter" });
+          releaseSetup.resolve();
+          const answer = await pending;
+          const rows = manager
+            .resume(sessionId)
+            .transcript.getEvents("message")
+            .filter((e) => e.data.clientMessageId === requestId);
+          expect(answer.ok).toBe(false);
+          expect(rows).toHaveLength(0);
+          expect(providerInputs.filter((i) => i.text.startsWith("Disagree"))).toHaveLength(0);
+          return;
+        }
+        if (scenario === "running-delayed-steer" || scenario === "running-unknown-steer") {
+          const confirm = Promise.withResolvers<void>();
+          const continuationEntered = Promise.withResolvers<void>();
+          const finish = Promise.withResolvers<void>();
+          const timing: string[] = [];
+          const steers: string[] = [];
+          const continuations: ExternalRuntimeTurnInput[] = [];
+          const session = liveSession(svc, sessionId)!;
+          session.steer = async (text) => {
+            steers.push(text);
+            timing.push("steer dispatched");
+            await confirm.promise;
+            timing.push("steer settled");
+            if (scenario === "running-unknown-steer") throw new Error("Lost steer confirmation");
+          };
+          try {
+            const first = await wireReply();
+            const rows = rowsFor(requestId);
+            expect(rows).toHaveLength(1);
+            const receipt = { operationId: requestId, turnId: rows[0]!.id, delivery: "unknown" };
+            expect(first).toMatchObject({ ok: true, sessionId, receipt });
+            providerSend = async (cli, input) => {
+              if (input.injected) {
+                continuations.push(input);
+                timing.push("continuation dispatched");
+                continuationEntered.resolve();
+                await finish.promise;
+              }
+              await (cli.registry as ToolRegistry).executeTool("complete_goal", {
+                goalId,
+                revision,
+                summary: "fixture",
+              });
+            };
+            hold.resolve();
+            await continuationEntered.promise;
+            expect(timing).toEqual(["steer dispatched", "continuation dispatched"]);
+            expect(steers).toHaveLength(1);
+            expect(steers[0]).toContain(JSON.stringify({ question, answer: "Agree" }));
+            expect(continuations).toHaveLength(1);
+            expect(continuations[0]!.text).not.toContain(
+              "The user answered the open Goal question:",
+            );
+            expect(await wireReply()).toMatchObject({ ok: true, receipt });
+            confirm.resolve();
+            const delivery = scenario === "running-delayed-steer" ? "delivered" : "unknown";
+            if (delivery === "delivered") {
+              for (
+                let n = 0;
+                n < 100 &&
+                manager.readSessionState(sessionId)?.externalGoalReply?.phase !== "delivered";
+                n++
+              )
+                await Bun.sleep(5);
+            }
+            expect(await wireReply()).toMatchObject({
+              ok: true,
+              receipt: { ...receipt, delivery },
+            });
+            expect(timing).toEqual([
+              "steer dispatched",
+              "continuation dispatched",
+              "steer settled",
+            ]);
+            expect(rowsFor(requestId)).toHaveLength(1);
+          } finally {
+            confirm.resolve();
+            hold.resolve();
+            finish.resolve();
+            await turn;
+          }
+          return;
+        }
+
+        if (
+          scenario === "running-wire-owner-change" ||
+          scenario === "running-wire-owner-rebound" ||
+          scenario === "running-wire-project-removed" ||
+          scenario === "running-wire-root-replaced" ||
+          scenario === "running-wire-trust-change" ||
+          scenario === "running-wire-trust-inflight" ||
+          scenario === "running-wire-reconnect"
+        ) {
+          const revokeTrust = async () => {
+            await setProjectTrustWithRevocation(cwd, "untrusted", {
+              setTrust,
+              revokeExternalRuntimeTrust: (path) => host.control.revokeProjectTrust(path),
+            });
+            expect(liveSession(svc, sessionId)).toBeUndefined();
+            expect(mirror.runtimeEpoch(sessionId)).toBeUndefined();
+          };
+          const assertRefused = (event: Awaited<ReturnType<typeof wireReply>>) => {
+            expect(event.ok).toBe(false);
+            expect(event.receipt).toBeUndefined();
+          };
+          const inputCount = providerInputs.length;
+          if (scenario === "running-wire-trust-inflight") {
+            const recorded = Promise.withResolvers<void>();
+            const releaseResult = Promise.withResolvers<void>();
+            const duplicateDispatched = Promise.withResolvers<void>();
+            const answerRunningGoal = host.control.answerRunningGoal!;
+            const answer = spyOn(host.control, "answerRunningGoal").mockImplementation(
+              async (...args) => {
+                const result = await answerRunningGoal(...args);
+                recorded.resolve();
+                await releaseResult.promise;
+                return result;
+              },
+            );
+            const offset = phone.received.length;
+            phone.send(reply);
+            try {
+              await recorded.promise;
+              expect(rowsFor(requestId)).toHaveLength(1);
+              onConsentFrame = duplicateDispatched.resolve;
+              phone.send(reply);
+              await duplicateDispatched.promise;
+              expect(
+                phone.received.slice(offset).some((event) => event.type === "goal.consent.result"),
+              ).toBe(false);
+              await revokeTrust();
+              releaseResult.resolve();
+              const first = await phone.wait(
+                "goal.consent.result",
+                (e) => e.requestId === requestId,
+                offset,
+              );
+              const second = await phone.wait(
+                "goal.consent.result",
+                (e) => e.requestId === requestId,
+                phone.received.indexOf(first) + 1,
+              );
+              assertRefused(first);
+              assertRefused(second);
+              expect(answer).toHaveBeenCalledTimes(1);
+            } finally {
+              onConsentFrame = undefined;
+              releaseResult.resolve();
+              answer.mockRestore();
+            }
+          } else {
+            const first = await wireReply();
+            const rows = rowsFor(requestId);
+            expect(rows).toHaveLength(1);
+            expect(first).toMatchObject({
+              ok: true,
+              receipt: { operationId: requestId, turnId: rows[0]!.id },
+            });
+            expect(await wireReply()).toEqual(first);
+            let socket = phone;
+            if (scenario === "running-wire-owner-change") {
+              owner = 88;
+              ownerRevision++;
+            } else if (scenario === "running-wire-owner-rebound") {
+              owner = 88;
+              ownerRevision++;
+              owner = 77;
+              ownerRevision++;
+            } else if (scenario === "running-wire-trust-change") {
+              await revokeTrust();
+            } else if (scenario === "running-wire-project-removed") {
+              await getProjectStore().remove(project.id);
+            } else if (scenario === "running-wire-root-replaced") {
+              renameSync(cwd, cwd + "-previous");
+              mkdirSync(cwd);
+            } else {
+              const offline = new Promise<void>((resolve) =>
+                remote.once("viewer-offline", () => resolve()),
+              );
+              phone.ws.close();
+              await offline;
+              socket = await connect(phone.deviceId);
+              socket.send({ type: "session.select", sessionId, goalConsentId: reply.selectionId });
+              await socket.wait("permission.mode", (e) => e.sessionId === sessionId);
+            }
+            assertRefused(await wireReply(reply, socket));
+          }
+          expect(rowsFor(requestId)).toHaveLength(1);
+          expect(providerInputs).toHaveLength(inputCount);
+          return;
+        }
+
+        if (scenario === "running-wire-retry") {
+          observer.send({ type: "session.select", sessionId, goalConsentId: "sibling" });
+          const sibling = await observer.wait(
+            "goal.consent.state",
+            (e) => e.selectionId === "sibling" && !!e.consent,
+          );
+          const original = await wireReply();
+          const rows = rowsFor(requestId);
+          expect(rows).toHaveLength(1);
+          expect(original).toMatchObject({
+            ok: true,
+            sessionId,
+            receipt: { operationId: requestId, turnId: rows[0]!.id, delivery: "unknown" },
+          });
+          expect(await wireReply()).toEqual(original);
+          expect(await wireReply({ ...reply, decision: "disagree" })).toMatchObject({ ok: false });
+          const wrongView = await wireReply(
+            {
+              ...reply,
+              selectionId: sibling.selectionId,
+              requestId: sibling.consent!.requestId,
+            },
+            observer,
+          );
+          expect(wrongView.ok).toBe(false);
+          expect(wrongView.receipt).toBeUndefined();
+          expect(rowsFor(requestId)).toHaveLength(1);
+          expect(providerInputs).toHaveLength(1);
+          return;
+        }
+
+        if (
+          scenario === "running-partial-to-parked" ||
+          scenario === "running-partial-reconnect" ||
+          scenario === "running-legacy-history-only"
+        ) {
+          const legacy = scenario === "running-legacy-history-only";
+          const writable = SessionManager.prototype as unknown as {
+            writeStateAtomically(
+              target: string,
+              state: SessionState,
+              label: string,
+              durable: boolean,
+            ): void;
+          };
+          const write = writable.writeStateAtomically;
+          let failOnce = true;
+          const fault = spyOn(writable, "writeStateAtomically").mockImplementation(function (
+            ...args
+          ) {
+            if (
+              failOnce &&
+              args[1].sessionId === sessionId &&
+              (legacy
+                ? args[1].externalGoalReply?.phase === "recording"
+                : args[1].goalLifecycle?.question?.answer)
+            ) {
+              failOnce = false;
+              throw new Error("controlled active question state write failure");
+            }
+            return write.apply(this, args);
+          });
+          const steers: string[] = [];
+          liveSession(svc, sessionId)!.steer = async (text) => {
+            steers.push(text);
+          };
+          try {
+            expect(await wireReply()).toMatchObject({ ok: false });
+            expect(failOnce).toBe(false);
+            expect(svc.getGoal(sessionId).openQuestion).toBe(question);
+          } finally {
+            fault.mockRestore();
+          }
+          const rows = rowsFor(requestId);
+          expect(rows).toHaveLength(1);
+          const receipt = { operationId: requestId, turnId: rows[0]!.id };
+          const claim = manager.readSessionState(sessionId)?.externalGoalReply;
+          if (legacy) expect(claim).toBeUndefined();
+          else
+            expect(claim).toMatchObject({
+              operationId: requestId,
+              runId: receipt.turnId,
+              phase: "recording",
+            });
+          hold.resolve();
+          await turn;
+          expect(svc.getGoal(sessionId).waitingForUser).toBe(question);
+          expect(steers).toHaveLength(0);
+          const rival = await host
+            .renderer(
+              "external/send",
+              {
+                sessionId,
+                text: "Disagree",
+                goalReplyKey: key,
+                clientMessageId: "desktop-later",
+              },
+              77,
+              () => {},
+            )
+            .catch(() => undefined);
+          expect(rival).toBeUndefined();
+          expect(rowsFor("desktop-later")).toHaveLength(0);
+          expect(
+            providerInputs.filter((input) => input.clientMessageId === "desktop-later"),
+          ).toHaveLength(0);
+          let retry = reply;
+          if (scenario === "running-partial-reconnect" || legacy) {
+            await svc.stop(sessionId, 77);
+            await host.close();
+            host = openHost(2);
+            const offline = new Promise<void>((resolve) =>
+              remote.once("viewer-offline", () => resolve()),
+            );
+            answeringPhone.ws.close();
+            await offline;
+            answeringPhone = await connect(phone.deviceId);
+            answeringPhone.send({ type: "session.select", sessionId, goalConsentId: "resumed" });
+            const reopened = await answeringPhone.wait(
+              "goal.consent.state",
+              (event) => !!event.consent,
+            );
+            expect(reopened.consent?.requestId).not.toBe(requestId);
+            expect(await wireReply()).toMatchObject({ ok: false });
+            retry = {
+              ...reply,
+              requestId: reopened.consent!.requestId,
+              selectionId: reopened.selectionId,
+            };
+          }
+          if (legacy) {
+            const inputsBeforeRetry = providerInputs.length;
+            for (const frame of [reply, retry, { ...retry, decision: "disagree" }]) {
+              const refused = await wireReply(frame);
+              expect(refused.ok).toBe(false);
+              expect(refused.receipt).toBeUndefined();
+            }
+            expect(rowsFor(requestId).map((row) => row.id)).toEqual([receipt.turnId]);
+            expect(rowsFor(retry.requestId)).toHaveLength(0);
+            expect(manager.readSessionState(sessionId)?.externalGoalReply).toBeUndefined();
+            expect(providerInputs).toHaveLength(inputsBeforeRetry);
+            expect(
+              providerInputs.filter(({ text }) => /^(Agree|Disagree)\b/.test(text)),
+            ).toHaveLength(0);
+            expect(steers).toHaveLength(0);
+            return;
+          }
+          const finished = Promise.withResolvers<void>();
+          const unblock = Promise.withResolvers<void>();
+          providerSend = async (cli, input) => {
+            if (input.clientMessageId !== requestId)
+              throw new Error("Unexpected provider operation");
+            await unblock.promise;
+            await (cli.registry as ToolRegistry).executeTool("complete_goal", {
+              goalId,
+              revision,
+              summary: "fixture",
+            });
+            finished.resolve();
+          };
+          try {
+            expect(await wireReply(retry)).toMatchObject({ ok: true, sessionId, receipt });
+            expect(await wireReply({ ...retry, decision: "disagree" })).toMatchObject({
+              ok: false,
+            });
+            expect(rowsFor(requestId).map((row) => row.id)).toEqual([receipt.turnId]);
+            expect(
+              providerInputs.filter((input) => input.clientMessageId === requestId),
+            ).toHaveLength(1);
+            expect(
+              streamEvents.filter(
+                (event) =>
+                  event.type === "session_user_message" && event.clientMessageId === requestId,
+              ),
+            ).toHaveLength(1);
+            expect(steers).toHaveLength(0);
+            unblock.resolve();
+            await finished.promise;
+          } finally {
+            unblock.resolve();
+          }
+          return;
+        }
+        if (scenario === "desktop-wins" || scenario === "revoked") {
+          answeringPhone.send(reply);
+          if (scenario === "desktop-wins") {
+            expect(svc.answerRunningGoal(sessionId, key, "Agree", 77, "desktop-answer")).toBe(true);
+          } else {
+            // Desktop explicitly clears the Goal while the phone still has
+            // its card. The network reply must lose the compare-and-set.
+            expect(
+              svc.deleteGoal(sessionId, { expectedGoalId: goalId, expectedRevision: revision }, 77)
+                .cleared,
+            ).toBe(true);
+          }
+          await answeringPhone.wait("goal.consent.state", (e) => e.consent === null);
+          expect(await answeringPhone.wait("goal.consent.result")).toMatchObject({ ok: false });
+          expect(
+            streamEvents
+              .filter((e) => e.type === "session_user_message" && e.text === "Agree")
+              .map((e) => e.text),
+          ).toEqual(scenario === "desktop-wins" ? ["Agree"] : []);
+          const answers = manager
+            .resume(sessionId)
+            .transcript.getEvents("message")
+            .filter((row) => row.data.content === "Agree");
+          expect(answers.map((row) => row.data.clientMessageId)).toEqual(
+            scenario === "desktop-wins" ? ["desktop-answer"] : [],
+          );
+          expect(providerInputs).toHaveLength(1);
+          return;
+        }
+        if (scenario === "late-owner") {
+          // This socket once held its own valid card. Switching away must
+          // retire that selection before its locally saved reply arrives.
+          observer.send({ type: "session.select", sessionId, goalConsentId: "old" });
+          const old = await observer.wait(
+            "goal.consent.state",
+            (e) => e.selectionId === "old" && !!e.consent,
+          );
+          const offset = observer.received.length;
+          observer.send({ type: "session.select", sessionId: other, goalConsentId: "switched" });
+          await observer.wait("permission.mode", (e) => e.sessionId === other, offset);
+          observer.send({
+            ...reply,
+            selectionId: old.selectionId,
+            requestId: old.consent!.requestId,
+          });
+          expect(
+            await observer.wait("goal.consent.result", (e) => e.selectionId === "old"),
+          ).toMatchObject({ ok: false });
+        }
+        if (scenario === "parked-revised" || scenario === "parked-disconnected") {
+          userStartCheck = async () => {
+            setupBlocked.resolve();
+            await releaseSetup.promise;
+          };
+          answeringPhone.send(reply);
+          await setupBlocked.promise;
+          if (scenario === "parked-revised") {
+            const updated = await svc.updateGoal(
+              sessionId,
+              {
+                paused: true,
+                expectedGoalId: goalId,
+                expectedRevision: revision,
+              },
+              77,
+            );
+            expect(updated).toMatchObject({ updated: true, revision: revision + 1 });
+            await answeringPhone.wait("goal.consent.state", (e) => e.consent === null);
+            releaseSetup.resolve();
+            expect(await answeringPhone.wait("goal.consent.result")).toMatchObject({ ok: false });
+            expect(manager.readSessionState(sessionId)?.goalLifecycle).toMatchObject({
+              phase: "paused",
+              revision: revision + 1,
+            });
+            expect(providerInputs).toHaveLength(2);
+            return;
+          }
+          const oldPhone = answeringPhone;
+          const offline = new Promise<void>((resolve) =>
+            remote.once("viewer-offline", () => resolve()),
+          );
+          oldPhone.ws.close();
+          await offline;
+          answeringPhone = await connect(oldPhone.deviceId);
+          answeringPhone.send({ type: "session.select", sessionId, goalConsentId: "reconnected" });
+          const open = await answeringPhone.wait("goal.consent.state", (e) => !!e.consent);
+          expect(open.consent).toMatchObject({ text: question, revision, goalId });
+          expect(open.consent?.requestId).not.toBe(requestId);
+          // Replay of the old frame on the new socket cannot admit the answer.
+          answeringPhone.send(reply);
+          expect(await answeringPhone.wait("goal.consent.result")).toMatchObject({ ok: false });
+          answeringPhone.send({
+            ...reply,
+            selectionId: open.selectionId,
+            requestId: open.consent!.requestId,
+          });
+          releaseSetup.resolve();
+          userStartCheck = undefined;
+          await answeringPhone.wait("goal.consent.result", (e) => e.ok);
+          expect(providerInputs.filter((input) => input.text.startsWith("Disagree"))).toHaveLength(
+            1,
+          );
+          expect(
+            streamEvents.filter((e) => e.type === "session_user_message" && e.text === "Disagree"),
+          ).toHaveLength(1);
+          return;
+        }
+        answeringPhone.send({ ...reply, revision: revision + 1 });
+        expect(await answeringPhone.wait("goal.consent.result")).toMatchObject({ ok: false });
+        if (scenario.startsWith("parked-main-cold-")) {
+          const inFlight = scenario === "parked-main-cold-inflight";
+          const duplicate = scenario !== "parked-main-cold-conflict";
+          const desktopEntered = Promise.withResolvers<void>();
+          const operationId = "desktop-main-shared-operation";
+          const text = "Reply accepted by Desktop during Main cold lookup";
+          const mainPreflightFinished = Promise.withResolvers<void>();
+          const resumeMain = Promise.withResolvers<void>();
+          const owner = { isDestroyed: () => false, webContents: { id: 77 } };
+          const main = createExternalRuntimeHostSubmission({
+            control: () => host.control,
+            mirror,
+            ownerWindow: () => owner as never,
+            sessions: manager,
+            initialContext: async () => {
+              mainPreflightFinished.resolve();
+              await resumeMain.promise;
+              return undefined;
+            },
+          });
+          const pending = main.run({
+            sessionId,
+            task: duplicate ? text : "Different input for the same operation",
+            displayText: text,
+            clientMessageId: operationId,
+            requireExisting: true,
+          });
+          try {
+            await Promise.race([
+              mainPreflightFinished.promise,
+              pending.then((result) => {
+                throw Error(JSON.stringify(result));
+              }),
+            ]);
+            const startRequest = {
+              ...request,
+              sessionId,
+              cwd,
+              mainRoot: cwd,
+              model: "consent-fixture",
+              modelKey,
+            };
+            providerSend = async (args) => {
+              desktopEntered.resolve();
+              if (inFlight) await hold.promise;
+              const goal = svc.getGoal(sessionId);
+              await (args.registry as ToolRegistry).executeTool("complete_goal", {
+                goalId: goal.goalId,
+                revision: goal.revision,
+                summary: "Desktop won the slot",
+              });
+            };
+            const started = await host.control.ensureContinuation(startRequest);
+            const input = { text, displayText: text, clientMessageId: operationId };
+            const delivery = host.control.send(
+              sessionId,
+              { ...input, submissionTarget: started.submissionTarget },
+              77,
+            );
+            if (inFlight) await desktopEntered.promise;
+            else {
+              expect((await delivery).ok).toBe(true);
+              await svc.stop(sessionId, 77);
+            }
+            const startsBeforeRetry = starts.length;
+            const releasesBeforeRetry = idleReleases.length;
+            resumeMain.resolve();
+            expect(await pending).toMatchObject(
+              inFlight
+                ? { ok: false, uncertain: true }
+                : duplicate
+                  ? { ok: true }
+                  : { ok: false, code: "EXTERNAL_RUNTIME_OPERATION_CONFLICT" },
+            );
+            expect(idleReleases).toHaveLength(releasesBeforeRetry);
+            hold.resolve();
+            const desktop = await delivery;
+            expect(desktop.ok).toBe(true);
+            const retry = await host.control.lookupSubmission(startRequest, input);
+            const answers = manager
+              .resume(sessionId)
+              .transcript.getEvents("message")
+              .filter((row) => row.data.clientMessageId === operationId);
+            expect(answers).toHaveLength(1);
+            expect(desktop.receipt).toEqual({ operationId, sessionId, turnId: answers[0]!.id });
+            expect(retry?.receipt).toEqual(desktop.receipt);
+            expect(providerInputs.filter((input) => input.text.startsWith(text))).toHaveLength(1);
+            expect(starts).toHaveLength(startsBeforeRetry);
+            await answeringPhone.wait("goal.consent.state", (e) => e.consent === null);
+            answeringPhone.send(reply);
+            expect(
+              await answeringPhone.wait(
+                "goal.consent.result",
+                (e) => e.requestId === requestId && !e.ok,
+              ),
+            ).toMatchObject({ ok: false });
+          } finally {
+            hold.resolve();
+            resumeMain.resolve();
+            await pending;
+          }
+          return;
+        }
+        if (scenario.startsWith("parked-claim-")) {
+          let siblingReply: typeof reply | undefined;
+          const writable = SessionManager.prototype as unknown as {
+            writeStateAtomically(
+              target: string,
+              state: SessionState,
+              label: string,
+              durable: boolean,
+            ): void;
+          };
+          const original = writable.writeStateAtomically;
+          let failClose = true;
+          const persist = spyOn(writable, "writeStateAtomically").mockImplementation(function (
+            ...args
+          ) {
+            const [, state, , durable] = args;
+            if (
+              failClose &&
+              state.sessionId === sessionId &&
+              durable &&
+              state.externalGoalReply?.phase === "accepted"
+            ) {
+              failClose = false;
+              throw new Error("fixture failed the durable Goal close write");
+            }
+            return original.apply(this, args);
+          });
+          const rows = () =>
+            manager
+              .resume(sessionId)
+              .transcript.getEvents()
+              .filter(
+                (event) =>
+                  event.type === "message" &&
+                  event.data.role === "user" &&
+                  event.data.clientMessageId === requestId,
+              );
+          const deliveries = () =>
+            providerInputs.filter((input) => input.text.startsWith("Disagree"));
+          async function submit(frame: typeof reply, client = answeringPhone) {
+            const offset = client.received.length;
+            client.send(frame);
+            return client.wait(
+              "goal.consent.result",
+              (e) => e.requestId === frame.requestId,
+              offset,
+            );
+          }
+          try {
+            expect(await submit(reply)).toMatchObject({ requestId, ok: false });
+            expect(failClose).toBe(false);
+            expect(rows()).toHaveLength(1);
+            expect(deliveries()).toHaveLength(0);
+            const staged = manager.readSessionState(sessionId)!;
+            expect(staged.outputRecoveryIncomplete).not.toBe(true);
+            expect(staged.goalLifecycle).toMatchObject({
+              phase: "waiting",
+              question: { text: question },
+              revision,
+            });
+            expect(staged.externalGoalReply).toMatchObject({
+              operationId: requestId,
+              runId: rows()[0]!.id,
+              phase: "recording",
+            });
+            expect(await submit({ ...reply, decision: "agree" } as typeof reply)).toMatchObject({
+              ok: false,
+            });
+            await expect(
+              svc.send(
+                sessionId,
+                {
+                  text: "Conflicting desktop answer",
+                  goalReplyKey: key,
+                },
+                77,
+              ),
+            ).rejects.toThrow("already recorded");
+            expect(rows()).toHaveLength(1);
+            if (scenario === "parked-claim-independent-views") {
+              observer.send({ type: "session.select", sessionId, goalConsentId: "second-view" });
+              const card = await observer.wait(
+                "goal.consent.state",
+                (e) => e.selectionId === "second-view" && !!e.consent,
+              );
+              expect(observer.deviceId).toBe(answeringPhone.deviceId);
+              expect(card.consent).toMatchObject({ goalId, revision, text: question });
+              expect(card.consent!.requestId).not.toBe(requestId);
+              siblingReply = {
+                ...reply,
+                selectionId: card.selectionId,
+                requestId: card.consent!.requestId,
+              };
+            }
+            if (siblingReply) {
+              const result = await submit(siblingReply, observer);
+              expect(result.ok).toBe(false);
+              expect(result.receipt).toBeUndefined();
+              expect(deliveries()).toHaveLength(0);
+            }
+            if (repairedHistory) {
+              const after = staged.externalGoalReply?.after;
+              expect(after).toBeDefined();
+              const suffix = readOutputJournal(sessionsRoot(), sessionId, { after });
+              expect(suffix).toMatchObject({ status: "ok", complete: true, historicalGap: true });
+              if (suffix.status !== "ok") throw new Error("Expected a verified Goal reply suffix");
+              expect(suffix.uncommittedTail).toBeUndefined();
+              expect(suffix.frames.map((frame) => [frame.runId, frame.event?.type])).toEqual([
+                [staged.runId, "session_user_message"],
+                [staged.runId, "session_started"],
+              ]);
+              if (scenario === "parked-claim-damaged-suffix") {
+                const path = join(
+                  sessionsRoot(),
+                  sessionId,
+                  staged.outputJournalBinding!.anchorName,
+                );
+                const bytes = readFileSync(path);
+                writeFileSync(path, bytes.subarray(0, bytes.length - 1));
+                expect(await submit(reply)).toMatchObject({ ok: false });
+                expect(await submit(reply)).toMatchObject({ ok: false });
+                expect(manager.readSessionState(sessionId)?.outputRecoveryIncomplete).toBe(true);
+                expect(rows()).toHaveLength(1);
+                expect(deliveries()).toHaveLength(0);
+                return;
+              }
+            }
+            if (scenario === "parked-claim-corrupt") {
+              // Lose the pinned journal, leaving the state and transcript intact.
+              rmSync(
+                join(
+                  sessionsRoot(),
+                  sessionId,
+                  staged.outputJournalBinding?.anchorName ?? "output-journal.jsonl",
+                ),
+              );
+              expect(await submit(reply)).toMatchObject({ ok: false });
+              expect(manager.readSessionState(sessionId)?.outputRecoveryIncomplete).toBe(true);
+              expect(await submit(reply)).toMatchObject({ ok: false });
+              expect(deliveries()).toHaveLength(0);
+              return;
+            }
+            if (scenario === "parked-claim-revised") {
+              expect(
+                await svc.updateGoal(
+                  sessionId,
+                  {
+                    paused: true,
+                    expectedGoalId: goalId,
+                    expectedRevision: revision,
+                  },
+                  77,
+                ),
+              ).toMatchObject({ updated: true });
+              await answeringPhone.wait("goal.consent.state", (e) => e.consent === null);
+              expect(await submit(reply)).toMatchObject({ ok: false });
+              expect(deliveries()).toHaveLength(0);
+              return;
+            }
+            if (scenario === "parked-claim-revoked") {
+              await setTrust(cwd, "untrusted");
+              expect(await submit(reply)).toMatchObject({ ok: false });
+              expect(deliveries()).toHaveLength(0);
+              return;
+            }
+            let retry = reply;
+            if (scenario === "parked-claim-reopen") {
+              // Drop both the recorder and socket. The new request token grants
+              // this same device access to its already staged operation.
+              await svc.stop(sessionId, 77);
+              await host.close();
+              host = openHost(2);
+              answeringPhone.ws.close();
+              answeringPhone = await connect(answeringPhone.deviceId);
+              answeringPhone.send({
+                type: "session.select",
+                sessionId,
+                goalConsentId: "recover-claim",
+              });
+              const reopened = await answeringPhone.wait("goal.consent.state", (e) => !!e.consent);
+              expect(reopened.consent?.requestId).not.toBe(requestId);
+              expect(await submit(reply)).toMatchObject({ ok: false });
+              retry = {
+                ...reply,
+                selectionId: reopened.selectionId,
+                requestId: reopened.consent!.requestId,
+              };
+            }
+            providerSend = async (args) => {
+              if (scenario === "parked-claim-unknown")
+                throw new Error("fixture lost the delivery result");
+              await hold.promise;
+              await (args.registry as ToolRegistry).executeTool("complete_goal", {
+                goalId,
+                revision,
+                summary: "Fixture finished",
+              });
+            };
+            expect(await submit(retry)).toMatchObject({ ok: true });
+            await answeringPhone.wait("goal.consent.state", (e) => e.consent === null);
+            expect(rows()).toHaveLength(1);
+            expect(deliveries()).toHaveLength(1);
+            expect(manager.readSessionState(sessionId)?.outputRecoveryIncomplete).not.toBe(true);
+            const receipt = { operationId: requestId, turnId: rows()[0]!.id, delivery: "unknown" };
+            if (siblingReply) {
+              const { selectionId } = siblingReply;
+              await observer.wait(
+                "goal.consent.state",
+                (e) => e.selectionId === selectionId && e.consent === null,
+              );
+              const result = await submit(siblingReply, observer);
+              expect(result.ok).toBe(false);
+              expect(result.receipt).toBeUndefined();
+            }
+            expect(await submit(retry)).toMatchObject({ ok: true, receipt });
+            expect(await submit({ ...retry, decision: "agree" } as typeof reply)).toMatchObject({
+              ok: false,
+            });
+            hold.resolve();
+            if (scenario !== "parked-claim-unknown") {
+              for (
+                let i = 0;
+                i < 100 &&
+                manager.readSessionState(sessionId)?.externalGoalReply?.phase !== "delivered";
+                i++
+              )
+                await Bun.sleep(5);
+              expect(await submit(retry)).toMatchObject({
+                ok: true,
+                receipt: { ...receipt, delivery: "delivered" },
+              });
+              if (siblingReply) {
+                const result = await submit(siblingReply, observer);
+                expect(result.ok).toBe(false);
+                expect(result.receipt).toBeUndefined();
+              }
+            } else {
+              // The unknown delivery is readable while the owner still holds
+              // the Session. Stopping this runtime also releases that owner.
+              await svc.stop(sessionId, 77);
+              expect(owner).toBeUndefined();
+              const stopped = await submit(retry);
+              expect(stopped.ok).toBe(false);
+              expect(stopped.receipt).toBeUndefined();
+            }
+            expect(rows()).toHaveLength(1);
+            expect(deliveries()).toHaveLength(1);
+          } finally {
+            persist.mockRestore();
+          }
+          return;
+        }
+        if (parked) {
+          if (scenario === "parked-provider-unknown") {
+            loseColdStartResult = true;
+            const offset = answeringPhone.received.length;
+            answeringPhone.send(reply);
+            expect(
+              await answeringPhone.wait("goal.consent.result", () => true, offset),
+            ).toMatchObject({ ok: false, requestId });
+            expect(owner).toBe(77); // Runtime started even though its caller lost the result.
+            expect(manager.readSessionState(sessionId)?.goalLifecycle).toMatchObject({
+              phase: "waiting",
+              question: { text: question },
+            });
+          }
+          // Force the original Host admission failure, then retry the exact
+          // same request without reselecting or manufacturing a new question.
+          userStartCheck = async () => {
+            throw new Error("fixture native start rejected");
+          };
+          const offset = answeringPhone.received.length;
+          answeringPhone.send(reply);
+          expect(
+            await answeringPhone.wait("goal.consent.result", () => true, offset),
+          ).toMatchObject({ ok: false, requestId });
+          expect(manager.readSessionState(sessionId)?.goalLifecycle).toMatchObject({
+            phase: "waiting",
+            waitKind: "user",
+            revision,
+            question: { text: question },
+          });
+          expect(
+            answeringPhone.received.slice(offset).some((e) => e.type === "goal.consent.state"),
+          ).toBe(false);
+          expect(providerInputs).toHaveLength(2);
+          expect(
+            streamEvents.some((e) => e.type === "session_user_message" && e.text === "Disagree"),
+          ).toBe(false);
+          userStartCheck = async () => {
+            setupBlocked.resolve();
+            await releaseSetup.promise;
+          };
+          // Keep the resumed provider open so the assertion proves the state
+          // is cleared on acceptance, independent of provider completion.
+          providerSend = async (args) => {
+            await hold.promise;
+            if (scenario === "parked-provider-unknown")
+              throw new Error("fixture lost provider start result after Host acceptance");
+            const goal = svc.getGoal(sessionId);
+            await (args.registry as ToolRegistry).executeTool("complete_goal", {
+              goalId: goal.goalId,
+              revision: goal.revision,
+              summary: "Fixture finished",
+            });
+          };
+        }
+        answeringPhone.send(reply);
+        answeringPhone.send(reply);
+        if (parked) {
+          await setupBlocked.promise;
+          competingDesktopReply = svc.send(
+            sessionId,
+            {
+              text: "Conflicting queued desktop reply",
+              goalReplyKey: key,
+            },
+            77,
+          );
+          void competingDesktopReply.catch(() => {});
+          releaseSetup.resolve();
+        }
+        await answeringPhone.wait("goal.consent.state", (e) => e.consent === null);
+        await answeringPhone.wait("goal.consent.result", (e) => e.ok);
+
+        if (parked) {
+          // An observer that lost the acceptance result sees the durable
+          // state on a fresh socket; even a replay there cannot submit again.
+          const rejoined = await connect(answeringPhone.deviceId);
+          rejoined.send({ type: "session.select", sessionId, goalConsentId: "after-accept" });
+          await rejoined.wait("permission.mode");
+          expect(rejoined.received.some((e) => e.type === "goal.consent.state" && e.consent)).toBe(
+            false,
+          );
+          rejoined.send(reply);
+          expect(await rejoined.wait("goal.consent.result")).toMatchObject({ ok: false });
+        }
+        const answer = parked ? "Disagree" : "Agree";
+        const replies = streamEvents.filter(
+          (e) => e.type === "session_user_message" && e.text === answer,
+        );
+        expect(replies).toHaveLength(1);
+        expect(() =>
+          svc.answerRunningGoal(sessionId, key, "conflicting Desktop answer", 77),
+        ).toThrow();
+        expect(providerInputs.filter((input) => input.text.includes(answer))).toHaveLength(
+          parked ? 1 : 0,
+        );
+        if (competingDesktopReply) {
+          hold.resolve();
+          if (scenario === "parked-provider-unknown") {
+            // The earlier reply already crossed Host acceptance. The next
+            // submit must still fail closed if the provider start was lost.
+            await expect(competingDesktopReply).resolves.toMatchObject({
+              ok: false,
+              reason: "model_error",
+            });
+            expect(
+              streamEvents.some(
+                (e) => e.type === "error" && String(e.error).includes("lost provider start result"),
+              ),
+            ).toBe(true);
+          } else {
+            await expect(competingDesktopReply).rejects.toThrow("no longer open");
+          }
+          expect(providerInputs.some((input) => input.text.includes("Conflicting queued"))).toBe(
+            false,
+          );
+        }
+      } finally {
+        for (const socket of sockets) socket.close();
+        initialCardReceived.resolve();
+        hold.resolve();
+        releaseSetup.resolve();
+        await turn?.catch(() => {});
+        await remote.stop();
+        await host.close();
+        __setTrustFileForTest(null);
+      }
+    },
+  );
+
   test("wait_for_user publishes no question when it cannot be persisted", async () => {
     const manager = new SessionManager();
     manager.create(request.cwd, "codex/test", "codex", request.sessionId, null, "desktop");
@@ -3244,7 +5099,7 @@ describe("ExternalRuntimeService", () => {
     const launch = { command: "/custom/version/bin/codex", env: { PATH: "/custom/version/bin" } };
     const cwdChecks: string[] = [];
     const svc = service({ external_agent_runtime: true }, undefined, {
-      prepareCodexLaunch: async (cwd: string) => {
+      prepareRuntimeLaunch: async (cwd: string) => {
         cwdChecks.push(cwd);
         return launch;
       },
@@ -3253,12 +5108,12 @@ describe("ExternalRuntimeService", () => {
     await svc.ensure(request);
     expect(cwdChecks).toEqual([request.cwd]);
     expect(starts).toHaveLength(1);
-    expect(starts[0]!.codexClient).toEqual(launch);
+    expect(starts[0]!.providerLaunch).toEqual(launch);
   });
 
   test("failed preflight never reserves a host session or starts a runtime", async () => {
     const svc = service({ external_agent_runtime: true }, undefined, {
-      prepareCodexLaunch: async () => {
+      prepareRuntimeLaunch: async () => {
         throw new Error("Codex CLI was not found");
       },
     });
@@ -3279,7 +5134,7 @@ describe("ExternalRuntimeService", () => {
       release = resolve;
     });
     const svc = service({ external_agent_runtime: true }, undefined, {
-      prepareCodexLaunch: async () => {
+      prepareRuntimeLaunch: async () => {
         entered();
         await gate;
         return { command: "/test/bin/codex", env: {} };
@@ -3359,7 +5214,7 @@ describe("ExternalRuntimeService", () => {
   test("failed replacement preflight preserves the existing live runtime", async () => {
     let fail = false;
     const svc = service({ external_agent_runtime: true }, undefined, {
-      prepareCodexLaunch: async () => {
+      prepareRuntimeLaunch: async () => {
         if (fail) throw new Error("Codex CLI was not found");
         return { command: "/test/bin/codex", env: {} };
       },
@@ -3389,7 +5244,7 @@ describe("ExternalRuntimeService", () => {
       });
       const svc = service(flags, undefined, {
         ownerAlive: () => !ownerClosed,
-        prepareCodexLaunch: async () => {
+        prepareRuntimeLaunch: async () => {
           if (blockPreflight) {
             entered();
             await gate;
@@ -3456,11 +5311,9 @@ describe("ExternalRuntimeService", () => {
     expect(starts[0]!.developerInstructions).toContain('DriveAgent with cli="codex"');
     // A worker inherits this session's level; telling the model to pick
     // acceptEdits is what left its Bash calls denied in non-interactive runs.
-    expect(starts[0]!.developerInstructions).toContain(
-      "omit permissionMode so the worker inherits",
-    );
+    expect(starts[0]!.developerInstructions).toContain("Omit permissionMode to inherit");
     expect(starts[0]!.developerInstructions).not.toContain('permissionMode="acceptEdits"');
-    expect(starts[0]!.developerInstructions).toContain("never launch codex exec");
+    expect(starts[0]!.developerInstructions).toContain("Use DriveAgent for other agent CLIs");
   });
 
   test.each(["claude-code", "codex"] as const)(
@@ -3519,10 +5372,10 @@ describe("ExternalRuntimeService", () => {
     const text = starts[0]!.developerInstructions as string;
     expect(text).toContain(loadSection("control-surfaces"));
     expect(text).toContain('DriveAgent with cli="claude"');
-    expect(text).toContain("this Claude Code runtime");
+    expect(text).toContain("Agent Runtime inside CodeShell");
     expect(text).not.toContain("Codex runtime");
     expect(text).not.toContain("in-app-browser plugin");
-    expect(text).toContain("never launch codex exec");
+    expect(text).toContain("Use DriveAgent for other agent CLIs");
     expect(text.endsWith("renderer ctx")).toBe(true);
   });
 
@@ -3637,7 +5490,12 @@ describe("ExternalRuntimeService", () => {
     async ({ permissionMode, planMode, claudeMode }) => {
       const svc = service({ external_agent_runtime: true, external_host_tools: true });
       await svc.start({ ...request, kind: "claude-code", permissionMode, planMode });
-      expect(starts[0]!.claudePermissionMode).toBe(claudeMode);
+      expect(
+        claudePermissionModeFor({
+          permissionMode: starts[0]!.nativePermissionMode,
+          planMode: starts[0]!.planMode,
+        }),
+      ).toBe(claudeMode);
     },
   );
 
@@ -4363,16 +6221,20 @@ describe("ExternalRuntimeService", () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
     await svc.start(request);
     const runtime = liveSession(svc, "sess-1") as unknown as {
-      send: (input: { text: string }) => Promise<{ done: Promise<void> }>;
+      send: (
+        input: { text: string },
+        onEvent?: (event: StreamEvent) => void,
+      ) => Promise<{ done: Promise<void> }>;
     };
     const sent: string[] = [];
     let finishFirst!: () => void;
     const firstDone = new Promise<void>((resolve) => {
       finishFirst = resolve;
     });
-    runtime.send = async (input) => {
+    runtime.send = async (input, onEvent) => {
       sent.push(input.text);
-      return { done: input.text === "first" ? firstDone : Promise.resolve() };
+      const done = input.text === "first" ? firstDone : Promise.resolve();
+      return { done: done.then(() => onEvent?.({ type: "turn_complete", reason: "completed" })) };
     };
 
     const first = svc.send("sess-1", "first");
@@ -4429,16 +6291,20 @@ describe("ExternalRuntimeService", () => {
     ).toBe(true);
 
     const runtime = liveSession(svc, "sess-1") as unknown as {
-      send: (input: { text: string; injected?: boolean }) => Promise<{ done: Promise<void> }>;
+      send: (
+        input: { text: string; injected?: boolean },
+        onEvent?: (event: StreamEvent) => void,
+      ) => Promise<{ done: Promise<void> }>;
     };
     const sent: Array<{ text: string; injected?: boolean }> = [];
     let finishFirst!: () => void;
     const firstDone = new Promise<void>((resolve) => {
       finishFirst = resolve;
     });
-    runtime.send = async (input) => {
+    runtime.send = async (input, onEvent) => {
       sent.push(input);
-      return { done: input.text === "launch background review" ? firstDone : Promise.resolve() };
+      const done = input.text === "launch background review" ? firstDone : Promise.resolve();
+      return { done: done.then(() => onEvent?.({ type: "turn_complete", reason: "completed" })) };
     };
 
     const launching = svc.send("sess-1", "launch background review");
@@ -4486,11 +6352,12 @@ describe("ExternalRuntimeService", () => {
     expect(listener).toBeUndefined();
   });
 
-  test("a provider turn with no terminal callback is completed only once", async () => {
+  test("a provider turn with no terminal callback records one unknown outcome", async () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
     await svc.start(request);
 
     emitted.length = 0;
+    providerOmitsTerminal = true;
     const outcome = await svc.send("sess-1", "completed without callback");
     expect(emitted).toEqual([
       { sessionId: "sess-1", type: "session_started", eventSessionId: "sess-1" },
@@ -4499,7 +6366,7 @@ describe("ExternalRuntimeService", () => {
     emitted.length = 0;
     await svc.stop("sess-1");
 
-    expect(outcome).toMatchObject({ ok: true, reason: "completed", streamed: true });
+    expect(outcome).toMatchObject({ ok: false, reason: "replay_incomplete", streamed: true });
     expect(emitted).toEqual([]);
   });
 
@@ -4773,6 +6640,96 @@ describe("ExternalRuntimeService", () => {
     await svc.stopAll();
   });
 
+  test("queued input keeps its selected digital human across ensure and submit", async () => {
+    const svc = service({ external_agent_runtime: true, external_host_tools: true });
+    const { methods: commands } = createExternalRuntimeCommands(svc);
+    for (const name of ["reviewer", "writer"]) {
+      saveWorkspaceProfile({
+        name,
+        label: name,
+        basePreset: "general",
+        mainInstruction: "Role " + name,
+      });
+    }
+    const roles: string[] = [];
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    providerSend = async (args, input) => {
+      roles.push(args.developerInstructions!.includes("Role writer") ? "writer" : "reviewer");
+      if (input.text === "first") {
+        entered.resolve();
+        await release.promise;
+      }
+    };
+    const id = request.sessionId;
+    try {
+      const reviewer = await commands.ensure({ ...request, workspaceProfile: "reviewer" });
+      const first = svc.send(id, { text: "first", clientMessageId: "first" }, 77);
+      await entered.promise;
+      const queued = svc
+        .send(id, { text: "queued", clientMessageId: "queued" }, 77)
+        .catch((error: unknown) => error);
+      const writer = await commands.ensure({ ...request, workspaceProfile: "writer" });
+      release.resolve();
+      await first;
+      expect(await queued).toMatchObject({ code: "EXTERNAL_RUNTIME_TARGET_CHANGED" });
+      await expect(
+        commands.send(
+          id,
+          {
+            text: "after ensure",
+            clientMessageId: "stale",
+            submissionTarget: reviewer.submissionTarget,
+          },
+          77,
+        ),
+      ).rejects.toMatchObject({ code: "EXTERNAL_RUNTIME_TARGET_CHANGED" });
+      const renderer = createExternalRendererCommands({
+        externalRuntimeControl: () => ({ ...commands, send: svc.sendWithHooks.bind(svc) }),
+        externalRuntimeMirror: mirrorOf(svc),
+      });
+      expect(
+        await renderer(
+          "external/send",
+          {
+            sessionId: id,
+            text: "old renderer selection",
+            clientMessageId: "stale-renderer",
+            submissionTarget: reviewer.submissionTarget,
+          },
+          77,
+          () => {},
+        ),
+      ).toMatchObject({ ok: false, code: "EXTERNAL_RUNTIME_TARGET_CHANGED" });
+      expect(roles).toEqual(["reviewer"]);
+
+      const replacement = await commands.ensure({
+        ...request,
+        workspaceProfile: "writer",
+        developerInstructions: "updated instructions",
+      });
+      expect(replacement.runtimeEpoch).not.toBe(writer.runtimeEpoch);
+      expect(replacement.submissionTarget).toBe(writer.submissionTarget);
+      const input = {
+        text: "valid",
+        clientMessageId: "same",
+        submissionTarget: writer.submissionTarget,
+      };
+      const sent = await commands.send(id, input, 77);
+      expect(sent.reason).toBe("completed");
+      expect(await commands.send(id, input, 77)).toEqual(sent);
+      expect(roles).toEqual(["reviewer", "writer"]);
+      const users = new SessionManager()
+        .resume(id)
+        .transcript.getEvents("message")
+        .filter(({ data }) => data.role === "user");
+      expect(users.map(({ data }) => data.clientMessageId)).toEqual(["first", "same"]);
+    } finally {
+      release.resolve();
+      await svc.stopAll();
+    }
+  });
+
   test("an unavailable digital human fails the start instead of widening to the default", async () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
     await expect(svc.ensure({ ...request, workspaceProfile: "missing-human" })).rejects.toThrow(
@@ -5012,7 +6969,7 @@ describe("ExternalRuntimeService", () => {
     let failPreflight = false;
     const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
       backgroundWork: background.delivery,
-      prepareCodexLaunch: async () => {
+      prepareRuntimeLaunch: async () => {
         if (failPreflight) throw new Error("replacement preflight failed");
         return { command: "/test/bin/codex" };
       },
@@ -5057,7 +7014,7 @@ describe("ExternalRuntimeService", () => {
           backgroundJobRegistry.dropForSession(id);
         },
       },
-      prepareCodexLaunch: async () => {
+      prepareRuntimeLaunch: async () => {
         if (blocked) {
           prepared();
           await gate;
@@ -5374,7 +7331,7 @@ test("a captured old provider sink cannot enter the next run or its journal", as
   await svc.stopAll();
 });
 
-test("duplicate and conflicting client IDs reject without poisoning healthy output or blocking a new ID", async () => {
+test("duplicate client IDs return the original receipt while conflicting inputs leave healthy output unchanged", async () => {
   const svc = service({ external_agent_runtime: true, external_host_tools: true });
   await svc.start(request);
   const first = svc.send(request.sessionId, { text: "original", clientMessageId: "same" });
@@ -5382,11 +7339,11 @@ test("duplicate and conflicting client IDs reject without poisoning healthy outp
     text: "original",
     clientMessageId: "same",
   });
-  const rejectedDuplicate = expect(queuedDuplicate).rejects.toThrow(/already recorded/);
-  await expect(first).resolves.toMatchObject({ ok: true });
+  const original = await first;
+  expect(original).toMatchObject({ ok: true });
   const file = join(testHome, "sessions", request.sessionId, "output-journal.jsonl");
   const before = readFileSync(file);
-  await rejectedDuplicate;
+  expect(await queuedDuplicate).toEqual(original);
   await expect(
     svc.send(request.sessionId, { text: "different payload", clientMessageId: "same" }),
   ).rejects.toThrow(/already recorded/);
@@ -5403,6 +7360,59 @@ test("duplicate and conflicting client IDs reject without poisoning healthy outp
   ).resolves.toMatchObject({ ok: true });
   expect(providerInputs).toHaveLength(2);
   await svc.stopAll();
+});
+
+test("operation receipts preserve 40000 characters, Goal input and the target across a cold reopen", async () => {
+  const svc = service({ external_agent_runtime: true, external_host_tools: true });
+  const input = { text: "original", operationId: "stable" };
+  const text = "x".repeat(40_000);
+  providerSend = async ({ hooks }) => hooks.onEvent?.({ type: "text_delta", text });
+  try {
+    await svc.ensure(request);
+    const original = await svc.send(request.sessionId, input);
+    expect(original.text).toBe(text);
+    expect(original.receipt).toMatchObject({
+      operationId: input.operationId,
+      sessionId: request.sessionId,
+    });
+    expect(original.receipt?.turnId).toBeTruthy();
+    expect(await svc.send(request.sessionId, input)).toEqual(original);
+    await svc.stop(request.sessionId);
+    await svc.ensureContinuation(request);
+    expect(await svc.send(request.sessionId, input)).toEqual(original);
+    await expect(
+      svc.send(request.sessionId, { ...input, goal: "Different objective" }),
+    ).rejects.toMatchObject({ code: "EXTERNAL_RUNTIME_OPERATION_CONFLICT" });
+    await svc.ensure({ ...request, model: "another" });
+    await expect(svc.send(request.sessionId, input)).rejects.toMatchObject({
+      code: "EXTERNAL_RUNTIME_OPERATION_CONFLICT",
+    });
+    expect(providerInputs).toHaveLength(1);
+  } finally {
+    await svc.stopAll();
+  }
+});
+
+test("large receipts reference the original run without truncating the returned answer", async () => {
+  const svc = service({ external_agent_runtime: true, external_host_tools: true });
+  const text = "x".repeat(270_000);
+  const input = { text: "large result", clientMessageId: "large" };
+  providerSend = async ({ hooks }) => {
+    for (let i = 0; i < text.length; i += 8_000)
+      hooks.onEvent?.({ type: "text_delta", text: text.slice(i, i + 8_000) });
+  };
+  try {
+    await svc.ensure(request);
+    const original = await svc.send(request.sessionId, input);
+    expect(original).toMatchObject({ reason: "completed", receipt: { outputReferenced: true } });
+    expect(original.text).toBeUndefined();
+    await svc.stop(request.sessionId);
+    await svc.ensureContinuation(request);
+    expect(await svc.send(request.sessionId, input)).toEqual(original);
+    expect(providerInputs).toHaveLength(1);
+  } finally {
+    await svc.stopAll();
+  }
 });
 
 test("a provider start failure rejects queued reuse without marking a healthy journal incomplete", async () => {
@@ -5841,8 +7851,8 @@ describe("a paused Goal, a working session, and replaced runtimes", () => {
       77,
     );
     const replacement = svc.start({ ...request, developerInstructions: "new instructions" });
-    release();
     await replacement;
+    release();
     expect((await first).reason).toBe("aborted_streaming");
     expect(await queued).toMatchObject({ ok: true, reason: "completed" });
     expect(starts).toHaveLength(2);
@@ -5857,6 +7867,34 @@ describe("a paused Goal, a working session, and replaced runtimes", () => {
     await svc.stopAll();
   });
 
+  test.each([{ kind: "claude-code" as const }, { model: "another-model" }])(
+    "a changed delivery target rejects the old queued submission (%j)",
+    async (change) => {
+      const svc = service(flags);
+      await svc.ensure(request);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      providerSend = async () => {
+        entered.resolve();
+        await release.promise;
+      };
+      const first = svc.send(request.sessionId, { text: "first" }, 77);
+      await Promise.race([first, entered.promise]);
+      const queued = svc.send(request.sessionId, "queued", 77);
+      const settled = queued.catch((error: unknown) => error);
+      try {
+        await svc.ensure({ ...request, ...change });
+        release.resolve();
+        await first;
+        expect(await settled).toMatchObject({ code: "EXTERNAL_RUNTIME_TARGET_CHANGED" });
+        expect(providerInputs.map(({ text }) => text)).toEqual(["first"]);
+      } finally {
+        release.resolve();
+        await svc.stopAll();
+      }
+    },
+  );
+
   test("a turn queued behind a stopped runtime still fails, naming the stop", async () => {
     const svc = service(flags);
     await svc.start(request);
@@ -5869,12 +7907,19 @@ describe("a paused Goal, a working session, and replaced runtimes", () => {
     };
     const first = svc.send(request.sessionId, { text: "正在跑的一轮" }, 77);
     await running;
-    const queued = svc.send(request.sessionId, { text: "排队中的一轮" }, 77);
-    const stopping = svc.stop(request.sessionId, 77);
-    release();
-    await stopping;
-    await first;
-    await expect(queued).rejects.toThrow(/replaced before its queued turn/);
+    const queued = svc
+      .send(request.sessionId, { text: "排队中的一轮" }, 77)
+      .catch((error: unknown) => error);
+    try {
+      await svc.stop(request.sessionId, 77);
+      expect(await queued).toMatchObject({
+        code: "EXTERNAL_RUNTIME_SUBMISSION_STOPPED",
+        message: expect.stringContaining("replaced before its queued turn"),
+      });
+    } finally {
+      release();
+      await first;
+    }
     expect(providerInputs).toHaveLength(1);
   });
 

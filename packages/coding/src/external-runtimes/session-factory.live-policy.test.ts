@@ -73,7 +73,7 @@ const config = name => {
 let turn = 0;
 createInterface({ input: process.stdin }).on("line", line => {
   const request = JSON.parse(line);
-  if (request.method === "initialize") return send({ id: request.id, result: {} });
+  if (request.method === "initialize") return send({ id: request.id, result: { capabilities: { toolResultImages: true } } });
   if (request.method === "thread/start") return send({ id: request.id, result: { thread: { id: "policy-thread" } } });
   if (request.method !== "turn/start") return;
   const id = "policy-turn-" + ++turn;
@@ -96,11 +96,12 @@ createInterface({ input: process.stdin }).on("line", line => {
 import { readFileSync, writeFileSync } from "node:fs";
 const send = value => process.stdout.write(JSON.stringify(value) + "\\n");
 ${probe}
-readFileSync(0, "utf8");
+const input = readFileSync(0, "utf8");
 const argv = process.argv.slice(2);
 const config = JSON.parse(readFileSync(argv[argv.indexOf("--mcp-config") + 1], "utf8"));
 const entry = config.mcpServers.codeshell_tools;
-send({ type: "system", subtype: "init", session_id: "policy-session" });
+send({ type: "system", subtype: "init", session_id: "policy-session",
+  capabilities: input.includes("Omit capability declaration") ? { releaseIdle: true } : { toolResultImages: true } });
 await probe(entry.url, entry.headers.Authorization);
 send({ type: "result", subtype: "success", is_error: false });
 `,
@@ -190,3 +191,49 @@ test.each(["codex", "claude-code"] as const)(
     }
   },
 );
+
+test("successive Claude processes renegotiate actual MCP pixels within the narrowed Host grant", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "codeshell-claude-process-capabilities-"));
+  directories.push(directory);
+  const responseFile = join(directory, "responses.json");
+  let authorized = true;
+  const session = await startExternalRuntimeSession({
+    kind: "claude-code",
+    cwd: directory,
+    businessSessionId: "per-process-hello",
+    registry: new ToolRegistry({ builtinTools: ["browser_observe"] }),
+    permissionMode: "default",
+    settingsScope: "full",
+    presetRules: [{ tool: "browser_observe", decision: "allow" }],
+    projectTrusted: true,
+    planMode: false,
+    visibility: { cwd: directory, hasGoal: false, host: "desktop", isSubAgent: false },
+    getRuntimeAuthorization: () => ({ toolResultImages: authorized }),
+    contextOverrides: {
+      browser: {
+        screenshot: async () => ({
+          ok: true,
+          base64: Buffer.from("fixture pixels").toString("base64"),
+          mediaType: "image/png",
+        }),
+      } as never,
+    },
+    ...runtimeFixture("claude-code", directory, responseFile),
+  });
+  sessions.push(session);
+  for (const [text, allow, expected] of [
+    ["Declare image capability", true, true],
+    ["Omit capability declaration", true, false],
+    ["Redeclare image capability", true, true],
+    ["Host narrows images", false, false],
+    ["The narrowed session remains text-only", true, false],
+  ] as const) {
+    authorized = allow;
+    await (
+      await session.send({ text })
+    ).done;
+    const [, observed] = JSON.parse(readFileSync(responseFile, "utf8")) as ProbeResponse[];
+    expect(observed!.result.content!.some((part) => part.type === "image")).toBe(expected);
+    expect(session.capabilities?.toolResultImages).toBe(expected);
+  }
+});

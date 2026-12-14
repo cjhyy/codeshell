@@ -3,11 +3,14 @@ import { readFileSync, statSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { codeShellHome, logger, normalizeCwdPath } from "@cjhyy/code-shell-core/extension";
+import type { ExternalRuntimeKind } from "../external-runtimes/registry/descriptor.js";
 
 export type ExternalAgentCli = "claude" | "codex";
 
 export interface ExternalAgentSessionBinding {
   cli: ExternalAgentCli;
+  /** Durable runtime identity; cli remains the executable namespace. */
+  runtimeId?: ExternalRuntimeKind;
   sessionId: string;
   codeShellSessionId?: string;
   cwd: string;
@@ -24,7 +27,7 @@ export interface ExternalAgentSessionBinding {
 
 export type ExternalAgentSessionRecord = Omit<
   ExternalAgentSessionBinding,
-  "createdAt" | "lastUsedAt" | "updatedAt"
+  "runtimeId" | "createdAt" | "lastUsedAt" | "updatedAt"
 > & {
   /** Omitted optional fields are retained; explicitly undefined fields are cleared. */
   createdAt?: number;
@@ -224,7 +227,7 @@ function mergeBinding(
   existing?: ExternalAgentSessionBinding,
 ): ExternalAgentSessionBinding {
   const now = binding.lastUsedAt ?? binding.updatedAt ?? Date.now();
-  const optional = <K extends keyof ExternalAgentSessionBinding>(key: K) =>
+  const optional = <K extends keyof ExternalAgentSessionRecord>(key: K) =>
     Object.hasOwn(binding, key) ? binding[key] : existing?.[key];
   const codeShellSessionId = optional("codeShellSessionId");
   const workspaceRoot = optional("workspaceRoot");
@@ -234,6 +237,7 @@ function mergeBinding(
   const isolation = optional("isolation");
   return {
     cli: binding.cli,
+    runtimeId: runtimeIdForCli(binding.cli),
     sessionId: binding.sessionId,
     ...(codeShellSessionId ? { codeShellSessionId } : {}),
     cwd: normalizeCwdPath(binding.cwd),
@@ -254,6 +258,7 @@ function normalizeBinding(binding: ExternalAgentSessionBinding): ExternalAgentSe
   const createdAt = finiteTimestamp(binding.createdAt) ?? lastUsedAt;
   return {
     ...binding,
+    runtimeId: runtimeIdForCli(binding.cli),
     cwd: normalizeCwdPath(binding.cwd),
     ...(binding.workspaceRoot ? { workspaceRoot: normalizeCwdPath(binding.workspaceRoot) } : {}),
     ...(binding.worktreePath ? { worktreePath: normalizeCwdPath(binding.worktreePath) } : {}),
@@ -282,11 +287,27 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
 }
 
+function runtimeIdForCli(cli: ExternalAgentCli): ExternalRuntimeKind {
+  return cli === "claude" ? "claude-code" : "codex";
+}
+
 function isBinding(value: unknown): value is ExternalAgentSessionBinding {
   if (!value || typeof value !== "object") return false;
   const v = value as Partial<ExternalAgentSessionBinding>;
+  if (v.cli !== "claude" && v.cli !== "codex") {
+    logger.warn("external_agent_session_store.unknown_runtime", { cat: "cc" });
+    return false;
+  }
+  const id: unknown = v.runtimeId;
+  if (
+    id !== undefined &&
+    id !== runtimeIdForCli(v.cli) &&
+    !(id === "claude" && v.cli === "claude")
+  ) {
+    logger.warn("external_agent_session_store.unknown_runtime", { cat: "cc" });
+    return false;
+  }
   return (
-    (v.cli === "claude" || v.cli === "codex") &&
     typeof v.sessionId === "string" &&
     v.sessionId.length > 0 &&
     typeof v.cwd === "string" &&

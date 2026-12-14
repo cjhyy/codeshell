@@ -136,6 +136,12 @@ export interface BrowserActivityPage {
 
 export type MobileClientEvent =
   | {
+      type: "session.v2.read";
+      requestId: string;
+      method: import("./session-v2.js").MobileSessionReadMethod;
+      params: Record<string, unknown>;
+    }
+  | {
       type: "push.set";
       requestId: string;
       refresh?: true;
@@ -167,7 +173,13 @@ export type MobileClientEvent =
       mime: string;
       size: number;
     }
-  | { type: "session.select"; sessionId: string; recoveryId?: string }
+  | {
+      type: "session.select";
+      sessionId: string;
+      recoveryId?: string;
+      /** Opt in to scoped, actionable external Goal consent for this selection. */
+      goalConsentId?: string;
+    }
   | { type: "session.recovery.cancel" }
   | {
       type: "session.historyView";
@@ -258,6 +270,7 @@ export type MobileClientEvent =
   // ── Sessions: see every desktop session, open its history, drive it ──────
   | {
       type: "session.list";
+      legacyOnly?: true;
       requestId?: string;
       cursor?: string;
       /** Listing filter only: selected project roots, including descendant workspaces. */
@@ -302,6 +315,15 @@ export type MobileClientEvent =
       addStopBlocks?: number;
     }
   | { type: "goal.get"; sessionId: string; requestId: string }
+  | {
+      type: "goal.consent.reply";
+      sessionId: string;
+      selectionId: string;
+      requestId: string;
+      goalId: string;
+      revision: number;
+      decision: "agree" | "disagree";
+    }
   | {
       type: "goal.update";
       sessionId: string;
@@ -350,6 +372,18 @@ export type MobileClientEvent =
       cursor?: string;
       limit?: number;
       requestId?: string;
+    }
+  /** One bounded chunk of a room tool result referenced by a message's `detail`. */
+  | {
+      type: "room.itemDetail";
+      roomId: string;
+      detailId: string;
+      toolId: string;
+      /** `text`, or the index of a file's diff in `detail.files`. */
+      part: "text" | number;
+      /** UTF-8 byte offset from a previous chunk's `nextOffset`; 0 to start. */
+      offset?: number;
+      requestId: string;
     }
   // ── CC Room (external claude CLI / codex sessions, per-project) ───────
   //   `kind` selects which CLI to probe/list/open/read (defaults to
@@ -499,9 +533,24 @@ export interface CcTranscriptSnapshot {
   /** Transcript index of messages[0] (pages back via ccRoom.readHistory.before). */
   startIndex?: number;
   roomCursor: number;
+  /** Host-only Claude notices/errors and refused Codex turns, in room sequence order. */
+  roomActivity?: {
+    seq: number;
+    ts: number;
+    from: "user" | "system";
+    type: "text" | "error" | "status";
+    text?: string;
+    summary?: string;
+    reason?: "thread_occupied";
+    attachments?: Array<{ name: string; mime?: string; size: number; path: string }>;
+  }[];
 }
 
 export type MobileServerEvent =
+  | ({
+      type: "session.v2.reply";
+      requestId: string;
+    } & import("./session-v2.js").MobileSessionReadReply)
   | { type: "push.state"; requestId: string; state: "enabled" | "disabled" | "failed" }
   | {
       type: "session.historyView";
@@ -527,6 +576,9 @@ export type MobileServerEvent =
   | {
       type: "auth.ok";
       host?: { environmentId: string; name: string };
+      /** Durable session service identity, offered only by the authenticated Host. */
+      sessionReadHostId?: string;
+      workAttachmentUploads?: 1;
       device: TrustedDevicePublic;
       capabilities?: {
         fileAttachments?: 1;
@@ -540,6 +592,7 @@ export type MobileServerEvent =
         browserActivity?: 1;
         turnQueue?: 1;
         goalControls?: 1;
+        externalGoalConsent?: 1;
         /** room.create echoes requestId on its room.opened / room.error. */
         roomCreate?: 1;
       };
@@ -576,6 +629,7 @@ export type MobileServerEvent =
         browserActivity?: 1;
         turnQueue?: 1;
         goalControls?: 1;
+        externalGoalConsent?: 1;
         /** room.create echoes requestId on its room.opened / room.error. */
         roomCreate?: 1;
       };
@@ -756,6 +810,21 @@ export type MobileServerEvent =
       }>;
       message?: string;
     }
+  | {
+      type: "goal.consent.state";
+      sessionId: string;
+      selectionId: string;
+      consent: { requestId: string; goalId: string; revision: number; text: string } | null;
+    }
+  | {
+      type: "goal.consent.result";
+      sessionId: string;
+      selectionId: string;
+      requestId: string;
+      ok: boolean;
+      /** Proof of Host acceptance for the selected reply, scoped by the enclosing Session. */
+      receipt?: { operationId: string; turnId: string; delivery: "delivered" | "unknown" };
+    }
   | { type: "goal.extended"; sessionId: string; requestId?: string; ok: boolean; message?: string }
   | {
       type: "goal.cleared";
@@ -793,6 +862,20 @@ export type MobileServerEvent =
       latestSeq: number;
       page?: { snapshotId: string; throughSeq: number; nextCursor?: string; complete: boolean };
       requestId?: string;
+    }
+  | {
+      type: "room.itemDetail.ok";
+      roomId: string;
+      requestId: string;
+      detailId: string;
+      part: "text" | number;
+      offset: number;
+      /** Absent on the last chunk. */
+      nextOffset?: number;
+      /** Stored body size; `originalBytes > bytes` means it was kept truncated. */
+      bytes: number;
+      originalBytes: number;
+      text: string;
     }
   | { type: "room.closed"; roomId: string }
   | { type: "room.recovery"; roomId: string; message: string }

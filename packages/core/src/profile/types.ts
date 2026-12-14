@@ -5,10 +5,11 @@
  * 设计稿：docs/superpowers/specs/2026-07-15-workspace-profile-design.md
  */
 import { z } from "zod";
+import { WORKSPACE_PROFILE_NAME_RE } from "../session/profile-choice.js";
 import { ProfileSourceAccessSchema } from "../utils/source-bindings.js";
+import { permissionModes } from "../permission-mode.js";
 
-/** 目录名即机器标识：小写字母/数字开头，可含 - _，防路径逃逸。 */
-export const WORKSPACE_PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+export { WORKSPACE_PROFILE_NAME_RE };
 
 /**
  * `owner/repo`。收紧到 GitHub 允许的字符集，且两段都不能以 `-`/`.` 开头 ——
@@ -102,6 +103,20 @@ export type SkillRequirement = z.infer<typeof skillRequirementSchema>;
 export type ToolRequirement = z.infer<typeof toolRequirementSchema>;
 export type WorkspaceProfileRequirements = z.infer<typeof WorkspaceProfileRequirementsSchema>;
 
+/**
+ * Preferred execution base: a runtime id from the existing runtime directory
+ * ("native" for CodeShell's own engine), optionally a model and effort. Only a
+ * preference — a Session's explicit model wins, and an unavailable choice is an
+ * error, never silently substituted.
+ */
+const workspaceProfileRuntimeSchema = z
+  .object({
+    id: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
+    model: z.string().min(1).max(200).optional(),
+    effort: z.enum(["low", "medium", "high", "xhigh"]).optional(),
+  })
+  .strict();
+
 export const WorkspaceProfileSchema = z.object({
   name: z.string().regex(WORKSPACE_PROFILE_NAME_RE),
   label: z.string().min(1).max(WORKSPACE_PROFILE_LIMITS.label),
@@ -131,6 +146,15 @@ export const WorkspaceProfileSchema = z.object({
   /** true → 挂载 profiles/<name>/ 为第二记忆层（跟数字人走）。 */
   portableMemory: z.boolean().default(false),
   version: z.string().max(WORKSPACE_PROFILE_LIMITS.version).optional(),
+  /** Locally approved execution preference (set by the local editor only). */
+  runtime: workspaceProfileRuntimeSchema.optional(),
+  /** Runtime suggested by an imported definition; inert until the user approves it. */
+  runtimeHint: workspaceProfileRuntimeSchema.optional(),
+  /**
+   * Narrow-only permission ceiling. A run whose permission mode is not provably
+   * within it is refused (see permission-ceiling.ts); it never grants anything.
+   */
+  permissionCeiling: z.enum(permissionModes).optional(),
 });
 
 export type WorkspaceProfile = z.infer<typeof WorkspaceProfileSchema>;

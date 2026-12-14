@@ -1,15 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { buildHostLoopbackReply } from "../host-loopback-reply.js";
 import {
   parseBrowserActionLine,
-  buildBrowserActionReply,
   parseCredentialActionLine,
-  buildCredentialActionReply,
   parseWorkspaceActionLine,
-  buildWorkspaceActionReply,
   parsePanelActionLine,
-  buildPanelActionReply,
   parseHostActionLine,
-  buildHostActionReply,
 } from "./intercept";
 
 const browserActionLine = (args: Record<string, unknown>, requestId = "rq1", sessionId = "s1") =>
@@ -82,7 +78,7 @@ describe("parseBrowserActionLine", () => {
     const parsed = parseBrowserActionLine(JSON.stringify(message))!;
     expect(parsed.request).toMatchObject({ cursor: "target:g1:page:12000", maxChars: 8000 });
     expect(parsed.childHost).toMatchObject({ sourceSessionId: "child-a", bindingId: "binding-1" });
-    expect(JSON.parse(buildBrowserActionReply(parsed, "{}")).params).toMatchObject({
+    expect(JSON.parse(buildHostLoopbackReply(parsed, "{}")).params).toMatchObject({
       sessionId: "s1",
       requestId: "rq1",
       connectionId: "host-a",
@@ -148,10 +144,10 @@ describe("parseBrowserActionLine", () => {
   });
 });
 
-describe("buildBrowserActionReply", () => {
+describe("browser action reply", () => {
   test("wraps the result json in an agent/approve resolving the requestId", () => {
     const parsed = { sessionId: "s1", requestId: "rq1", request: { action: "snapshot" as const } };
-    const reply = JSON.parse(buildBrowserActionReply(parsed, '{"ok":true}'));
+    const reply = JSON.parse(buildHostLoopbackReply(parsed, '{"ok":true}'));
     expect(reply.method).toBe("agent/approve");
     expect(reply.params.sessionId).toBe("s1");
     expect(reply.params.requestId).toBe("rq1");
@@ -238,7 +234,7 @@ describe("parseCredentialActionLine", () => {
   });
 });
 
-describe("buildCredentialActionReply", () => {
+describe("credential action reply", () => {
   test("wraps the result json in an agent/approve resolving the requestId", () => {
     const parsed = {
       sessionId: "s2",
@@ -247,7 +243,7 @@ describe("buildCredentialActionReply", () => {
       credentialId: "id",
       credentialScope: "full" as const,
     };
-    const reply = JSON.parse(buildCredentialActionReply(parsed, '{"ok":true,"count":3}'));
+    const reply = JSON.parse(buildHostLoopbackReply(parsed, '{"ok":true,"count":3}'));
     expect(reply.method).toBe("agent/approve");
     expect(reply.params.requestId).toBe("rq2");
     expect(reply.params.decision).toEqual({ approved: true, answer: '{"ok":true,"count":3}' });
@@ -280,10 +276,10 @@ describe("parseWorkspaceActionLine", () => {
   });
 });
 
-describe("buildWorkspaceActionReply", () => {
+describe("workspace action reply", () => {
   test("wraps the workspace json in an agent/approve resolving the requestId", () => {
     const parsed = { sessionId: "s3", requestId: "rq3", action: "switch", target: "feature" };
-    const reply = JSON.parse(buildWorkspaceActionReply(parsed, '{"root":"/repo","kind":"main"}'));
+    const reply = JSON.parse(buildHostLoopbackReply(parsed, '{"root":"/repo","kind":"main"}'));
     expect(reply.method).toBe("agent/approve");
     expect(reply.params.sessionId).toBe("s3");
     expect(reply.params.requestId).toBe("rq3");
@@ -353,7 +349,7 @@ describe("panel action interception", () => {
 
   test("builds the hidden approval reply", () => {
     const parsed = parsePanelActionLine(panelActionLine({ action: "open", panelId: "files" }))!;
-    const reply = JSON.parse(buildPanelActionReply(parsed, '{"ok":true,"panelId":"files"}'));
+    const reply = JSON.parse(buildHostLoopbackReply(parsed, '{"ok":true,"panelId":"files"}'));
     expect(reply.params.sessionId).toBe("s4");
     expect(reply.params.requestId).toBe("rq4");
     expect(reply.params.decision.answer).toContain('"panelId":"files"');
@@ -460,7 +456,7 @@ describe("parseHostActionLine", () => {
   });
 });
 
-describe("buildHostActionReply", () => {
+describe("generic host action reply", () => {
   test("wraps the result json in an agent/approve carrying the routing envelope", () => {
     const parsed = {
       connectionId: "c1",
@@ -470,7 +466,7 @@ describe("buildHostActionReply", () => {
       action: "notice.create",
       args: {},
     };
-    const reply = JSON.parse(buildHostActionReply(parsed, '{"ok":true,"id":"r1"}'));
+    const reply = JSON.parse(buildHostLoopbackReply(parsed, '{"ok":true,"id":"r1"}'));
     expect(reply.jsonrpc).toBe("2.0");
     expect(reply.id).toBeDefined();
     expect(reply.method).toBe("agent/approve");
@@ -485,7 +481,7 @@ describe("buildHostActionReply", () => {
 
   test("omits connectionId/generation when the request had none", () => {
     const parsed = { sessionId: "s5", requestId: "rq5", action: "a", args: {} };
-    const reply = JSON.parse(buildHostActionReply(parsed, "{}"));
+    const reply = JSON.parse(buildHostLoopbackReply(parsed, "{}"));
     expect(reply.params).toEqual({
       sessionId: "s5",
       requestId: "rq5",

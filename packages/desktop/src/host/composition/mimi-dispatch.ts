@@ -2,6 +2,7 @@ import { mimiWorkerText, runMimiGatewayTurn } from "./mimi-gateway-turn.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
+import { resolveLLMConfigForTag, SettingsManager } from "@cjhyy/code-shell-core";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import {
   buildPetLongTaskContext,
@@ -17,15 +18,18 @@ import {
 } from "../../main/pet/pet-dispatch-service.js";
 import { createReusableSessionResolver } from "../../main/pet/reusable-session-resolver.js";
 import {
+  effectiveMimiModelKey,
+  INVALID_PET_MODEL_KEY,
+  isPetChatModelKey,
   petChatModelKeyFromSettings,
   petPersonalizationFromSettings,
   petPersonaSettingValue,
 } from "../../shared/pet-settings.js";
+import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import type { MimiRecordCall, MimiRecords } from "../../shared/mimi-records.js";
 import { immediateWorkPrefix } from "../../main/pet/pet-long-task-stop.js";
 import type { PetLongTask, PetLongTaskControlResult } from "@cjhyy/code-shell-pet";
 import {
-  sessionModelKeyFromSettings,
   defaultSessionModelKeyFromSettings,
 } from "../../shared/session-model-default.js";
 import type { ListSessions } from "../../shared/disk-session-query.js";
@@ -36,6 +40,7 @@ import type { DispatchConfiguration, WiredMimiCommand } from "../../shared/mimi-
 import { PrivateHostPeer, type PrivatePort } from "../native-peer.js";
 import { readMimiList } from "./mimi-records.js";
 import type { HostedMimiTasks } from "./mimi-tasks.js";
+import type { SessionDirectoryReader } from "@cjhyy/code-shell-pet/disclosure";
 
 export class HostedMimiDispatch {
   private manager?: PetDispatchService;
@@ -43,6 +48,10 @@ export class HostedMimiDispatch {
   async requestImmediateDelegation(id: string, args: Record<string, unknown>) {
     if (!this.peer || !this.manager) throw Error("Mimi manager disconnected");
     return this.manager.requestImmediateDelegation(id, args);
+  }
+  async readSessions(id: string, args: Record<string, unknown>) {
+    if (!this.peer || !this.manager) throw Error("Mimi manager disconnected");
+    return this.manager.readSessions(id, args);
   }
   private stream?: Parameters<NonNullable<PetDispatchOptions["worker"]["subscribeOutbound"]>>[0];
   constructor(
@@ -62,6 +71,7 @@ export class HostedMimiDispatch {
       signal?: AbortSignal,
     ) => Promise<unknown>,
     private readonly externalWork?: PetDispatchOptions["externalWork"],
+    private readonly sessionsDirectory?: SessionDirectoryReader,
   ) {}
   /** A message from a Desktop window: written, answered, and its answer written. */
   private async desktopTurn(
@@ -70,7 +80,21 @@ export class HostedMimiDispatch {
   ) {
     const chat = this.replies.chat;
     const answers = command.clientMessageId!;
-    await chat.owner({ id: answers, text: command.message.trim(), from: "desktop" });
+    if (
+      command.recentSessions &&
+      command.recentSessions.petSessionId !== (await manager.getSessionId())
+    )
+      return {
+        ok: false as const,
+        code: "invalid-command" as const,
+        message: "Mimi chat changed. Select the session references again.",
+      };
+    await chat.owner({
+      id: answers,
+      text: command.message.trim(),
+      from: "desktop",
+      ...(command.recentSessions && { hadSessionReferences: true as const }),
+    });
     let result: Awaited<ReturnType<PetDispatchService["dispatch"]>>;
     try {
       result = await manager.dispatch(command);
@@ -107,7 +131,7 @@ export class HostedMimiDispatch {
   close() {
     this.peer?.close();
     this.peer = undefined;
-    this.manager?.revokeImmediateTurn();
+    this.manager?.revokeTurnCapabilities();
     this.manager = undefined;
     this.stream = undefined;
   }
@@ -168,6 +192,7 @@ export class HostedMimiDispatch {
         externalWork: this.externalWork,
         hostCwd,
         sessionsRootDir: this.sessionsDir,
+        sessionsDirectory: this.sessionsDirectory,
         metadata: { ensure: () => readMimiList(this.storage, "metadata") },
         attachmentContext: stores.attachmentContext,
         contextLinks: stores.contextLinks,
@@ -176,7 +201,16 @@ export class HostedMimiDispatch {
         aggregator: this.projection,
         managerModel: async () => {
           const settings = await readSettings("user");
-          return petChatModelKeyFromSettings(settings) ?? sessionModelKeyFromSettings(settings);
+          const explicit = petChatModelKeyFromSettings(settings);
+          if (isPetChatModelKey(explicit) && !parseExternalRuntimeModelKey(explicit)) {
+            const resolved = resolveLLMConfigForTag(
+              new SettingsManager(hostCwd, "full").get(),
+              "text",
+              explicit,
+            );
+            if (resolved?.modelKey !== explicit) return INVALID_PET_MODEL_KEY;
+          }
+          return effectiveMimiModelKey(settings);
         },
         chatInputState: (id, state) => void this.replies.chat.updateQuietly(id, { input: state }),
         voiceContext: async () => {
@@ -338,6 +372,8 @@ export class HostedMimiDispatch {
           switch (method) {
             case "requestImmediateDelegation":
               return manager.requestImmediateDelegation(args[0], args[1]);
+            case "readSessions":
+              return manager.readSessions(args[0], args[1]);
             case "getSessionId":
               return manager.getSessionId();
             case "wakeFollowUp":
@@ -377,7 +413,7 @@ export class HostedMimiDispatch {
         steerReceipts.clear();
         if (this.peer === peer) {
           this.peer = undefined;
-          this.manager?.revokeImmediateTurn();
+          this.manager?.revokeTurnCapabilities();
           this.manager = undefined;
           this.stream = undefined;
         }

@@ -74,3 +74,6 @@ export async function collectRoomHistory(
     request = { cursor, limit: 200 };
   }
 }
+
+// Room item bodies are read on demand next to the paged room history.
+export { RoomItemDetailReads } from "./roomItemDetail.js";

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sessionsTool, SESSIONS_TOOL_NAME, sessionsToolDef } from "./sessions-tool.js";
@@ -268,4 +268,121 @@ describe("sessionsTool", () => {
       "Error: Sessions is available only in a Mimi turn with a host-provided sessions root.",
     );
   });
+});
+
+test("native list and search return a reusable source-qualified reference and keep the selector", async () => {
+  const root = makeRoot();
+  const ctx = ctxFor(root);
+  const listed = JSON.parse(await sessionsTool({ action: "list" }, ctx)).sessions;
+  const found = JSON.parse(
+    await sessionsTool({ action: "search", query: "checkout" }, ctx),
+  ).matches;
+  for (const row of [...listed, ...found]) {
+    expect(row).toMatchObject({
+      id: "cs:work-1",
+      sessionId: "work-1",
+      source: "codeshell",
+      selector: sessionSelectorId("work-1"),
+    });
+    const payload = JSON.parse(await sessionsTool({ action: "describe", session_id: row.id }, ctx));
+    expect(payload).toMatchObject({
+      id: row.id,
+      initialRequest: { text: "fix payment bug" },
+      latestRequest: { text: "fix payment bug" },
+      latestResult: { text: "Patched the payment flow in checkout.ts." },
+    });
+  }
+});
+
+test("qualified references for legacy maximum-length CodeShell IDs fit the reviewed schema", async () => {
+  const root = makeRoot();
+  const longId = "x".repeat(128);
+  renameSync(join(root, "work-1"), join(root, longId));
+  const ctx = ctxFor(root);
+  const { sessions } = JSON.parse(await sessionsTool({ action: "list" }, ctx));
+  expect(sessions[0].sessionId).toBe(longId);
+  expect(sessions[0].id.length).toBeLessThanOrEqual(128);
+  const described = JSON.parse(
+    await sessionsTool({ action: "describe", session_id: sessions[0].id }, ctx),
+  );
+  expect(described).toMatchObject({ sessionId: longId, id: sessions[0].id, source: "codeshell" });
+});
+
+test("Sessions keeps only unfinished steps and applies the limit after filtering", async () => {
+  const root = makeRoot();
+  const transcript = join(root, "work-1", "transcript.jsonl");
+  const original = (await Bun.file(transcript).text()).split("\n").map((line) => JSON.parse(line));
+  const step = (content: string, status: "pending" | "in_progress" | "completed") => ({
+    content,
+    status,
+    activeForm: `正在${content}`,
+  });
+  const completed = Array.from({ length: 30 }, (_, index) =>
+    step(`已完成${index} ${"🧪".repeat(130)}`, "completed"),
+  );
+  const cases = [
+    {
+      steps: [...completed, step("唯一未完成", "pending")],
+      ids: ["31"],
+      statuses: ["pending"],
+      truncated: false,
+    },
+    {
+      steps: [step("第一项", "in_progress"), completed[0]!, step("第三项", "pending")],
+      ids: ["1", "3"],
+      statuses: ["in_progress", "pending"],
+      truncated: false,
+    },
+    { steps: completed, ids: [], statuses: [], truncated: false },
+    { steps: undefined, ids: [], statuses: [], truncated: false },
+    {
+      steps: Array.from({ length: 31 }, () => step("待检查", "pending")),
+      ids: Array.from({ length: 30 }, (_, i) => String(i + 1)),
+      statuses: Array(30).fill("pending"),
+      truncated: true,
+    },
+    {
+      steps: [step(`中文${"🧪".repeat(129)}`, "pending")],
+      ids: ["1"],
+      statuses: ["pending"],
+      truncated: true,
+    },
+  ];
+  const { createCodeShellSessionDirectory } = await import("./index.disclosure.js");
+  const loaded = {
+    runScopedServices: {
+      petSessionsDirectory: createCodeShellSessionDirectory(root, {
+        visible: async () => new Set(["work-1"]),
+      }),
+    },
+  } as never;
+
+  for (const sample of cases) {
+    const events = sample.steps
+      ? [
+          original[0],
+          { ...original[1], data: { toolName: "TodoWrite", args: { todos: sample.steps } } },
+          original[2],
+        ]
+      : [original[0], original[2]];
+    writeFileSync(transcript, events.map((event) => JSON.stringify(event)).join("\n"));
+    for (const ctx of [ctxFor(root), loaded]) {
+      const reply = JSON.parse(
+        await sessionsTool({ action: "describe", session_id: "cs:work-1" }, ctx),
+      );
+      expect(reply.openStepsObserved).toBe(sample.steps !== undefined);
+      expect(reply.openSteps.map(({ id }: { id: string }) => id)).toEqual(sample.ids);
+      expect(reply.openSteps.map(({ status }: { status: string }) => status)).toEqual(
+        sample.statuses,
+      );
+      expect(reply.truncated).toBe(sample.truncated);
+      for (const { subject, activeForm } of reply.openSteps) {
+        expect(subject.length).toBeLessThanOrEqual(256);
+        expect(activeForm.length).toBeLessThanOrEqual(256);
+        expect(activeForm.startsWith("正在")).toBe(true);
+        expect(subject).not.toMatch(/[\uD800-\uDFFF]/u);
+        expect(activeForm).not.toMatch(/[\uD800-\uDFFF]/u);
+      }
+    }
+  }
 });

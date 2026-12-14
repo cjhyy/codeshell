@@ -10,6 +10,8 @@ import {
 } from "electron";
 import { WORKSPACE_PROFILE_NAME_RE } from "@cjhyy/code-shell-core";
 import { assertDesktopSessionId } from "./session-validation.js";
+import { assertProfileRuntimeReachable } from "../shared/profile-runtime-bases.js";
+import { parseExternalRuntimeProfileChoice } from "./external-runtime-profile-choice.js";
 import { type RendererConfigurationTarget } from "./renderer-configuration-authority.js";
 import { rejectUnexpectedRendererKeys } from "./renderer-configuration-helpers.js";
 
@@ -40,19 +42,28 @@ export function registerProfileCatalogIpc(host: {
   ipcMain.handle("profiles:deactivate", async (_e, target: RendererConfigurationTarget) => {
     return host.callBusiness("profiles/deactivate", { target }, host.documentSignal(_e));
   });
-  ipcMain.handle("profiles:setSession", async (_e, sessionId: unknown, profileName: unknown) => {
-    assertDesktopSessionId(sessionId);
-    // "" is the unbind signal — a bare falsy check rejected it, so cancelling a
-    // Session's digital human threw instead of clearing it.
-    if (typeof profileName !== "string") {
-      throw new Error("profiles:setSession requires profileName");
-    }
-    return host.callBusiness(
-      "profiles/setSession",
-      { sessionId, profileName },
-      host.documentSignal(_e),
-    );
-  });
+  ipcMain.handle(
+    "profiles:setSession",
+    async (_e, sessionId: unknown, profileName: unknown, profileChoice?: unknown) => {
+      assertDesktopSessionId(sessionId);
+      // "" is the unbind signal — a bare falsy check rejected it, so cancelling a
+      // Session's digital human threw instead of clearing it.
+      if (typeof profileName !== "string") {
+        throw new Error("profiles:setSession requires profileName");
+      }
+      return host.callBusiness(
+        "profiles/setSession",
+        {
+          sessionId,
+          profileName,
+          ...(profileChoice !== undefined
+            ? { profileChoice: parseExternalRuntimeProfileChoice(profileChoice) }
+            : {}),
+        },
+        host.documentSignal(_e),
+      );
+    },
+  );
   ipcMain.handle("profiles:catalog", (event) =>
     host.callBusiness("profiles/catalog", {}, host.documentSignal(event)),
   );
@@ -121,6 +132,20 @@ export function registerProfileCatalogIpc(host: {
     async (_e, profile: unknown, target: RendererConfigurationTarget | null) => {
       if (typeof profile !== "object" || profile === null || Array.isArray(profile)) {
         throw new Error("profiles:save requires profile");
+      }
+      // A runtime preference is re-checked against the Host's approved runtime
+      // directory (and its persona channel) right before the save.
+      const runtime = (profile as { runtime?: unknown }).runtime;
+      if (runtime !== undefined) {
+        const directory = await host.callBusiness(
+          "external-runtime/models",
+          { searchPath: process.env.PATH ?? "", includeLocal: true },
+          host.documentSignal(_e),
+        );
+        assertProfileRuntimeReachable(
+          runtime as import("../shared/session-execution-model.js").ProfileRuntimePreference,
+          directory,
+        );
       }
       return host.callBusiness(
         "profiles/save",

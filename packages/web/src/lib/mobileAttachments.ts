@@ -53,7 +53,11 @@ export interface MobileUploadTicket {
 
 interface PrepareOptions {
   beginUpload: (metadata: MobileAttachmentSummary) => Promise<MobileUploadTicket>;
-  fetch: typeof fetch;
+  /** When supported, the Host authorizes the entire work input before issuing any ticket. */
+  prepareUploads?: (
+    uploads: MobileAttachmentSummary[],
+  ) => Promise<MobileUploadTicket[]> | undefined;
+  fetch: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
   /** Aborts an upload already in flight, e.g. when its connection is lost. */
   signal?: AbortSignal;
 }
@@ -168,25 +172,48 @@ export async function prepareMobileAttachments(
     throw new Error("Attachments exceed the 20 MiB message limit");
   }
 
-  const descriptors: MobileAttachment[] = [];
   let inlineBytes = 0;
-  for (const { clientId, file, mime, isImage } of normalized) {
-    const base = { clientId, name: file.name, mime, size: file.size };
-    if (
+  const plan = normalized.map(({ clientId, file, mime, isImage }) => {
+    const inline =
       isImage &&
       file.size <= MOBILE_INLINE_IMAGE_BYTES &&
-      inlineBytes + file.size <= MOBILE_INLINE_TOTAL_BYTES
-    ) {
+      inlineBytes + file.size <= MOBILE_INLINE_TOTAL_BYTES;
+    if (inline) inlineBytes += file.size;
+    return {
+      file,
+      isImage,
+      inline,
+      metadata: { clientId, name: file.name, mime, size: file.size },
+    };
+  });
+  const uploads = plan.filter(({ inline }) => !inline).map(({ metadata }) => metadata);
+  const tickets = uploads.length ? await options.prepareUploads?.(uploads) : undefined;
+  if (
+    tickets &&
+    (tickets.length !== uploads.length ||
+      tickets.some(
+        (ticket, index) =>
+          ticket.clientId !== uploads[index]?.clientId ||
+          ticket.putUrl !== `/api/mobile/uploads/${ticket.uploadId}`,
+      ))
+  )
+    throw new Error("Invalid work attachment tickets");
+
+  const descriptors: MobileAttachment[] = [];
+  let ticketIndex = 0;
+  for (const { file, isImage, inline, metadata: base } of plan) {
+    options.signal?.throwIfAborted();
+    const mime = base.mime;
+    if (inline) {
       descriptors.push({
         ...base,
         mime: mime as MobileImageMime,
         transport: "inline",
         dataUrl: await dataUrl(file),
       });
-      inlineBytes += file.size;
       continue;
     }
-    const ticket = await options.beginUpload(base);
+    const ticket = tickets ? tickets[ticketIndex++]! : await options.beginUpload(base);
     const response = await options.fetch(ticket.putUrl, {
       method: "PUT",
       headers: { "Content-Type": mime },

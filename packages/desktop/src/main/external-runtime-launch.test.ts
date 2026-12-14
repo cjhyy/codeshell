@@ -2,7 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createCodexLaunchResolver } from "./external-runtime-launch.js";
+import { builtinExternalRuntimes } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import { createRuntimeLaunchResolver } from "./external-runtime-launch.js";
+
+const createCodexLaunchResolver = (options: Parameters<typeof createRuntimeLaunchResolver>[0]) => {
+  const prepare = createRuntimeLaunchResolver(options);
+  return (cwd: string) => prepare(cwd, builtinExternalRuntimes.get("codex")!);
+};
 
 const dirs: string[] = [];
 function tempDir(): string {

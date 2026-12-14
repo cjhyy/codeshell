@@ -34,6 +34,7 @@ export class MobileMessageDraft {
   private revision = 0;
   model?: PhoneModelChoice;
   private uncertain?: { id: string; options: SendOptions };
+  private deliveryObserved = false;
 
   get empty(): boolean {
     return !this.text.trim() && !this.attachments.length;
@@ -41,6 +42,10 @@ export class MobileMessageDraft {
 
   get deliveryUncertain(): boolean {
     return !!this.uncertain;
+  }
+
+  get canMoveToReplacement(): boolean {
+    return !this.sending && !this.deliveryObserved;
   }
 
   edit(text: string) {
@@ -129,10 +134,11 @@ export class MobileMessageDraft {
 
   async send(
     sendChat: RemoteApp["sendChat"],
-    sessionId: string,
+    sessionId: string | undefined,
     refresh: () => void,
     permissionMode?: RemoteApp["permissionMode"],
     kind: "session" | "room" = "session",
+    expectedDraftKey?: string,
   ) {
     const text = this.text.trim();
     if ((!text && !this.attachments.length) || this.sending) return;
@@ -183,16 +189,19 @@ export class MobileMessageDraft {
       const ok = await sendChat({
         text,
         ...(kind === "room" ? { expectedRoomId: sessionId } : { expectedSessionId: sessionId }),
+        ...(expectedDraftKey !== undefined ? { expectedDraftKey } : {}),
         attachments: this.attachments,
         clientMessageId,
         ...options,
         onUncertain: (id) => {
+          this.deliveryObserved = true;
           if (revision === this.revision) this.uncertain = { id, options };
         },
         onRetired: () => {
           if (revision === this.revision) this.uncertain = undefined;
         },
       });
+      if (ok) this.deliveryObserved = true;
       if (ok && revision === this.revision) this.clearDelivered();
       else if (ok) {
         // Images cannot change while sending, so they were part of this message;
@@ -206,4 +215,15 @@ export class MobileMessageDraft {
       refresh();
     }
   }
+}
+
+export function moveUnusedWorkDraft(
+  drafts: Map<string, MobileMessageDraft>,
+  from: string,
+  to: string,
+) {
+  const draft = drafts.get(from);
+  if (!draft?.canMoveToReplacement || drafts.has(to)) return;
+  drafts.delete(from);
+  drafts.set(to, draft);
 }

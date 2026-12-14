@@ -124,10 +124,21 @@ import { computeEffectiveDisabledLists } from "../capability-control/disabled-li
 import { SessionWorkspaceRpcHandlers } from "./session-workspace-rpc.js";
 import {
   hostActionLoopback,
-  settleObjectHostReply,
   workspaceActionLoopback,
+  type HostLoopbackRequest,
 } from "./host-action.js";
-import type { HostLoopbackOutcome, HostLoopbackRequest } from "./host-action.js";
+import {
+  credentialLoopbackResult,
+  hostLoopbackFailure,
+  hostLoopbackResult,
+  internalCancellation,
+  panelDiscoveryResult,
+  panelInvokeResult,
+  panelOpenResult,
+  parseHostLoopbackDecision,
+  settleObjectHostReply,
+  type HostLoopbackFailure,
+} from "./host-loopback-result.js";
 import { CLIENT_TOOLS_CLOSED, type ClientToolGrant } from "./client-tool-contract.js";
 import { ServerClientTools, type PreparedClientTools } from "./client-tools-server.js";
 import {
@@ -137,6 +148,8 @@ import {
   MAX_PLUGIN_COMMAND_ARGUMENT_CHARS,
 } from "../plugins/pluginCommandsLoader.js";
 
+export type { HostLoopbackFailure } from "./host-loopback-result.js";
+
 class ArchivedSessionError extends Error {}
 
 interface ChildHostScope {
@@ -145,156 +158,6 @@ interface ChildHostScope {
   route: ApprovalRouteTarget;
   pending: Set<string>;
   failure(): { failure: "cancelled" | "owner_lost" | "session_closed"; reason: string } | undefined;
-}
-
-/**
- * Why a host-loopback request (Panel / Browser / workspace / credential) ended
- * without a result. These four used to collapse into one string — "declined or
- * unavailable" — so a Stop, a closed session, and an actual user denial were
- * indistinguishable to the calling tool and therefore to the model.
- */
-export type HostLoopbackFailure =
-  | "denied"
-  | "cancelled"
-  | "session_closed"
-  | "owner_lost"
-  | "timed_out"
-  /** The host does not provide this capability (e.g. headless serve has no browser). */
-  | "unsupported"
-  /** The host replied, but with something that wasn't parseable JSON. */
-  | "malformed";
-
-/**
- * Sentinel a cancel/close path hands to an INTERNAL pending entry's resolver.
- * Real approvals settle as `{approved:false}` (a denial); internal host requests
- * must not reuse that shape, or "the user stopped the turn" reads as "the user
- * refused the operation". Carries the reason so the bridge can classify it.
- */
-interface InternalPendingCancellation {
-  readonly __internalCancelled: true;
-  readonly failure: HostLoopbackFailure;
-  readonly reason: string;
-}
-
-function internalCancellation(
-  failure: HostLoopbackFailure,
-  reason: string,
-): InternalPendingCancellation {
-  return { __internalCancelled: true, failure, reason };
-}
-
-function asInternalCancellation(value: unknown): InternalPendingCancellation | undefined {
-  return value &&
-    typeof value === "object" &&
-    (value as { __internalCancelled?: unknown }).__internalCancelled === true
-    ? (value as InternalPendingCancellation)
-    : undefined;
-}
-
-/** Human-facing tail appended to a host-loopback failure detail. */
-const HOST_LOOPBACK_FAILURE_DETAIL: Record<HostLoopbackFailure, string> = {
-  denied: "declined by the user",
-  cancelled: "cancelled because the turn was stopped",
-  session_closed: "cancelled because the session closed",
-  owner_lost: "unavailable because the approving client disconnected",
-  timed_out: "timed out waiting for the host",
-  unsupported: "is not supported by this host",
-  malformed: "returned a malformed result",
-};
-
-/**
- * Cap on host-supplied failure text forwarded to the model.
- *
- * The rest of the Panel path is carefully bounded (512KB JSON results, 500-char
- * tool descriptions, ≤16 tools); the failure path must be too. Host text reaches
- * the model verbatim, so an unbounded echo is both a context-budget hazard and an
- * injection surface. Collapsed to one line so a multi-line payload can't fake
- * structure in the tool result.
- */
-const MAX_HOST_LOOPBACK_DETAIL_CHARS = 500;
-
-function boundedHostDetail(text: string): string {
-  const oneLine = text.replace(/\s+/gu, " ").trim();
-  return oneLine.length <= MAX_HOST_LOOPBACK_DETAIL_CHARS
-    ? oneLine
-    : `${oneLine.slice(0, MAX_HOST_LOOPBACK_DETAIL_CHARS)}…`;
-}
-
-/**
- * Recover the classified failure detail a host-loopback request settled with, if
- * any. Bridges call this before falling back to "malformed result": a cancelled /
- * denied / timed-out request is a KNOWN terminal state, and mislabelling it as
- * malformed blames the host for something the user (or a closing session) did.
- */
-function hostLoopbackDetail(result: unknown): string | undefined {
-  if (!result || typeof result !== "object") return undefined;
-  const candidate = result as { failure?: unknown; error?: unknown; detail?: unknown };
-  // Take the human-readable text FIRST, and do NOT require `failure` to be
-  // present. Genuine Desktop replies are `{ok:false, panelId?, detail}` and carry
-  // no `failure` key at all (see AgentPanelHostResult) — gating on `failure`
-  // discarded every real host error and relabelled it "malformed result", which
-  // is exactly the mislabelling this whole change exists to prevent.
-  // The bridges also disagree on the key: panel uses `error`, browser `detail`.
-  if (typeof candidate.error === "string" && candidate.error) {
-    return boundedHostDetail(candidate.error);
-  }
-  if (typeof candidate.detail === "string" && candidate.detail) {
-    return boundedHostDetail(candidate.detail);
-  }
-  // Classification only — never the raw string. `failure` arrives from
-  // host-parsed JSON, so echoing an unrecognized value verbatim would let the
-  // host inject arbitrary unbounded text into a tool result.
-  if (typeof candidate.failure === "string") {
-    return HOST_LOOPBACK_FAILURE_DETAIL[candidate.failure as HostLoopbackFailure];
-  }
-  return undefined;
-}
-
-/**
- * Normalize what a host-loopback resolver received into either the parsed host
- * payload or a classified failure. Shared by all four bridges so their terminal
- * semantics can't drift apart.
- *
- * Accepts `{approved:true, answer:<json>}` (the ApprovalResult shape main replies
- * with), a bare JSON string, or an InternalPendingCancellation sentinel.
- */
-function parseHostLoopbackDecision(
-  decision: unknown,
-  label: string,
-): HostLoopbackOutcome<HostLoopbackFailure> {
-  const cancelled = asInternalCancellation(decision);
-  if (cancelled) {
-    return {
-      ok: false,
-      failure: cancelled.failure,
-      detail: `${label} ${HOST_LOOPBACK_FAILURE_DETAIL[cancelled.failure]}`,
-    };
-  }
-  let raw: string | undefined;
-  if (decision && typeof decision === "object" && "approved" in decision) {
-    const result = decision as ApprovalResult;
-    raw = result.approved ? result.answer : undefined;
-  } else if (typeof decision === "string") {
-    raw = decision;
-  }
-  if (raw === undefined) {
-    return {
-      ok: false,
-      failure: "denied",
-      detail: `${label} ${HOST_LOOPBACK_FAILURE_DETAIL.denied}`,
-    };
-  }
-  try {
-    return { ok: true, value: JSON.parse(raw) };
-  } catch {
-    // The host answered but garbled it. That is NOT a denial — blaming the user
-    // for a host serialization bug sends the model looking in the wrong place.
-    return {
-      ok: false,
-      failure: "malformed",
-      detail: `${label} ${HOST_LOOPBACK_FAILURE_DETAIL.malformed}`,
-    };
-  }
 }
 
 function safeApprovalToolName(toolName: string): string {
@@ -1939,6 +1802,8 @@ export class AgentServer {
         const options: TurnOpts = {
           ...runOptions(params, () => session.getGoal()),
           registeredRunTools: clientTools?.(approvalRegistration.target),
+          captureSessionV2Creation: params.captureSessionV2Creation === true,
+          sessionInputToken: params.sessionInputToken,
           ...(this.backgroundPark &&
             typeof leaderId === "string" &&
             leaderId &&
@@ -1997,6 +1862,7 @@ export class AgentServer {
           ephemeral: params.ephemeral,
           profileParams: params.profileParams,
           workspaceProfile: params.workspaceProfile,
+          profileChoice: params.profileChoice,
           sessionBrief: params.sessionBrief,
           sessionMessageTargets: params.sessionMessageTargets,
           petRuntimeContext: params.petRuntimeContext,
@@ -2025,6 +1891,7 @@ export class AgentServer {
           turnCount: result.turnCount,
           usage: result.usage,
           ...(result.runId ? { runId: result.runId } : {}),
+          ...(result.replayed ? { replayed: result.replayed } : {}),
           ...(result.extensions ? { extensions: result.extensions } : {}),
           petWorkDelegation: result.petWorkDelegation,
         };
@@ -2203,6 +2070,7 @@ export class AgentServer {
         ephemeral: params.ephemeral,
         profileParams: params.profileParams,
         workspaceProfile: params.workspaceProfile,
+        profileChoice: params.profileChoice,
         sessionBrief: params.sessionBrief,
         sessionMessageTargets: params.sessionMessageTargets,
         petRuntimeContext: params.petRuntimeContext,
@@ -2220,6 +2088,7 @@ export class AgentServer {
         turnCount: result.turnCount,
         usage: result.usage,
         ...(result.runId ? { runId: result.runId } : {}),
+        ...(result.replayed ? { replayed: result.replayed } : {}),
         ...(result.extensions ? { extensions: result.extensions } : {}),
         petWorkDelegation: result.petWorkDelegation,
       };
@@ -3690,7 +3559,6 @@ export class AgentServer {
         takeoverStatus: (takeoverId, timeoutMs, cancelTakeover) =>
           call("takeoverStatus", { takeoverId, timeoutMs, cancelTakeover }),
         resumeControl: () => call("resumeControl", {}),
-        requestPanelAccess: () => call("requestPanelAccess", {}),
         inspect: (inspect) => call("inspect", { inspect }),
         snapshot: () => call("snapshot", {}),
         click: (ref, downloadId) => call("click", { ref, downloadId }),
@@ -3736,13 +3604,8 @@ export class AgentServer {
         this.internalPendingMetadata(sessionId, requestId, routeEnvelope, "__browser_action__"),
         (decision: unknown) => {
           this.clearApprovalTimer(requestId);
-          // Main replies with { approved:true, answer:<json string> } (reusing the
-          // ApprovalResult shape) or a raw json string. Parse → typed result.
-          const parsed = parseHostLoopbackDecision(decision, "browser action");
           resolve(
-            parsed.ok
-              ? parsed.value
-              : { ok: false, failure: parsed.failure, detail: parsed.detail },
+            hostLoopbackResult(parseHostLoopbackDecision(decision, "browser action"), "detail"),
           );
         },
         scope,
@@ -3752,11 +3615,7 @@ export class AgentServer {
         if (session.pendingApprovals.has(requestId)) {
           this.retireSessionApproval(session, requestId, "expired");
           scope?.pending.delete(requestId);
-          resolve({
-            ok: false,
-            failure: "timed_out" as const,
-            detail: `browser action ${HOST_LOOPBACK_FAILURE_DETAIL.timed_out}`,
-          });
+          resolve(hostLoopbackResult(hostLoopbackFailure("browser action", "timed_out"), "detail"));
         }
       }, AgentServer.APPROVAL_TIMEOUT_MS);
       this.approvalTimers.set(requestId, timer);
@@ -3801,14 +3660,7 @@ export class AgentServer {
         this.internalPendingMetadata(sessionId, requestId, routeEnvelope, "__credential_action__"),
         (decision: unknown) => {
           this.clearApprovalTimer(requestId);
-          const parsed = parseHostLoopbackDecision(decision, "credential inject");
-          resolve(
-            parsed.ok
-              ? (parsed.value as Awaited<
-                  ReturnType<import("../tool-system/context.js").InjectCredentialFn>
-                >)
-              : { ok: false, error: parsed.detail },
-          );
+          resolve(credentialLoopbackResult(parseHostLoopbackDecision(decision, "credential inject")));
         },
         scope,
       );
@@ -3817,10 +3669,7 @@ export class AgentServer {
         if (session.pendingApprovals.has(requestId)) {
           this.retireSessionApproval(session, requestId, "expired");
           scope?.pending.delete(requestId);
-          resolve({
-            ok: false,
-            error: `credential inject ${HOST_LOOPBACK_FAILURE_DETAIL.timed_out}`,
-          });
+          resolve(credentialLoopbackResult(hostLoopbackFailure("credential inject", "timed_out")));
         }
       }, AgentServer.APPROVAL_TIMEOUT_MS);
       this.approvalTimers.set(requestId, timer);
@@ -3857,74 +3706,32 @@ export class AgentServer {
     sessionId: string,
   ): import("../tool-system/panel-bridge.js").PanelHostBridge {
     return {
-      list: async () => {
-        const result = (await this.requestPanelActionForSession(
-          session,
-          sessionId,
-          "list",
-          {},
-        )) as { ok?: boolean; panels?: unknown };
-        if (result?.ok === true && Array.isArray(result.panels)) {
-          return {
-            items: result.panels as import("../tool-system/panel-bridge.js").AgentPanelDescriptor[],
-          };
-        }
-        // Never report a failed discovery as an empty host. "(no panels
-        // available)" is an affirmative claim that makes the model give up.
-        return { items: [], failed: hostLoopbackDetail(result) ?? "panel list failed" };
-      },
-      open: async (panelId) => {
-        const result = (await this.requestPanelActionForSession(session, sessionId, "open", {
+      list: async () =>
+        panelDiscoveryResult(
+          await this.requestPanelActionForSession(session, sessionId, "list", {}),
+          "panels",
+        ),
+      open: async (panelId) =>
+        panelOpenResult(
+          await this.requestPanelActionForSession(session, sessionId, "open", { panelId }),
           panelId,
-        })) as import("../tool-system/panel-bridge.js").PanelOpenResult;
-        // Gate on SUCCESS, not merely on shape. A real failure reply is
-        // `{ok:false, panelId, detail}` (AgentPanelHost) — it satisfies a
-        // shape-only `result?.panelId` check and would return verbatim, skipping
-        // both the classification recovery and the length bound below. Every
-        // failure must fall through here.
-        if (result?.ok === true && result?.panelId) return result;
-        // A classified terminal failure (cancelled / denied / timed out) must
-        // survive this normalization — reporting it as "malformed" would tell the
-        // model the HOST misbehaved when in fact the user stopped the turn.
-        return {
-          ok: false,
-          panelId: result?.panelId ?? panelId,
-          detail: hostLoopbackDetail(result) ?? "panel host returned a malformed result",
-        };
-      },
-      tools: async (panelId) => {
-        const result = (await this.requestPanelActionForSession(session, sessionId, "tools", {
-          panelId,
-        })) as { ok?: boolean; tools?: unknown };
-        if (result?.ok === true && Array.isArray(result.tools)) {
-          return {
-            items:
-              result.tools as import("../tool-system/panel-bridge.js").AgentPanelToolDescriptor[],
-          };
-        }
-        return { items: [], failed: hostLoopbackDetail(result) ?? "panel tools query failed" };
-      },
-      invoke: async (panelId, toolName, args, nativePlugin) => {
-        const result = (await this.requestPanelActionForSession(session, sessionId, "invoke", {
+        ),
+      tools: async (panelId) =>
+        panelDiscoveryResult(
+          await this.requestPanelActionForSession(session, sessionId, "tools", { panelId }),
+          "tools",
+        ),
+      invoke: async (panelId, toolName, args, nativePlugin) =>
+        panelInvokeResult(
+          await this.requestPanelActionForSession(session, sessionId, "invoke", {
+            panelId,
+            toolName,
+            arguments: args,
+            ...(nativePlugin ? { nativePlugin } : {}),
+          }),
           panelId,
           toolName,
-          arguments: args,
-          ...(nativePlugin ? { nativePlugin } : {}),
-        })) as import("../tool-system/panel-bridge.js").PanelInvokeResult;
-        // Success-gated for the same reason as `open` above. Note a real failure
-        // reply carries `panelId` but usually NOT `toolName` (AgentPanelHost emits
-        // `{ok:false, panelId, detail}`), so the shape check alone was less
-        // frequently bypassed here than for `open` — but `ok === true` is the
-        // property that actually matters, and it also keeps a Panel App's raw
-        // `error.message` from reaching the model unbounded.
-        if (result?.ok === true && result?.panelId && result?.toolName) return result;
-        return {
-          ok: false,
-          panelId: result?.panelId ?? panelId,
-          toolName: result?.toolName ?? toolName,
-          detail: hostLoopbackDetail(result) ?? "panel host returned a malformed result",
-        };
-      },
+        ),
     };
   }
 
@@ -3942,21 +3749,14 @@ export class AgentServer {
         this.internalPendingMetadata(sessionId, requestId, routeEnvelope, "__panel_action__"),
         (decision: unknown) => {
           this.clearApprovalTimer(requestId);
-          const parsed = parseHostLoopbackDecision(decision, "panel action");
-          resolve(
-            parsed.ok ? parsed.value : { ok: false, failure: parsed.failure, error: parsed.detail },
-          );
+          resolve(hostLoopbackResult(parseHostLoopbackDecision(decision, "panel action"), "error"));
         },
       );
 
       const timer = setTimeout(() => {
         if (session.pendingApprovals.has(requestId)) {
           this.retireSessionApproval(session, requestId, "expired");
-          resolve({
-            ok: false,
-            failure: "timed_out" as const,
-            error: `panel action ${HOST_LOOPBACK_FAILURE_DETAIL.timed_out}`,
-          });
+          resolve(hostLoopbackResult(hostLoopbackFailure("panel action", "timed_out"), "error"));
         }
       }, AgentServer.APPROVAL_TIMEOUT_MS);
       this.approvalTimers.set(requestId, timer);
@@ -4045,7 +3845,7 @@ export class AgentServer {
           this.clearApprovalTimer(requestId);
           const outcome = parseHostLoopbackDecision(decision, label);
           try {
-            resolve(settleObjectHostReply(outcome, label, HOST_LOOPBACK_FAILURE_DETAIL.malformed));
+            resolve(settleObjectHostReply(outcome, label));
           } catch (error) {
             reject(error);
           }
@@ -4055,7 +3855,7 @@ export class AgentServer {
       const timer = setTimeout(() => {
         if (session.pendingApprovals.has(requestId)) {
           this.retireSessionApproval(session, requestId, "expired");
-          reject(new Error(`${label} ${HOST_LOOPBACK_FAILURE_DETAIL.timed_out}`));
+          reject(new Error(hostLoopbackFailure(label, "timed_out").detail));
         }
       }, AgentServer.APPROVAL_TIMEOUT_MS);
       this.approvalTimers.set(requestId, timer);

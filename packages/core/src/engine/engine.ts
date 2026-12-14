@@ -187,10 +187,10 @@ import { AuxiliaryPipeline, sameLlmIdentity } from "./auxiliary-pipeline.js";
 import { withMemoryClosureLease } from "../services/memory-closure.js";
 import { MemorySegments } from "./memory-segments.js";
 import { PermissionController } from "./permission-controller.js";
-import { buildPromptComposerConfig } from "./run-setup.js";
-import { resolveActiveWorkspaceProfileSelection } from "../profile/resolve.js";
+import { buildPromptComposerConfig, captureChildProfileScope, isRunSourceProfileCurrent } from "./run-setup.js";
 import { resolveRunWorkspace } from "./run-workspace.js";
 import { openRunSession } from "./run-session-open.js";
+import { RunReplayCache } from "./run-replay-cache.js";
 import {
   clearSessionInstructionContext,
   prepareInstructionContext,
@@ -206,13 +206,14 @@ import {
   initializeRunToolSurface,
   registerRunTools,
 } from "./run-tooling.js";
-import { createRunContextManager, createRunSystemPromptBuilder } from "./run-context.js";
+import { createRunContextManager, createRunSystemPromptBuilder, sessionStartedEvent } from "./run-context.js";
 import {
   NO_HOOK_MESSAGES,
   assembleRunMessages,
   cleanedHookMessages,
   createRunContextLedger,
   engineContextSections,
+  runContextScope,
   type RunContextLedger,
   type RunHookMessages,
 } from "./run-context-ledger.js";
@@ -437,7 +438,7 @@ export class Engine {
     rebase: () => import("../types.js").SessionToolSelection;
   };
   private lastSessionId: string | undefined;
-  private compactedMessagesBySession = new Map<string, Message[]>();
+  private compactedMessagesBySession = new RunReplayCache();
   /** Strategy of the current run's compaction that only the cache above holds, by session. */
   private readonly unpersistedCompactions = new Map<string, string>();
   private workspaceAuthorities = new SessionWorkspaceAuthorityTracker();
@@ -1583,13 +1584,14 @@ export class Engine {
       configPermissionMode: this.config.permissionMode,
       configCwd: this.config.cwd,
       configWorkspaceContext: this.config.workspaceContext,
+      childProfileScope: this.config.childProfileScope,
       settings: this.getSettingsManager(),
       processCwd: process.cwd(),
     });
     if (!workspaceResolved.ok) return workspaceResolved.result;
     const {
       sessionKind,
-      sessionWorkspaceProfile,
+      profileBinding,
       profile,
       profileParams,
       runPermissionMode,
@@ -1606,7 +1608,7 @@ export class Engine {
     const configured = this.configuredModels.prepare(
       options,
       cwd,
-      sessionWorkspaceProfile,
+      profileBinding.choice,
       this.sessionManager,
     );
     if (configured.replayed) return configured.replayed;
@@ -1740,10 +1742,11 @@ export class Engine {
         parsedTask,
         taskText,
         userMessageContent,
+        attachmentDisplayText: imageInput.attachmentDisplayText,
         cwd,
         sessionKind,
         transcriptReplay: profile?.transcriptReplay,
-        sessionWorkspaceProfile,
+        profileBinding,
         projectBinding: authoritativeWorkspaceContext
           ? {
               projectId: workspaceContext.projectId,
@@ -1758,9 +1761,7 @@ export class Engine {
         origin: this.config.origin,
         costStore: this.config.costStore,
         onAgentDirectionsDelivered: (ids) => this.agentDirectionsDeliveredListener?.(ids),
-        cachedCompactedMessages: options?.sessionId
-          ? this.compactedMessagesBySession.get(options.sessionId)
-          : undefined,
+        cachedCompactedMessages: (resumed) => this.compactedMessagesBySession.read(resumed),
       },
       { assertCurrent: configured.assertCurrent },
     );
@@ -1960,7 +1961,7 @@ export class Engine {
         }
         // Rebuild from the persisted archive boundary for this run.
         messages =
-          this.compactedMessagesBySession.get(session.state.sessionId) ??
+          this.compactedMessagesBySession.read(session) ??
           this.sessionManager
             .resumeForRun(session.state.sessionId, profile?.transcriptReplay)
             .transcript.toMessages(pendingRunInput ? runId : undefined);
@@ -1993,7 +1994,8 @@ export class Engine {
       costState: session.state.costState,
     });
     const costStateMs = Math.round(performance.now() - costStateStartedAt);
-    return withEngineRunTrace(session.state, cwd, runId, options, () =>
+    const trace = { ...options, omitContent: !!profile?.buildTransientContext?.(profileParams) };
+    return withEngineRunTrace(session.state, cwd, runId, trace, () =>
       withUsageOwner(billingOwner, () =>
         runWithSid(session.state.sessionId, async () => {
           const hookMessages = profile?.disableHooks
@@ -2021,6 +2023,7 @@ export class Engine {
               toolCtx,
               runPermissionMode,
               messages,
+              createdSession: !resumedFromDisk,
               getLatestTodos: () => latestTodos,
               setLatestTodos: (todos) => {
                 latestTodos = todos;
@@ -2078,6 +2081,7 @@ export class Engine {
             llmClientPromise,
             getBehaviorToolNames: () => toolCtx.runToolSurface!.behaviorSnapshot(),
             contextManager,
+            workspaceProfileName: runWorkspaceProfile?.name,
             profile,
             profileParams,
             instructionSnapshots: effectiveSnapshots,
@@ -2277,12 +2281,12 @@ export class Engine {
       usageBaseline,
       userContextMsg,
       setCompactedMessages: (s, msgs) => {
-        this.compactedMessagesBySession.set(s, msgs);
         // A finished sub-agent is continued by a new Engine: only disk carries this cache.
         const compaction = this.unpersistedCompactions.get(s);
         this.unpersistedCompactions.delete(s);
         if (compaction && this.config.isSubAgent === true)
           persistCompactionCheckpoint(session.transcript, msgs, compaction);
+        this.compactedMessagesBySession.remember(session, msgs);
       },
       setLastMessages: (msgs) => {
         this.lastMessages = msgs;
@@ -2451,6 +2455,7 @@ export class Engine {
     llmClientPromise: ReturnType<typeof createLLMClient>;
     getBehaviorToolNames: () => readonly string[];
     contextManager: ContextManager;
+    workspaceProfileName?: string;
     profile: RunBehaviorProfile | undefined;
     profileParams: Readonly<Record<string, unknown>>;
     instructionSnapshots: readonly import("../skills/instruction-bindings.js").InstructionSnapshot[];
@@ -2493,7 +2498,7 @@ export class Engine {
     // update instead of rewriting what was sent.
     const runContextLedger = createRunContextLedger({
       transcript: session.transcript,
-      scope: promptComposer.contextScope(),
+      ...runContextScope(promptComposer.contextScope(), session.state, args.workspaceProfileName),
       sessionId: session.state.sessionId,
       canRepack: () => !contextManager.isPromptCacheWarm(),
       sections: [
@@ -2589,6 +2594,7 @@ export class Engine {
     toolCtx: ToolContext;
     runPermissionMode: NonNullable<EngineConfig["permissionMode"]>;
     messages: Message[];
+    createdSession: boolean;
     getLatestTodos: () => TaskInfo[];
     setLatestTodos: (todos: TaskInfo[]) => void;
   }): {
@@ -2624,13 +2630,7 @@ export class Engine {
     // Tell the client the sid *now* instead of waiting for run() to resolve.
     // The user wants `/sid` to work mid-turn; without this, the client only
     // learns the sid when the run completes.
-    options?.onStream?.({
-      type: "session_started",
-      sessionId: sid,
-      promptTokens: ctxSeed.tokens,
-      promptTokensSource: ctxSeed.source,
-      promptTokensConfidence: ctxSeed.confidence,
-    });
+    options?.onStream?.(sessionStartedEvent(session.state, ctxSeed, args.createdSession));
 
     // Replay the last TodoWrite snapshot on resume so the UI's pinned
     // task panel re-hydrates without the LLM needing to call TodoWrite
@@ -2734,6 +2734,10 @@ export class Engine {
         ...(options?.allowBackgroundShells === false ? { allowBackgroundShells: false } : {}),
       },
       getParentSessionId: () => getSession().state.sessionId,
+      getChildProfileScope: () => captureChildProfileScope(
+        getSession().state, cwd, args.workspaceProfileName, sessionProfileOverrides, profile?.disableWorkspaceProfile, toolCtx,
+        () => this.readDisabledLists(cwd, sessionProfileOverrides),
+      ),
       parentSandbox: sandboxConfig,
       presetName: this.preset.name,
       cwd,
@@ -2811,11 +2815,12 @@ export class Engine {
     toolCtx.runSandboxProfile = describeSandbox(sandboxPolicy, sandboxBackend.name);
     toolCtx.workspaceProfileName = args.workspaceProfileName;
     toolCtx.isSourceProfileCurrent = () =>
-      resolveActiveWorkspaceProfileSelection({
+      isRunSourceProfileCurrent(
+        this.sessionManager.readSessionState(getSession().state.sessionId),
         cwd,
-        settings: new SettingsManager(cwd, this.config.settingsScope ?? "project"),
-        sessionProfile: getSession().state.workspaceProfile,
-      }).name === args.workspaceProfileName;
+        new SettingsManager(cwd, this.config.settingsScope ?? "project"),
+        args.workspaceProfileName,
+      );
 
     return toolCtx;
   }
@@ -4377,20 +4382,14 @@ export class Engine {
 
   injectContext(sessionId: string, content: string): void {
     const session = this.sessionManager.resume(sessionId);
+    const cached = this.compactedMessagesBySession.read(session);
     session.transcript.appendMessage("assistant", content);
-
-    // Keep the compacted cache in sync so the next engine.run() call
-    // (which reads from compactedMessagesBySession first) sees the
-    // injected content rather than a stale pre-inject snapshot.
-    const cached = this.compactedMessagesBySession.get(sessionId);
-    if (cached) {
-      cached.push({ role: "assistant", content });
-    }
+    if (cached) this.compactedMessagesBySession.remember(session, [...cached, { role: "assistant", content }]);
   }
 
-  /** Mirror a run-boundary transcript append into the loaded Session's next run. */
-  appendCachedSessionMessage(sessionId: string, message: Message): void {
-    this.compactedMessagesBySession.get(sessionId)?.push(message);
+  /** Invalidate the projection after an append by a separate transcript writer. */
+  appendCachedSessionMessage(sessionId: string, _message: Message): void {
+    this.compactedMessagesBySession.delete(sessionId);
   }
 
   private rebaseSessionToolCache(session: SessionBundle): void {
@@ -4422,7 +4421,7 @@ export class Engine {
 
     const session = this.sessionManager.resume(effectiveSessionId);
     const sourceMessages =
-      this.compactedMessagesBySession.get(effectiveSessionId) ?? session.transcript.toMessages();
+      this.compactedMessagesBySession.read(session) ?? session.transcript.toMessages();
     const before = estimateTokens(sourceMessages);
     const profile = [...this.behaviorProfiles.values()].find((candidate) =>
       candidate.activateForSessionKinds?.includes(session.state.kind ?? "work"),
@@ -4433,7 +4432,7 @@ export class Engine {
         sourceMessages,
       );
       if (compacted) {
-        this.compactedMessagesBySession.set(effectiveSessionId, compacted);
+        this.compactedMessagesBySession.remember(session, compacted);
         session.state.contextUsageAnchor = undefined;
         this.lastContextManager = undefined;
         this.rebaseSessionToolCache(session);
@@ -4464,7 +4463,7 @@ export class Engine {
 
     const compacted = await contextManager.forceSummarize(sourceMessages);
     const after = estimateTokens(compacted);
-    this.compactedMessagesBySession.set(effectiveSessionId, compacted);
+    this.compactedMessagesBySession.remember(session, compacted);
     this.lastSessionId = effectiveSessionId;
     this.lastMessages = compacted;
     return {
@@ -4572,7 +4571,7 @@ export class Engine {
       session,
       range,
       anchors,
-      anchors ? undefined : this.compactedMessagesBySession.get(effectiveSessionId),
+      anchors ? undefined : this.compactedMessagesBySession.read(session),
       activePendingRunInput,
     );
     if (!window) return unchangedArchiveStats(sourceMessages);
@@ -4595,7 +4594,7 @@ export class Engine {
     // In the anchored path this replaces any in-process-only cache state with
     // the fresh-replay-based result — safe, because the transcript is the
     // superset of the cache and pressure compaction re-runs if needed.
-    this.compactedMessagesBySession.set(effectiveSessionId, archived);
+    this.compactedMessagesBySession.remember(session, archived);
     this.lastSessionId = effectiveSessionId;
     this.lastMessages = archived;
     return { before, after, persisted };
@@ -4941,7 +4940,7 @@ export class Engine {
     disabledPluginHooks: string[];
   } {
     if (this.config.isSubAgent === true) {
-      return { disabledSkills: [], disabledPlugins: [], disabledPluginHooks: [] };
+      return this.config.childProfileScope?.disabledLists ?? { disabledSkills: [], disabledPlugins: [], disabledPluginHooks: [] };
     }
     // Shared folding (capability-control/disabled-lists.ts): project
     // capabilityOverrides over the global baseline + the no-repo whitelist

@@ -1,3 +1,4 @@
+import type { RuntimeCapabilities } from "../registry/descriptor.js";
 /**
  * Claude Code as a CodeShell Agent Runtime.
  *
@@ -14,11 +15,17 @@
  * learned from the first turn's `system/init` line — not from keeping a socket
  * open. That is why there is no `start()` here: the first `send()` IS the start.
  */
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import {
+  spawn,
+  type ChildProcess,
+  type ChildProcessWithoutNullStreams,
+  type SpawnOptions,
+} from "node:child_process";
 import { createInterface } from "node:readline";
 import type { StreamEvent } from "@cjhyy/code-shell-core/extension";
 import { ClaudeBackgroundTasks } from "./background-tasks.js";
 import { ClaudeEventTranslator } from "./event-translator.js";
+import { ClaudeResumeText } from "./resume-text.js";
 import {
   claudeBridgeArgs,
   CLAUDE_MCP_SERVER_NAME,
@@ -47,6 +54,14 @@ export interface ClaudeRuntimeOptions {
   command?: string;
   /** Login-shell executable search path from the desktop launcher. */
   searchPath?: string;
+  environment?: NodeJS.ProcessEnv;
+  assertLaunchCurrent?: () => void;
+  /**
+   * Host-owned launcher for each turn's process (a Desktop room records its
+   * process ownership through it). It receives the same command, argv and
+   * environment as the default `spawn` and must return a piped child.
+   */
+  spawnProcess?: (command: string, args: string[], options: SpawnOptions) => ChildProcess;
   /** Extra args, inserted before the runtime's own. */
   extraArgs?: readonly string[];
   model?: string;
@@ -146,12 +161,14 @@ export interface ClaudeTurnHandle {
 }
 
 export class ClaudeCodeRuntime {
+  negotiatedCapabilities?: RuntimeCapabilities;
   readonly kind = "claude-code" as const;
   private readonly log: (event: string, data: Record<string, unknown>) => void;
   private active?: ActiveTurn;
   /** Set while send() reads attachments, before `active` exists. */
   private preparing = false;
   private claudeSessionId?: string;
+  private resuming: boolean;
   private reportedModel?: string;
   private closed = false;
   private firstTurn = true;
@@ -177,11 +194,22 @@ export class ClaudeCodeRuntime {
     }
     this.log = options.log ?? (() => {});
     this.claudeSessionId = options.resumeRuntimeSessionId;
+    this.resuming = this.claudeSessionId !== undefined;
   }
 
   /** Claude session id, once the first turn has reported it. Resume key only. */
   get runtimeSessionId(): string | undefined {
     return this.claudeSessionId;
+  }
+
+  private resumeConfirmed = false;
+
+  /** The print CLI has no startup handshake separate from the first resumed turn. */
+  get continuation() {
+    if (!this.claudeSessionId || !this.resuming) return undefined;
+    return this.resumeConfirmed
+      ? ("confirmed" as const)
+      : ("pending_provider_confirmation" as const);
   }
 
   /** CLI-reported model, falling back to the requested model until reported. */
@@ -257,6 +285,11 @@ export class ClaudeCodeRuntime {
       systemPrompt?.cleanup();
     };
 
+    const resumeId = this.claudeSessionId;
+    // Each print process must establish its own identity and optional capabilities.
+    this.resuming = resumeId !== undefined;
+    this.resumeConfirmed = false;
+    this.negotiatedCapabilities = undefined;
     const args = [
       "-p",
       "--input-format",
@@ -269,7 +302,7 @@ export class ClaudeCodeRuntime {
       ...(this.options.model ? ["--model", this.options.model] : []),
       // Continuity across turns: a fresh process per turn means the session id is
       // the only thread of memory.
-      ...(this.claudeSessionId ? ["--resume", this.claudeSessionId] : []),
+      ...(resumeId ? ["--resume", resumeId] : []),
       ...(systemPrompt ? ["--append-system-prompt-file", systemPrompt.path] : []),
       ...(this.options.permissionMode ? ["--permission-mode", this.options.permissionMode] : []),
       ...(this.options.permissionPromptTool
@@ -284,11 +317,14 @@ export class ClaudeCodeRuntime {
 
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn(this.options.command ?? "claude", args, {
+      this.options.assertLaunchCurrent?.();
+      const launch: (command: string, argv: string[], options: SpawnOptions) => ChildProcess =
+        this.options.spawnProcess ?? spawn;
+      child = launch(this.options.command ?? "claude", args, {
         cwd: this.options.cwd,
         env: buildRuntimeSpawnEnv({
           base: withoutInheritedClaudeEnv({
-            ...process.env,
+            ...(this.options.environment ?? process.env),
             ...(this.options.searchPath ? { PATH: this.options.searchPath } : {}),
             // Ask the CLI for its own turn-over signal (see `onLine`'s idle).
             [CLAUDE_SESSION_STATE_ENV]: "1",
@@ -317,9 +353,18 @@ export class ClaudeCodeRuntime {
       }
       this.emit(event.type === "stream_request_start" ? { ...event, turnNumber } : event, onEvent);
     };
+    const resumeText = resumeId ? new ClaudeResumeText() : undefined;
     lines.on("line", (line) => {
       if (terminalSeen) return;
-      const { type, state, system, events, notificationOnly } = this.onLine(line, translator);
+      const { type, state, system, events, notificationOnly, resumeMismatch, root, resultText } =
+        this.onLine(line, translator, resumeText);
+      if (resumeMismatch) {
+        active.held = undefined;
+        publish({ type: "error", error: "Claude did not confirm the requested session" });
+        publish({ type: "turn_complete", reason: "replay_incomplete" });
+        active.stopping ??= this.terminate(active);
+        return;
+      }
       if (state) active.sawSessionState = true;
       if (state === "requires_action" && !waitingForAction) {
         waitingForAction = true;
@@ -347,15 +392,40 @@ export class ClaudeCodeRuntime {
         active.held = undefined;
         return;
       }
-      if (events.some((event) => event.type === "turn_complete")) {
+      const terminalIndex = events.findIndex((event) => event.type === "turn_complete");
+      const terminal = events[terminalIndex];
+      if (terminal?.type === "turn_complete") {
+        if (resumeText && this.resumeConfirmed && !notificationOnly) {
+          const text = resumeText.take(
+            true,
+            terminal.reason === "completed" ? resultText : undefined,
+          );
+          if (text) publish({ type: "text_delta", text });
+          if (terminal.reason === "completed") {
+            // The root result can substitute for missing text only before any
+            // assistant output has been delivered. It often covers only the
+            // final model message, so never append it to an existing prefix.
+            if (!resumeText.hasPublished && resultText) {
+              events.unshift({ type: "text_delta", text: resultText });
+            } else if (resumeText.incomplete) {
+              events[terminalIndex] = { type: "turn_complete", reason: "replay_incomplete" };
+            }
+          }
+        }
+        if (terminal.reason === "model_error") {
+          active.held = undefined;
+          for (const event of events) publish(event);
+          return;
+        }
         active.held = { events, notificationOnly: notificationOnly === true };
         const update = active.background.display(true);
         if (update) publish(update);
         this.releaseWhenReady(active);
         return;
       }
-      const activity = type === "stream_event" || type === "assistant" || type === "user";
+      const activity = root && (type === "stream_event" || type === "assistant" || type === "user");
       // Model or tool activity after a `result`: that result was not the end.
+      if (active.held && !root) return;
       if (active.held && activity) {
         active.held = undefined;
         const update = active.background.display(false);
@@ -363,7 +433,14 @@ export class ClaudeCodeRuntime {
         translator.reopenTurn();
         this.log("claude.result_superseded", {});
       }
-      for (const event of events) publish(event);
+      for (const event of events) {
+        if (event.type === "text_delta" && (!root || resumeText)) continue;
+        publish(event);
+      }
+      if (resumeText && this.resumeConfirmed) {
+        const text = resumeText.take();
+        if (text) publish({ type: "text_delta", text });
+      }
     });
 
     child.stderr.setEncoding("utf8");
@@ -376,6 +453,7 @@ export class ClaudeCodeRuntime {
     let resolveSettled!: () => void;
     const settled = new Promise<void>((resolve) => (resolveSettled = resolve));
     let finished = false;
+    let inputMayHaveReachedCli = false;
     const active: ActiveTurn = {
       child,
       settled,
@@ -402,14 +480,20 @@ export class ClaudeCodeRuntime {
               (error ?? active.failure)?.message ??
               `Claude Code exited without a terminal result (code ${code ?? "unknown"})`;
             this.emit({ type: "error", error: detail }, onEvent);
-            this.emit({ type: "turn_complete", reason: "model_error" }, onEvent);
+            this.emit(
+              {
+                type: "turn_complete",
+                reason: inputMayHaveReachedCli ? "replay_incomplete" : "model_error",
+              },
+              onEvent,
+            );
           }
         }
         resolveSettled();
       },
     };
     this.active = active;
-    child.once("exit", (code) => active.finish(code));
+    child.once("close", (code) => active.finish(code));
     child.once("error", (error) => {
       this.log("claude.spawn_failed", { error: error.message.slice(0, 200) });
       active.finish(undefined, error);
@@ -419,11 +503,18 @@ export class ClaudeCodeRuntime {
     child.stdin.on("error", (error) => {
       if (finished) return;
       active.failure ??= new Error(`Claude Code input pipe closed: ${error.message}`);
-      // A broken input transport cannot finish this turn. Reap even a CLI that
-      // ignores SIGTERM before releasing the turn to a retry.
+      // Reap even a CLI that ignores SIGTERM before releasing the transport.
       active.stopping ??= this.terminate(active);
     });
-    child.stdin.end(message.line);
+    // Withhold the final JSON brace as well as the newline. A failed prefix
+    // write cannot deliver a parseable user frame, even to an EOF-tolerant reader.
+    // Once the suffix is attempted, a pipe error cannot prove non-delivery.
+    const suffixStart = message.line.length - "}\n".length;
+    child.stdin.write(message.line.slice(0, suffixStart), (error) => {
+      if (error || finished || active.stopping) return;
+      inputMayHaveReachedCli = true;
+      child.stdin.end(message.line.slice(suffixStart));
+    });
 
     return { done: settled };
   }
@@ -431,11 +522,15 @@ export class ClaudeCodeRuntime {
   private onLine(
     line: string,
     translator: ClaudeEventTranslator,
+    resumeText?: ClaudeResumeText,
   ): {
     type?: unknown;
     state?: string;
     system?: Record<string, unknown>;
     notificationOnly?: boolean;
+    resumeMismatch?: boolean;
+    root?: boolean;
+    resultText?: string;
     events: StreamEvent[];
   } {
     if (!line.trim()) return { events: [] };
@@ -451,8 +546,52 @@ export class ClaudeCodeRuntime {
     // the model this process actually used, including aliases resolved by Claude.
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       const message = parsed as Record<string, any>;
+      if (
+        this.continuation === "pending_provider_confirmation" &&
+        message.parent_tool_use_id != null
+      )
+        return { events: [] };
       // Sub-agent assistant output can name a different model from the root CLI.
       if (message.parent_tool_use_id == null) {
+        if (
+          this.continuation === "pending_provider_confirmation" &&
+          typeof message.session_id === "string" &&
+          ((message.type === "system" && message.subtype === "init") || message.type === "result")
+        ) {
+          if (message.session_id !== this.claudeSessionId)
+            return { events: [], resumeMismatch: true };
+          this.resumeConfirmed = true;
+          if (message.type === "result") translator.runtimeSessionId = this.claudeSessionId;
+        }
+        if (this.continuation === "pending_provider_confirmation") {
+          if (message.session_id === this.claudeSessionId) resumeText?.observe(message);
+          return { events: [] };
+        }
+        if (
+          this.resuming &&
+          typeof message.session_id === "string" &&
+          message.session_id !== this.claudeSessionId
+        )
+          return { events: [] };
+        if (resumeText && !resumeText.observe(message)) return { events: [] };
+        if (message.type === "system" && message.subtype === "init") {
+          const declared = message.capabilities as Record<string, unknown> | undefined;
+          if (declared && typeof declared === "object") {
+            this.negotiatedCapabilities = {
+              ...this.negotiatedCapabilities,
+              ...(typeof declared.toolResultImages === "boolean" && {
+                toolResultImages:
+                  declared.toolResultImages &&
+                  this.negotiatedCapabilities?.toolResultImages !== false,
+              }),
+              ...(typeof declared.releaseIdle === "boolean" && {
+                releaseIdle:
+                  declared.releaseIdle && this.negotiatedCapabilities?.releaseIdle !== false,
+              }),
+            };
+          }
+        }
+
         const model =
           message.type === "system" && message.subtype === "init"
             ? message.model
@@ -496,7 +635,12 @@ export class ClaudeCodeRuntime {
       usage.output_tokens === 0 &&
       !usage.cache_read_input_tokens &&
       !usage.cache_creation_input_tokens;
-    return { type: record?.type, events, notificationOnly };
+    const root = record?.parent_tool_use_id == null;
+    const resultText =
+      this.resumeConfirmed && root && record?.type === "result" && typeof record.result === "string"
+        ? record.result
+        : undefined;
+    return { type: record?.type, events, notificationOnly, root, resultText };
   }
 
   private canRelease(active: ActiveTurn): boolean {
@@ -577,5 +721,6 @@ export class ClaudeCodeRuntime {
   resetConversation(): void {
     this.claudeSessionId = undefined;
     this.turnCount = 0;
+    this.resumeConfirmed = false;
   }
 }

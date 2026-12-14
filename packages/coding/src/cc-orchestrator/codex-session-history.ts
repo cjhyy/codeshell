@@ -87,9 +87,11 @@ export function codexHistoryMessage(record: unknown): HistoryMessage | undefined
   if (d?.type !== "response_item") return undefined;
   const p = d.payload;
   if (!p) return undefined;
+  const timestamp = typeof d.timestamp === "string" ? Date.parse(d.timestamp) : NaN;
+  const time = Number.isFinite(timestamp) ? { ts: timestamp } : {};
   if (p.type === "message" && (p.role === "user" || p.role === "assistant")) {
     const t = (p.role === "user" ? codexUserText(p.content) : textOf(p.content)).trim();
-    return t ? { role: p.role, text: t } : undefined;
+    return t ? { role: p.role, text: t, ...time } : undefined;
   }
   if (p.type === "function_call" || p.type === "custom_tool_call") {
     const tool = {
@@ -97,7 +99,7 @@ export function codexHistoryMessage(record: unknown): HistoryMessage | undefined
       summary: summaryOf(p),
       args: argsOf(p),
     };
-    return { role: "assistant", text: "", tools: [tool] };
+    return { role: "assistant", text: "", tools: [tool], ...time };
   }
   return undefined;
 }

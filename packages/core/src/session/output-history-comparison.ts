@@ -65,6 +65,16 @@ export function compareOutputHistory(
     let native = empty(),
       journal = empty();
     const blocks: unknown[] = [];
+    const recordedTurnIds: Array<string | undefined> = [];
+    const terminalReceipts = new Map<
+      number,
+      {
+        turnId: string;
+        reason: string;
+        completionKind?: string;
+      }
+    >();
+    let inputId: string | undefined;
     let metadata = 0;
     for (const event of transcript) {
       const data = event.data as Record<string, any>;
@@ -82,6 +92,7 @@ export function compareOutputHistory(
         case "message":
           if (data.role === "user") {
             native.users.push(inputProjection(outputUserMessage(data, sessionId, cwd)));
+            inputId ??= event.id;
           } else if (data.role === "assistant") {
             if (typeof data.content === "string") native.assistant += data.content;
             else if (Array.isArray(data.content)) {
@@ -112,8 +123,28 @@ export function compareOutputHistory(
           break;
         case "turn_boundary":
           recorded.push(native);
+          recordedTurnIds.push(inputId);
+          inputId = undefined;
           native = empty();
           break;
+        case "external_run_result": {
+          const index = recorded.length - 1;
+          if (
+            data.version !== 1 ||
+            typeof data.turnId !== "string" ||
+            data.turnId !== recordedTurnIds[index] ||
+            typeof data.reason !== "string" ||
+            (data.completionKind !== undefined && typeof data.completionKind !== "string") ||
+            terminalReceipts.has(index)
+          )
+            return unsupported();
+          terminalReceipts.set(index, {
+            turnId: data.turnId,
+            reason: data.reason,
+            completionKind: data.completionKind,
+          });
+          break;
+        }
         // Delegated-job file provenance: never model context, and its display
         // card (background_agent_completed) is observational in the journal.
         case "external_file_changes":
@@ -167,10 +198,19 @@ export function compareOutputHistory(
         case "error":
           journal.errors.push(event.error);
           break;
-        case "turn_complete":
+        case "turn_complete": {
+          const proof = terminalReceipts.get(published.length);
+          if (
+            proof &&
+            (proof.reason !== event.reason ||
+              proof.completionKind !== event.completionKind ||
+              (event.runId !== undefined && proof.turnId !== event.runId))
+          )
+            return { ok: false, reason: "history_mismatch" };
           published.push(journal);
           journal = empty();
           break;
+        }
         default:
           if (!observational.has(event.type)) return unsupported();
       }

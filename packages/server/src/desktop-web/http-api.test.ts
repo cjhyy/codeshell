@@ -1220,3 +1220,124 @@ test("native relay opens Panels with a one-use Host ticket and a workspace-scope
   expect((await visit("/api/v1/panels", cookie)).status).toBe(401);
   expect((await visit("/api/v1/configuration/global", pairedHeaders)).status).not.toBe(200);
 });
+
+test("history attachment HTTP binds the current paired device and releases cancelled reads", async () => {
+  const pending: AbortSignal[] = [];
+  const allStarted = deferred();
+  const oneCancelled = deferred();
+  let hold = true;
+  const f = await fixture({
+    async sessionAttachment(deviceId, input, signal) {
+      expect(deviceId).toBe(f.device.id);
+      expect(input.sessionId).toBe("bound-session");
+      if (hold) {
+        await new Promise<void>((release) => {
+          signal.addEventListener("abort", () => {
+            release();
+            oneCancelled.resolve();
+          }, { once: true });
+          pending.push(signal);
+          if (pending.length === 4) allStarted.resolve();
+        });
+      }
+      return { status: "ok", mime: "text/html", name: "sample.html", bytes: Buffer.from("<p>bytes</p>") };
+    },
+  });
+  const cookie = await f.authenticate();
+  const query = new URLSearchParams({
+    hostId: "host",
+    projectId: "project",
+    sessionId: "bound-session",
+    itemId: "item",
+    after: "previous",
+    attachmentId: "att_1111111111111111_11111111-1111-1111-1111-111111111111",
+  });
+  const path = "/api/v1/session-attachments/content?" + query;
+  expect((await f.request(path)).status).toBe(401);
+  expect((await f.request(path + "&workspace=/tmp", cookie)).status).toBe(400);
+  expect((await f.request(path + "&itemId=duplicate", cookie)).status).toBe(400);
+  const requests = Array.from({ length: 4 }, () => {
+    const req = httpRequest(f.origin() + path, {
+      agent: false,
+      headers: { cookie, origin: f.origin() },
+    });
+    const closed = new Promise<void>((done) => req.once("close", done));
+    req.on("error", () => {});
+    req.end();
+    return { req, closed };
+  });
+  try {
+    await allStarted.promise;
+    expect((await f.request(path, cookie)).status).toBe(429);
+    requests[0]!.req.destroy();
+    await oneCancelled.promise;
+    expect(pending.filter(({ aborted }) => aborted)).toHaveLength(1);
+    hold = false;
+    const content = await f.request(path, cookie);
+    expect(content.status).toBe(200);
+    expect(content.headers.get("content-type")).toBe("application/octet-stream");
+    expect(content.headers.get("content-disposition")).toStartWith("attachment;");
+    expect(content.headers.get("cache-control")).toBe("no-store");
+    expect(await content.text()).toBe("<p>bytes</p>");
+    f.devices.revoke(f.device.id);
+    f.host.revokeDevice(f.device.id);
+    await Promise.all(requests.map(({ closed }) => closed));
+    expect(pending.every(({ aborted }) => aborted)).toBe(true);
+    expect((await f.request(path, cookie)).status).toBe(401);
+  } finally {
+    for (const { req } of requests) req.destroy();
+    await Promise.all(requests.map(({ closed }) => closed));
+  }
+});
+
+test("thumbnail derives only from an authorized history Item and shares its reference", async () => {
+  let conversions = 0;
+  const original = Buffer.from("scoped original");
+  const f = await fixture({
+    async sessionAttachment(deviceId, input) {
+      expect(deviceId).toBe(f.device.id);
+      if (input.projectId !== "owned-project") return { status: "denied" };
+      if (input.itemId !== "owned-item") return { status: "missing" };
+      expect(input).not.toHaveProperty("variant");
+      return { status: "ok", name: "test.png", mime: "image/png", bytes: original };
+    },
+    sessionAttachmentThumbnail({ bytes, mime }) {
+      conversions++;
+      expect(bytes).toBe(original);
+      expect(mime).toBe("image/png");
+      return { mime, bytes: Buffer.from("derived") };
+    },
+  });
+  const query = new URLSearchParams({
+    hostId: "host",
+    projectId: "owned-project",
+    sessionId: "session",
+    itemId: "owned-item",
+    after: "after",
+    attachmentId: "att_1111111111111111_11111111-1111-1111-1111-111111111111",
+  });
+  const contents = "/api/v1/session-attachments/content?";
+  const thumbnail = () => contents + query + "&variant=thumbnail";
+  expect((await f.request(thumbnail())).status).toBe(401);
+  const cookie = await f.authenticate();
+  expect((await f.request(thumbnail() + "&variant=thumbnail", cookie)).status).toBe(400);
+  expect((await f.request(contents + query + "&variant=other", cookie)).status).toBe(400);
+  query.set("projectId", "another-project");
+  expect((await f.request(thumbnail(), cookie)).status).toBe(403);
+  query.set("projectId", "owned-project");
+  query.set("itemId", "another-item");
+  expect((await f.request(thumbnail(), cookie)).status).toBe(410);
+  query.set("itemId", "owned-item");
+  expect(conversions).toBe(0);
+  expect(await (await f.request(contents + query, cookie)).text()).toBe("scoped original");
+  expect(conversions).toBe(0);
+  const image = await f.request(thumbnail(), cookie);
+  expect(image.status).toBe(200);
+  expect(image.headers.get("content-type")).toBe("image/png");
+  expect(image.headers.get("cache-control")).toBe("no-store");
+  expect(await image.text()).toBe("derived");
+  f.devices.revoke(f.device.id);
+  f.host.revokeDevice(f.device.id);
+  expect((await f.request(thumbnail(), cookie)).status).toBe(401);
+  expect(conversions).toBe(1);
+});

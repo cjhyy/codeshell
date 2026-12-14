@@ -7,10 +7,15 @@ import ts from "typescript";
 
 import * as publicApi from "@cjhyy/code-shell-core";
 import * as internalApi from "@cjhyy/code-shell-core/internal";
+import { sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
 
 const coreDistDir = resolve(fileURLToPath(new URL("../packages/core/dist/", import.meta.url)));
 
-for (const specifier of ["@cjhyy/code-shell-core", "@cjhyy/code-shell-core/internal"]) {
+for (const specifier of [
+  "@cjhyy/code-shell-core",
+  "@cjhyy/code-shell-core/internal",
+  "@cjhyy/code-shell-core/internal/storage",
+]) {
   const resolvedModule = fileURLToPath(import.meta.resolve(specifier));
   const relativeToDist = relative(coreDistDir, resolvedModule);
   assert.equal(
@@ -41,10 +46,15 @@ const hostOnlySamples = [
   "McpProbeConnectionError",
   "createMcpProbeConnection",
   "listSessionEntries",
+  "openRegularSessionListFile",
   "backupOutputJournal",
   "restoreOutputJournalBackup",
   "inspectOutputJournalRepair",
   "SessionOutputCoverageStore",
+  "outputCoverageIncarnation",
+  "historyAttachmentInput",
+  "parseHistoryAttachmentInput",
+  "outputHistoryEvents",
   "SessionOutputPublisher",
   "needsIndependentOutput",
   "collectionConfig",
@@ -133,6 +143,12 @@ for (const exportName of sharedIdentityContract) {
 assert.equal("Engine" in internalApi, false);
 assert.equal("Arena" in internalApi, false);
 
+// Hosts use the storage entry for the SQLite loader. Importing it is safe even
+// where the runtime has no native SQLite driver.
+assert.equal(typeof sqliteDriver, "function");
+assert.equal("sqliteDriver" in internalApi, false);
+assert.equal("sqliteDriver" in publicApi, false);
+
 // The complete type-only surface of /internal, pinned so an accidental addition
 // or removal is a deliberate edit. Refreshed for 0.8: the 24 host-assembly types
 // (plugin installer/preview, npm/marketplace, onboarding, updater, digital-human
@@ -144,6 +160,8 @@ assert.equal("Arena" in internalApi, false);
 // Include the already-exported process-launch and missed-cron contracts;
 // the compiled declaration pin must describe the current Host surface.
 const expectedInternalTypeExports = [
+  "HistoryAttachmentInput",
+  "InputAttachmentMeta",
   "ConfiguredTextModelIntent",
   // Existing Host memory and output-recovery contracts (already exported by the checked base).
   "MemoryOrchestratorOptions",
@@ -155,6 +173,9 @@ const expectedInternalTypeExports = [
   "OutputHistoryRecoveryReason",
   "OutputHistoryRecoveryResult",
   // Main's model tracing and Link authority contracts remain Host-only.
+  "ExecutionEventPage",
+  "ExecutionEventQuery",
+  "ExecutionEventSummary",
   "ExternalModelTraceInput",
   "LegacyLinkCleanupEntry",
   "McpLinkActionOptions",
@@ -192,6 +213,8 @@ const expectedInternalTypeExports = [
   "ApprovalRequest",
   "ApprovalResult",
   "ApprovalScope",
+  "ArchiveAnchors",
+  "ArchiveRangeResult",
   "AsyncAgentEntry",
   "AttachmentReference",
   "AutomationHandle",
@@ -252,6 +275,8 @@ const expectedInternalTypeExports = [
   "OutputJournalProducer",
   "ParsedCron",
   "ParsedSource",
+  "PluginHookDiagnostic",
+  "PluginHookDiagnostics",
   "PluginListRow",
   "ProfilePluginExportSelection",
   "ProfilePluginExportSnapshot",
@@ -287,6 +312,7 @@ const expectedInternalTypeExports = [
   "TranscribeDescription",
   "TranscribeRequest",
   "TranscribeResult",
+  "TranscriptLastMessage",
   "UpdateCheck",
   "UpdateInfo",
   "UpdateJobPatch",

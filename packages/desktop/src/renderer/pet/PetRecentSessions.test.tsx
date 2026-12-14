@@ -11,7 +11,7 @@ import {
   groupRecentRows,
   recentRangeStart,
 } from "./petRecentRows";
-import type { PetWorkItem } from "./petWorkMap";
+import { buildPetWorkMap, type PetWorkItem } from "./petWorkMap";
 
 const NOW = new Date(2026, 11, 2, 15, 0, 0).getTime();
 const HOUR = 60 * 60_000;
@@ -122,7 +122,10 @@ describe("recent rows", () => {
 });
 
 describe("PetRecentSessions", () => {
-  async function mount(props: Partial<React.ComponentProps<typeof PetRecentSessions>> = {}) {
+  async function mount(
+    props: Partial<React.ComponentProps<typeof PetRecentSessions>> = {},
+    recentSnapshot = snapshot,
+  ) {
     ensureMiniDom();
     const calls = {
       reads: [] as unknown[],
@@ -132,14 +135,16 @@ describe("PetRecentSessions", () => {
     const testWindow = window as unknown as Record<string, any>;
     const original = testWindow.codeshell;
     testWindow.codeshell = {
-      getSettings: async () => ({ pet: { showExternalClaudeSessions: true, other: 1 } }),
+      getSettings: async () => ({
+        pet: { externalSessions: { visible: { "claude-code": true } }, other: 1 },
+      }),
       updateSettings: async (scope: string, patch: unknown) => {
         calls.settings.push([scope, patch]);
       },
       pet: {
         getRecentSessions: async (params: unknown) => {
           calls.reads.push(params);
-          return snapshot;
+          return recentSnapshot;
         },
       },
     };
@@ -174,6 +179,47 @@ describe("PetRecentSessions", () => {
     return { container, calls, render, click, done };
   }
 
+  test("shows persisted CS model labels alongside separate same-ID external rows", async () => {
+    const items = buildPetWorkMap(
+      [
+        {
+          agentSessionId: "cc-1",
+          title: "合成标题".repeat(45),
+          modelLabel: "Codex",
+          runState: "dormant",
+          queueDepth: 0,
+          lastActivityAt: NOW - 1,
+          pendingDecisionCount: 0,
+          freshness: { observedAt: NOW, source: "disk", workerState: "reclaimed" },
+        },
+      ],
+      [],
+    ).allItems!;
+    const view = await mount(
+      { items: [...items, item("title-only", NOW - HOUR, { title: "Claude Code" })] },
+      {
+        ...snapshot,
+        sources: { ...snapshot.sources, codex: { enabled: true } },
+        sessions: [...snapshot.sessions, { ...snapshot.sessions[0], source: "codex" }],
+      },
+    );
+    try {
+      for (const [key, badge] of [
+        ["codeshell:cc-1", "CS · Codex"],
+        ["claude:cc-1", "CC"],
+        ["codex:cc-1", "Codex"],
+        ["codeshell:title-only", "CS"],
+      ]) {
+        const row = findElementByProp(view.container, "data-pet-recent-row", key);
+        expect(textOf(findElementByProp(row, "data-pet-recent-badge"))).toBe(badge);
+      }
+      await view.click("data-pet-recent-open", "codeshell:cc-1");
+      expect(view.calls.opened).toEqual(["other:cc-1"]);
+    } finally {
+      await view.done();
+    }
+  });
+
   test("reads only while visible and again when the range changes", async () => {
     const view = await mount({ active: false });
     try {
@@ -195,10 +241,7 @@ describe("PetRecentSessions", () => {
     try {
       await view.click("data-pet-recent-source", "codex");
       expect(view.calls.settings).toEqual([
-        [
-          "user",
-          { pet: { showExternalClaudeSessions: true, other: 1, showExternalCodexSessions: true } },
-        ],
+        ["user", { pet: { externalSessions: { visible: { codex: true } } } }],
       ]);
     } finally {
       await view.done();

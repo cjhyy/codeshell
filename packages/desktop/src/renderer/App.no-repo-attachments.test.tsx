@@ -461,7 +461,10 @@ async function setUnsentControls() {
     propsOf(find((props) => props.rows === 1)).onChange({
       target: { value: "keep this attachment draft", selectionStart: 26 },
     });
-    chatProps?.onModelChange({ key: "fixture-text", label: "Fixture text", provider: "fixture" });
+    await chatProps!.onModelChange(
+      { key: "fixture-text", label: "Fixture text", provider: "fixture" },
+      new AbortController().signal,
+    );
     chatProps?.onPermissionChange("plan");
     await settle();
   });

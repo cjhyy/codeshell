@@ -406,32 +406,6 @@ test("an external-runtime user turn resets the same per-request browser state", 
   expect(begun).toEqual([interactiveBrowserRuntimeOwner("s1")]);
 });
 
-test("a child task cannot ask the user for their BrowserPanel tab", async () => {
-  const child = { sourceSessionId: "panel-child", bindingId: "panel-run" };
-  activateChildBrowserRuntime("panel-parent", child);
-  const runtime = {
-    acquire: async () => {
-      throw new Error("a refused request must not acquire a target");
-    },
-    close: () => undefined,
-    closeAll: () => undefined,
-  } as unknown as BrowserRuntimeLike;
-  try {
-    const out = JSON.parse(
-      await dispatchInteractiveBrowserRuntimeAction(
-        "panel-parent",
-        { action: "requestPanelAccess" },
-        runtime,
-        child,
-      ),
-    );
-    expect(out).toMatchObject({ ok: false, code: "FAILED" });
-    expect(out.detail).toContain("child task");
-  } finally {
-    releaseChildBrowserRuntime("panel-parent", child, runtime);
-  }
-});
-
 describe("the panel tabs of a Session's browser", () => {
   function panelTabs(overrides: Partial<SessionPanelTabs> = {}): SessionPanelTabs {
     return {
@@ -456,7 +430,6 @@ describe("the panel tabs of a Session's browser", () => {
       ],
       guestIdFor: (_sessionId, tabId) =>
         tabId === "41" || tabId === "42" ? Number(tabId) : undefined,
-      focusedGuestId: () => 41,
       open: async () => 43,
       ...overrides,
     };
@@ -574,26 +547,23 @@ describe("the panel tabs of a Session's browser", () => {
     }
   });
 
-  test("a panel access request selects the tab the user is viewing without asking anyone", async () => {
-    const grant = spyOn(builtInTabClaimBackend, "grantFromHost").mockImplementation(
-      (sessionId, guestId) => selected(sessionId, guestId),
-    );
+  test("an explicit tab selection preserves host refusal without falling back or changing the target", async () => {
+    const grant = spyOn(builtInTabClaimBackend, "grantFromHost").mockImplementation(() => {
+      throw new Error("The selected panel tab was closed");
+    });
     const { runtime, acquisitions } = ownTabRuntime();
-    const request = (panel: SessionPanelTabs) =>
-      dispatchInteractiveBrowserRuntimeAction(
+    try {
+      const reply = await dispatchInteractiveBrowserRuntimeAction(
         "tabs-access",
-        { action: "requestPanelAccess" },
+        { action: "switchTab", tabId: "42" },
         runtime,
         undefined,
-        panel,
-      ).then((json) => JSON.parse(json));
-    try {
-      expect(await request(panelTabs())).toMatchObject({ ok: true, code: "OK" });
-      expect(grant).toHaveBeenCalledWith("tabs-access", 41);
-      expect(await request(panelTabs({ focusedGuestId: () => undefined }))).toMatchObject({
-        ok: false,
-        code: "NEEDS_HUMAN",
+        panelTabs(),
+      );
+      expect(JSON.parse(reply)).toMatchObject({
+        ok: false, code: "FAILED", detail: "The selected panel tab was closed",
       });
+      expect(grant).toHaveBeenCalledWith("tabs-access", 42);
       expect(acquisitions).toEqual([]);
     } finally {
       grant.mockRestore();

@@ -8,6 +8,7 @@ import { Switch } from "@/components/ui/switch";
 import { useT } from "../../i18n";
 import { useTargetedDebouncedSave } from "../../settings/useTargetedDebouncedSave";
 import type { ModelOption } from "../../chat/ModelPill";
+import { INVALID_PET_MODEL_KEY, isPetChatModelKey } from "../../../shared/pet-settings";
 import { isExternalRuntimeModelKey } from "../../../shared/external-runtime-models";
 import {
   focusOrganizeFromSettings,
@@ -36,10 +37,12 @@ let focusWrites: Promise<void> = Promise.resolve();
  */
 export function FocusOrganizeField({
   modelOptions = [],
+  onModelPickerOpenChange,
   api = focusOrganizeSettingsApi(),
 }: {
   /** The model picker's options (the same list as Mimi's own model). */
   modelOptions?: readonly ModelOption[];
+  onModelPickerOpenChange?: (open: boolean) => void;
   api?: FocusOrganizeSettingsApi;
 }) {
   const { t } = useT();
@@ -176,8 +179,10 @@ export function FocusOrganizeField({
     );
 
   // App marks a model key it cannot resolve with an empty provider: not one to choose.
-  const models = modelOptions.filter((option) => option.provider !== "");
+  const models = modelOptions.filter((option) => option.provider !== "" && isPetChatModelKey(option.key));
   const chosen = stored.modelKey;
+  const malformed = chosen === INVALID_PET_MODEL_KEY;
+  const unavailableValue = malformed ? "\0" : chosen;
   const missing = chosen !== undefined && !models.some((option) => option.key === chosen);
   const dailyLabel = t("mimiSettings.focus.dailyLabel");
   const modelLabel = t("mimiSettings.focus.modelLabel");
@@ -236,15 +241,17 @@ export function FocusOrganizeField({
           </div>
           <SimpleSelect
             ariaLabel={modelLabel}
+            onOpenChange={onModelPickerOpenChange}
             className="w-full max-w-sm"
-            value={chosen ?? ""}
+            value={unavailableValue ?? ""}
             triggerProps={{
               "data-focus-organize-model": true,
               "aria-describedby": described(`${ids}-model-hint`, missing && `${ids}-model-missing`),
             }}
-            onChange={(key) =>
-              change({ modelKey: key || undefined }, { modelKey: key ? key : null })
-            }
+            onChange={(key) => {
+              if (!key || models.some((option) => option.key === key))
+                change({ modelKey: key || undefined }, { modelKey: key || null });
+            }}
             options={[
               { value: "", label: t("mimiSettings.focus.followMimi") },
               ...models.map((option) => ({
@@ -254,7 +261,13 @@ export function FocusOrganizeField({
                   : `${option.provider} · ${option.label}`,
               })),
               ...(missing
-                ? [{ value: chosen, label: t("mimiSettings.focus.unavailable", { model: chosen }) }]
+                ? [{
+                    value: unavailableValue!,
+                    label: malformed
+                      ? t("mimiSettings.focus.unavailableHint")
+                      : t("mimiSettings.focus.unavailable", { model: chosen }),
+                    disabled: true,
+                  }]
                 : []),
             ]}
           />

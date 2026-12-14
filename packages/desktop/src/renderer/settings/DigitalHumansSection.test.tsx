@@ -52,7 +52,7 @@ describe("DigitalHumansSection — pet external session toggles (global scope)",
       </DialogProvider>,
     );
     // Codex toggle
-    expect(html).toContain("在 Pet 全局视图显示 Codex CLI/App 会话");
+    expect(html).toContain("在 Pet 全局视图显示 Codex 会话");
     expect(html).toContain("~/.codex");
     // Claude toggle
     expect(html).toContain("在 Pet 全局视图显示 Claude Code 会话");
@@ -100,7 +100,7 @@ describe("DigitalHumansSection — pet external session toggles (global scope)",
       </DialogProvider>,
     );
     expect(html).toContain("给这个 Workspace 设一个默认数字同事");
-    expect(html).toContain("在 Pet 全局视图显示 Codex CLI/App 会话");
+    expect(html).toContain("在 Pet 全局视图显示 Codex 会话");
     expect(html).toContain("在 Pet 全局视图显示 Claude Code 会话");
     expect(html.match(/role="switch"/g)).toHaveLength(2);
   });
@@ -108,37 +108,35 @@ describe("DigitalHumansSection — pet external session toggles (global scope)",
 
 describe("nextPetPatch — write-back merge", () => {
   test("sets the flipped codex key", () => {
-    expect(nextPetPatch({}, "showExternalCodexSessions", true)).toEqual({
-      showExternalCodexSessions: true,
+    expect(nextPetPatch({}, "codex", true)).toEqual({
+      externalSessions: { visible: { codex: true } },
     });
   });
 
   test("preserves the other toggle's current value when flipping one", () => {
-    const current = { showExternalClaudeSessions: true };
-    expect(nextPetPatch(current, "showExternalCodexSessions", true)).toEqual({
-      showExternalClaudeSessions: true,
-      showExternalCodexSessions: true,
+    const current = { externalSessions: { visible: { "claude-code": true } } };
+    expect(nextPetPatch(current, "codex", true)).toEqual({
+      externalSessions: { visible: { "claude-code": true, codex: true } },
     });
   });
 
   test("preserves unrelated pet fields", () => {
-    const current = { skin: "dino", showExternalCodexSessions: true };
-    expect(nextPetPatch(current, "showExternalClaudeSessions", false)).toEqual({
+    const current = { skin: "dino", externalSessions: { visible: { codex: true } } };
+    expect(nextPetPatch(current, "claude-code", false)).toEqual({
       skin: "dino",
-      showExternalCodexSessions: true,
-      showExternalClaudeSessions: false,
+      externalSessions: { visible: { codex: true, "claude-code": false } },
     });
   });
 
   test("builds project on/off/inherit patches under capabilityOverrides.pet", () => {
-    expect(nextPetProjectOverridePatch("showExternalCodexSessions", true)).toEqual({
-      capabilityOverrides: { pet: { showExternalCodexSessions: "on" } },
+    expect(nextPetProjectOverridePatch("codex", true)).toEqual({
+      capabilityOverrides: { pet: { "externalSessions.visible.codex": "on" } },
     });
-    expect(nextPetProjectOverridePatch("showExternalClaudeSessions", false)).toEqual({
-      capabilityOverrides: { pet: { showExternalClaudeSessions: "off" } },
+    expect(nextPetProjectOverridePatch("claude-code", false)).toEqual({
+      capabilityOverrides: { pet: { "externalSessions.visible.claude-code": "off" } },
     });
-    expect(nextPetProjectOverridePatch("showExternalCodexSessions", "inherit")).toEqual({
-      capabilityOverrides: { pet: { showExternalCodexSessions: null } },
+    expect(nextPetProjectOverridePatch("codex", "inherit")).toEqual({
+      capabilityOverrides: { pet: { "externalSessions.visible.codex": null } },
     });
   });
 });
@@ -233,9 +231,9 @@ describe("PetExternalSessionsToggles — toggle interaction (global scope)", () 
     expect(reactPropsOf(codexAfter)["aria-checked"]).toBe(true);
   });
 
-  test("(b) write patch carries pet.showExternalCodexSessions=true and preserves the Claude key", async () => {
+  test("(b) writes only the changed runtime visibility", async () => {
     ensureMiniDom();
-    const fake = installFake({ showExternalClaudeSessions: true });
+    const fake = installFake({ externalSessions: { visible: { "claude-code": true } } });
     const container = await mount();
 
     // Codex is the first switch, Claude the second; initial state reflects load.
@@ -249,9 +247,9 @@ describe("PetExternalSessionsToggles — toggle interaction (global scope)", () 
     const [scope, patch, projectPath] = fake.updateArgs[0];
     expect(scope).toBe("user");
     expect(projectPath).toBeUndefined();
-    // The other toggle's value is carried through — flipping one never drops it.
+    // The merge patch touches only the changed runtime.
     expect(patch).toEqual({
-      pet: { showExternalClaudeSessions: true, showExternalCodexSessions: true },
+      pet: { externalSessions: { visible: { codex: true } } },
     });
   });
 
@@ -285,7 +283,7 @@ describe("PetExternalSessionsToggles — toggle interaction (global scope)", () 
     let projectSettings: Record<string, unknown> = { capabilityOverrides: {} };
     Object.assign(window, {
       codeshell: {
-        getSettings: async () => ({ pet: { showExternalCodexSessions: true } }),
+        getSettings: async () => ({ pet: { externalSessions: { visible: { codex: true } } } }),
         getConfigurationSettings: async (target: { projectId: string }) => {
           expect(target).toEqual({ projectId: "project-a" });
           return projectSettings;
@@ -308,7 +306,7 @@ describe("PetExternalSessionsToggles — toggle interaction (global scope)", () 
     await clickSwitch(codexSwitch);
 
     expect(updateArgs).toEqual([
-      ["project-a", { capabilityOverrides: { pet: { showExternalCodexSessions: "off" } } }],
+      ["project-a", { capabilityOverrides: { pet: { "externalSessions.visible.codex": "off" } } }],
     ]);
     expect(reactPropsOf(switchButtons(container)[0])["aria-checked"]).toBe(false);
   });

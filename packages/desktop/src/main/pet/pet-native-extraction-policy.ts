@@ -1,10 +1,10 @@
 import { SessionManager, SettingsManager } from "@cjhyy/code-shell-core";
 import { resolveNoRepoCwd } from "../no-repo-cwd.js";
 import {
-  petChatModelKeyFromSettings,
+  effectiveMimiModelKey,
+  isPetChatModelKey,
   petMemoryAutoExtractFromSettings,
 } from "../../shared/pet-settings.js";
-import { defaultSessionModelKeyFromSettings } from "../../shared/session-model-default.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import { isPersistedExternalRuntime } from "../mobile-remote/external-runtime-commands.js";
 
@@ -13,9 +13,10 @@ export function allowNativePetAuxiliary(
   settings: unknown,
   actualManager?: { provider?: string; model?: string },
 ): boolean {
-  const configured =
-    petChatModelKeyFromSettings(settings) ?? defaultSessionModelKeyFromSettings(settings);
-  return !parseExternalRuntimeModelKey(configured) && !isPersistedExternalRuntime(actualManager);
+  const configured = effectiveMimiModelKey(settings);
+  return (configured === null || isPetChatModelKey(configured)) &&
+    !parseExternalRuntimeModelKey(configured) &&
+    !isPersistedExternalRuntime(actualManager);
 }
 
 export function allowNativePetExtraction(

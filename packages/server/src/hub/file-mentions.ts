@@ -50,7 +50,7 @@ export async function searchFileMentions(
       a.entry.path.localeCompare(b.entry.path),
   );
   return {
-    files: matches.slice(0, 12).map((x) => x.entry),
+    files: matches.slice(0, 12).map(({ entry: { path, kind } }) => ({ path, kind })),
     truncated: truncated || matches.length > 12,
   };
 }

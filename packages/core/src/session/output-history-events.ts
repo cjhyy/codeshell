@@ -1,4 +1,5 @@
 import type { StreamEvent } from "../types.js";
+import type { OutputJournalFrame } from "./output-journal.js";
 
 /** Reassemble only a complete, already chain-verified journal; never skip a damaged group. */
 export function outputHistoryEvents(records: Array<Record<string, any>>): StreamEvent[] {
@@ -66,6 +67,54 @@ export function outputHistoryEventGroups(
   }
   if (group) throw invalid();
   return events;
+}
+
+/** Restore user messages on their first physical frame, without advancing the page cursor. */
+export function restoreOutputUserMessages(
+  frames: OutputJournalFrame[],
+  readTail: () => Iterable<OutputJournalFrame>,
+): void {
+  for (const [start, first] of frames.entries()) {
+    const part = first.fragment;
+    // The persisted user projection serializes its type first. Other large
+    // events keep their placeholder and never trigger an extra journal read.
+    if (
+      part?.index !== 0 ||
+      !Buffer.from(part.data.slice(0, 48), "base64")
+        .toString("ascii")
+        .startsWith('{"type":"session_user_message",')
+    )
+      continue;
+    const group = frames.slice(start, start + part.total);
+    if (group.length < part.total) {
+      // Only the last group in a contiguous page can need lookahead. The
+      // verified record's total is bounded by the writer's event byte limit.
+      for (const frame of readTail()) {
+        group.push(frame);
+        if (group.length === part.total) break;
+      }
+    }
+    if (
+      group.length !== part.total ||
+      group.some(
+        (frame, index) =>
+          frame.sequence !== first.sequence + index ||
+          frame.runId !== first.runId ||
+          frame.producer?.kind !== first.producer?.kind ||
+          frame.producer?.id !== first.producer?.id,
+      )
+    )
+      continue;
+    try {
+      const [event] = outputHistoryEvents(group);
+      if (event?.type === "session_user_message") {
+        first.event = event;
+        delete first.fragment;
+      }
+    } catch {
+      // An undecodable group can still be represented by its large-output Item.
+    }
+  }
 }
 
 /** Only the trusted verifier can propose additions; client requests carry only a plan ID. */

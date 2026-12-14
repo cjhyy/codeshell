@@ -1,4 +1,4 @@
-import { isRoomApprovalDecision, isValidRoomId } from "@cjhyy/code-shell-server/mobile-remote";
+import { isRoomApprovalDecision, isValidRoomId } from "@cjhyy/code-shell-host/external-rooms";
 import type { ApprovalDecision } from "../../main/cc-room/approval-bridge.js";
 import { parseHistoryRequest } from "../../main/cc-room/linked-session-ipc.js";
 import { businessArguments, textArgument } from "../../main/desktop-host/business-read.js";

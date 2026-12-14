@@ -1,18 +1,28 @@
-import type { MobileClientEvent, MobileAttachment } from "./types.js";
-import { isMobileImage, validMobileUpload, MAX_MOBILE_ATTACHMENTS } from "./mobile-limits.js";
+import {
+  mobilePrepareInputAttachments,
+  sessionInputMethods,
+  sessionReadMethods,
+} from "@cjhyy/code-shell-core/session-v2";
+import { isRoomApprovalDecision } from "@cjhyy/code-shell-host/external-rooms";
+export { isRoomApprovalDecision };
+import type { MobileClientEvent } from "./types.js";
+import { validMobileUpload } from "./mobile-limits.js";
+import {
+  MAX_MOBILE_INPUT_TEXT as MAX_MESSAGE_LENGTH,
+  MOBILE_INPUT_PERMISSION_MODES as PERMISSION_MODES,
+  optionalMobileInputAttachments,
+  validMobileSessionInputFields,
+} from "./session-input-fields.js";
 
 type JsonRecord = Record<string, unknown>;
 
-const PERMISSION_MODES = new Set(["default", "acceptEdits", "bypassPermissions"]);
 const KINDS = new Set(["claude-code", "codex"]);
 const SCOPES = new Set(["once", "session", "project"]);
 const PATH_SCOPES = new Set(["file", "dir", "tool"]);
 const MAX_ID_LENGTH = 512;
 const MAX_NAME_LENGTH = 512;
 const MAX_PATH_LENGTH = 32_768;
-const MAX_MESSAGE_LENGTH = 512 * 1024;
 const MAX_HISTORY_LIMIT = 500;
-const MAX_ASK_USER_ANSWERS = 32;
 const MAX_TERMINAL_INPUT_LENGTH = 64 * 1024;
 const MAX_TERMINAL_DIMENSION = 1000;
 
@@ -23,6 +33,17 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
   let valid: boolean;
 
   switch (event.type) {
+    case "session.v2.read":
+      valid =
+        boundedString(event.requestId, 128) &&
+        (event.method === "initialize" ||
+          event.method === "session-v2/resolve" ||
+          event.method === mobilePrepareInputAttachments ||
+          sessionReadMethods.some((method) => method === event.method) ||
+          sessionInputMethods.some((method) => method === event.method)) &&
+        isRecord(event.params) &&
+        Object.keys(event).every((key) => ["type", "requestId", "method", "params"].includes(key));
+      break;
     case "push.set": {
       const registration = event.registration;
       valid =
@@ -53,22 +74,10 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
       valid =
         event.configuredModel === undefined &&
         event.model === undefined &&
-        optionalMember(event.permissionMode, PERMISSION_MODES) &&
-        boundedOptionalEmptyString(event.text, MAX_MESSAGE_LENGTH) &&
-        (event.nativeConnectionId === undefined ||
-          (boundedTrimmedString(event.nativeConnectionId, MAX_ID_LENGTH) &&
-            !/[\r\n\0]/.test(event.nativeConnectionId))) &&
-        !(event.modelKey !== undefined && event.nativeConnectionId !== undefined) &&
-        (event.modelKey === undefined ||
-          (boundedString(event.modelKey, MAX_ID_LENGTH) &&
-            /^(codex|claude-code)\/[^\r\n\0]*$/.test(event.modelKey))) &&
+        validMobileSessionInputFields(event) &&
         optionalBoundedString(event.sessionId, MAX_ID_LENGTH) &&
-        (event.modelTraceSource === undefined ||
-          (typeof event.modelTraceSource === "string" &&
-            /^panel:[a-z][a-z0-9-]{0,63}$/.test(event.modelTraceSource))) &&
         optionalBoundedString(event.clientMessageId, MAX_ID_LENGTH) &&
-        optionalQueueFlag(event.queue) &&
-        optionalAttachments(event.attachments);
+        optionalQueueFlag(event.queue);
       break;
     case "attachment.upload.begin":
       valid =
@@ -79,7 +88,19 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
     case "session.select":
       valid =
         boundedString(event.sessionId, MAX_ID_LENGTH) &&
-        optionalBoundedString(event.recoveryId, 128);
+        optionalBoundedString(event.recoveryId, 128) &&
+        optionalBoundedString(event.goalConsentId, 128);
+      break;
+    case "goal.consent.reply":
+      valid =
+        boundedString(event.sessionId, MAX_ID_LENGTH) &&
+        boundedString(event.selectionId, 128) &&
+        boundedString(event.requestId, 128) &&
+        boundedString(event.goalId, MAX_ID_LENGTH) &&
+        typeof event.revision === "number" &&
+        Number.isSafeInteger(event.revision) &&
+        event.revision > 0 &&
+        (event.decision === "agree" || event.decision === "disagree");
       break;
     case "session.recovery.cancel":
       valid = true;
@@ -190,6 +211,7 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
       break;
     case "session.list":
       valid =
+        (event.legacyOnly === undefined || event.legacyOnly === true) &&
         optionalBoundedString(event.requestId, 128) &&
         optionalBoundedString(event.cursor, 2048) &&
         (event.cwds === undefined ||
@@ -278,7 +300,7 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         boundedOptionalEmptyString(event.text, MAX_MESSAGE_LENGTH) &&
         optionalBoundedString(event.clientMessageId, MAX_ID_LENGTH) &&
         optionalQueueFlag(event.queue) &&
-        optionalAttachments(event.attachments);
+        optionalMobileInputAttachments(event.attachments);
       break;
     case "queue.sync":
     case "queue.clear":
@@ -306,6 +328,21 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
             (event.limit as number) >= 1 &&
             (event.limit as number) <= 500)) &&
         (event.cursor === undefined || (event.page === true && event.sinceSeq === undefined));
+      break;
+    case "room.itemDetail":
+      valid =
+        boundedString(event.roomId, MAX_ID_LENGTH) &&
+        boundedString(event.detailId, MAX_ID_LENGTH) &&
+        boundedString(event.toolId, MAX_ID_LENGTH) &&
+        boundedString(event.requestId, MAX_ID_LENGTH) &&
+        (event.part === "text" ||
+          (Number.isSafeInteger(event.part) &&
+            (event.part as number) >= 0 &&
+            (event.part as number) < 200)) &&
+        optionalNonNegativeInteger(event.offset) &&
+        Object.keys(event).every((key) =>
+          ["type", "roomId", "detailId", "toolId", "part", "offset", "requestId"].includes(key),
+        );
       break;
     case "ccRoom.inspectApproval":
       valid =
@@ -524,59 +561,5 @@ function queueTarget(value: unknown): boolean {
     value.kind === "room" &&
     boundedTrimmedString(value.roomId, MAX_ID_LENGTH) &&
     keys.every((key) => key === "kind" || key === "roomId")
-  );
-}
-
-function optionalAttachments(value: unknown): boolean {
-  return (
-    value === undefined ||
-    (Array.isArray(value) && value.length <= MAX_MOBILE_ATTACHMENTS && value.every(isAttachment))
-  );
-}
-
-function isAttachment(value: unknown): value is MobileAttachment {
-  if (
-    !isRecord(value) ||
-    !boundedString(value.clientId, MAX_ID_LENGTH) ||
-    !boundedString(value.name, MAX_NAME_LENGTH) ||
-    !validMobileUpload(value.mime, value.size)
-  ) {
-    return false;
-  }
-  return value.transport === "inline"
-    ? isMobileImage(value.mime) && boundedString(value.dataUrl, MAX_MESSAGE_LENGTH)
-    : value.transport === "upload" && boundedString(value.uploadId, MAX_ID_LENGTH);
-}
-
-function isAnswerRecord(value: unknown): boolean {
-  if (!isRecord(value)) return false;
-  const entries = Object.entries(value);
-  return (
-    entries.length <= MAX_ASK_USER_ANSWERS &&
-    entries.every(
-      ([question, answer]) =>
-        question.length <= MAX_MESSAGE_LENGTH &&
-        boundedOptionalEmptyString(answer, MAX_MESSAGE_LENGTH),
-    )
-  );
-}
-
-export function isRoomApprovalDecision(value: unknown): boolean {
-  if (!isRecord(value)) return false;
-  if (value.behavior === "allow") {
-    return (
-      Object.keys(value).every((k) =>
-        ["behavior", "answer", "answers", "updatedInput"].includes(k),
-      ) &&
-      (value.answer === undefined ||
-        boundedOptionalEmptyString(value.answer, MAX_MESSAGE_LENGTH)) &&
-      (value.answers === undefined || isAnswerRecord(value.answers)) &&
-      (value.updatedInput === undefined || isRecord(value.updatedInput))
-    );
-  }
-  return (
-    value.behavior === "deny" &&
-    Object.keys(value).every((k) => k === "behavior" || k === "message") &&
-    boundedOptionalEmptyString(value.message, MAX_MESSAGE_LENGTH)
   );
 }

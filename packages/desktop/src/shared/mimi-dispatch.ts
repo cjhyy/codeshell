@@ -6,6 +6,7 @@ import type {
 export type MimiDispatchService = Pick<
   PetDispatchService,
   | "requestImmediateDelegation"
+  | "readSessions"
   | "getSessionId"
   | "dispatch"
   | "reportSessionMessage"

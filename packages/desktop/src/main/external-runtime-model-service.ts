@@ -1,9 +1,17 @@
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
-import { discoverCodexModels } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import {
+  builtinExternalRuntimes,
+  RUNTIME_PROTOCOL_KIND,
+  runtimeModelDiscovery,
+  type ExternalRuntimeDescriptor,
+  type RuntimeDiscoveredModel,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import {
   EXTERNAL_RUNTIME_FALLBACK_CONTEXT_TOKENS,
-  externalRuntimeModelEntries,
   externalRuntimeModelKey,
+  isBuiltinRuntimeId,
+  localExternalRuntimeModelKey,
   type ExternalRuntimeModelEntry,
 } from "../shared/external-runtime-models.js";
 import { probeExternalRuntimes } from "./external-runtime-availability.js";
@@ -12,86 +20,198 @@ import { dlog } from "./desktop-logger.js";
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
 interface ModelCache {
+  key: string;
   entries: ExternalRuntimeModelEntry[];
   expiresAt: number;
   pending?: Promise<ExternalRuntimeModelEntry[]>;
+  controller: AbortController;
+  vision?: ReadonlyMap<string, boolean | undefined>;
 }
 
 interface ExternalRuntimeModelServiceOptions {
   isEnabled: () => boolean;
   probe?: typeof probeExternalRuntimes;
-  discoverCodex?: typeof discoverCodexModels;
+  discover?: NonNullable<ReturnType<typeof runtimeModelDiscovery>>["discover"];
   now?: () => number;
+  revision?: () => string;
 }
 
-/** One shared catalog cache across windows; discovery never opens an agent turn. */
+export function runtimeFileRevision(path: string): string | undefined {
+  try {
+    const stat = statSync(path, { bigint: true });
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  } catch {
+    return undefined;
+  }
+}
+
+export function runtimeModelEntries(
+  descriptor: ExternalRuntimeDescriptor,
+  discovered?: readonly RuntimeDiscoveredModel[],
+): ExternalRuntimeModelEntry[] {
+  const { id, displayName, protocol, options, models, modelSource } = descriptor;
+  const local = !isBuiltinRuntimeId(id);
+  const rows = discovered
+    ? [...discovered]
+        .sort((a, b) => Number(b.isDefault) - Number(a.isDefault))
+        .map(({ model, displayName, supportsImages }) => ({
+          id: model,
+          label: displayName,
+          supportsVision: supportsImages,
+          maxContextTokens: models.find(({ id }) => id === model)?.maxContextTokens,
+        }))
+    : modelSource === "none"
+      ? [{ id: "", label: "", supportsVision: false, maxContextTokens: undefined }]
+      : models;
+  return rows.map((model) => ({
+    key: local
+      ? localExternalRuntimeModelKey(protocol, id, model.id)
+      : externalRuntimeModelKey(id, model.id),
+    label: model.label ? `${displayName} · ${model.label}` : displayName,
+    provider: id,
+    providerLabel: displayName,
+    kind: RUNTIME_PROTOCOL_KIND[protocol],
+    maxContextTokens: model.maxContextTokens ?? EXTERNAL_RUNTIME_FALLBACK_CONTEXT_TOKENS,
+    supportsVision: model.supportsVision === true,
+    ...(descriptor.permissions === "reviewed-bridge"
+      ? {
+          permissionModes: options.includes("plan")
+            ? (["plan", "default"] as const)
+            : (["default"] as const),
+          supportsGoal: false,
+        }
+      : {}),
+    ...(local ? { runtimeId: id } : {}),
+  }));
+}
+
+/** Discovery is owned by the protocol adapter and shared across windows. */
 export class ExternalRuntimeModelService {
-  private readonly cache = new Map<string, ModelCache>();
+  private readonly active = new Map<string, ModelCache>();
+
+  invalidate(): void {
+    for (const cache of this.active.values()) cache.controller.abort();
+    this.active.clear();
+  }
 
   constructor(private readonly options: ExternalRuntimeModelServiceOptions) {}
 
-  async list(searchPath = process.env.PATH): Promise<ExternalRuntimeModelEntry[]> {
-    if (!this.options.isEnabled()) {
-      this.cache.clear();
-      return [];
-    }
-
-    const probed = (this.options.probe ?? probeExternalRuntimes)(searchPath);
-    const available = probed.filter((runtime) => runtime.path !== null);
-    const codex = available.find((runtime) => runtime.kind === "codex");
-    const otherEntries = externalRuntimeModelEntries(
-      available.filter((runtime) => runtime.kind !== "codex").map((runtime) => runtime.kind),
-    );
-    if (!codex?.path) return otherEntries;
-
-    const codexEntries = await this.codexEntries(codex.path, searchPath);
-    // The feature can be disabled while a discovery request is in flight.
-    return this.options.isEnabled() ? [...codexEntries, ...otherEntries] : [];
+  private key(
+    descriptor: ExternalRuntimeDescriptor,
+    command: string,
+    searchPath: string | undefined,
+  ) {
+    const config = runtimeModelDiscovery(descriptor)?.configuration(homedir(), process.env);
+    return JSON.stringify([
+      searchPath,
+      command,
+      runtimeFileRevision(command),
+      config,
+      config && runtimeFileRevision(config),
+      this.options.revision?.(),
+    ]);
   }
 
-  private codexEntries(command: string, searchPath: string | undefined): Promise<ExternalRuntimeModelEntry[]> {
-    const now = this.options.now ?? Date.now;
-    let cached = this.cache.get(command);
-    if (!cached) {
-      cached = { entries: externalRuntimeModelEntries(["codex"]), expiresAt: 0 };
-      this.cache.set(command, cached);
+  modelSupportsVision(
+    model: string,
+    searchPath = process.env.PATH,
+    runtimeId?: string,
+  ): boolean | undefined {
+    if (!this.options.isEnabled()) return;
+    for (const [id, cache] of this.active) {
+      if (runtimeId !== undefined && runtimeId !== id) continue;
+      const descriptor = builtinExternalRuntimes.get(id)!;
+      const command = (this.options.probe ?? probeExternalRuntimes)(searchPath).find(
+        ({ kind }) => kind === id,
+      )?.path;
+      if (command && cache.key === this.key(descriptor, command, searchPath))
+        return cache.vision?.get(model);
     }
-    if (cached.pending) return cached.pending;
-    if (now() < cached.expiresAt) return Promise.resolve(cached.entries);
+  }
 
-    const entry = cached;
-    entry.pending = Promise.resolve().then(async () => {
-      try {
-        const models = await (this.options.discoverCodex ?? discoverCodexModels)({
-          command,
-          env: { ...process.env, PATH: searchPath },
-          // The catalog is account-wide. Avoid inheriting a project's config
-          // just because it happens to be the process's current directory.
-          cwd: homedir(),
-        });
-        entry.entries = [...models]
-          .sort((a, b) => Number(b.isDefault) - Number(a.isDefault))
-          .map(({ model, displayName, supportsImages }) => ({
-            key: externalRuntimeModelKey("codex", model),
-            label: `Codex · ${displayName}`,
-            provider: "codex",
-            kind: "codex",
-            maxContextTokens: EXTERNAL_RUNTIME_FALLBACK_CONTEXT_TOKENS,
-            // Older CLIs omit inputModalities; every Codex model accepts images.
-            supportsVision: supportsImages ?? true,
-          }));
-      } catch (error) {
-        // Keep the last successful response, or the bundled fallback on first
-        // launch. Cache failures too so focus events cannot spawn a retry loop.
-        dlog("external-runtime", "models.discovery_failed", {
-          error: error instanceof Error ? error.name : "unknown",
-        });
-      } finally {
-        entry.expiresAt = now() + CACHE_TTL_MS;
-        entry.pending = undefined;
+  async list(searchPath = process.env.PATH, presentationOnly = false): Promise<ExternalRuntimeModelEntry[]> {
+    if (!this.options.isEnabled()) {
+      this.invalidate();
+      return [];
+    }
+    const probed = (this.options.probe ?? probeExternalRuntimes)(searchPath);
+    for (const [id, cache] of this.active) {
+      if (!probed.some(({ path, kind }) => path && kind === id)) {
+        cache.controller.abort();
+        this.active.delete(id);
       }
-      return entry.entries;
-    });
-    return entry.pending;
+    }
+    const rows = await Promise.all(
+      probed.flatMap(({ kind, path }) => {
+        const descriptor = builtinExternalRuntimes.get(kind);
+        return descriptor && path ? [this.entries(descriptor, path, searchPath, presentationOnly)] : [];
+      }),
+    );
+    return !this.options.isEnabled() || rows.some((entry) => entry === undefined)
+      ? []
+      : rows.flatMap((entry) => entry ?? []);
+  }
+
+  private async entries(
+    descriptor: ExternalRuntimeDescriptor,
+    command: string,
+    searchPath: string | undefined,
+    presentationOnly: boolean,
+  ): Promise<ExternalRuntimeModelEntry[] | undefined> {
+    const discovery = runtimeModelDiscovery(descriptor);
+    if (!discovery) return runtimeModelEntries(descriptor);
+    const { id } = descriptor;
+    const key = this.key(descriptor, command, searchPath);
+    let cache = this.active.get(id);
+    if (presentationOnly)
+      return cache?.key === key && !cache.controller.signal.aborted
+        ? cache.entries
+        : runtimeModelEntries(descriptor);
+    if (cache?.key !== key) {
+      cache?.controller.abort();
+      cache = {
+        key,
+        entries: runtimeModelEntries(descriptor),
+        expiresAt: 0,
+        controller: new AbortController(),
+      };
+      this.active.set(id, cache);
+    }
+    const current = cache;
+    const now = this.options.now ?? Date.now;
+    const { signal } = current.controller;
+    if (!current.pending && now() >= current.expiresAt) {
+      current.pending = Promise.resolve().then(async () => {
+        try {
+          const models = await (this.options.discover ?? discovery.discover)({
+            command,
+            env: { ...process.env, PATH: searchPath },
+            cwd: homedir(),
+            signal,
+          });
+          if (!signal.aborted) {
+            current.entries = runtimeModelEntries(descriptor, models);
+            current.vision = new Map(
+              models.map(({ model, supportsImages }) => [model, supportsImages]),
+            );
+          }
+        } catch (error) {
+          dlog("external-runtime", "models.discovery_failed", {
+            error: error instanceof Error ? error.name : "unknown",
+          });
+        } finally {
+          current.expiresAt = now() + CACHE_TTL_MS;
+          current.pending = undefined;
+        }
+        return current.entries;
+      });
+    }
+    const result = await (current.pending ?? current.entries);
+    if (this.active.get(id) !== current) return undefined;
+    if (this.options.isEnabled() && this.key(descriptor, command, searchPath) === key)
+      return result;
+    current.controller.abort();
+    this.active.delete(id);
+    return undefined;
   }
 }

@@ -34,12 +34,14 @@ export function startExternalRuntimeTrace(options: {
   runId: string;
   workspacePath: string;
   kind: ExternalRuntimeKind;
+  runtimeId?: string;
   model?: string;
   input: ExternalRuntimeTurnInput;
   developerInstructions: string;
   initialContext?: string;
   storageDir?: string;
   source?: string;
+  omitContent?: true;
 }) {
   const context = {
     storageDir: options.storageDir ?? join(sessionsRoot(), ".model-traces"),
@@ -51,11 +53,12 @@ export function startExternalRuntimeTrace(options: {
         ? options.source
         : `desktop-${options.kind}-cli`,
     purpose: "external-runtime",
+    ...(options.omitContent ? { omitContent: options.omitContent } : {}),
   };
   const startedAt = Date.now();
   const common = {
     ...context,
-    provider: options.kind,
+    provider: options.runtimeId ?? options.kind,
     // A CLI default is opaque to the Host; avoid inventing a provider model id.
     model: options.model ?? "CLI default",
     startedAt,

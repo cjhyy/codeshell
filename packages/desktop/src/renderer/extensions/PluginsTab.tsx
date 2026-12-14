@@ -7,6 +7,7 @@ import type {
   RendererConfigurationTarget,
 } from "../../preload/types";
 import { resolveUninstallTarget } from "./uninstallTarget";
+import type { OpenCompanionPanel } from "./NativePluginCompanionPanel";
 import { PluginDetailView } from "./PluginDetailView";
 import { PluginInstallReviewDialog } from "./PluginInstallReviewDialog";
 import {
@@ -42,6 +43,9 @@ interface Props {
   toggleReady?: boolean;
   onToggle: (p: PluginSummary, next: boolean) => void;
   onChanged: () => void;
+  activeProjectPath?: string | null;
+  onManageCompanionPanel?: (appId: string) => void;
+  onOpenCompanionPanel?: OpenCompanionPanel;
 }
 
 export function PluginsTab({
@@ -52,6 +56,9 @@ export function PluginsTab({
   toggleReady = true,
   onToggle,
   onChanged,
+  activeProjectPath,
+  onManageCompanionPanel,
+  onOpenCompanionPanel,
 }: Props) {
   const { t } = useT();
   const [plugins, setPlugins] = useState<PluginSummary[] | null>(null);
@@ -306,7 +313,17 @@ export function PluginsTab({
   };
 
   if (selected !== null) {
-    return <PluginDetailView installKey={selected} cwd={cwd} onBack={() => setSelected(null)} />;
+    return (
+      <PluginDetailView
+        key={selected}
+        installKey={selected}
+        cwd={cwd}
+        projectPath={activeProjectPath}
+        onBack={() => setSelected(null)}
+        onManageCompanionPanel={onManageCompanionPanel}
+        onOpenCompanionPanel={onOpenCompanionPanel}
+      />
+    );
   }
   if (error)
     return (

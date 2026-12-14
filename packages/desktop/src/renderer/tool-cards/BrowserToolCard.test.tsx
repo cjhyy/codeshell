@@ -52,6 +52,11 @@ describe("BrowserToolCard", () => {
 });
 
 describe("browserSummary", () => {
+  test.each(["set_value", "type_text", "type"])("renders input actions and prior history (%s)", (action) => {
+    expect(browserSummary({ toolName: "browser_act", status: "succeeded" }, { action }))
+      .toBe("已输入文字");
+  });
+
   test("uses concise browser-specific action and navigation summaries", () => {
     expect(
       browserSummary(

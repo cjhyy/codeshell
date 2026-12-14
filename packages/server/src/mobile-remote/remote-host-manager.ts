@@ -1,3 +1,9 @@
+import {
+  sessionAccessRevoked,
+  sessionUpgradeRequired,
+  type MobileSessionReadMethod,
+  type MobileSessionReadReply,
+} from "@cjhyy/code-shell-core/session-v2";
 import { classifyHostRequest } from "@cjhyy/code-shell-host";
 import type { MobilePushGateway, MobilePushNotice } from "./push-gateway.js";
 import { stampApprovalClock } from "./approval-clock.js";
@@ -89,6 +95,19 @@ export interface RemoteHostStarted {
 }
 
 export interface RemoteHostManagerOptions {
+  sessionRead?: {
+    workAttachmentUploads?: true;
+    hostId(): Promise<string>;
+    read(
+      input: {
+        deviceId: string;
+        viewerId: string;
+        method: MobileSessionReadMethod;
+        params: unknown;
+      },
+      signal: AbortSignal,
+    ): Promise<MobileSessionReadReply>;
+  };
   describeHost?: () => Promise<{ environmentId: string; name: string }>;
   devices: TrustedDeviceStore;
   pushGateway?: MobilePushGateway;
@@ -132,6 +151,12 @@ export interface RemoteHostManagerOptions {
 
 export class RemoteHostManager extends EventEmitter {
   private server?: Server;
+  private sessionReadHostId?: string;
+  private readonly sessionReaders = new WeakMap<WebSocket, {
+    lifetime: AbortController;
+    pending: Set<string>;
+    initialized: boolean;
+  }>();
   private hostIdentity?: { environmentId: string; name: string };
   private wss?: WebSocketServer;
   private started?: RemoteHostStarted;
@@ -162,6 +187,7 @@ export class RemoteHostManager extends EventEmitter {
   private readonly mobileDevUrl?: string;
   private turnQueueEnabled = false;
   private goalControlsEnabled = false;
+  private externalGoalConsentEnabled = false;
 
   constructor(private readonly opts: RemoteHostManagerOptions) {
     super();
@@ -176,6 +202,11 @@ export class RemoteHostManager extends EventEmitter {
   /** Install main-owned directory redemption; replacing it synchronously revokes old sessions. */
   setAccountRelayAccess(provider?: AccountRelayAccessProvider): void {
     this.accountAccess.setProvider(provider);
+  }
+
+  /** The attached Host supports actionable external Goal consent. */
+  advertiseExternalGoalConsent(): void {
+    this.externalGoalConsentEnabled = true;
   }
 
   /** The attached Host supports versioned Goal snapshots and controls. */
@@ -328,7 +359,10 @@ export class RemoteHostManager extends EventEmitter {
   }
 
   private async startOnce(options: RemoteHostStartOptions): Promise<RemoteHostStarted> {
-    this.hostIdentity = await this.opts.describeHost?.().catch(() => undefined);
+    [this.hostIdentity, this.sessionReadHostId] = await Promise.all([
+      this.opts.describeHost?.().catch(() => undefined),
+      this.opts.sessionRead?.hostId().catch(() => undefined),
+    ]);
     const relay = options.mode === "relay";
     const publicAccess = relay || options.mode === "tunnel";
     if (publicAccess && !options.passcode?.isSet() && !(relay && this.accountAccess.available)) {
@@ -657,8 +691,16 @@ export class RemoteHostManager extends EventEmitter {
           this.sendBounded(ws, JSON.stringify({ type: "error", message: "Client event failed" }));
           return;
         }
+        if (event.type === "auth.device" && reply?.type === "auth.failed" && this.authed.has(ws))
+          this.releaseSocket(ws);
         if (event.type === "auth.device" && reply?.type === "auth.ok") {
           this.bindSocketDevice(ws, reply.device.id);
+          this.sessionReaders.get(ws)?.lifetime.abort();
+          this.sessionReaders.set(ws, {
+            lifetime: new AbortController(),
+            pending: new Set(),
+            initialized: false,
+          });
         }
         // Pairing also yields a live, identified socket → count it online.
         if (event.type === "pair.complete" && reply?.type === "pair.ok") {
@@ -673,6 +715,10 @@ export class RemoteHostManager extends EventEmitter {
             ws,
             JSON.stringify({ type: "auth.failed", message: "Not authenticated" }),
           );
+          return;
+        }
+        if (event.type === "session.v2.read") {
+          void this.readSession(ws, event);
           return;
         }
         if (event.type === "push.set") {
@@ -854,6 +900,7 @@ export class RemoteHostManager extends EventEmitter {
         this.opts.roomCreate ||
         this.turnQueueAdvertised ||
         this.goalControlsEnabled ||
+        this.externalGoalConsentEnabled ||
         (this.push && !this.opts.devices.isEphemeralDevice(device.id))
           ? {
               capabilities: {
@@ -871,6 +918,7 @@ export class RemoteHostManager extends EventEmitter {
                 ...(this.opts.roomCreate ? { roomCreate: 1 as const } : {}),
                 ...(this.turnQueueAdvertised ? { turnQueue: 1 as const } : {}),
                 ...(this.goalControlsEnabled ? { goalControls: 1 as const } : {}),
+                ...(this.externalGoalConsentEnabled ? { externalGoalConsent: 1 as const } : {}),
                 ...(this.opts.outputJournal && this.opts.historyView
                   ? { historyView: 1 as const, browserActivity: 1 as const }
                   : {}),
@@ -899,6 +947,10 @@ export class RemoteHostManager extends EventEmitter {
         type: "auth.ok",
         device,
         ...(this.hostIdentity ? { host: this.hostIdentity } : {}),
+        ...(this.sessionReadHostId ? { sessionReadHostId: this.sessionReadHostId } : {}),
+        ...(this.sessionReadHostId && this.opts.sessionRead?.workAttachmentUploads
+          ? { workAttachmentUploads: 1 }
+          : {}),
         ...(this.opts.outputJournal ||
         this.opts.fileAttachments ||
         this.opts.nativeModelSelection ||
@@ -906,6 +958,7 @@ export class RemoteHostManager extends EventEmitter {
         this.opts.roomCreate ||
         this.turnQueueAdvertised ||
         this.goalControlsEnabled ||
+        this.externalGoalConsentEnabled ||
         (this.push && !this.opts.devices.isEphemeralDevice(device.id))
           ? {
               capabilities: {
@@ -923,6 +976,7 @@ export class RemoteHostManager extends EventEmitter {
                 ...(this.opts.roomCreate ? { roomCreate: 1 as const } : {}),
                 ...(this.turnQueueAdvertised ? { turnQueue: 1 as const } : {}),
                 ...(this.goalControlsEnabled ? { goalControls: 1 as const } : {}),
+                ...(this.externalGoalConsentEnabled ? { externalGoalConsent: 1 as const } : {}),
                 ...(this.opts.outputJournal && this.opts.historyView
                   ? { historyView: 1 as const, browserActivity: 1 as const }
                   : {}),
@@ -1091,7 +1145,67 @@ export class RemoteHostManager extends EventEmitter {
     return false;
   }
 
+  private async readSession(
+    ws: WebSocket,
+    event: Extract<import("./types.js").MobileClientEvent, { type: "session.v2.read" }>,
+  ): Promise<void> {
+    const deviceId = this.authed.get(ws);
+    const viewer = this.viewers.get(ws);
+    if (!deviceId || !viewer) return;
+    const trusted = () => {
+      try {
+        return this.opts.devices.listDevices().some((device) => device.id === deviceId && !device.revokedAt);
+      } catch {
+        return false;
+      }
+    };
+    const reply = (response: MobileSessionReadReply) => {
+      if (this.authed.get(ws) === deviceId && this.viewers.get(ws) === viewer)
+        this.sendBounded(ws, JSON.stringify({ type: "session.v2.reply", requestId: event.requestId, ...response }));
+    };
+    const refuse = (code: number, message: string) => reply({ error: { code, message } });
+    if (!trusted()) {
+      refuse(sessionAccessRevoked, "Device authorization expired");
+      return;
+    }
+    const service = this.opts.sessionRead;
+    if (!service || !this.sessionReadHostId) {
+      refuse(sessionUpgradeRequired, "Upgrade the phone and Host to matching versions");
+      return;
+    }
+    const reader = this.sessionReaders.get(ws);
+    if (!reader || (!reader.initialized && event.method !== "initialize")) {
+      refuse(-32600, "Initialize the session reader first");
+      return;
+    }
+    if (reader.pending.has(event.requestId)) return;
+    if (reader.pending.size >= 8) {
+      refuse(-32012, "Session reader is busy");
+      return;
+    }
+    reader.pending.add(event.requestId);
+    try {
+      const response = await service.read(
+        { deviceId, viewerId: viewer, method: event.method, params: event.params },
+        reader.lifetime.signal,
+      );
+      if (reader.lifetime.signal.aborted) return;
+      if (!trusted()) {
+        refuse(sessionAccessRevoked, "Device authorization expired");
+        return;
+      }
+      if (event.method === "initialize") reader.initialized = "result" in response;
+      reply(response);
+    } catch {
+      if (!reader.lifetime.signal.aborted) refuse(-32603, "Session read failed");
+    } finally {
+      reader.pending.delete(event.requestId);
+    }
+  }
+
   private releaseSocket(ws: WebSocket): void {
+    this.sessionReaders.get(ws)?.lifetime.abort();
+    this.sessionReaders.delete(ws);
     const deviceId = this.authed.get(ws);
     const viewerId = this.viewers.get(ws);
     this.authed.delete(ws);
@@ -1111,8 +1225,8 @@ export class RemoteHostManager extends EventEmitter {
       // One socket can authenticate/pair again. Retire its old viewer before
       // switching owners so subscriptions and grants cannot cross identities.
       this.releaseSocket(ws);
-      this.viewers.set(ws, `viewer-${this.nextViewerId++}`);
     }
+    if (!this.viewers.has(ws)) this.viewers.set(ws, `viewer-${this.nextViewerId++}`);
     this.authed.set(ws, deviceId);
     this.markOnline(deviceId);
     this.emit("viewers-changed");

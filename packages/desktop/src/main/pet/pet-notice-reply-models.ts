@@ -5,8 +5,12 @@ import {
   resolveLLMConfigForTag,
   type LLMConfig,
 } from "@cjhyy/code-shell-core";
-import { petChatModelKeyFromSettings } from "../../shared/pet-settings.js";
-import { sessionModelKeyFromSettings } from "../../shared/session-model-default.js";
+import {
+  effectiveMimiModelKey,
+  isPetChatModelKey,
+  INVALID_PET_MODEL_KEY,
+  petChatModelKeyFromSettings,
+} from "../../shared/pet-settings.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import type { ReplyModel } from "./pet-notice-reply-interpreter.js";
 import { SameModelSkipped } from "./pet-proactive-models.js";
@@ -25,6 +29,7 @@ export interface ReplyModelOptions {
    * instead of following Mimi. Nothing else is tried when it fails.
    */
   modelKey?: string;
+  malformedModelKey?: boolean;
   /** Trace native calls and charge them to Mimi's Session when it is known. */
   accounting?: {
     sessionsRootDir: string;
@@ -41,17 +46,15 @@ export interface ReplyModelOptions {
 }
 
 /** An empty key pins nothing: the chain follows Mimi as if none was given. */
-function pinnedModelKey(options: Pick<ReplyModelOptions, "modelKey">): string | undefined {
-  return options.modelKey || undefined;
+function pinnedModelKey(options: Pick<ReplyModelOptions, "modelKey" | "malformedModelKey">): string | undefined {
+  return options.malformedModelKey ? INVALID_PET_MODEL_KEY : options.modelKey || undefined;
 }
 
-/** The pinned model, else Mimi's own, else the default session model. */
-function selectedModelKey(settings: Settings, options: Pick<ReplyModelOptions, "modelKey">) {
-  return (
-    pinnedModelKey(options) ??
-    petChatModelKeyFromSettings(settings) ??
-    sessionModelKeyFromSettings(settings)
-  );
+/** A missing explicit model must never fall through to an auxiliary connection. */
+function unavailableExplicitModel(settings: Settings, key: string | undefined): boolean {
+  return key !== undefined &&
+    (!isPetChatModelKey(key) ||
+      (!parseExternalRuntimeModelKey(key) && resolveLLMConfigForTag(settings, "text", key)?.modelKey !== key));
 }
 
 /**
@@ -60,15 +63,17 @@ function selectedModelKey(settings: Settings, options: Pick<ReplyModelOptions, "
  */
 export function replyModelChannel(
   cwd: string,
-  options: Pick<ReplyModelOptions, "modelKey" | "readSettings"> = {},
-): "external" | "api" | "none" {
+  options: Pick<ReplyModelOptions, "modelKey" | "malformedModelKey" | "readSettings"> = {},
+): "external" | "api" | "none" | "unavailable" {
   let settings: Settings;
   try {
     settings = options.readSettings?.() ?? new SettingsManager(cwd, "full").get();
   } catch {
     return "none";
   }
-  const selected = selectedModelKey(settings, options);
+  const explicit = pinnedModelKey(options) ?? petChatModelKeyFromSettings(settings) ?? undefined;
+  if (unavailableExplicitModel(settings, explicit)) return "unavailable";
+  const selected = explicit ?? effectiveMimiModelKey(settings);
   if (parseExternalRuntimeModelKey(selected)) return "external";
   const usable = (pick: string | undefined) => resolveLLMConfigForTag(settings, "text", pick);
   const pinned = pinnedModelKey(options);
@@ -93,7 +98,11 @@ export function createReplyModels(cwd: string, options: ReplyModelOptions = {}):
       },
     ];
   }
-  const selected = selectedModelKey(settings, options);
+  const explicit = pinnedModelKey(options) ?? petChatModelKeyFromSettings(settings) ?? undefined;
+  if (unavailableExplicitModel(settings, explicit)) {
+    return [async () => { throw new Error("所选模型已不可用，请重新选择模型。"); }];
+  }
+  const selected = explicit ?? effectiveMimiModelKey(settings);
   if (parseExternalRuntimeModelKey(selected)) {
     return [
       async (request) => {

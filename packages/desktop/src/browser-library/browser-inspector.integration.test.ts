@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { chromium, type Browser } from "playwright-core";
-import { defaultLaunchCandidates } from "../main/browser-runtime/legacy-chromium.js";
+import { defaultLaunchCandidates } from "./playwright-launch-candidates.fixture.js";
 import { createPlaywrightInspector, type BrowserInspector } from "./browser-inspector.js";
 
 const explicitPath = process.env.CODESHELL_TEST_CHROMIUM;

@@ -3,7 +3,8 @@
  * The real-binary proof lives in `docs/todo/evidence/`.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { CodexRuntime, type CodexRuntimeHooks, type CodexRuntimeOptions } from "./runtime.js";
@@ -82,6 +83,81 @@ function makeRuntime(
 }
 
 describe("CodexRuntime", () => {
+  test("binds a confirmed new thread before publishing it and checks each turn", async () => {
+    const trace: string[] = [];
+    let bound: string | undefined;
+    let valid = true;
+    const runtime = makeRuntime(
+      HAPPY_PATH,
+      (event) => {
+        if (event.type === "session_started") trace.push("published:" + bound);
+      },
+      {
+        threadWriter: {
+          launch(command, args, options, resumeId) {
+            expect(command).toBe(process.execPath);
+            expect(args[0]).toMatch(/codeshell-fake-appserver-.+server\.mjs$/);
+            expect(resumeId).toBeUndefined();
+            return spawn(command, args, options);
+          },
+          bind(id) {
+            bound = id;
+            trace.push("bound:" + id);
+          },
+          assertCurrent(id) {
+            if (id !== bound || !valid) throw new Error("writer retired");
+          },
+        },
+      },
+    );
+    await runtime.start();
+    expect(trace).toEqual(["bound:thread-fake-1", "published:thread-fake-1"]);
+    await (await runtime.send({ text: "first" })).done;
+    valid = false;
+    await expect(runtime.send({ text: "must not be sent" })).rejects.toThrow("writer retired");
+  });
+
+  test.each(["before spawn", "before thread"])("a changed launch fence prevents requests %s", async (phase) => {
+    const dir = mkdtempSync(join(tmpdir(), "codeshell-start-fence-"));
+    dirs.push(dir);
+    const events = join(dir, "methods");
+    const runtime = makeRuntime(`
+import { appendFileSync } from "node:fs";
+const events = ${JSON.stringify(events)};
+appendFileSync(events, "spawn\\n");
+setOnLine((m) => {
+  appendFileSync(events, m.method + "\\n");
+  if (m.method === "initialize") send({ id: m.id, result: {} });
+});`);
+    await expect(runtime.start(() => {
+      if (phase === "before spawn" || existsSync(events)) throw new Error("Version below minimum");
+    })).rejects.toThrow("Version below minimum");
+    await runtime.close();
+    expect(runtime.runtimeSessionId).toBeUndefined();
+    if (phase === "before spawn") expect(existsSync(events)).toBe(false);
+    else expect(readFileSync(events, "utf8").trim().split("\n")).toEqual(["spawn", "initialize"]);
+  });
+
+  test.each([
+    ["send({ id: m.id, error: { code: -32602, message: 'unknown thread' } })", "REFUSED"],
+    ["send({ id: m.id, result: { thread: { id: 'other-thread' } } })", "UNKNOWN"],
+    ["process.exit(0)", "UNKNOWN"],
+  ])("fails resume without issuing thread/start (%s)", async (response, code) => {
+    const runtime = makeRuntime(
+      `
+setOnLine((m) => {
+  if (m.method === "initialize") return send({ id: m.id, result: {} });
+  if (m.method === "thread/resume") return ${response};
+  if (m.method === "thread/start") return send({ id: m.id, result: { thread: { id: "fresh" } } });
+});`,
+      undefined,
+      { resumeRuntimeSessionId: "saved-thread" },
+    );
+    await expect(runtime.start()).rejects.toMatchObject({
+      code: `EXTERNAL_RUNTIME_CONTINUATION_${code}`,
+    });
+    expect(runtime.runtimeSessionId).toBeUndefined();
+  });
   test.each(["thread/start", "thread/resume"])(
     "%s confines manager execution to the Host bridge with no native environment",
     async (method) => {
@@ -120,7 +196,7 @@ setOnLine((m) => {
         {
           disableNativeTools: true,
           log: (event, data) => logs.push({ event, data }),
-          ...(method === "thread/resume" ? { resumeRuntimeSessionId: "old-thread" } : {}),
+          ...(method === "thread/resume" ? { resumeRuntimeSessionId: "isolated-thread" } : {}),
         },
       );
       await runtime.start();
@@ -176,7 +252,7 @@ setOnLine((m) => {
   }
 });`,
         undefined,
-        method === "thread/resume" ? { resumeRuntimeSessionId: "old-thread" } : {},
+        method === "thread/resume" ? { resumeRuntimeSessionId: "normal-thread" } : {},
       );
       await runtime.start();
       await (
@@ -248,7 +324,7 @@ setOnLine((m) => {
         undefined,
         {
           model: "requested-alias",
-          ...(method === "thread/resume" ? { resumeRuntimeSessionId: "existing-thread" } : {}),
+          ...(method === "thread/resume" ? { resumeRuntimeSessionId: "resolved-thread" } : {}),
         },
       );
       expect(runtime.resolvedModel).toBe("requested-alias");
@@ -503,7 +579,10 @@ setOnLine((m) => {
       runtime as unknown as { client: { request(m: string): Promise<unknown> } }
     ).client.request("collect")) as {
       clientUserMessageId?: string;
-      input: Array<{ type: string; text?: string }>;
+      input: [
+        { type: "text"; text: string; text_elements: [] },
+        ...Array<{ type: "localImage"; path: string; detail?: "low" | "high" }>,
+      ];
     };
     expect(captured.clientUserMessageId).toBe("client-1");
     expect(captured.input).toEqual([
@@ -1123,7 +1202,7 @@ function within<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
 }
 
 describe("CodexRuntime lifecycle when the app-server dies mid-turn (E01)", () => {
-  test("an exit after Codex accepted the turn settles it with a model_error", async () => {
+  test("an exit after Codex accepted the turn settles it with an unknown outcome", async () => {
     const events: StreamEvent[] = [];
     const runtime = makeRuntime(
       `
@@ -1144,12 +1223,12 @@ describe("CodexRuntime lifecycle when the app-server dies mid-turn (E01)", () =>
     await within(turn.done, 3_000, "turn.done");
 
     const terminal = events.filter((event) => event.type === "turn_complete");
-    expect(terminal).toEqual([{ type: "turn_complete", reason: "model_error" }]);
+    expect(terminal).toEqual([{ type: "turn_complete", reason: "replay_incomplete" }]);
     const error = events.find((event) => event.type === "error");
     expect(error).toMatchObject({ type: "error" });
     expect((error as { error: string }).error).toMatch(/app-server exited \(code 3\)/);
     // The terminal error is the last thing the turn reports.
-    expect(events.at(-1)).toEqual({ type: "turn_complete", reason: "model_error" });
+    expect(events.at(-1)).toEqual({ type: "turn_complete", reason: "replay_incomplete" });
   });
 
   test("a later send fails fast so the host can rebuild the runtime", async () => {

@@ -9,6 +9,29 @@ import { startExternalRuntimeTrace } from "./external-runtime-tracing.js";
 
 const directories: string[] = [];
 const hosts: SessionToolHost[] = [];
+
+test("an external submission with transient context keeps only trace metadata", () => {
+  const storageDir = mkdtempSync(join(tmpdir(), "external-model-trace-"));
+  directories.push(storageDir);
+  const store = new ModelTraceStore({ storageDir });
+  store.setConfig({ captureContent: true });
+  const trace = startExternalRuntimeTrace({
+    storageDir,
+    sessionId: "session-cli",
+    runId: "transient-input",
+    workspacePath: "/synthetic",
+    kind: "codex",
+    input: { text: "synthetic excerpt" },
+    developerInstructions: "",
+    omitContent: true,
+  })!;
+  trace.observe({ type: "text_delta", text: "echoed synthetic excerpt" });
+  trace.finish();
+  const row = store.get(store.list().items[0]!.id);
+  expect(row).toMatchObject({ inputState: "not-recorded", outputState: "not-recorded" });
+  expect(JSON.stringify(row)).not.toContain("synthetic excerpt");
+});
+
 type SessionToolHostRunContext = NonNullable<
   ReturnType<NonNullable<Parameters<typeof createSessionToolHost>[0]["captureRunContext"]>>
 >;

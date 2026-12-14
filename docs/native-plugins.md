@@ -156,6 +156,14 @@ discover panels and tools. Use `revoke-panels` and `revoke-panel` to withdraw th
 two grants. The optional `companionPanel` manifest entry associates a Panel App
 by its ID.
 
+In Desktop, open **Extensions → Packages** from the sidebar or **Settings →
+Extensions**, then select the plugin. Approve the plugin to grant or withdraw
+its declared Core and host capabilities individually. **Refresh** and
+`/plugin native review <install-key>` read the same saved grants. The companion
+row opens an available Panel App in the current local project's dock. It leads
+to **Panel Apps** to install a missing companion or manage project availability.
+The companion has its own installation and approval.
+
 What a hook can change depends on the event (see `PluginHookReply` in
 `packages/core/src/plugin-sdk.ts`). A hook can make a permission decision
 stricter (`deny`, `ask`), never grant one. Native hooks run at priority 80, in

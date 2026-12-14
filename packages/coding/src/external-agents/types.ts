@@ -1,23 +1,14 @@
+import type { SettingsManager } from "@cjhyy/code-shell-core/extension";
+
 /** Permission profile for an external coding agent. */
 export type ExternalAgentMode = "safe" | "dangerous";
 
-export interface ClaudeCodeSettings {
-  command?: string;
-  defaultMode?: ExternalAgentMode;
-  dangerousArgs?: string[];
-  trustedWorkspaces?: string[];
-  autoStartInTrustedWorkspaces?: boolean;
-}
+export type ExternalAgentsSettings = NonNullable<
+  ReturnType<SettingsManager["get"]>["externalAgents"]
+>;
 
-export interface CodexSettings {
-  command?: string;
-  args?: string[];
-}
-
-export interface ExternalAgentsSettings {
-  claudeCode?: ClaudeCodeSettings;
-  codex?: CodexSettings;
-}
+export type ClaudeCodeSettings = ExternalAgentsSettings[string];
+export type CodexSettings = Pick<ClaudeCodeSettings, "command" | "args">;
 
 export interface ResolvedClaudeCodeSettings {
   command: string;
@@ -32,7 +23,7 @@ export interface ResolvedCodexSettings {
   args: string[];
 }
 
-export interface ResolvedExternalAgentsConfig {
-  claudeCode: ResolvedClaudeCodeSettings;
+export interface ResolvedExternalAgentsConfig extends ExternalAgentsSettings {
+  "claude-code": ResolvedClaudeCodeSettings;
   codex: ResolvedCodexSettings;
 }

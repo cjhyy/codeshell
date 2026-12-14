@@ -840,6 +840,40 @@ test("large or evicted owned frame advertises only its true committed cursor for
   expect(f.replies.some(({ event }) => event.type === "session.stream")).toBe(false);
 });
 
+test("an evicted owned delta can recover through a newer owned journal checkpoint", async () => {
+  const f = mirrorFixture();
+  await f.select();
+  f.replies.length = 0;
+  const blocked = Promise.withResolvers<string>();
+  f.block(() => blocked.promise);
+  const first = { type: "text_delta", text: "own committed text" } as const;
+  f.publish(first);
+
+  const root = mkdtempSync(join(tmpdir(), "mobile-mirror-checkpoint-"));
+  roots.push(root);
+  const manager = new SessionManager(root);
+  const session = manager.create(root, "fixture", "fixture", "external");
+  manager.startSessionRun(session.state, "run");
+  const writer = new SessionOutputJournal(root, "external", "run");
+  const cursor = writer.append(first);
+  const checkpoint = f.publish({ type: "output_checkpoint", outputCursor: cursor });
+  f.publish({ type: "text_delta", text: "new live tail" });
+  f.publish({ type: "text_delta", text: "latest live tail" });
+  f.block(async () => "original-incarnation");
+  blocked.resolve("original-incarnation");
+  await flushMirror();
+
+  expect(f.replies[0]?.event).toMatchObject({
+    type: "session.snapshot",
+    outputCursor: cursor,
+    nextSeq: checkpoint.seq + 1,
+    entries: [],
+  });
+  expect(f.replies.some(({ event }) => event.type === "session.recovery.ready" && !event.ok)).toBe(
+    false,
+  );
+});
+
 test("owned mirror has eight active authority reads and only one coalesced header per selected viewer", async () => {
   const f = mirrorFixture();
   for (let i = 0; i < 20; i++) await f.select(`tab-${i}`);

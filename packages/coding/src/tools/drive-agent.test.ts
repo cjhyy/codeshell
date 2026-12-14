@@ -1,6 +1,6 @@
 import { describe, it, expect } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -1080,7 +1080,8 @@ describe("DriveClaudeCode alias (back-compat)", () => {
       const callerCwd = join(tmp, "caller");
       mkdirSync(storedCwd);
       mkdirSync(callerCwd);
-      const store = new ExternalAgentSessionStore(join(tmp, "sessions.json"));
+      const stateFile = join(tmp, "sessions.json");
+      const store = new ExternalAgentSessionStore(stateFile);
       await store.record({ cli: "claude", sessionId: "CC-OLD", cwd: storedCwd });
       let seenCwd = "";
       const tool = makeDriveClaudeCodeTool(
@@ -1105,6 +1106,8 @@ describe("DriveClaudeCode alias (back-compat)", () => {
       expect(seenCwd).toBe(realpathSync(storedCwd));
       expect(out).toContain("stored cwd");
       expect(out).toContain(realpathSync(storedCwd));
+      const bindings = JSON.parse(readFileSync(stateFile, "utf8")).sessions;
+      expect(bindings).toMatchObject([{ cli: "claude", runtimeId: "claude-code", sessionId: "CC-OLD" }]);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

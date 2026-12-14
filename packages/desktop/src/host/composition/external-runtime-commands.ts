@@ -6,7 +6,9 @@ import type {
   ExternalRuntimeStarted,
   HostedRuntimeBackground,
 } from "../../main/external-runtime-control.js";
+import type { ExternalRuntimeSession } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { ExternalRuntimeWorkspaceLeases } from "../../main/external-runtime-workspace-leases.js";
+import { takeExternalProfileSwitch } from "../../main/external-runtime-binding-identity.js";
 
 /** Main holds the callbacks and workspace mutation. The lifecycle owner sees only data. */
 export function createExternalRuntimeCommands(
@@ -14,28 +16,40 @@ export function createExternalRuntimeCommands(
   background?: HostedRuntimeBackground,
 ) {
   const leases = new ExternalRuntimeWorkspaceLeases(service.withWorkspaceMutation.bind(service));
-  const start = async (
-    method: "ensure" | "ensureContinuation",
-    request: ExternalRuntimeStartRequest,
-  ): Promise<ExternalRuntimeStarted> => {
-    const session = await service[method](request);
+  const started = (sessionId: string, session: ExternalRuntimeSession): ExternalRuntimeStarted => {
+    const acpCapabilities = session.acpCapabilities;
+    const profileSwitch = takeExternalProfileSwitch(sessionId);
     return {
       kind: session.kind,
       ...(session.runtimeSessionId ? { runtimeSessionId: session.runtimeSessionId } : {}),
+      ...(session.continuation ? { continuation: session.continuation } : {}),
+      ...(acpCapabilities ? { acpCapabilities } : {}),
       tools: session.listTools().map((tool) => tool.name),
-      runtimeEpoch: service.view(request.sessionId)?.runtimeEpoch,
+      runtimeEpoch: service.view(sessionId)?.runtimeEpoch,
+      submissionTarget: service.submissionTarget(session),
+      ...(profileSwitch ? { profileSwitch } : {}),
     };
   };
   return {
     methods: {
-      ensure: (request: ExternalRuntimeStartRequest) => start("ensure", request),
-      ensureContinuation: (request: ExternalRuntimeStartRequest) =>
-        start("ensureContinuation", request),
+      ensure: async (request: ExternalRuntimeStartRequest) =>
+        started(request.sessionId, await service.ensure(request)),
+      ensureContinuation: async (request: ExternalRuntimeStartRequest) =>
+        started(request.sessionId, await service.ensureContinuation(request)),
+      prepareSubmission: async (
+        ...args: Parameters<ExternalRuntimeLifecycle["prepareSubmission"]>
+      ) => {
+        const result = await service.prepareSubmission(...args);
+        return "receipt" in result
+          ? result
+          : { started: started(args[0].sessionId, result.session) };
+      },
+      lookupSubmission: service.lookupSubmission.bind(service),
       send: service.send.bind(service),
       stop: service.stop.bind(service),
       interrupt: service.interrupt.bind(service),
       releaseIdle: service.releaseIdle.bind(service),
-      answerRunningGoal: service.answerRunningGoal.bind(service),
+      answerRunningGoal: service.answerAdmittedRunningGoal.bind(service),
       yieldGoal: service.yieldGoal.bind(service),
       isCompatible: service.isCompatible.bind(service),
       canResumeGoal: service.canResumeGoal.bind(service),

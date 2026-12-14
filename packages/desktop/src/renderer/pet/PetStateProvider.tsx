@@ -1,3 +1,4 @@
+import { isPetChatModelKey } from "../../shared/pet-settings";
 import type {
   PetApi,
   PetAttentionEvent,
@@ -63,6 +64,7 @@ export interface PetStateContextValue {
   /** The stream of the running turn only (for the live activity line). */
   chatState: MessagesReducerState;
   chatBusy: boolean;
+  isCurrentChatReferenceSession: (sessionId: string) => boolean;
   submitChat: (submission: PetChatSubmission) => Promise<void>;
   /** Forgets a failed send (its text went back to the composer). */
   dismissChatSend: (clientMessageId: string) => void;
@@ -70,6 +72,7 @@ export interface PetStateContextValue {
   chatStopping: boolean;
   chatCanStop: boolean;
   chatModelKey: string | null;
+  chatModelReady: boolean;
   setChatModelKey: React.Dispatch<React.SetStateAction<string | null>>;
   /** The work Mimi started, from her chat. */
   delegationReceipts: PetDelegationReceiptGroup[];
@@ -134,19 +137,30 @@ export function PetStateProvider({
   const stoppedChatIdsRef = React.useRef(new Set<string>());
   const chatBusy = chatStreamBusy || pendingChatIds.size > 0;
   const [chatModelKey, setChatModelKeyState] = React.useState<string | null>(null);
+  const [chatModelReady, setChatModelReady] = React.useState(() => !settingsBridge());
   const chatModelKeyRef = React.useRef<string | null>(null);
   const chatModelPreferenceRevisionRef = React.useRef(0);
   const setChatModelKey = React.useCallback<React.Dispatch<React.SetStateAction<string | null>>>(
     (next) => {
       const value = typeof next === "function" ? next(chatModelKeyRef.current) : next;
-      chatModelPreferenceRevisionRef.current += 1;
-      chatModelKeyRef.current = value;
-      setChatModelKeyState(value);
+      if (value !== null && !isPetChatModelKey(value)) return;
+      const revision = ++chatModelPreferenceRevisionRef.current;
       const bridge = settingsBridge();
-      if (!bridge) return;
-      void savePetChatModelKey(value, bridge).catch((error) =>
-        window.codeshell.log("pet.chat.model.write.failed", { error: String(error) }),
-      );
+      const publish = () => {
+        if (revision !== chatModelPreferenceRevisionRef.current) return;
+        chatModelKeyRef.current = value;
+        setChatModelKeyState(value);
+        setChatModelReady(true);
+      };
+      if (!bridge) {
+        publish();
+        return;
+      }
+      setChatModelReady(false);
+      void savePetChatModelKey(value, bridge).then(publish, (error) => {
+        window.codeshell.log("pet.chat.model.write.failed", { error: String(error) });
+        if (revision === chatModelPreferenceRevisionRef.current) setChatModelReady(true);
+      });
     },
     [],
   );
@@ -155,6 +169,7 @@ export function PetStateProvider({
   chatViewRef.current = chatView;
   /** The Mimi Session whose chat the view holds. */
   const chatShownSessionRef = React.useRef<string | null>(null);
+  const chatSwitchPendingRef = React.useRef(false);
   const [chatPending, setChatPending] = React.useState<PetPendingSend[]>([]);
   const [chatTurnId, setChatTurnId] = React.useState<string | null>(null);
   const [chatLoadingOlder, setChatLoadingOlder] = React.useState(false);
@@ -175,6 +190,14 @@ export function PetStateProvider({
     {} as TranscriptsMap,
   );
 
+  const isCurrentChatReferenceSession = React.useCallback(
+    (sessionId: string): boolean =>
+      !chatSwitchPendingRef.current &&
+      state.chatReferenceSessionId === sessionId &&
+      (!api.readChat || chatShownSessionRef.current === sessionId),
+    [api, state.chatReferenceSessionId],
+  );
+
   const submitChat = React.useCallback(
     (submission: PetChatSubmission): Promise<void> => {
       const previous = pendingChatRequestsRef.current.get(submission.clientMessageId);
@@ -183,7 +206,24 @@ export function PetStateProvider({
       stoppedChatIdsRef.current.delete(submission.clientMessageId);
       setPendingChatIds((current) => new Set(current).add(submission.clientMessageId));
       // A retry passes the failed send back in: keep only what was sent.
-      const { clientMessageId, message, draft, paths, model, preferredProjectPath } = submission;
+      const {
+        clientMessageId,
+        message,
+        draft,
+        paths,
+        model,
+        preferredProjectPath,
+        recentSessions,
+      } = submission;
+      const selection = recentSessions && {
+        petSessionId: recentSessions.petSessionId,
+        references: recentSessions.references.map(({ source, sessionId }) => ({
+          source,
+          sessionId,
+        })),
+      };
+      if (selection)
+        dispatch({ type: "chat-reference-input", clientMessageId, input: { selection } });
       setChatPending((current) => [
         ...current.filter((send) => send.clientMessageId !== clientMessageId),
         {
@@ -193,6 +233,7 @@ export function PetStateProvider({
           paths,
           ...(model && { model }),
           ...(preferredProjectPath && { preferredProjectPath }),
+          ...(recentSessions && { recentSessions }),
           ...(queued && { queued: true }),
         },
       ]);
@@ -207,6 +248,10 @@ export function PetStateProvider({
       const operation = Promise.resolve().then(async () => {
         let confirmedRunEnded = false;
         try {
+          if (selection && !isCurrentChatReferenceSession(selection.petSessionId)) {
+            markFailed({ error: t("pet.chat.references.reselect"), retryable: true });
+            return;
+          }
           const result = await api.dispatch({
             type: "chat",
             message: submission.message,
@@ -215,7 +260,19 @@ export function PetStateProvider({
             ...(submission.preferredProjectPath
               ? { preferredProjectPath: submission.preferredProjectPath }
               : {}),
+            ...(selection && { recentSessions: selection }),
           });
+          const status =
+            !result.ok ||
+            (result.type === "chat" && result.petSessionId === selection?.petSessionId)
+              ? result.referenceStatus
+              : undefined;
+          if (selection && status)
+            dispatch({
+              type: "chat-reference-input",
+              clientMessageId,
+              input: { selection, status },
+            });
           const failure = petChatResultFailure(result, t);
           if (failure) markFailed(failure);
           if (
@@ -250,7 +307,7 @@ export function PetStateProvider({
       pendingChatRequestsRef.current.set(submission.clientMessageId, operation);
       return operation;
     },
-    [api, chatStreamBusy, t],
+    [api, chatStreamBusy, isCurrentChatReferenceSession, t],
   );
 
   const dismissChatSend = React.useCallback((clientMessageId: string): void => {
@@ -260,10 +317,15 @@ export function PetStateProvider({
   // A send her chat now shows is hers to tell about.
   React.useEffect(() => {
     setChatPending((current) => {
-      const next = current.filter((send) => !chatView.entries.has(send.clientMessageId));
+      const next = current.filter(
+        (send) =>
+          (send.recentSessions &&
+            send.recentSessions.petSessionId !== state.chatReferenceSessionId) ||
+          !chatView.entries.has(send.clientMessageId),
+      );
       return next.length === current.length ? current : next;
     });
-  }, [chatView]);
+  }, [chatView, state.chatReferenceSessionId]);
 
   const stopChat = React.useCallback(async (): Promise<string | null> => {
     if (chatStopping) return null;
@@ -301,12 +363,14 @@ export function PetStateProvider({
     const refresh = (): void => {
       const bridge = settingsBridge();
       if (!bridge) return;
-      const revision = chatModelPreferenceRevisionRef.current;
+      const revision = ++chatModelPreferenceRevisionRef.current;
+      setChatModelReady(false);
       void loadPetChatModelKey(bridge)
         .then((value) => {
           if (!active || revision !== chatModelPreferenceRevisionRef.current) return;
           chatModelKeyRef.current = value;
           setChatModelKeyState(value);
+          setChatModelReady(true);
         })
         .catch((error) =>
           window.codeshell.log("pet.chat.model.read.failed", { error: String(error) }),
@@ -421,6 +485,10 @@ export function PetStateProvider({
             bufferedLines = 0;
             const fresh = chatShownSessionRef.current !== page.petSessionId;
             chatShownSessionRef.current = page.petSessionId;
+            // A switch during this read still needs the follow-up page.
+            if (!readAgain) chatSwitchPendingRef.current = false;
+            if (fresh)
+              dispatch({ type: "set-chat-reference-session", petSessionId: page.petSessionId });
             setChatView((view) => {
               let next = mergeMimiChatPage(fresh ? EMPTY_MIMI_CHAT_VIEW : view, page);
               for (const change of held)
@@ -464,7 +532,8 @@ export function PetStateProvider({
         return;
       }
       // Mimi started over in a new Session: show her new chat.
-      if (event.petSessionId !== chatShownSessionRef.current) {
+      if (chatSwitchPendingRef.current || event.petSessionId !== chatShownSessionRef.current) {
+        chatSwitchPendingRef.current = true;
         read();
         return;
       }
@@ -648,6 +717,10 @@ export function PetStateProvider({
           const sessionId = result.petSessionId;
           knownPetSessionId = sessionId;
           setPetSessionId(sessionId);
+          dispatch({
+            type: "set-chat-reference-session",
+            petSessionId: chatShownSessionRef.current ?? sessionId,
+          });
           let snapshot: SessionSnapshot | undefined;
           try {
             snapshot = await shell?.subscribeSession?.(sessionId, 0);
@@ -865,6 +938,7 @@ export function PetStateProvider({
       chatDraft,
       chatState,
       chatBusy,
+      isCurrentChatReferenceSession,
       submitChat,
       dismissChatSend,
       stopChat,
@@ -872,6 +946,7 @@ export function PetStateProvider({
       chatCanStop:
         chatBusy && Boolean(activeChatIdentityRef.current.clientMessageId || pendingChatIds.size),
       chatModelKey,
+      chatModelReady,
       setChatModelKey,
       delegationReceipts,
       chatLoadingOlder,
@@ -895,12 +970,14 @@ export function PetStateProvider({
       chatDraft,
       chatState,
       chatBusy,
+      isCurrentChatReferenceSession,
       submitChat,
       dismissChatSend,
       stopChat,
       chatStopping,
       pendingChatIds,
       chatModelKey,
+      chatModelReady,
       delegationReceipts,
       chatLoadingOlder,
       loadOlderChat,
@@ -938,12 +1015,14 @@ export const INERT_PET_CONTEXT: PetStateContextValue = {
   chatDraft: null,
   chatState: INITIAL_STATE,
   chatBusy: false,
+  isCurrentChatReferenceSession: () => false,
   submitChat: async () => {},
   dismissChatSend: () => {},
   stopChat: async () => null,
   chatStopping: false,
   chatCanStop: false,
   chatModelKey: null,
+  chatModelReady: true,
   setChatModelKey: () => {},
   delegationReceipts: [],
   chatLoadingOlder: false,

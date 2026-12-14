@@ -238,6 +238,8 @@ export function mergeSessionListPage<T extends { id: string; awaitingApproval?: 
 }
 
 export interface RemoteAppOptions {
+  /** The native workbench negotiates one output owner per selected Session. */
+  workSessionV2?: boolean;
   /** Browser host features may observe notifications without opening a second
    * transport or changing the session/room reducer's ownership. */
   onNotification?: (method: string, params: Record<string, unknown>) => void;
@@ -249,6 +251,8 @@ export interface RemoteAppOptions {
   /** Scan the selected project for older CLI histories only while its browser is open. */
   discoverExternalCliSessions?: boolean;
   externalRoomApprovals?: boolean;
+  /** The workbench renders and answers external Goal consent requests. */
+  externalGoalConsent?: boolean;
 }
 
 export function isStandaloneRoomEvent(event: MobileServerEvent): boolean {

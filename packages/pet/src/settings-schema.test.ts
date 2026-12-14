@@ -13,7 +13,10 @@ const SettingsSchema = CoreSettingsSchema.extend({ pet: PetSettingsSchema });
 
 describe("pet settings (Mimi global-view external-session visibility)", () => {
   it("keeps stored preferences when Core runs without the Pet extension", () => {
-    const pet = { showExternalCodexSessions: true, futureSetting: { enabled: true } };
+    const pet = {
+      externalSessions: { visible: { codex: true } },
+      futureSetting: { enabled: true },
+    };
     expect(CoreSettingsSchema.parse({ pet }).pet).toEqual(pet);
     const extended = settingsJsonSchema({ pet: PetSettingsSchema }) as {
       definitions: { CodeShellSettings: { properties: Record<string, unknown> } };
@@ -35,14 +38,10 @@ describe("pet settings (Mimi global-view external-session visibility)", () => {
 
   it("pet external-session toggles default to false and validate booleans", () => {
     const parsed = SettingsSchema.parse({});
-    expect(parsed.pet).toEqual({
-      showExternalCodexSessions: false,
-      showExternalClaudeSessions: false,
-      memoryAutoExtract: true,
-    });
+    expect(parsed.pet).toEqual({ memoryAutoExtract: true });
     expect(
-      SettingsSchema.parse({ pet: { showExternalCodexSessions: true } }).pet
-        ?.showExternalCodexSessions,
+      SettingsSchema.parse({ pet: { externalSessions: { visible: { codex: true } } } }).pet
+        ?.externalSessions?.visible.codex,
     ).toBe(true);
   });
 
@@ -176,7 +175,7 @@ describe("pet settings (Mimi global-view external-session visibility)", () => {
     ).toBeUndefined();
   });
 
-  it("keeps the Focus organize switch, time and model, dropping bad parts one by one", () => {
+  it("keeps Focus fields independent and marks a malformed model unavailable", () => {
     const organize = { enabled: true, time: "22:30", modelKey: "codex/gpt-6.1-sol" };
     expect(SettingsSchema.parse({ pet: { focus: { organize } } }).pet?.focus).toEqual({
       organize,
@@ -190,14 +189,32 @@ describe("pet settings (Mimi global-view external-session visibility)", () => {
       },
     }).pet;
     expect(parsed?.memoryAutoExtract).toBe(false);
-    expect(parsed?.focus).toEqual({ organize: {} });
+    expect(parsed?.focus).toEqual({ organize: { modelKey: "" } });
     for (const modelKey of ["", "x".repeat(513), "main\n", 42]) {
       expect(
         SettingsSchema.parse({ pet: { focus: { organize: { enabled: true, modelKey } } } }).pet
           ?.focus?.organize,
-      ).toEqual({ enabled: true });
+      ).toEqual({ enabled: true, modelKey: "" });
     }
     expect(SettingsSchema.parse({ pet: { focus: "daily" } }).pet?.focus).toBeUndefined();
+  });
+
+  it.each([undefined, null, "claude-code/sonnet", "claude-code/sonnet ", "", 42])(
+    "keeps the model setting state of %s independently of adjacent settings",
+    (modelKey) => {
+      const parsed = SettingsSchema.parse({
+        pet: { chatModelKey: modelKey, focus: { organize: { modelKey, time: "19:15" } } },
+      }).pet;
+      const expected = modelKey == null || modelKey === "claude-code/sonnet" ? modelKey : "";
+      expect(parsed?.chatModelKey).toBe(expected);
+      expect(parsed?.focus?.organize?.modelKey).toBe(expected);
+      expect(parsed?.focus?.organize?.time).toBe("19:15");
+    },
+  );
+
+  it("preserves valid model keys even when their availability is unknown to the schema", () => {
+    const chatModelKey = "external-runtime/codex-app-server/orchard/spark";
+    expect(SettingsSchema.parse({ pet: { chatModelKey } }).pet?.chatModelKey).toBe(chatModelKey);
   });
 
   it("keeps a snooze end instant and drops a malformed one alone", () => {

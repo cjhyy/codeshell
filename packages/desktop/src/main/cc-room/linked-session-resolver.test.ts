@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { encodeCwd } from "@cjhyy/code-shell-capability-coding/orchestration";
-import { RoomManager } from "@cjhyy/code-shell-server/mobile-remote";
+import { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
 import {
   locateLinkedSessionDirectory,
   readLinkedSessionMode,

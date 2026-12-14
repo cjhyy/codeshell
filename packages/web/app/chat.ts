@@ -41,8 +41,24 @@ export function isNewStreamEvent(
   return event.hubEpoch === cursor.epoch && event.hubSequence > cursor.sequence;
 }
 
+/** Streamed fragments carry no stable identity and no durable cursor: they
+ * can only be appended, never matched to a step already in the record. */
+export function isIdentitylessLiveFragment(event: Record<string, unknown>): boolean {
+  return (
+    typeof event.outputCursor !== "string" &&
+    (event.type === "stream_request_start" ||
+      event.type === "text_delta" ||
+      event.type === "thinking_delta" ||
+      event.type === "tool_use_args_delta")
+  );
+}
+
 /** The host's durable prefix and active stream are a single atomic snapshot.
- * Buffered notifications at or before its cursor are already represented. */
+ * Buffered notifications at or before its cursor are already represented.
+ * A truncated snapshot holds only durable data: a fragment numbered after its
+ * cursor may belong to a step the Session already persisted before the Hub
+ * relayed it, and without an identity it cannot be matched. Such fragments
+ * are held back; the caller converges on the next authoritative read. */
 export function chatFromSnapshot(
   data: SessionDetailData,
   buffered: StreamEventPayload[] = [],
@@ -57,9 +73,11 @@ export function chatFromSnapshot(
   else if (data.running === false && (chat.run === "running" || chat.run === "waiting"))
     chat = { ...chat, run: "idle" };
   let cursor = data.streamCursor;
+  const durableOnly = data.liveStream?.truncated === true;
   for (const payload of buffered) {
     if (!isNewStreamEvent(payload, cursor)) continue;
-    chat = reduceStream(chat, payload.event);
+    if (!durableOnly || !isIdentitylessLiveFragment(payload.event))
+      chat = reduceStream(chat, payload.event);
     if (payload.hubEpoch && payload.hubSequence !== undefined)
       cursor = { epoch: payload.hubEpoch, sequence: payload.hubSequence };
   }

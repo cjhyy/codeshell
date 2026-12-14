@@ -2,8 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RoomManager } from "../../../../server/src/mobile-remote/room-manager.js";
-import { handleRoomEvent } from "./handle-room-event.js";
+import { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
+import { handleRoomEvent } from "../../host/rooms/phone-events.js";
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });

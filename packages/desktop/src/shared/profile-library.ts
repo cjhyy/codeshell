@@ -86,7 +86,12 @@ export interface ProfileLibraryChanges {
   };
   "profiles/deactivate": { input: { target: RendererConfigurationTarget }; result: void };
   "profiles/setSession": {
-    input: { sessionId: string; profileName: string };
+    input: {
+      sessionId: string;
+      profileName: string;
+      /** Three-state choice; when present it wins over the legacy name ("" = inherit). */
+      profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
+    };
     result: { persisted: boolean };
   };
   "profiles/forceDelete": {

@@ -7,26 +7,15 @@ export function createCcRoomReads(ipc: Pick<IpcRenderer, "invoke">, host?: Deskt
   function read<K extends keyof CcRoomReads>(
     name: K,
     params: CcRoomReads[K]["params"],
-    fallback: () => Promise<CcRoomReads[K]["result"]>,
-  ) {
+  ): Promise<CcRoomReads[K]["result"]> {
+    const fallback = () => ipc.invoke(name, params);
     return host ? host.readBusiness(name, params, fallback) : fallback();
   }
-  const probe = (kind: CliKind, force?: boolean) =>
-    read("ccRoom/probe", { kind, force }, () =>
-      kind === "codex" ? ipc.invoke("ccRoom:codexProbe", force) : ipc.invoke("ccRoom:probe", force),
-    );
+  const probe = (kind: CliKind, force?: boolean) => read("ccRoom/probe", { kind, force });
   const list = (kind: CliKind, cwd: string, all?: boolean) =>
-    read("ccRoom/sessions", { kind, cwd, all }, () =>
-      kind === "codex"
-        ? ipc.invoke("ccRoom:listCodexSessions", cwd, all)
-        : ipc.invoke("ccRoom:listSessions", cwd, all),
-    );
+    read("ccRoom/sessions", { kind, cwd, all });
   const history = (kind: CliKind, cwd: string, sessionId: string, limit: number) =>
-    read("ccRoom/history", { kind, cwd, sessionId, limit }, () =>
-      kind === "codex"
-        ? ipc.invoke("ccRoom:readCodexHistory", cwd, sessionId, limit)
-        : ipc.invoke("ccRoom:readHistory", cwd, sessionId, limit),
-    );
+    read("ccRoom/history", { kind, cwd, sessionId, limit });
   return {
     probe: (force?: boolean) => probe("claude-code", force),
     codexProbe: (force?: boolean) => probe("codex", force),

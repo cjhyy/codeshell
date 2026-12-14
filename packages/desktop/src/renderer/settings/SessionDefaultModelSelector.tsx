@@ -1,7 +1,7 @@
 import React, { useCallback, useRef, useState } from "react";
 import { SimpleSelect } from "@/components/ui/simple-select";
 import { Button } from "@/components/ui/button";
-import { useExternalRuntimeModels } from "../app/useExternalRuntimeModels";
+import { useExternalRuntimeModelCatalog } from "../app/useExternalRuntimeModels";
 import { useT } from "../i18n/I18nProvider";
 import { readScopedSettings } from "../settingsAuthority";
 import { writeSettings } from "../settingsBus";
@@ -15,6 +15,7 @@ import {
 import {
   isExternalRuntimeModelKey,
   normalizeExternalRuntimeModelKey,
+  parseExternalRuntimeModelKey,
 } from "../../shared/external-runtime-models";
 
 interface Props {
@@ -30,9 +31,16 @@ export function SessionDefaultModelSelector({ scope, activeProjectPath }: Props)
   const [failed, setFailed] = useState(false);
   const [pending, setPending] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [open, setOpen] = useState(false);
+  const [refreshRevision, setRefreshRevision] = useState(0);
   const generation = useRef(0);
   const saving = useRef(false);
-  const externalModels = useExternalRuntimeModels(true, revision);
+  const { models: externalModels, loaded: externalModelsLoaded } = useExternalRuntimeModelCatalog(
+    true,
+    revision,
+    open,
+    refreshRevision,
+  );
   const load = useCallback(async () => {
     const request = ++generation.current;
     try {
@@ -70,7 +78,9 @@ export function SessionDefaultModelSelector({ scope, activeProjectPath }: Props)
   );
 
   const models = [...(snapshot?.models ?? []), ...externalModels];
-  const missing = snapshot?.model && !models.some((model) => model.key === snapshot.model);
+  const savedModel = snapshot?.model;
+  const unlisted = savedModel && !models.some((model) => model.key === savedModel);
+  const unavailable = unlisted && (!isExternalRuntimeModelKey(savedModel) || externalModelsLoaded);
   const save = async (model: string) => {
     if (!snapshot || saving.current) return;
     saving.current = true;
@@ -107,6 +117,7 @@ export function SessionDefaultModelSelector({ scope, activeProjectPath }: Props)
         value={snapshot?.model ?? ""}
         disabled={!snapshot || pending}
         onChange={(model) => void save(model)}
+        onOpenChange={setOpen}
         options={[
           {
             value: "",
@@ -122,17 +133,24 @@ export function SessionDefaultModelSelector({ scope, activeProjectPath }: Props)
               ? model.label
               : `${model.provider} · ${model.label}`,
           })),
-          ...(missing
+          ...(unlisted
             ? [
                 {
-                  value: snapshot.model!,
-                  label: t("settingsX.sessionDefault.unavailable", { model: snapshot.model! }),
+                  value: savedModel,
+                  label: unavailable
+                    ? t("settingsX.sessionDefault.unavailable", { model: savedModel })
+                    : savedModel,
                 },
               ]
             : []),
         ]}
       />
-      {missing && (
+      {parseExternalRuntimeModelKey(savedModel)?.runtimeId && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          {t("settingsX.sessionDefault.localRuntimeHint")}
+        </p>
+      )}
+      {unavailable && (
         <p className="mt-2 text-xs text-status-warn" role="status">
           {t("settingsX.sessionDefault.unavailableHint")}
         </p>
@@ -140,7 +158,15 @@ export function SessionDefaultModelSelector({ scope, activeProjectPath }: Props)
       {failed && (
         <div className="mt-2 flex items-center gap-2" role="alert">
           <span className="text-xs text-status-err">{t("settingsX.sessionDefault.failed")}</span>
-          <Button size="sm" variant="outline" disabled={pending} onClick={() => void load()}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={pending}
+            onClick={() => {
+              setRefreshRevision((value) => value + 1);
+              void load();
+            }}
+          >
             {t("settingsX.textConn.retryRead")}
           </Button>
         </div>

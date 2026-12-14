@@ -66,6 +66,8 @@ export interface CloudRuntimeSnapshot {
   approvalVersion: number;
   uncertain: boolean;
   historyFailed: boolean;
+  /** Saved content is shown, but the running Session's live tail is not yet readable. */
+  historyPartial: boolean;
   model: string | null;
 }
 interface Submission {
@@ -121,6 +123,8 @@ export class CloudProjectRuntime {
     bytes: number;
     overflow: boolean;
     running?: boolean;
+    /** The run ended while this load was in flight: read authority again once. */
+    reloadWhenDone?: boolean;
   } | null = null;
   private streamCursor?: CloudStreamCursor;
   private blockedHistory = false;
@@ -151,6 +155,7 @@ export class CloudProjectRuntime {
       approvalVersion: 0,
       uncertain: false,
       historyFailed: false,
+      historyPartial: false,
       model: null,
     };
   }
@@ -477,6 +482,7 @@ export class CloudProjectRuntime {
       failedSubmissions: this.failedSubmissions.get(id) ?? [],
       uploading: false,
       pendingApproval: null,
+      historyPartial: false,
       error: "",
     });
     this.updateBusy();
@@ -503,6 +509,7 @@ export class CloudProjectRuntime {
       pendingApproval: null,
       uncertain: false,
       historyFailed: false,
+      historyPartial: false,
       error: "",
     });
     this.memories.set("_draft", { draft: "", uploads: [] });
@@ -541,7 +548,9 @@ export class CloudProjectRuntime {
       bytes: 0,
       overflow: false,
       running: undefined as boolean | undefined,
+      reloadWhenDone: false,
     };
+    let settled: "complete" | "partial" | "failed" | undefined;
     this.loading = load;
     this.publish({ loading: true, historyFailed: false, error: "" });
     this.blockedHistory = true;
@@ -568,7 +577,8 @@ export class CloudProjectRuntime {
       if (load.overflow)
         throw new Error("Cloud history changed too quickly; reconnect to recover it");
       this.streamCursor = restored.cursor;
-      this.blockedHistory = false;
+      // A partial view keeps live output and sending fenced until a complete reload.
+      this.blockedHistory = !!restored.partial;
       if (load.running ?? detail.running) this.running.add(id);
       else this.running.delete(id);
       const submission = this.submissions.get(id);
@@ -577,14 +587,17 @@ export class CloudProjectRuntime {
         restored.state.messages.some(
           (m) => m.kind === "user" && m.clientMessageId === submission.clientMessageId,
         );
-      if (submission && (consumed || !this.running.has(id))) {
+      // Absence from a partial prefix proves nothing about delivery.
+      if (submission && (consumed || (!restored.partial && !this.running.has(id)))) {
         this.submissions.delete(id);
         if (!consumed) this.retainUnsent(id, submission);
       }
+      settled = restored.partial ? "partial" : "complete";
       this.publish({
         state: restored.state,
         loading: false,
         historyFailed: false,
+        historyPartial: !!restored.partial,
         uncertain: false,
       });
       this.projectApprovals();
@@ -604,13 +617,30 @@ export class CloudProjectRuntime {
           state: INITIAL_STATE,
           loading: false,
           historyFailed: false,
+          historyPartial: false,
           uncertain: false,
         });
         this.remember();
         this.updateBusy();
-      } else this.publish({ loading: false, historyFailed: true, error: errorText(cause) });
+      } else {
+        settled = "failed";
+        this.publish({
+          loading: false,
+          historyFailed: true,
+          historyPartial: false,
+          error: errorText(cause),
+        });
+      }
     } finally {
       if (this.loading === load) this.loading = null;
+      // One follow-up read when the run ended mid-load; a further reload needs a new event.
+      if (
+        load.reloadWhenDone &&
+        settled &&
+        settled !== "complete" &&
+        this.selected(connection, id, selection)
+      )
+        void this.loadSession(id);
     }
   }
   private handleEvent(payload: CloudEnvironmentEvent): void {
@@ -649,12 +679,15 @@ export class CloudProjectRuntime {
       if (params.running) this.running.add(params.sessionId);
       else this.running.delete(params.sessionId);
       if (this.loading?.id === params.sessionId) this.loading.running = params.running;
-      if (
-        !params.running &&
-        this.submissions.has(params.sessionId) &&
-        params.sessionId === this.value.remoteSessionId
-      )
-        void this.loadSession(params.sessionId);
+      if (!params.running && params.sessionId === this.value.remoteSessionId) {
+        // The run ended: its unretained live tail is now in the durable record.
+        // Spectators without a local submission reload too; an in-flight load
+        // reads again once instead of racing a second request.
+        if (this.submissions.has(params.sessionId)) void this.loadSession(params.sessionId);
+        else if (this.loading?.id === params.sessionId) this.loading.reloadWhenDone = true;
+        else if (this.value.historyPartial || this.value.historyFailed)
+          void this.loadSession(params.sessionId);
+      }
       this.updateBusy();
       return;
     }

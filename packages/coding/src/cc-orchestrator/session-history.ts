@@ -215,16 +215,19 @@ export function parseRecentHistory(
 export function claudeHistoryMessage(record: unknown): HistoryMessage | undefined {
   const d = record as any;
   if (!d || typeof d !== "object") return undefined;
+  // Snapshot and earlier pages use this time to interleave Host-only room rows.
+  const timestamp = typeof d.timestamp === "string" ? Date.parse(d.timestamp) : NaN;
+  const time = Number.isFinite(timestamp) ? { ts: timestamp } : {};
   if (d.type === "user") {
     const t = textOf(d.message?.content).trim();
     if (!t || NOISE.some((n) => t.startsWith(n))) return undefined;
-    return { role: "user", text: t };
+    return { role: "user", text: t, ...time };
   }
   if (d.type === "assistant") {
     const t = textOf(d.message?.content).trim();
     const tools = toolsOf(d.message?.content);
     if (!t && tools.length === 0) return undefined;
-    return { role: "assistant", text: t, tools: tools.length ? tools : undefined };
+    return { role: "assistant", text: t, tools: tools.length ? tools : undefined, ...time };
   }
   return undefined;
 }

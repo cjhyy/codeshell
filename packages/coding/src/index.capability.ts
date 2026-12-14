@@ -32,6 +32,8 @@ import {
   driveAgentJobsToolDef,
   driveAgentTool,
   driveAgentToolDef,
+  makeDriveAgentTool,
+  type DriveAgentToolOptions,
   driveClaudeCodeTool,
   driveClaudeCodeToolDef,
 } from "./tools/drive-agent.js";
@@ -371,12 +373,28 @@ function codingAdjustToolSelection(names: Set<string>, context: { host?: string 
   names.add("SwitchSessionWorkspace");
 }
 
+function codingToolsWithThreadOwnership(
+  writer?: DriveAgentToolOptions["codexThreadWriter"],
+): readonly BuiltinTool[] {
+  if (!writer) return CODING_TOOLS;
+  const execute = makeDriveAgentTool(undefined, undefined, { codexThreadWriter: writer });
+  return CODING_TOOLS.map((tool) =>
+    tool.definition.name === driveAgentToolDef.name ? { ...tool, execute } : tool,
+  );
+}
+
 /** The coding product as a unified AgentModule. */
-export function createCodingModule(): AgentModule {
+export function createCodingModule(): AgentModule;
+export function createCodingModule(writer?: DriveAgentToolOptions["codexThreadWriter"]): AgentModule;
+export function createCodingModule(
+  ...args: [writer?: DriveAgentToolOptions["codexThreadWriter"]]
+): AgentModule {
+  // Array callbacks also receive the index and array. Bind only a single writer argument.
+  const writer = args.length === 1 && typeof args[0] === "function" ? args[0] : undefined;
   return {
     id: "coding",
     engine: {
-      tools: CODING_TOOLS.map((tool) => ({ kind: "preset-tags" as const, tool })),
+      tools: codingToolsWithThreadOwnership(writer).map((tool) => ({ kind: "preset-tags" as const, tool })),
       presets: [CODING_GENERAL_PRESET, TERMINAL_CODING_PRESET],
       defaultPreset: "terminal-coding",
       promptSections: CODING_PROMPT_SECTIONS,

@@ -393,7 +393,6 @@ describe("the panel tabs of a Session's browser", () => {
         focused: true,
       },
     ]);
-    expect(tabs.focusedGuestId("s-mine")).toBe(12);
     expect(tabs.guestIdFor("s-mine", "11")).toBe(11);
     // Another conversation's tab, and ids that are not tab ids, do not resolve.
     expect(tabs.guestIdFor("s-mine", "21")).toBeUndefined();

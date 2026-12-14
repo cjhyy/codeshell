@@ -91,8 +91,8 @@ const mutations: Mutations = {
     activateProfile(await rendererConfigurationCwd(target), name, claim),
   "profiles/deactivate": async ({ target }, claim) =>
     deactivateProfile(await rendererConfigurationCwd(target), claim),
-  "profiles/setSession": ({ sessionId, profileName }, claim) =>
-    setSessionWorkspaceProfile(sessionId, profileName, claim),
+  "profiles/setSession": ({ sessionId, profileName, profileChoice }, claim) =>
+    setSessionWorkspaceProfile(sessionId, profileName, claim, profileChoice),
   "profiles/delete": async ({ name, target, clearActiveProject }, claim) =>
     deleteProfile(name, { cwd: await cwd(target), clearActiveProject }, claim),
   "profiles/forceDelete": async ({ name, target }, claim) =>

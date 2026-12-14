@@ -7,6 +7,173 @@ import { acquireStateLock } from "../session/session-state-file.js";
 import { openRunSession, type OpenRunSessionArgs } from "./run-session-open.js";
 
 describe("run session identity claim", () => {
+  it("publishes a new Session summary only with its first accepted input", () => {
+    const dir = mkdtempSync(join(tmpdir(), "run-input-summary-"));
+    const sessionId = "first-claim";
+    const manager = new SessionManager(dir);
+    const args: OpenRunSessionArgs = {
+      sessionManager: manager,
+      options: { sessionId, clientMessageId: "first-key" },
+      parsedTask: { text: "Rejected draft", images: [], hasImages: false },
+      taskText: "Rejected draft",
+      userMessageContent: "Rejected draft",
+      cwd: dir,
+      sessionKind: "work",
+      llmModel: "model",
+      llmProvider: "provider",
+      isSubAgent: false,
+      origin: undefined,
+      costStore: undefined,
+      cachedCompactedMessages: undefined,
+      onAgentDirectionsDelivered: undefined,
+    };
+    try {
+      expect(() =>
+        openRunSession({
+          ...args,
+          profileBinding: {
+            expected: undefined,
+            assertAvailable() {
+              throw new Error("unavailable");
+            },
+          },
+        }),
+      ).toThrow("unavailable");
+      const cold = new SessionManager(dir);
+      expect(cold.readSessionState(sessionId)?.summary).toBeUndefined();
+      expect(cold.resume(sessionId).transcript.hasClientMessageId("first-key")).toBe(false);
+      expect(
+        openRunSession({
+          ...args,
+          sessionManager: cold,
+          taskText: "Accepted draft",
+          userMessageContent: "Accepted draft",
+        }).ok,
+      ).toBe(true);
+      expect(new SessionManager(dir).readSessionState(sessionId)?.summary).toBe("Accepted draft");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("recovers a durably claimed input if transcript publication was interrupted", () => {
+    const dir = mkdtempSync(join(tmpdir(), "run-input-recovery-"));
+    try {
+      const manager = new SessionManager(dir);
+      const { state, transcript } = manager.create(dir, "model", "provider", "recover-input");
+      const event = transcript.prepareMessage("user", "durably claimed", {
+        clientMessageId: "key",
+      });
+      transcript.appendClaimedInput = () => {
+        throw new Error("fixture publication interruption");
+      };
+      expect(() =>
+        manager.startSessionRun(
+          state,
+          event.id,
+          "key",
+          undefined,
+          undefined,
+          undefined,
+          { expected: undefined, requested: { kind: "none" } },
+          { transcript, event },
+        ),
+      ).toThrow("fixture publication interruption");
+      const restarted = new SessionManager(dir);
+      expect(restarted.readSessionState("recover-input")).toMatchObject({
+        runId: event.id,
+        turnSeq: 1,
+        profileChoice: { kind: "none" },
+      });
+      expect(restarted.resume("recover-input").transcript.findMessageByClientId("key")).toEqual(
+        event,
+      );
+      expect(restarted.resume("recover-input").transcript.getEvents("message")).toEqual([event]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  for (const clientMessageId of ["retry-key", undefined]) {
+    it(`hides an unclaimed input across contention, reopen and retry (${clientMessageId})`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), "run-profile-wait-"));
+      const manager = new SessionManager(dir);
+      const other = new SessionManager(dir);
+      const sessionId = "race";
+      const { state } = manager.create(dir, "model", "provider", sessionId);
+      manager.setSessionProfileChoice(sessionId, { kind: "profile", name: "jade" });
+      manager.startSessionRun(state, "seed");
+      const args: OpenRunSessionArgs = {
+        sessionManager: manager,
+        options: { sessionId, clientMessageId },
+        parsedTask: { text: "contended input", images: [], hasImages: false },
+        taskText: "contended input",
+        userMessageContent: "contended input",
+        cwd: dir,
+        sessionKind: "work",
+        profileBinding: {
+          expected: { kind: "profile", name: "jade" },
+          requested: { kind: "none" },
+        },
+        llmModel: "model",
+        llmProvider: "provider",
+        isSubAgent: false,
+        origin: undefined,
+        costStore: undefined,
+        cachedCompactedMessages: undefined,
+        onAgentDirectionsDelivered: undefined,
+      };
+      const release = acquireStateLock(join(dir, sessionId, "state.json"))!;
+      try {
+        const pending = openRunSession(args, {});
+        const during = other.resume(sessionId).transcript.getEvents("message");
+        release();
+        const winner = { kind: "profile", name: "amber" } as const;
+        other.setSessionProfileChoice(sessionId, winner);
+        await expect(pending).rejects.toThrow(/profile choice changed/);
+        expect(during).toEqual([]);
+        const restarted = new SessionManager(dir);
+        expect(restarted.readSessionState(sessionId)).toMatchObject({
+          runId: "seed",
+          turnSeq: 1,
+          profileChoice: winner,
+        });
+        expect(restarted.resume(sessionId).transcript.getEvents("message")).toEqual([]);
+        const retry = await openRunSession(
+          {
+            ...args,
+            sessionManager: restarted,
+            profileBinding: { expected: winner, requested: { kind: "none" } },
+          },
+          {},
+        );
+        expect(retry.ok).toBe(true);
+        expect(restarted.resume(sessionId).transcript.getEvents("message")).toHaveLength(1);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("will not replace a profile selection that changed during run admission", () => {
+    const dir = mkdtempSync(join(tmpdir(), "run-profile-claim-"));
+    const manager = new SessionManager(dir);
+    try {
+      const { state } = manager.create(dir, "seed", "seed", "profile-claim");
+      manager.setSessionProfileChoice("profile-claim", { kind: "none" });
+      const latest = manager.readSessionState("profile-claim");
+      expect(() =>
+        manager.startSessionRun(state, "stale-run", undefined, undefined, undefined, undefined, {
+          expected: undefined,
+          requested: { kind: "profile", name: "designer" },
+        }),
+      ).toThrow(/profile choice changed/);
+      expect(manager.readSessionState("profile-claim")).toEqual(latest);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("publishes the actual model with the run that wins after a competing opener", () => {
     const dir = mkdtempSync(join(tmpdir(), "run-model-cas-"));
     const manager = new SessionManager(dir),
@@ -20,7 +187,6 @@ describe("run session identity claim", () => {
       userMessageContent: "owned",
       cwd: dir,
       sessionKind: "work",
-      sessionWorkspaceProfile: undefined,
       llmModel: "model-a",
       llmProvider: "provider-a",
       isSubAgent: false,
@@ -69,7 +235,6 @@ describe("run session identity claim", () => {
       userMessageContent: "owned",
       cwd: dir,
       sessionKind: "work",
-      sessionWorkspaceProfile: undefined,
       llmModel: "model-a",
       llmProvider: "provider-a",
       isSubAgent: false,
@@ -129,7 +294,6 @@ describe("run session identity claim", () => {
           userMessageContent: "hello",
           cwd: dir,
           sessionKind: "work",
-          sessionWorkspaceProfile: undefined,
           llmModel: "model",
           llmProvider: "provider",
           isSubAgent: false,
@@ -216,7 +380,6 @@ describe("run session identity claim", () => {
       userMessageContent: "work",
       cwd: dir,
       sessionKind: "work",
-      sessionWorkspaceProfile: undefined,
       llmModel: "test",
       llmProvider: "test",
       isSubAgent: false,

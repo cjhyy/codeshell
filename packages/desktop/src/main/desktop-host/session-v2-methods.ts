@@ -1,0 +1,551 @@
+import { createHash } from "node:crypto";
+import {
+  encodeSessionInputIntent,
+  type SessionAttachmentParams,
+  sessionAccessRevoked,
+  sessionDirectoryChanged,
+  sessionInputConflict,
+  type SessionInput,
+  type SessionInputKey,
+  type SessionInputReceipt,
+  type MobileSessionReadReply,
+  type MobileSessionReadRoute,
+  sessionReadMethods,
+  sessionUpgradeRequired,
+  unassignedSessionProject,
+  sessionV2,
+  sessionVersion,
+  type SessionReadMethod,
+  type SessionV2Method,
+  type SessionV2Params,
+  type SessionV2Result,
+} from "@cjhyy/code-shell-core/session-v2";
+import { readSessionAttachment, type SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import { HostRevokedError, type HostRequestContext } from "./authority.js";
+import { InvalidParams, WorkerCommandError, type DesktopHostMethod } from "./server.js";
+import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
+import { readCurrentWorkspace } from "./business-read.js";
+
+interface TrustWatch {
+  assertCurrent(): void;
+  release(): void;
+}
+
+interface ReadWorkspace {
+  cwd: string;
+  assertCurrent(): void;
+}
+
+interface SessionReadAuthority {
+  key: string | number;
+  principal: string;
+  assertCurrent(): void;
+  projects(projectId?: string): Promise<readonly ProjectGrant[]>;
+  visible(sessionId: string): boolean;
+  capture?(scope: { projectId: string; sessionId: string }): Promise<ReadWorkspace>;
+}
+
+export type InputReservation =
+  | { kind: "reserved"; token: string }
+  | { kind: "existing"; token: string; turnId: string | null; rejection: string | null }
+  | { kind: "missing" | "conflict" };
+
+export type MobileDraftRoot = { rootId: string; identity: string };
+
+export type MobileInputAdmission =
+  | { token: string }
+  | { result: { receipt: SessionInputReceipt } }
+  | Extract<MobileSessionReadReply, { error: unknown }>;
+
+interface ProjectGrant {
+  id: string;
+  name: string;
+  revision: number;
+  roots: readonly { id: string; path: string; identity: string }[];
+}
+
+export interface SessionV2Storage {
+  hostId(): Promise<string>;
+  registeredProject(sessionId: string): Promise<string | null>;
+  recoverMobileProject?(sessionId: string): Promise<string | null>;
+  inputReservation(
+    key: SessionInputKey,
+    roots: readonly string[],
+    principal: string,
+    digest?: string,
+    reserve?: boolean,
+    draft?: MobileDraftRoot,
+    rootsWithIdentity?: readonly MobileDraftRoot[],
+  ): Promise<InputReservation | null>;
+  inputEvidence(key: SessionInputKey, token: string): Promise<string | null>;
+  list(
+    params: SessionV2Params<"session-v2/sessions/list">,
+    access: { rootIds: readonly string[]; scope: string },
+  ): Promise<SessionV2Result<"session-v2/sessions/list"> | null>;
+  output(
+    params: SessionV2Params<"session-v2/sessions/readOutput">,
+    rootIds: readonly string[],
+  ): Promise<SessionV2Result<"session-v2/sessions/readOutput"> | null>;
+  attachment: (
+    ...args: Parameters<SessionV2Directory["attachment"]>
+  ) => Promise<ReturnType<SessionV2Directory["attachment"]>>;
+  item(
+    params: SessionV2Params<"session-v2/sessions/readItem">,
+    rootIds: readonly string[],
+  ): Promise<SessionV2Result<"session-v2/sessions/readItem"> | null>;
+}
+
+export function sessionV2Methods(
+  storage: SessionV2Storage,
+  projects: (ctx: HostRequestContext, projectId?: string) => Promise<readonly ProjectGrant[]>,
+  canReadOutput: (ctx: HostRequestContext, id: string) => boolean,
+  fence: OutputHistoryFence,
+  visibilityRevision: () => number,
+  watchTrust?: (path: string) => TrustWatch,
+  workspace?: (
+    scope: SessionInputKey | Pick<SessionInputKey, "projectId" | "sessionId">,
+  ) => Promise<ReadWorkspace>,
+  dispatchDesktop?: (
+    channel: "native" | "external",
+    params: Record<string, unknown>,
+    ctx: HostRequestContext,
+  ) => Promise<unknown>,
+) {
+  const handlers = new Map<
+    string,
+    (ctx: SessionReadAuthority, params: unknown) => Promise<unknown>
+  >();
+  const desktop = (ctx: HostRequestContext, input = false): SessionReadAuthority => ({
+    key: ctx.identity.webContentsId,
+    principal: "desktop",
+    assertCurrent: () => ctx.assertCurrent(),
+    projects: (id) => projects(ctx, id),
+    visible: (id) => canReadOutput(ctx, id),
+    ...(input && { capture: workspace }),
+  });
+
+  function parse<M extends SessionV2Method>(method: M, params: unknown): SessionV2Params<M> {
+    const validated = sessionV2[method].params.safeParse(params);
+    if (!validated.success) throw new InvalidParams();
+    return validated.data as SessionV2Params<M>;
+  }
+
+  async function assertHost(hostId: string, ctx: SessionReadAuthority) {
+    if ((await storage.hostId()) !== hostId) throw new HostRevokedError();
+    ctx.assertCurrent();
+  }
+
+  async function projectRead<T>(
+    input: { hostId: string; projectId: string; sessionId?: string },
+    ctx: SessionReadAuthority,
+    read: (
+      rootIds: readonly string[],
+      scope: string,
+      workspace: ReadWorkspace | undefined,
+      assertCurrent: () => void,
+      roots: ProjectGrant["roots"],
+    ) => Promise<T>,
+  ) {
+    await assertHost(input.hostId, ctx);
+    const lookup = async () => {
+      const project = (await ctx.projects(input.projectId)).find((p) => p.id === input.projectId);
+      if (!project?.roots.length) throw new HostRevokedError();
+      return project;
+    };
+    const checkHistory = input.sessionId ? fence.capture(input.sessionId) : undefined;
+    const checkSession = input.sessionId
+      ? await ctx.capture?.({ projectId: input.projectId, sessionId: input.sessionId })
+      : undefined;
+    const trust: TrustWatch[] = [];
+    let visibility: number | undefined;
+    try {
+      const result = await readCurrentWorkspace(lookup, ctx, (project) => {
+        checkSession?.assertCurrent();
+        if (input.sessionId === undefined) visibility = visibilityRevision();
+        for (const root of project.roots) {
+          if (!watchTrust || input.projectId === unassignedSessionProject) break;
+          const watcher = watchTrust(root.path);
+          trust.push(watcher);
+          watcher.assertCurrent();
+        }
+        const scope = createHash("sha256")
+          .update(JSON.stringify([ctx.key, project, visibility]))
+          .digest("hex");
+        return read(
+          project.roots.map(({ id }) => id),
+          scope,
+          checkSession,
+          () => {
+            ctx.assertCurrent();
+            checkHistory?.();
+            checkSession?.assertCurrent();
+            for (const watcher of trust) watcher.assertCurrent();
+          },
+          project.roots,
+        );
+      });
+      if (visibility !== undefined && visibility !== visibilityRevision()) throw directoryChanged();
+      for (const watcher of trust) watcher.assertCurrent();
+      checkHistory?.();
+      checkSession?.assertCurrent();
+      return result;
+    } finally {
+      for (const watcher of trust) watcher.release();
+    }
+  }
+
+  function directoryChanged() {
+    return new WorkerCommandError({
+      code: sessionDirectoryChanged,
+      message: "Session directory changed. Start a new listing.",
+    });
+  }
+
+  async function requireSession<T>(result: Promise<T | null>): Promise<T> {
+    const value = await result;
+    if (!value) throw new HostRevokedError();
+    return value;
+  }
+
+  function read<M extends SessionReadMethod>(
+    method: M,
+    run: (input: SessionV2Params<M>, ctx: SessionReadAuthority) => Promise<SessionV2Result<M>>,
+    scoped = false,
+  ): readonly [M, DesktopHostMethod] {
+    const handle = async (ctx: SessionReadAuthority, params: unknown) =>
+      sessionV2[method].result.parse(await run(parse(method, params), ctx));
+    handlers.set(method, handle);
+    return [
+      method,
+      {
+        ...(scoped && {
+          historyRead: "session-v2" as const,
+          sessionId: (params) => (parse(method, params) as { sessionId?: string }).sessionId,
+        }),
+        run: (ctx, params) => handle(desktop(ctx), params),
+      },
+    ];
+  }
+
+  async function initializeRead(ctx: SessionReadAuthority, params: unknown) {
+    const hello = parse("initialize", params);
+    if (!hello.sessionVersions.includes(sessionVersion))
+      throw new WorkerCommandError({
+        code: sessionUpgradeRequired,
+        message:
+          "Session protocol version mismatch. Upgrade the client and Host to matching versions.",
+        data: { supportedSessionVersions: [sessionVersion] },
+      });
+    const hostId = await storage.hostId();
+    ctx.assertCurrent();
+    return sessionV2.initialize.result.parse({
+      sessionVersion,
+      hostId,
+      capabilities: {
+        methods: sessionReadMethods,
+        maxPageFrames: 64,
+        ...(hello.inputReceipts && { inputReceipts: true }),
+        ...(hello.ordinaryInput && { ordinaryInput: true }),
+      },
+    });
+  }
+  handlers.set("initialize", initializeRead);
+  const initialize: DesktopHostMethod = {
+    run: (ctx, params) => initializeRead(desktop(ctx), params),
+  };
+  const reads = new Map<string, DesktopHostMethod>([
+    read("session-v2/projects/list", async ({ hostId }, ctx) => {
+      await assertHost(hostId, ctx);
+      const authorized = await readCurrentWorkspace(
+        () => ctx.projects(),
+        ctx,
+        async (rows) => rows,
+      );
+      return {
+        hostId,
+        projects: authorized.map(({ id, name }) => ({ projectId: id, name: name.slice(0, 512) })),
+      };
+    }),
+    read("session-v2/sessions/list", async (input, ctx) => {
+      const result = await projectRead(input, ctx, (rootIds, scope) =>
+        storage.list(input, { rootIds, scope }),
+      );
+      if (!result) throw directoryChanged();
+      return {
+        ...result,
+        sessions: result.sessions.filter(({ sessionId }) => ctx.visible(sessionId)),
+      };
+    }),
+    read(
+      "session-v2/sessions/readOutput",
+      (input, ctx) =>
+        projectRead(input, ctx, (roots) => requireSession(storage.output(input, roots))),
+      true,
+    ),
+    read(
+      "session-v2/sessions/readItem",
+      (input, ctx) =>
+        projectRead(input, ctx, (roots) => requireSession(storage.item(input, roots))),
+      true,
+    ),
+  ]);
+  async function resolveSession(
+    ctx: SessionReadAuthority,
+    params: unknown,
+  ): Promise<MobileSessionReadRoute> {
+    const { hostId, sessionId } = parse("session-v2/resolve", params);
+    await assertHost(hostId, ctx);
+    let projectId = await storage.registeredProject(sessionId);
+    if (projectId === null && ctx.principal.startsWith("mobile:") && ctx.visible(sessionId))
+      projectId = (await storage.recoverMobileProject?.(sessionId)) ?? null;
+    ctx.assertCurrent();
+    if (projectId === null) return { kind: "legacy" };
+    if (!ctx.visible(sessionId)) throw new HostRevokedError();
+    const cwd = await projectRead(
+      { hostId, projectId, sessionId },
+      ctx,
+      async (_roots, _scope, current) => current?.cwd,
+    );
+    return { kind: "v2", projectId, ...(cwd && { cwd }) };
+  }
+
+  function keyOf({
+    hostId,
+    projectId,
+    sessionId,
+    operationId,
+    inputId,
+  }: SessionInputKey): SessionInputKey {
+    return { hostId, projectId, sessionId, operationId, inputId };
+  }
+
+  // Hash the checked intent before a producer can stage files or start a run.
+  // Object key order is an encoding detail of the transport.
+  const digest = ({ channel, input }: SessionInput) =>
+    createHash("sha256").update(encodeSessionInputIntent({ channel, input })).digest("hex");
+
+  async function reservation(
+    input: SessionInputKey,
+    ctx: SessionReadAuthority,
+    roots: readonly string[],
+    fingerprint?: string,
+    reserve?: boolean,
+    draft?: MobileDraftRoot,
+    allowed?: ProjectGrant["roots"],
+  ) {
+    const result = await requireSession(
+      storage.inputReservation(
+        input, roots, ctx.principal, fingerprint, reserve, draft,
+        allowed?.map(({ id, identity }) => ({ rootId: id, identity })),
+      ),
+    );
+    if (result.kind === "conflict")
+      throw new WorkerCommandError({
+        code: sessionInputConflict,
+        message: "Input operation conflicts with a previous submission",
+      });
+    return result;
+  }
+
+  async function receipt(
+    key: SessionInputKey,
+    record: InputReservation,
+  ): Promise<SessionInputReceipt> {
+    if (record.kind === "missing") return { ...key, status: "missing" };
+    if (record.kind === "existing" && record.rejection)
+      return { ...key, status: "rejected", message: record.rejection };
+    if (!("token" in record)) return { ...key, status: "unknown" };
+    const turnId =
+      (record.kind === "existing" && record.turnId) ||
+      (await storage.inputEvidence(key, record.token));
+    return turnId ? { ...key, status: "accepted", turnId } : { ...key, status: "unknown" };
+  }
+
+  async function mobileDraftAuthority(ctx: SessionReadAuthority, sessionId: string) {
+    // Storage still requires a selected fresh root to create, or the original durable
+    // draft principal for a provisional receipt. Registered Sessions keep disk authority.
+    return await storage.registeredProject(sessionId) === null ? { ...ctx, capture: undefined } : ctx;
+  }
+
+  async function getReceipt(ctx: SessionReadAuthority, params: unknown, draft?: MobileDraftRoot) {
+    const { inputDigest, ...key } = parse("session-v2/sessions/getInputReceipt", params);
+    const authority = ctx.principal.startsWith("mobile:")
+      ? await mobileDraftAuthority(ctx, key.sessionId)
+      : ctx;
+    return projectRead(key, authority, async (roots, _scope, _workspace, current, allowed) => {
+      current();
+      return receipt(key, await reservation(key, ctx, roots, inputDigest, false, draft, allowed));
+    });
+  }
+
+  function command(
+    method: "session-v2/sessions/submitInput" | "session-v2/sessions/getInputReceipt",
+    run: DesktopHostMethod["run"],
+  ): DesktopHostMethod {
+    return {
+      admission: true,
+      sessionId: (params) => parse(method, params).sessionId,
+      run,
+    };
+  }
+
+  handlers.set("session-v2/resolve", resolveSession);
+  handlers.set("session-v2/sessions/getInputReceipt", getReceipt);
+  reads.set("session-v2/resolve", { run: (ctx, params) => resolveSession(desktop(ctx), params) });
+  reads.set(
+    "session-v2/sessions/getInputReceipt",
+    command("session-v2/sessions/getInputReceipt", (ctx, params) =>
+      getReceipt(desktop(ctx, true), params),
+    ),
+  );
+  reads.set(
+    "session-v2/sessions/submitInput",
+    command("session-v2/sessions/submitInput", async (context, params) => {
+      const input = parse("session-v2/sessions/submitInput", params);
+      const { channel } = input;
+      if (channel === "mobile" || !dispatchDesktop) throw new InvalidParams();
+      const intent = input.input;
+      const allowed =
+        channel === "native"
+          ? [
+              "task",
+              "cwd",
+              "projectId",
+              "bucket",
+              "browserPartition",
+              "permissionMode",
+              "planMode",
+              "workspaceProfile",
+              "sessionBrief",
+              "sessionMessageTargets",
+              "attachments",
+              "model",
+              "displayText",
+              "disableGoal",
+            ]
+          : ["text", "submissionTarget", "attachments", "disableGoal"];
+      if (Object.keys(intent).some((key) => !allowed.includes(key)))
+        throw new InvalidParams("Expected ordinary work session input");
+      const text = channel === "native" ? intent.task : intent.text;
+      if (
+        typeof text !== "string" ||
+        text.length > 512 * 1024 ||
+        (!text.trim() && (!Array.isArray(intent.attachments) || !intent.attachments.length)) ||
+        Buffer.byteLength(JSON.stringify(intent)) > 2 * 1024 * 1024
+      )
+        throw new InvalidParams("Invalid session input");
+      if (
+        channel === "native" &&
+        intent.projectId !== undefined &&
+        intent.projectId !== input.projectId
+      )
+        throw new HostRevokedError();
+      const ctx = desktop(context, true);
+      const key = keyOf(input);
+      return projectRead(key, ctx, async (roots, _scope, currentWorkspace, assertCurrent) => {
+        const record = await reservation(key, ctx, roots, digest(input));
+        if (record.kind !== "reserved") return { receipt: await receipt(key, record) };
+        assertCurrent();
+        let execution: unknown;
+        try {
+          execution = await dispatchDesktop(
+            channel,
+            {
+              ...intent,
+              ...(channel === "native" && {
+                projectId: key.projectId,
+                cwd: currentWorkspace?.cwd,
+                requireExisting: true,
+                requireUnarchived: true,
+              }),
+              sessionId: key.sessionId,
+              clientMessageId: key.inputId,
+              sessionInputToken: record.token,
+            },
+            { ...context, assertCurrent },
+          );
+        } catch (error) {
+          assertCurrent();
+          // A failed transport or executor can have written the input already.
+          const recovered = await receipt(key, record);
+          if (recovered.status === "accepted") return { receipt: recovered };
+          throw error;
+        }
+        return {
+          receipt: await receipt(key, record),
+          ...(execution !== undefined && { execution: JSON.parse(JSON.stringify(execution)) }),
+        };
+      });
+    }),
+  );
+
+  async function mobileRead(
+    method: SessionV2Method,
+    params: unknown,
+    authority: SessionReadAuthority,
+    draft?: MobileDraftRoot,
+  ): Promise<MobileSessionReadReply> {
+    try {
+      const run = handlers.get(method);
+      if (!run) return { error: { code: -32601, message: "Session read method not found" } };
+      const result = method === "session-v2/sessions/getInputReceipt"
+        ? await getReceipt(authority, params, draft)
+        : await run(authority, params);
+      authority.assertCurrent();
+      return { result };
+    } catch (error) {
+      return { error: mobileError(error) };
+    }
+  }
+
+  function mobileError(error: unknown) {
+    if (error instanceof WorkerCommandError)
+      return { code: error.rpcError.code, message: error.rpcError.message };
+    if (error instanceof HostRevokedError)
+      return { code: sessionAccessRevoked, message: "Session authority was revoked" };
+    if (error instanceof InvalidParams)
+      return { code: -32602, message: "Invalid session parameters" };
+    throw error;
+  }
+  async function mobileReserve(
+    params: unknown,
+    ctx: SessionReadAuthority,
+    draft?: MobileDraftRoot,
+  ): Promise<MobileInputAdmission> {
+    try {
+      const input = parse("session-v2/sessions/submitInput", params);
+      if (input.channel !== "mobile") throw new InvalidParams();
+      const key = keyOf(input);
+      const authority = draft ? await mobileDraftAuthority(ctx, key.sessionId) : ctx;
+      return await projectRead(key, authority, async (roots, _scope, _workspace, current, allowed) => {
+        current();
+        const record = await reservation(key, ctx, roots, digest(input), true, draft, allowed);
+        return record.kind === "reserved"
+          ? { token: record.token }
+          : { result: { receipt: await receipt(key, record) } };
+      });
+    } catch (error) {
+      return { error: mobileError(error) };
+    }
+  }
+
+  async function mobileAttachment(
+    input: SessionAttachmentParams,
+    authority: SessionReadAuthority,
+    signal: AbortSignal,
+  ) {
+    try {
+      return await projectRead(input, authority, async (roots, _scope, workspace, assertCurrent) => {
+        if (!workspace) throw new HostRevokedError();
+        const resolved = await requireSession(storage.attachment(input, roots));
+        assertCurrent();
+        if (resolved.status !== "ok") return resolved;
+        return await readSessionAttachment(workspace.cwd, input.sessionId, resolved.file, signal);
+      });
+    } catch (error) {
+      if (error instanceof HostRevokedError) return { status: "denied" as const };
+      throw error;
+    }
+  }
+  return { initialize, reads, mobileRead, mobileReserve, mobileAttachment };
+}

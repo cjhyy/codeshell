@@ -187,6 +187,8 @@ export interface EngineConfig {
    * pool, the runtime check still blocks the call.
    */
   isSubAgent?: boolean;
+  /** Trusted native Agent context captured from the parent run. */
+  childProfileScope?: import("./run-setup.js").ChildProfileScope;
   /**
    * Top-level parent Session id of a sub-agent, set in memory by the spawner
    * (never read from disk). Sub-agents cannot nest, so the parent is the root.
@@ -255,6 +257,8 @@ export interface EngineHookConfig {
 }
 
 export interface EngineResult {
+  /** Returned from the transcript for this client message without executing another turn. */
+  replayed?: true;
   /** Physical request accounting identity of this execution; replay keeps it. */
   runId?: string;
   text: string;

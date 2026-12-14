@@ -26,6 +26,7 @@ import { isPetChatModelKey } from "../../shared/pet-settings.js";
 import type { PetFollowUpControlRequest } from "../../shared/pet-follow-up-control.js";
 import type { PetFollowUpSummaryRow } from "./pet-follow-up-service.js";
 import { registerPetNoticeIpc, type PetNoticeControls } from "./pet-notice-ipc.js";
+import { parseMimiSessionSelection } from "./pet-session-reference-context.js";
 
 export const PET_SNAPSHOT_CHANNEL = "pet:get-snapshot";
 export const PET_WORK_MEMORY_CHANNEL = "pet:get-work-memory";
@@ -267,7 +268,8 @@ function parseDispatchCommand(value: unknown): PetDispatchCommand {
             key !== "message" &&
             key !== "clientMessageId" &&
             key !== "model" &&
-            key !== "preferredProjectPath",
+            key !== "preferredProjectPath" &&
+            key !== "recentSessions",
         ) ||
         typeof record.message !== "string" ||
         !record.message.trim() ||
@@ -278,7 +280,8 @@ function parseDispatchCommand(value: unknown): PetDispatchCommand {
         (record.preferredProjectPath !== undefined &&
           (typeof record.preferredProjectPath !== "string" ||
             !record.preferredProjectPath.trim() ||
-            record.preferredProjectPath.length > 4_096))
+            record.preferredProjectPath.length > 4_096)) ||
+        (record.recentSessions !== undefined && record.message.trim().toLowerCase() === "/clear")
       ) {
         throw new Error("invalid pet command");
       }
@@ -289,6 +292,9 @@ function parseDispatchCommand(value: unknown): PetDispatchCommand {
           ? { clientMessageId: record.clientMessageId }
           : {}),
         ...(typeof record.model === "string" ? { model: record.model } : {}),
+        ...(record.recentSessions !== undefined
+          ? { recentSessions: parseMimiSessionSelection(record.recentSessions) }
+          : {}),
         ...(typeof record.preferredProjectPath === "string"
           ? { preferredProjectPath: record.preferredProjectPath }
           : {}),

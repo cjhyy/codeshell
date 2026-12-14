@@ -7,7 +7,11 @@ import {
   type MobileRunAcceptance,
   type MobileRunRequest,
 } from "./mobile-run-dispatch.js";
-import type { ClaimedMobileUpload, MobileUploadService } from "./mobile-upload-service.js";
+import type {
+  ClaimedMobileUpload,
+  MobileUploadService,
+  MobileWorkUploadOwner,
+} from "./mobile-upload-service.js";
 import type { MobileAttachmentSummary, MobileAttachment, PermissionMode } from "./types.js";
 import type { WorkerFrameMeta } from "../worker-bridge-core.js";
 
@@ -21,7 +25,10 @@ export interface DispatchMobileChatTurnInput {
   rootId?: string;
   text: string;
   attachments?: MobileAttachment[];
+  uploadOwner?: MobileWorkUploadOwner;
   clientMessageId?: string;
+  sessionInputToken?: string;
+  createWithInput?: true;
   modelTraceSource?: string;
   /** Host-resolved per-run model pool key; never a global model setting. */
   model?: string;
@@ -79,6 +86,7 @@ export async function dispatchMobileChatTurn(
       sessionId: input.sessionId,
       attachments: input.attachments,
       uploads: input.uploads,
+      uploadOwner: input.uploadOwner,
     });
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) };
@@ -113,6 +121,12 @@ export async function dispatchMobileChatTurn(
       ...(input.projectId ? { projectId: input.projectId } : {}),
       ...(input.rootId ? { rootId: input.rootId } : {}),
       clientMessageId,
+      ...(input.sessionInputToken
+        ? {
+            sessionInputToken: input.sessionInputToken,
+            ...(!input.createWithInput && { requireExisting: true, requireUnarchived: true }),
+          }
+        : {}),
       attachments: materialized.metas,
       ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
     },

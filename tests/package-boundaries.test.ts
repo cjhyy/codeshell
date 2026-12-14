@@ -248,7 +248,10 @@ describe("workspace package boundaries", () => {
   it("keeps Host runtime and declaration imports independent of other hosts and capabilities", async () => {
     const manifest = await loadManifest(join(repoRoot, "packages", "host", "package.json"));
     expect(dependencyNames(manifest)).toEqual(["@cjhyy/code-shell-core"]);
-    expect(Object.keys(manifest.exports ?? {})).toEqual([".", "./session-files"]);
+    expect(Object.keys(manifest.exports ?? {})).toEqual([
+      ".", "./session-v2", "./session-files", "./workspace-files",
+      "./external-rooms", "./external-rooms/history",
+    ]);
 
     const hostSourceRoot = join(repoRoot, "packages", "host", "src");
     const builtins = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
@@ -293,12 +296,44 @@ describe("workspace package boundaries", () => {
         typesTarget: "./dist/index.d.ts",
       },
       {
+        importTarget: "./dist/index.session-v2.js",
+        runtimeImport: true,
+        specifier: `${name}/session-v2`,
+        subpath: "./session-v2",
+        typeImport: true,
+        typesTarget: "./dist/index.session-v2.d.ts",
+      },
+      {
         importTarget: "./dist/index.session-files.js",
         runtimeImport: true,
         specifier: `${name}/session-files`,
         subpath: "./session-files",
         typeImport: true,
         typesTarget: "./dist/index.session-files.d.ts",
+      },
+      {
+        importTarget: "./dist/index.workspace-files.js",
+        runtimeImport: true,
+        specifier: `${name}/workspace-files`,
+        subpath: "./workspace-files",
+        typeImport: true,
+        typesTarget: "./dist/index.workspace-files.d.ts",
+      },
+      {
+        importTarget: "./dist/index.external-rooms.js",
+        runtimeImport: true,
+        specifier: `${name}/external-rooms`,
+        subpath: "./external-rooms",
+        typeImport: true,
+        typesTarget: "./dist/index.external-rooms.d.ts",
+      },
+      {
+        importTarget: "./dist/index.external-room-history.js",
+        runtimeImport: true,
+        specifier: `${name}/external-rooms/history`,
+        subpath: "./external-rooms/history",
+        typeImport: true,
+        typesTarget: "./dist/index.external-room-history.d.ts",
       },
     ]);
     const order = PUBLIC_RELEASE_PACKAGES.map((definition) => definition.name);
@@ -330,7 +365,10 @@ describe("workspace package boundaries", () => {
       file.includes("packages/host/"),
     );
     expect(hostInputs.sort()).toEqual([
+      "packages/host/dist/index.external-room-history.js",
       "packages/host/dist/index.session-files.js",
+      "packages/host/dist/services/external-rooms/room-history-reader.js",
+      "packages/host/dist/services/external-rooms/room-history.js",
       "packages/host/dist/services/session-files.js",
     ]);
   });
@@ -542,4 +580,45 @@ describe("workspace package boundaries", () => {
     }
     expect(offenders).toEqual([]);
   });
+});
+
+it("keeps external runtime identities out of generic consumer decisions", () => {
+  // The saved key codec, legacy transcript decoder, protocol adapters and
+  // external file/history readers intentionally know their own wire identities.
+  const consumers = [
+    "packages/core/src/session/session-fork.ts",
+    "packages/core/src/protocol/stream-event.ts",
+    "packages/desktop/src/host/composition/external-runtime-catalog.ts",
+    "packages/desktop/src/host/composition/external-runtime-directory.ts",
+    "packages/desktop/src/main/external-runtime-launch.ts",
+    "packages/desktop/src/main/external-runtime-lifecycle.ts",
+    "packages/desktop/src/main/external-runtime-model-service.ts",
+    "packages/desktop/src/main/external-runtime-state.ts",
+    "packages/desktop/src/main/external-runtime-instructions.ts",
+    "packages/desktop/src/main/external-runtime-renderer-start.ts",
+    "packages/desktop/src/main/rooms-ipc.ts",
+    "packages/desktop/src/renderer/app/useSessionModelReconcile.ts",
+    "packages/desktop/src/renderer/chat/ModelPill.tsx",
+    "packages/desktop/src/renderer/settings/SessionDefaultModelSelector.tsx",
+    "packages/web/src/lib/streamReducer.ts",
+  ];
+  const runtimeIds = new Set(["codex", "claude-code", "claude"]);
+  const violations: string[] = [];
+  for (const path of consumers) {
+    const source = ts.createSourceFile(
+      path,
+      readFileSync(path, "utf8"),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const inspect = (node: ts.Node) => {
+      if (ts.isStringLiteralLike(node) && runtimeIds.has(node.text)) {
+        const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+        violations.push(`${path}:${line + 1} (${node.text})`);
+      }
+      ts.forEachChild(node, inspect);
+    };
+    inspect(source);
+  }
+  expect(violations).toEqual([]);
 });

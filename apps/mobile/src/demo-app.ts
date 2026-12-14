@@ -24,6 +24,8 @@ export type PhoneApp = Pick<
   | "subagents"
   | "turnQueue"
   | "retryQueuedTurn"
+  | "cancelQueuedTurn"
+  | "resumeTurnQueue"
   | "sessionCreationFailures"
   | "historyEarlierError"
   | "historyHasEarlier"
@@ -47,6 +49,7 @@ export type PhoneApp = Pick<
     Pick<
       RemoteApp,
       | "loadHistoryDetail"
+      | "roomItemDetails"
       | "runtimeModels"
       | "runtimeModelsLoading"
       | "runtimeModelsError"

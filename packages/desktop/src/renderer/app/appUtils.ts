@@ -51,6 +51,7 @@ export interface ComposerDraftState {
   text: string;
   attachments: ImageAttachment[];
   metadata?: ComposerMetadata;
+  retryClientMessageId?: string;
 }
 
 export type ComposerDraftsMap = Record<string, ComposerDraftState>;

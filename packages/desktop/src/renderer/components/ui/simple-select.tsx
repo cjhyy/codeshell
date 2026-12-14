@@ -38,6 +38,7 @@ export type SimpleSelectItems<V extends string = string> =
 export interface SimpleSelectProps<V extends string = string> {
   value: V | "";
   onChange: (value: V) => void;
+  onOpenChange?: (open: boolean) => void;
   options: SimpleSelectItems<V>;
   placeholder?: string;
   size?: "sm" | "md";
@@ -109,6 +110,7 @@ function renderOption<V extends string>(o: SimpleSelectOption<V>) {
 export function SimpleSelect<V extends string = string>({
   value,
   onChange,
+  onOpenChange,
   options,
   placeholder,
   size = "md",
@@ -141,6 +143,7 @@ export function SimpleSelect<V extends string = string>({
       <Select
         value={radixValue}
         onValueChange={(v) => onChange(fromRadix(v) as V)}
+        onOpenChange={onOpenChange}
         disabled={disabled}
       >
         <SelectTrigger

@@ -12,12 +12,12 @@ describe("mergeCapabilityOverrides", () => {
         {
           plugins: { a: "on", b: "on" },
           skills: { s: "on" },
-          pet: { showExternalCodexSessions: "on" },
+          pet: { "externalSessions.visible.codex": "on" },
         },
         {
           plugins: { a: "off" },
           agents: { g: "off" },
-          pet: { showExternalClaudeSessions: "off" },
+          pet: { "externalSessions.visible.claude-code": "off" },
         },
       ),
     ).toEqual({
@@ -25,7 +25,7 @@ describe("mergeCapabilityOverrides", () => {
       skills: { s: "on" },
       agents: { g: "off" },
       pet: {
-        showExternalClaudeSessions: "off",
+        "externalSessions.visible.claude-code": "off",
       },
     });
   });
@@ -43,16 +43,16 @@ describe("mergeCapabilityOverrides", () => {
   test("portable profile pet visibility is ignored; direct project pet override survives", () => {
     expect(
       mergeCapabilityOverrides(
-        { pet: { showExternalCodexSessions: "on" } },
-        { pet: { showExternalClaudeSessions: "off" } },
+        { pet: { "externalSessions.visible.codex": "on" } },
+        { pet: { "externalSessions.visible.claude-code": "off" } },
       ),
-    ).toEqual({ pet: { showExternalClaudeSessions: "off" } });
+    ).toEqual({ pet: { "externalSessions.visible.claude-code": "off" } });
     expect(
-      mergeCapabilityOverrides({ pet: { showExternalCodexSessions: "on" } }, undefined),
+      mergeCapabilityOverrides({ pet: { "externalSessions.visible.codex": "on" } }, undefined),
     ).toBeUndefined();
     expect(
-      mergeCapabilityOverrides(undefined, { pet: { showExternalCodexSessions: "on" } }),
-    ).toEqual({ pet: { showExternalCodexSessions: "on" } });
+      mergeCapabilityOverrides(undefined, { pet: { "externalSessions.visible.codex": "on" } }),
+    ).toEqual({ pet: { "externalSessions.visible.codex": "on" } });
   });
 });
 
@@ -129,7 +129,7 @@ describe("effectiveProjectOverrides", () => {
         active: "test",
         overrides: {
           skills: { profile: "on" },
-          pet: { profileOnly: "on", showExternalCodexSessions: "on" },
+          pet: { profileOnly: "on", "externalSessions.visible.codex": "on" },
         },
       },
       cwd,
@@ -138,7 +138,10 @@ describe("effectiveProjectOverrides", () => {
       "capabilityOverrides",
       {
         skills: { shared: "off", project: "on" },
-        pet: { showExternalCodexSessions: "on", showExternalClaudeSessions: "on" },
+        pet: {
+          "externalSessions.visible.codex": "on",
+          "externalSessions.visible.claude-code": "on",
+        },
       },
       cwd,
     );
@@ -146,13 +149,16 @@ describe("effectiveProjectOverrides", () => {
       "capabilityOverrides",
       {
         skills: { shared: "on", local: "off" },
-        pet: { showExternalCodexSessions: "off" },
+        pet: { "externalSessions.visible.codex": "off" },
       },
       cwd,
     );
     expect(effectiveProjectOverrides(settings, cwd)).toEqual({
       skills: { profile: "on", shared: "on", project: "on", local: "off" },
-      pet: { showExternalCodexSessions: "off", showExternalClaudeSessions: "on" },
+      pet: {
+        "externalSessions.visible.codex": "off",
+        "externalSessions.visible.claude-code": "on",
+      },
     });
   });
 });

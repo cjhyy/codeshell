@@ -1,5 +1,5 @@
 import type { StreamEvent } from "@cjhyy/code-shell-core";
-import type { OutputJournalPage } from "@cjhyy/code-shell-core/internal";
+import type { OutputJournalFrame, OutputJournalPage } from "@cjhyy/code-shell-core/internal";
 import { projectOutputUserEvent } from "./userMessageDisplay.js";
 
 /** Per-recovery state; keep it separate from Main/Hub transport sequence state. */
@@ -11,7 +11,9 @@ export interface OutputJournalRecovery {
   coverageStart?: string;
   legacyBaseThroughEventId?: string;
   incomplete: boolean;
-  pending?: { id: string; total: number; next: number; bytes: number; chunks: Uint8Array[] };
+  pending?: {
+    id: string; total: number; next: number; bytes: number; chunks: Uint8Array[]; skip?: boolean;
+  };
 }
 
 const MAX_EVENT_BYTES = 16 * 1024 * 1024;
@@ -66,7 +68,8 @@ export function outputJournalProgress(state: OutputJournalRecovery) {
 export function applyOutputJournalPage(
   state: OutputJournalRecovery,
   page: OutputJournalPage,
-  emit: (event: StreamEvent) => void,
+  emit: (event: StreamEvent, frame: OutputJournalFrame) => void,
+  window?: { leadingPartial?: boolean; trailingPartial?: boolean },
 ): boolean {
   if (state.incomplete) return false;
   try {
@@ -104,7 +107,7 @@ export function applyOutputJournalPage(
       ? { ...state.pending, chunks: state.pending.chunks.slice() }
       : undefined;
     let appliedCursor = state.appliedCursor ?? page.from;
-    const events: StreamEvent[] = [];
+    const events: Array<{ event: StreamEvent; frame: OutputJournalFrame }> = [];
     for (const frame of page.frames) {
       const next = position(frame.cursor);
       if (
@@ -120,30 +123,36 @@ export function applyOutputJournalPage(
       if (frame.fragment) {
         const part = frame.fragment;
         if (!pending) {
+          const skip = window?.leadingPartial === true && state.appliedCursor === undefined &&
+            previous.sequence === position(page.from).sequence && part.index > 0;
           if (
-            part.index !== 0 ||
+            (part.index !== 0 && !skip) ||
+            !Number.isSafeInteger(part.index) ||
             !Number.isSafeInteger(part.total) ||
             part.total < 2 ||
-            part.total > 256
+            part.total > 256 ||
+            part.index >= part.total
           )
             throw new Error("Output fragment has no beginning");
-          pending = { id: part.id, total: part.total, next: 0, bytes: 0, chunks: [] };
+          pending = { id: part.id, total: part.total, next: part.index, bytes: 0, chunks: [], skip };
         }
         if (part.id !== pending.id || part.total !== pending.total || part.index !== pending.next)
           throw new Error("Output fragment has a gap");
         const bytes = decodeFragment(part.data);
         pending.bytes += bytes.length;
         if (pending.bytes > MAX_EVENT_BYTES) throw new Error("Output fragment exceeds its budget");
-        pending.chunks.push(bytes);
+        if (!pending.skip) pending.chunks.push(bytes);
         pending.next++;
         if (pending.next === pending.total) {
-          const data = new Uint8Array(pending.bytes);
-          let offset = 0;
-          for (const chunk of pending.chunks) {
-            data.set(chunk, offset);
-            offset += chunk.length;
+          if (!pending.skip) {
+            const data = new Uint8Array(pending.bytes);
+            let offset = 0;
+            for (const chunk of pending.chunks) {
+              data.set(chunk, offset);
+              offset += chunk.length;
+            }
+            event = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
           }
-          event = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
           pending = undefined;
         }
       } else if (pending) throw new Error("Output fragment was interrupted");
@@ -154,10 +163,7 @@ export function applyOutputJournalPage(
           event.outputRecovery === "incomplete"
         )
           throw new Error("Invalid output event");
-        events.push({
-          ...projectOutputUserEvent(event),
-          outputCursor: frame.cursor,
-        });
+        events.push({ frame, event: { ...projectOutputUserEvent(event), outputCursor: frame.cursor } });
         appliedCursor = frame.cursor;
       }
       previous = next;
@@ -169,7 +175,7 @@ export function applyOutputJournalPage(
       next.offset !== previous.offset ||
       (page.frames.at(-1)?.cursor ?? page.from) !== page.next ||
       page.complete !== (page.next === page.through) ||
-      (page.complete && pending) ||
+      (page.complete && pending && !window?.trailingPartial) ||
       (!page.complete && !page.frames.length)
     )
       throw new Error("Output recovery page did not establish coverage");
@@ -179,7 +185,7 @@ export function applyOutputJournalPage(
     state.coverageStart = page.coverageStart;
     state.legacyBaseThroughEventId = page.legacyBaseThroughEventId;
     state.pending = pending;
-    for (const event of events) emit(event);
+    for (const { event, frame } of events) emit(event, frame);
     return page.complete;
   } catch {
     state.incomplete = true;

@@ -32,8 +32,9 @@ import {
   readContextLedgerData,
   type HookReminderEventData,
 } from "../session/context-messages.js";
+import { readSessionProfileChoice } from "../session/profile-choice.js";
 import type { Transcript } from "../session/transcript.js";
-import type { Message } from "../types.js";
+import type { Message, SessionState } from "../types.js";
 import { replayEventIdOf } from "./rollover-context.js";
 import { notePromptPrefixRewrite } from "../utils/prompt-prefix-events.js";
 import { persistContextReminder } from "./context-reminders.js";
@@ -106,17 +107,24 @@ export interface RunContextLedger {
   sync(messages: Message[]): Message | undefined;
 }
 
+/** Profile-bound skills and portable memory must leave model history on a switch. */
+export function runContextScope(scope: string, state: SessionState, profileName?: string) {
+  return profileName || readSessionProfileChoice(state)
+    ? { scope: JSON.stringify([scope, profileName ?? null]), revokeUnscoped: true }
+    : { scope };
+}
+
 export function createRunContextLedger(args: {
   transcript: Transcript;
   /** This run's context; fixed for the run, like the message it replaces. */
   sections: readonly ContextSection[];
   /**
-   * The workspace this context belongs to (PromptComposer.contextScope()).
-   * Skills, sources and memory are scoped to it: context told for another
-   * workspace is revoked — dropped from history and from replay — and told
-   * afresh. A chain without a recorded scope is never revoked.
+   * The workspace and profile this context belongs to. On a scope change,
+   * discard the prior ledger from model history and replay, then tell the
+   * current context afresh. Older chains can predate scope metadata.
    */
   scope?: string;
+  revokeUnscoped?: boolean;
   sessionId?: string;
   /** An already-cold cache can absorb a rewrite without losing a warm prefix. */
   canRepack?: () => boolean;
@@ -131,19 +139,32 @@ export function createRunContextLedger(args: {
         chain = readLedgerChain(transcript);
         loaded = true;
       }
-      const revoke =
-        chain?.state.scope !== undefined && scope !== undefined && chain.state.scope !== scope;
-      if (revoke) {
-        removeLedgerMessages(messages);
-        notePromptPrefixRewrite(args.sessionId, "workspace_root_changed");
-        chain = undefined;
-      }
+      const scopeChanged =
+        chain &&
+        scope !== undefined &&
+        (chain.state.scope === undefined
+          ? args.revokeUnscoped === true
+          : chain.state.scope !== scope);
       const present = new Set<string>();
       for (const message of messages) {
         const mark = contextMessageMark(message);
         if (mark?.kind === "ledger") present.add(mark.eventId);
       }
-      const told = chain?.eventIds.every((id) => present.has(id)) ? chain : undefined;
+      const told =
+        !scopeChanged &&
+        chain?.eventIds.length === present.size &&
+        chain.eventIds.every((id) => present.has(id))
+          ? chain
+          : undefined;
+      const revoke = scopeChanged || (!told && present.size > 0);
+      if (revoke) {
+        removeLedgerMessages(messages);
+        notePromptPrefixRewrite(
+          args.sessionId,
+          scopeChanged ? "workspace_root_changed" : "context_ledger_repacked",
+        );
+        chain = undefined;
+      }
       if (
         told?.snapshotText &&
         args.canRepack?.() &&

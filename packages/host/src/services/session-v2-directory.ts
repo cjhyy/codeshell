@@ -1,0 +1,693 @@
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
+import { unassignedSessionProject, type SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
+import { mkdirSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import type { SessionState } from "@cjhyy/code-shell-core";
+import {
+  outputCoverageIncarnation,
+  parseHistoryAttachmentInput,
+  readOutputJournal,
+  readOutputJournalLegacyBase,
+  type OutputJournalFrame,
+} from "@cjhyy/code-shell-core/internal";
+import { sqliteDriver, type StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
+import type {
+  SessionAttachmentParams,
+  SessionV2Params,
+  SessionV2Result,
+} from "@cjhyy/code-shell-core/session-v2";
+import { readSessionFileSync, readSessionListStateSync } from "./session-files.js";
+import {
+  itemId,
+  itemText,
+  journalFailure,
+  projectJournal,
+  projectWorkbenchInputs,
+  recoverWorkbenchInputs,
+  sessionState,
+  workbenchInputLimit,
+  workbenchTranscriptBytes,
+} from "./session-v2-output.js";
+
+type DirectoryAccess = { rootIds: readonly string[]; scope: string; cwd?: string };
+const DIRECTORY_PAGE_SIZE = 64;
+const SESSION_ID = /^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;
+
+type SessionList = SessionV2Result<"session-v2/sessions/list">;
+type Registration = {
+  sessionId: string;
+  projectId: string;
+  createdAt: number;
+  incarnation: string;
+};
+type DraftScope = { rootId: string; identity: string };
+type Draft = DraftScope & { projectId: string; principal: string; incarnation: string };
+export type SessionV2Registration = Omit<Registration, "incarnation">;
+
+function sameDirectory(cwd: string, expected: string) {
+  try {
+    return realpathSync(cwd) === realpathSync(expected);
+  } catch {
+    return false;
+  }
+}
+
+export type SessionInputReservation = {
+  inputId: string;
+  principal: string;
+  digest: string;
+  token: string;
+  turnId: string | null;
+  rejection: string | null;
+};
+
+/** Owned by the Host storage worker. Opening a directory creates an empty
+ * registration ledger. Reads never consult the legacy catalog or enumerate disk. */
+export class SessionV2Directory {
+  private readonly db: StorageDatabase;
+  readonly hostId: string;
+  private readonly cursorKey = randomBytes(32);
+
+  constructor(
+    directory: string,
+    private readonly root: string,
+    private readonly unassignedRoot?: string,
+  ) {
+    const open = sqliteDriver();
+    if (!open) throw new Error("Session v2 requires SQLite");
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const db = open(join(directory, "directory.sqlite"));
+    try {
+      db.exec("PRAGMA busy_timeout=100; PRAGMA synchronous=FULL");
+      this.hostId = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS directory_meta (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            hostId TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS project_versions (
+            projectId TEXT PRIMARY KEY, version INTEGER NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS registered_sessions (
+            sessionId TEXT PRIMARY KEY, projectId TEXT NOT NULL,
+            createdAt INTEGER NOT NULL, incarnation TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS mobile_session_drafts (
+            sessionId TEXT PRIMARY KEY, projectId TEXT NOT NULL, principal TEXT NOT NULL,
+            rootId TEXT NOT NULL, identity TEXT NOT NULL, incarnation TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS session_inputs (
+            sessionId TEXT NOT NULL, operationId TEXT NOT NULL, inputId TEXT NOT NULL,
+            principal TEXT NOT NULL, digest TEXT NOT NULL, token TEXT NOT NULL,
+            incarnation TEXT NOT NULL, turnId TEXT, rejection TEXT,
+            PRIMARY KEY (sessionId, operationId),
+            UNIQUE (sessionId, inputId)
+          );
+          CREATE INDEX IF NOT EXISTS registered_project
+            ON registered_sessions (projectId, sessionId);
+        `);
+        db.run("INSERT OR IGNORE INTO directory_meta VALUES (1, ?)", [randomUUID()]);
+        return db.get<{ hostId: string }>("SELECT hostId FROM directory_meta")!.hostId;
+      });
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+    this.db = db;
+  }
+
+  close() {
+    this.db.close();
+  }
+
+  register({ sessionId, projectId, createdAt }: SessionV2Registration): boolean {
+    const current = this.readSession(sessionId);
+    if (!current || this.project(current.state) !== projectId || current.state.startedAt !== createdAt)
+      return false;
+    return this.db.transaction(() => {
+      if (this.draft(sessionId)) return false; // First mobile input still awaits durable proof.
+      if (this.db.get("SELECT 1 FROM registered_sessions WHERE sessionId = ?", [sessionId]))
+        return false;
+      this.insert({ sessionId, projectId, createdAt, incarnation: current.incarnation });
+      return true;
+    });
+  }
+
+  private insert({ sessionId, projectId, createdAt, incarnation }: Registration) {
+    this.db.run("INSERT INTO registered_sessions VALUES (?, ?, ?, ?)", [
+      sessionId, projectId, createdAt, incarnation,
+    ]);
+    this.db.run(
+      "INSERT INTO project_versions VALUES (?, 1) ON CONFLICT(projectId) DO UPDATE SET version = version + 1",
+      [projectId],
+    );
+  }
+
+  private draft(sessionId: string) {
+    return this.db.get<Draft>("SELECT * FROM mobile_session_drafts WHERE sessionId = ?", [
+      sessionId,
+    ]);
+  }
+
+  /** Recovery is tied to the same admitted workbench Session, even after its
+   * journal prefix ages out. Older Session state has no creation proof. */
+  recover({ sessionId, projectId }: Omit<SessionV2Registration, "createdAt">): boolean {
+    if (this.lookup({ hostId: this.hostId, projectId, sessionId })) return true;
+    const current = this.readSession(sessionId);
+    if (
+      current?.state.project?.projectId !== projectId ||
+      current.state.sessionV2CreatedAt !== current.state.startedAt
+    )
+      return false;
+    return this.register({ sessionId, projectId, createdAt: current.state.startedAt });
+  }
+
+  registeredProject(sessionId: string): string | undefined {
+    if (!SESSION_ID.test(sessionId)) return undefined;
+    return this.db.get<{ projectId: string }>(
+      "SELECT projectId FROM registered_sessions WHERE sessionId = ?",
+      [sessionId],
+    )?.projectId;
+  }
+
+  /** Pending first inputs and registered Sessions both belong to v2. */
+  ownsSession(sessionId: string) {
+    return !!(this.registeredProject(sessionId) || this.draft(sessionId));
+  }
+
+  inputReservation(
+    key: SessionInputKey,
+    rootIds: readonly string[],
+    principal: string,
+    digest?: string,
+    reserve = digest !== undefined,
+    draftScope?: DraftScope,
+    authorizedRoots?: readonly DraftScope[],
+    hub?: { allowFresh: boolean },
+  ) {
+    return this.db.transaction(() => {
+      if (key.hostId !== this.hostId || !SESSION_ID.test(key.sessionId)) return null;
+      const registration = this.lookup(key);
+      const state = registration && this.current(registration, rootIds);
+      let incarnation: string;
+      if (registration) {
+        if (!state || state.archivedAt !== undefined || state.outputRecoveryIncomplete) return null;
+        incarnation = registration.incarnation;
+      } else {
+        if (!principal.startsWith(hub ? "hub:" : "mobile:")) return null;
+        const draft = this.draft(key.sessionId);
+        const root = draft ?? draftScope;
+        if (!root || !authorizedRoots?.some(
+          ({ rootId, identity }) => rootId === root.rootId && identity === root.identity,
+        )) return null;
+        if (draft) {
+          if (draft.projectId !== key.projectId || draft.principal !== principal ||
+              (draftScope && (draftScope.rootId !== draft.rootId || draftScope.identity !== draft.identity)))
+            return null;
+          incarnation = draft.incarnation;
+        } else {
+          // Only an existing selected, Host-minted ID can reach this private input.
+          if ((hub && !hub.allowFresh) || this.readSession(key.sessionId)) return null;
+          if (!reserve) return { kind: "missing" as const };
+          if (digest === undefined) return null;
+          incarnation = randomUUID();
+          this.db.run("INSERT INTO mobile_session_drafts VALUES (?, ?, ?, ?, ?, ?)", [
+            key.sessionId, key.projectId, principal, root.rootId, root.identity, incarnation,
+          ]);
+        }
+      }
+      const rows = this.db.all<SessionInputReservation & { operationId: string }>(
+        "SELECT operationId, inputId, principal, digest, token, turnId, rejection FROM session_inputs " +
+          "WHERE sessionId = ? AND incarnation = ? AND (operationId = ? OR inputId = ?)",
+        [key.sessionId, incarnation, key.operationId, key.inputId],
+      );
+      if (rows.length) {
+        const [row] = rows;
+        if (
+          rows.length !== 1 ||
+          row.operationId !== key.operationId ||
+          row.inputId !== key.inputId ||
+          row.principal !== principal ||
+          (digest !== undefined && row.digest !== digest)
+        )
+          return { kind: "conflict" as const };
+        return {
+          kind: "existing" as const,
+          token: row.token,
+          turnId: row.turnId,
+          rejection: row.rejection,
+        };
+      }
+      if (!reserve || digest === undefined) return { kind: "missing" as const };
+      if (!registration) {
+        if (!draftScope) return null;
+        if (this.db.get(
+          "SELECT 1 FROM session_inputs WHERE sessionId = ? AND incarnation = ? AND rejection IS NULL",
+          [key.sessionId, incarnation],
+        )) return { kind: "conflict" as const };
+      }
+      const token = randomUUID();
+      this.db.run("INSERT INTO session_inputs VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)", [
+        key.sessionId,
+        key.operationId,
+        key.inputId,
+        principal,
+        digest,
+        token,
+        incarnation,
+      ]);
+      return { kind: "reserved" as const, token };
+    });
+  }
+
+  /** The recorder proves the first durable row once. Moving output cannot
+   * make that acceptance disappear from subsequent queries. */
+  rememberInput(key: SessionInputKey, token: string, turnId: string | null): string | null {
+    return this.saveInputReceipt(key, token, turnId);
+  }
+
+  private saveInputReceipt(
+    key: SessionInputKey,
+    token: string,
+    turnId: string | null,
+    readProof?: () => ReturnType<SessionV2Directory["readSession"]>,
+  ): string | null {
+    const args = [key.sessionId, key.operationId, key.inputId, token];
+    return this.db.transaction(() => {
+      const proof = readProof?.();
+      if (readProof && !proof) return null;
+      if (turnId) {
+        this.db.run(
+          "UPDATE session_inputs SET turnId = ? " +
+            "WHERE sessionId = ? AND operationId = ? AND inputId = ? AND token = ? AND turnId IS NULL AND rejection IS NULL",
+          [turnId, ...args],
+        );
+      }
+      const accepted = this.db.get<{ turnId: string | null }>(
+        "SELECT turnId FROM session_inputs WHERE sessionId = ? AND operationId = ? AND inputId = ? AND token = ?",
+        args,
+      )?.turnId ?? null;
+      if (proof && accepted !== turnId) return null;
+      if (accepted) this.publishDraft(key, proof);
+      return accepted;
+    });
+  }
+
+  /** Recover a Hub first input from the persisted reservation. A Worker hint
+   * can trigger this without a browser, but only the reserved row can prove it. */
+  recoverHubInput(
+    { projectId, sessionId }: Pick<SessionInputKey, "projectId" | "sessionId">,
+    root: DraftScope & { cwd: string },
+    principal?: string,
+  ): "registered" | "pending" | "denied" | "unclaimed" {
+    if (!SESSION_ID.test(sessionId)) return "denied";
+    const scope = { hostId: this.hostId, projectId, sessionId };
+    const registration = this.lookup(scope);
+    if (registration) {
+      const state = this.current(registration, [root.rootId]);
+      return state && state.archivedAt === undefined && !state.outputRecoveryIncomplete &&
+        sameDirectory(state.cwd, root.cwd) ? "registered" : "denied";
+    }
+    if (this.registeredProject(sessionId)) return "denied";
+    const draft = this.draft(sessionId);
+    if (!draft) return "unclaimed";
+    if (draft.projectId !== projectId || draft.rootId !== root.rootId || draft.identity !== root.identity ||
+        !draft.principal.startsWith("hub:") || (principal !== undefined && draft.principal !== principal))
+      return "denied";
+    const rows = this.db.all<SessionInputReservation & { operationId: string }>(
+      "SELECT operationId, inputId, principal, token FROM session_inputs " +
+        "WHERE sessionId = ? AND incarnation = ? AND rejection IS NULL LIMIT 2",
+      [sessionId, draft.incarnation],
+    );
+    if (!rows.length) return "unclaimed";
+    const [row] = rows;
+    if (rows.length !== 1 || row.principal !== draft.principal) return "denied";
+    const key = { ...scope, operationId: row.operationId, inputId: row.inputId };
+    return this.confirmInputFromTranscript(key, row.token, root.cwd) ? "registered" : "pending";
+  }
+
+  /** Consult only the reserved intent's durable user row. Incomplete or
+   * oversized history leaves the original reservation unresolved. */
+  confirmInputFromTranscript(key: SessionInputKey, token: string, cwd: string): string | null {
+    const draft = this.draft(key.sessionId);
+    const registered = this.lookup(key);
+    const readProof = () => {
+      const current = this.readSession(key.sessionId);
+      if (!current || current.state.archivedAt !== undefined || current.state.outputRecoveryIncomplete ||
+          this.project(current.state) !== key.projectId || !sameDirectory(current.state.cwd, cwd))
+        return;
+      if (draft) {
+        if (draft.projectId === key.projectId && this.rootId(current.state) === draft.rootId &&
+            current.state.sessionV2CreatedAt === current.state.startedAt) return current;
+      } else if (registered?.incarnation === current.incarnation) return current;
+    };
+    const current = readProof();
+    if (!current) return null;
+    try {
+      const transcript = readSessionFileSync(
+        this.root, key.sessionId, "transcript.jsonl", 16 * 1024 * 1024, true,
+      );
+      let turnId: string | undefined;
+      for (const line of transcript.slice(0, transcript.lastIndexOf("\n") + 1).split("\n")) {
+        if (!line) continue;
+        const record = JSON.parse(line);
+        const data = record?.data;
+        if (record?.type !== "message" || data?.role !== "user" ||
+            data.clientMessageId !== key.inputId || data.sessionInputToken !== token) continue;
+        if (data.injected || ["system", "agent", "policy"].includes(data.authority) ||
+            (typeof data.content !== "string" && !Array.isArray(data.content))) return null;
+        if (turnId || typeof record.id !== "string" || record.id.length === 0 || record.id.length > 256)
+          return null;
+        turnId = record.id;
+      }
+      if (turnId) return this.saveInputReceipt(key, token, turnId, () => {
+        const checked = readProof();
+        if (checked?.incarnation === current.incarnation) return checked;
+      });
+    } catch {
+      // An unavailable or changing transcript cannot prove non-delivery.
+    }
+    return null;
+  }
+
+  private publishDraft(
+    { sessionId, projectId }: SessionInputKey,
+    proof?: NonNullable<ReturnType<SessionV2Directory["readSession"]>>,
+  ) {
+    const draft = this.draft(sessionId);
+    if (!draft || draft.projectId !== projectId) return;
+    const current = proof ?? this.readSession(sessionId);
+    if (!current || this.project(current.state) !== projectId ||
+        this.rootId(current.state) !== draft.rootId || current.state.archivedAt !== undefined)
+      return;
+    const { incarnation, state } = current;
+    this.insert({ sessionId, projectId, createdAt: state.startedAt, incarnation });
+    this.db.run("UPDATE session_inputs SET incarnation = ? WHERE sessionId = ? AND incarnation = ?", [
+      incarnation, sessionId, draft.incarnation,
+    ]);
+    this.db.run("DELETE FROM mobile_session_drafts WHERE sessionId = ?", [sessionId]);
+  }
+
+  rejectInput(key: SessionInputKey, token: string, message: string) {
+    this.db.run(
+      "UPDATE session_inputs SET rejection = ? WHERE sessionId = ? AND operationId = ? " +
+        "AND inputId = ? AND token = ? AND turnId IS NULL AND rejection IS NULL",
+      [message.slice(0, 1024), key.sessionId, key.operationId, key.inputId, token],
+    );
+  }
+
+  list(
+    params: SessionV2Params<"session-v2/sessions/list">,
+    access?: DirectoryAccess,
+  ): SessionList | null {
+    const { hostId, projectId, after } = params;
+    if (hostId !== this.hostId) return null;
+    const snapshot = this.db.transaction(() => {
+      const version =
+        this.db.get<{ version: number }>(
+          "SELECT version FROM project_versions WHERE projectId = ?",
+          [projectId],
+        )?.version ?? 0;
+      const scope = Buffer.from(JSON.stringify([hostId, projectId, version, access?.scope]));
+      const boundary = after === undefined ? "" : this.openCursor(after, scope);
+      if (boundary === undefined) return null;
+      const rows = this.db.all<Registration>(
+        "SELECT * FROM registered_sessions WHERE projectId = ? AND sessionId > ? ORDER BY sessionId LIMIT ?",
+        [projectId, boundary, DIRECTORY_PAGE_SIZE + 1],
+      );
+      return { version, scope, rows };
+    });
+    if (!snapshot) return null;
+    const { version, scope, rows } = snapshot;
+    const scanned = rows.slice(0, DIRECTORY_PAGE_SIZE);
+    const next =
+      rows.length > DIRECTORY_PAGE_SIZE
+        ? this.sealCursor(scanned.at(-1)!.sessionId, scope)
+        : undefined;
+    const sessions = scanned.flatMap((row): SessionList["sessions"] => {
+      const current = this.current(row, access?.rootIds, access?.cwd);
+      return current
+        ? [
+            {
+              hostId,
+              projectId,
+              sessionId: row.sessionId,
+              source: "native",
+              createdAt: row.createdAt,
+              title:
+                typeof current.title === "string" ? current.title.slice(0, 512) : row.sessionId,
+            },
+          ]
+        : [];
+    });
+    return { hostId, projectId, directoryVersion: version, sessions, ...(next && { next }) };
+  }
+
+  private sealCursor(boundary: string, scope: Buffer): string {
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", this.cursorKey, nonce);
+    cipher.setAAD(scope);
+    // Fixed length keeps the size of a filtered scan boundary private, too.
+    const body = Buffer.alloc(128);
+    body.write(boundary, "ascii");
+    return Buffer.concat([
+      nonce,
+      cipher.update(body),
+      cipher.final(),
+      cipher.getAuthTag(),
+    ]).toString("base64url");
+  }
+
+  private openCursor(token: string, scope: Buffer): string | undefined {
+    if (!/^[A-Za-z0-9_-]{208}$/.test(token)) return undefined;
+    try {
+      const bytes = Buffer.from(token, "base64url");
+      const cipher = createDecipheriv("aes-256-gcm", this.cursorKey, bytes.subarray(0, 12));
+      cipher.setAAD(scope);
+      cipher.setAuthTag(bytes.subarray(-16));
+      const body = Buffer.concat([cipher.update(bytes.subarray(12, -16)), cipher.final()]);
+      const boundary = body.toString("ascii").replace(/\0+$/, "");
+      return SESSION_ID.test(boundary) ? boundary : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  output(
+    params: SessionV2Params<"session-v2/sessions/readOutput">,
+    rootIds?: readonly string[],
+    cwd?: string,
+  ): SessionV2Result<"session-v2/sessions/readOutput"> | null {
+    return this.outputPage(params, rootIds, cwd, true)?.projection ?? null;
+  }
+
+  /** The Workbench folds the original frames, including fragments and tool
+   * results. Project those same verified bytes without another journal read. */
+  outputPage(
+    params: SessionV2Params<"session-v2/sessions/readOutput">,
+    rootIds?: readonly string[],
+    cwd?: string,
+    restoreUserMessages = false,
+  ) {
+    const row = this.lookup(params);
+    if (!row || !this.current(row, rootIds, cwd)) return null;
+    const { hostId, projectId, sessionId, after, through, history, limit } = params;
+    const page = readOutputJournal(this.root, sessionId, {
+      after,
+      through,
+      backward: history,
+      retainedStart: true,
+      restoreUserMessages,
+      maxFrames: limit ?? 64,
+    });
+    const current = this.current(row, rootIds, cwd);
+    if (!current || (page.status === "ok" && page.coverageIdentity !== row.incarnation))
+      return null;
+    const scope = { hostId, projectId, sessionId };
+    return { projection: { ...scope, state: sessionState(current), ...projectJournal(scope, page) }, page };
+  }
+
+  workbenchOutputPage(
+    params: SessionV2Params<"session-v2/sessions/readOutput">,
+    rootIds: readonly string[],
+    cwd: string,
+    principal: string,
+  ) {
+    const output = this.outputPage(params, rootIds, cwd);
+    if (!output || params.after || params.through || params.history?.before) return output;
+    const { page } = output;
+    const anchor = page.legacyBaseThroughEventId;
+    if (page.status !== "unavailable" && !(page.status === "ok" && anchor)) return output;
+    const row = this.lookup(params);
+    if (!row || !this.current(row, rootIds, cwd)) return null;
+    const { sessionId } = params;
+    const receipts = () =>
+      this.db.all<Pick<SessionInputReservation, "inputId" | "token" | "turnId" | "rejection">>(
+        "SELECT inputId, token, turnId, rejection FROM session_inputs " +
+        "WHERE sessionId = ? AND incarnation = ? AND principal = ? ORDER BY rowid LIMIT ?",
+        [sessionId, row.incarnation, principal, workbenchInputLimit],
+      );
+    if (page.status === "ok" && anchor) {
+      if (page.coverageIdentity !== row.incarnation) return null;
+      const base = readOutputJournalLegacyBase(this.root, sessionId, anchor, {
+        maxBytes: workbenchTranscriptBytes,
+      });
+      const { items, complete } = projectWorkbenchInputs(base.events, receipts(), sessionId, cwd);
+      // Reuse the frozen endpoint to recheck the journal identity without
+      // rescanning the transcript or projecting a second page of frames.
+      const checked = readOutputJournal(this.root, sessionId, {
+        after: page.through, through: page.through, maxFrames: 1,
+      });
+      if (checked.status !== "ok" || checked.coverageStart !== page.coverageStart ||
+          checked.coverageIdentity !== row.incarnation || checked.legacyBaseThroughEventId !== anchor ||
+          !this.current(row, rootIds, cwd)) return null;
+      return { ...output, historyPrefix: { anchor, complete: base.complete && complete, items } };
+    }
+    let inputRecovery: ReturnType<typeof recoverWorkbenchInputs> = { kind: "unavailable" };
+    try {
+      const transcript = readSessionFileSync(this.root, sessionId, "transcript.jsonl", workbenchTranscriptBytes);
+      inputRecovery = recoverWorkbenchInputs(transcript, receipts(), sessionId, cwd);
+    } catch {
+      // Unknown or damaged storage does not represent an empty conversation.
+    }
+    return this.current(row, rootIds, cwd) ? { ...output, inputRecovery } : null;
+  }
+
+  canRead(
+    scope: Pick<SessionInputKey, "hostId" | "projectId" | "sessionId">,
+    rootIds: readonly string[],
+    cwd: string,
+  ): boolean {
+    const row = this.lookup(scope);
+    return !!(row && this.current(row, rootIds, cwd));
+  }
+
+  item(
+    params: SessionV2Params<"session-v2/sessions/readItem">,
+    rootIds?: readonly string[],
+    cwd?: string,
+  ): SessionV2Result<"session-v2/sessions/readItem"> | null {
+    const result = this.itemFrame(params, rootIds, cwd);
+    if (!result) return null;
+    const { hostId, projectId, sessionId, itemId } = params;
+    const scope = { hostId, projectId, sessionId, itemId };
+    if (result.status !== "ok") return { ...scope, status: result.status };
+    const { frame } = result;
+    const text = itemText(frame);
+    return {
+      ...scope,
+      status: "ok",
+      ...(text !== undefined && { text: text.slice(0, 65536), truncated: text.length > 65536 }),
+      ...(frame.fragment && { truncated: true }),
+    };
+  }
+
+  attachment(params: SessionAttachmentParams, rootIds: readonly string[]) {
+    const result = this.itemFrame(params, rootIds);
+    if (!result) return null;
+    const event = result.status === "ok" ? result.frame.event : undefined;
+    const file =
+      event?.type === "session_user_message" && !event.injected
+        ? parseHistoryAttachmentInput(event.historyAttachments)?.files.find(
+            ({ attachmentId }) => attachmentId === params.attachmentId,
+          )
+        : undefined;
+    return file ? { status: "ok" as const, file } : { status: "missing" as const };
+  }
+
+  private itemFrame(
+    params: SessionV2Params<"session-v2/sessions/readItem">,
+    rootIds?: readonly string[],
+    cwd?: string,
+  ):
+    | { status: "ok"; frame: OutputJournalFrame }
+    | { status: ReturnType<typeof journalFailure> | "missing" }
+    | null {
+    const row = this.lookup(params);
+    if (!row || !this.current(row, rootIds, cwd)) return null;
+    const page = readOutputJournal(this.root, params.sessionId, {
+      after: params.after,
+      restoreUserMessages: true,
+      maxFrames: 1,
+    });
+    if (
+      !this.current(row, rootIds, cwd) ||
+      (page.status === "ok" && page.coverageIdentity !== row.incarnation)
+    )
+      return null;
+    if (page.status !== "ok") return { status: journalFailure(page) };
+    const frame = page.frames[0];
+    if (!frame || itemId(frame) !== params.itemId) return { status: "missing" as const };
+    return { status: "ok" as const, frame };
+  }
+
+  private lookup({
+    hostId,
+    projectId,
+    sessionId,
+  }: Pick<Registration, "projectId" | "sessionId"> & { hostId: string }) {
+    if (hostId !== this.hostId) return undefined;
+    return this.db.get<Registration>(
+      "SELECT * FROM registered_sessions WHERE projectId = ? AND sessionId = ?",
+      [projectId, sessionId],
+    );
+  }
+
+  private current(row: Registration, rootIds?: readonly string[], cwd?: string): SessionState | undefined {
+    const current = this.readSession(row.sessionId);
+    return current?.incarnation === row.incarnation &&
+      this.project(current.state) === row.projectId &&
+      (!rootIds || rootIds.includes(this.rootId(current.state))) &&
+      (cwd === undefined || sameDirectory(current.state.cwd, cwd)) &&
+      current.state.startedAt === row.createdAt
+      ? current.state
+      : undefined;
+  }
+
+  private project(state: SessionState) {
+    if (state.project?.projectId) return state.project.projectId;
+    if (state.project || !this.unassignedRoot) return;
+    try {
+      if (realpathSync(state.cwd) === realpathSync(this.unassignedRoot)) return unassignedSessionProject;
+    } catch {
+      return;
+    }
+  }
+
+  private rootId(state: SessionState) {
+    return state.project?.mainRootId ?? unassignedSessionProject;
+  }
+
+  private readSession(sessionId: string) {
+    if (!SESSION_ID.test(sessionId)) return undefined;
+    try {
+      const state = JSON.parse(
+        readSessionListStateSync(this.root, sessionId, 1024 * 1024),
+      ) as SessionState;
+      if (
+        state?.sessionId !== sessionId ||
+        typeof state.cwd !== "string" ||
+        state.kind !== "work" ||
+        state.parentSessionId !== null ||
+        state.ephemeral ||
+        (state.project && typeof state.project.mainRootId !== "string") ||
+        !this.project(state) ||
+        !Number.isSafeInteger(state.startedAt) ||
+        !Number.isSafeInteger(state.stateRevision) ||
+        state.stateRevision! < 0
+      )
+        return undefined;
+      return {
+        state,
+        incarnation: outputCoverageIncarnation(
+          this.root,
+          sessionId,
+          state.startedAt,
+          state.outputJournalBinding ?? null,
+        ),
+      };
+    } catch {
+      return undefined;
+    }
+  }
+}

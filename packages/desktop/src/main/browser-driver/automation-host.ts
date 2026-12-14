@@ -105,7 +105,6 @@ export interface BrowserActionRequest {
     | "switchTab"
     | "takeoverStatus"
     | "requestTakeover"
-    | "requestPanelAccess"
     | "resumeControl"
     | "inspect";
   downloadId?: string;

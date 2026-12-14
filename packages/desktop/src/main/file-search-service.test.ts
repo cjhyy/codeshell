@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, promises as fs, rmSync, writeFileSync } from "node:fs";
 import {
   access,
   mkdir,
@@ -85,14 +85,15 @@ describe("real Git filenames", () => {
   );
 });
 
-async function projectSearchFixture() {
+async function projectSearchFixture(documentSignal = new AbortController().signal) {
   const directory = await ownedDirectory();
   const active = join(directory, "active");
   const other = join(directory, "other");
   for (const root of [active, other]) {
     await mkdir(root);
-    initGit(root);
+    await writeFile(join(root, "共享 名称.md"), "body-only-marker\n");
   }
+  initGit(active);
   await mkdir(join(active, "a-long-directory"));
   await writeFile(join(active, "a-long-directory", "needle-document.md"), "active-root fixture");
   await writeFile(join(active, "报告.md"), "owned report");
@@ -119,6 +120,7 @@ async function projectSearchFixture() {
     requireRendererProject(id, { projects }),
   );
   const ctx = {
+    documentSignal,
     identity: {
       webContentsId: 1,
       frameGeneration: 1,
@@ -127,8 +129,12 @@ async function projectSearchFixture() {
     },
     assertCurrent() {},
   };
-  const handler = async (projectId: string, query: string, rootId?: unknown) =>
-    registration.run(ctx, { projectId, query, rootId });
+  const handler = async (
+    projectId: string,
+    query: string,
+    rootId?: unknown,
+    signal = documentSignal,
+  ) => registration.run({ ...ctx, documentSignal: signal }, { projectId, query, rootId });
   const calls: unknown[][] = [];
   const api = createProjectAuthorityApi({} as never, undefined, {
     readBusiness: async (name, params: any) => {
@@ -142,6 +148,57 @@ async function projectSearchFixture() {
 }
 
 describe("root-scoped preload and authorized Host search", () => {
+  test("document revocation aborts a cold scan without publishing or caching its names", async () => {
+    const document = new AbortController();
+    const { api, handler, other } = await projectSearchFixture(document.signal);
+    await mkdir(join(other, "nested"));
+    await writeFile(join(other, "nested", "owned-report.md"), "");
+    const readdir = fs.readdir;
+    const track = spyOn(fs, "readdir").mockImplementationOnce((async (
+      ...args: Parameters<typeof readdir>
+    ) => {
+      const children = await readdir(...args);
+      document.abort(new Error("document revoked"));
+      return children;
+    }) as typeof readdir);
+    try {
+      await expect(api.searchProjectFiles("project-1", "owned-report", "other")).rejects.toThrow(
+        "document revoked",
+      );
+      expect(track).toHaveBeenCalledTimes(1);
+      await fs.writeFile(join(other, "owned-report-new.md"), "");
+      const hits = await handler(
+        "project-1",
+        "owned-report",
+        "other",
+        new AbortController().signal,
+      );
+      expect(hits).toEqual([
+        { rootId: "other", path: "owned-report-new.md", name: "owned-report-new.md", kind: "file" },
+        {
+          rootId: "other",
+          path: "nested/owned-report.md",
+          name: "owned-report.md",
+          kind: "file",
+        },
+      ]);
+      expect(track).toHaveBeenCalledTimes(3);
+    } finally {
+      track.mockRestore();
+    }
+  });
+
+  test("keeps the same name in Git and non-Git roots and searches names only", async () => {
+    const { api, other } = await projectSearchFixture();
+    const path = "共享 名称.md";
+    expect(await api.searchProjectFiles("project-1", "共享 名称")).toEqual(
+      ["active", "other"].map((rootId) => ({ rootId, path, name: path, kind: "file" })),
+    );
+    expect(await api.searchProjectFiles("project-1", "body-only-marker")).toEqual([]);
+    await writeFile(join(other, "新文件.md"), "");
+    expect(await api.searchProjectFiles("project-1", "新文件", "other")).toEqual([]);
+  });
+
   test("filters the selected registered root before the top30 cap while preserving global callers", async () => {
     const { api, calls, active } = await projectSearchFixture();
     const global = await api.searchProjectFiles("project-1", "needle");
@@ -231,6 +288,17 @@ describe("searchFiles", () => {
     const hits = await searchFiles(cwd, "node");
     expect(hits.some((hit) => hit.path.startsWith("node_modules"))).toBe(false);
   });
+
+  test.skipIf(process.platform === "win32")(
+    "fallback keeps newline names and skips links",
+    async () => {
+      await writeFile(join(cwd, "中文\nname.md"), "");
+      await symlink(join(cwd, "docs"), join(cwd, "folder-link"));
+      await symlink(join(cwd, "docs", "guide.md"), join(cwd, "file-link.md"));
+      expect((await searchFiles(cwd, "中文")).map((hit) => hit.path)).toEqual(["中文\nname.md"]);
+      expect(await searchFiles(cwd, "link")).toEqual([]);
+    },
+  );
 });
 
 describe("searchProjectFiles", () => {

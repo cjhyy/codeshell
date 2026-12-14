@@ -22,13 +22,18 @@ describe("pet.focus.organize", () => {
     expect(
       focusOrganizeFromSettings(organize({ enabled: true, time: "07:05", modelKey: "main" })),
     ).toEqual({ enabled: true, time: "07:05", modelKey: "main" });
-    // A switch that is not exactly true is off; a bad time is the default; a bad key follows Mimi.
+    // A switch that is not exactly true is off; a bad time is the default; a bad key remains unavailable.
     expect(
       focusOrganizeFromSettings(organize({ enabled: "yes", time: "7:05", modelKey: " main" })),
-    ).toEqual({ enabled: false, time: "22:30" });
+    ).toEqual({ enabled: false, time: "22:30", modelKey: "" });
     expect(
       focusOrganizeFromSettings(organize({ enabled: true, time: "24:00", modelKey: "" })),
-    ).toEqual({ enabled: true, time: "22:30" });
+    ).toEqual({ enabled: true, time: "22:30", modelKey: "" });
+  });
+
+  test("a null explicitly clears the override and leaves the other fields intact", () => {
+    expect(focusOrganizeFromSettings(organize({ enabled: true, time: "19:15", modelKey: null })))
+      .toEqual({ enabled: true, time: "19:15" });
   });
 
   test("times are a whole 24-hour clock time", () => {

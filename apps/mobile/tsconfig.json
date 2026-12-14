@@ -6,6 +6,7 @@
       "@codeshell/account-ui/*": ["../../packages/web/app/*"],
       "@codeshell/web/*": ["../../packages/web/src/*"],
       "@cjhyy/code-shell-core": ["../../packages/core/dist/index.d.ts"],
+      "@cjhyy/code-shell-core/session-v2": ["../../packages/core/dist/protocol/session-v2.d.ts"],
       "@cjhyy/code-shell-core/internal": ["../../packages/core/dist/index.internal.d.ts"]
     }
   },

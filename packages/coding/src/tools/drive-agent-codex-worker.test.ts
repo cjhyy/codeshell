@@ -127,6 +127,32 @@ describe("codexWorkerSandbox", () => {
 });
 
 describe("runCodexWorkerOnce", () => {
+  test("an occupied managed resume does not publish an unconfirmed thread binding", async () => {
+    const ids: string[] = [];
+    const result = await runCodexWorkerOnce({
+      cwd: process.cwd(),
+      resumeSessionId: "occupied-original",
+      prompt: "not delivered",
+      permissionMode: "default",
+      approve: async () => ({ approved: false }),
+      onSessionId: (id) => ids.push(id),
+      codexThreadWriter: {
+        launch() {
+          throw new Error("thread is occupied");
+        },
+        bind() {
+          throw new Error("must not bind");
+        },
+        assertCurrent() {
+          throw new Error("must not write");
+        },
+      },
+    });
+    expect(result).toMatchObject({ sessionId: "", isError: true, exitCode: 1 });
+    expect(result.finalText).toContain("thread is occupied");
+    expect(ids).toEqual([]);
+  });
+
   test("opens a sandboxed thread that asks on a sandbox failure and returns the last agent message", async () => {
     const { result, sessionIds, pids, progress } = run(
       `onTurn = () => {

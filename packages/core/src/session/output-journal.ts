@@ -51,6 +51,7 @@ import {
 } from "./output-journal-binding.js";
 import { capturePersistentFileIdentity } from "./persistent-file-identity.js";
 import { hasHistoricalOutputGap } from "./output-history-gap.js";
+import { restoreOutputUserMessages } from "./output-history-events.js";
 import { replaceFileAtomically } from "../utils/file-mutex.js";
 import { stampOutputDescriptor, stampOutputFileStats } from "./output-journal-file-stamp.js";
 
@@ -186,6 +187,12 @@ export interface OutputJournalFrame {
 export interface OutputJournalOptions {
   after?: string;
   through?: string;
+  /** Read the page ending at before (or the published head). */
+  backward?: { before?: string };
+  /** Allow an implicit forward start at the retained floor. */
+  retainedStart?: boolean;
+  /** Project complete user messages on their first frame, without changing pagination. */
+  restoreUserMessages?: boolean;
   maxBytes?: number;
   maxFrames?: number;
 }
@@ -194,6 +201,7 @@ export interface OutputJournalPage {
   /** Host coverage binds this prefix to the current Session directory incarnation. */
   coverageIdentity?: string;
   historicalGap?: true;
+  earlier?: boolean;
   status: "ok" | "unavailable" | "cursor_invalid" | "incomplete";
   /** All pages in a recovery use the same frozen through cursor. */
   from?: string;
@@ -693,6 +701,18 @@ function parseRecord(
     throw new JournalError("incomplete", "Invalid output fragment");
   return { value, position: { sequence: value.sequence, offset: line.end, hash } };
 }
+function journalFrame(
+  { value, position }: ReturnType<typeof parseRecord>,
+  identity: string,
+): OutputJournalFrame {
+  return {
+    cursor: token(identity, position),
+    sequence: position.sequence,
+    ...(value.runId !== undefined || value.run ? { runId: value.runId ?? value.run!.id } : {}),
+    ...(value.producer ? { producer: value.producer } : {}),
+    ...(value.event ? { event: value.event } : { fragment: value.fragment }),
+  };
+}
 function scan(
   fd: OutputFile,
   start: Position,
@@ -821,17 +841,25 @@ function extendVerifiedFile(
   verifiedFiles.delete(file);
   verifiedFiles.set(file, cached);
 }
+function checkpointAt(verified: VerifiedFile, sequence: number): Checkpoint {
+  const points = verified.checkpoints;
+  let low = 0;
+  let high = points.length;
+  while (low + 1 < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (points[middle].sequence <= sequence) low = middle;
+    else high = middle;
+  }
+  return points[low]!;
+}
+
 function verifyPosition(
   fd: OutputFile,
   value: Position,
   verified: VerifiedFile,
   wholeEvent: boolean,
 ) {
-  let checkpoint = verified.checkpoints[0]!;
-  for (const item of verified.checkpoints) {
-    if (item.sequence > value.sequence) break;
-    checkpoint = item;
-  }
+  const checkpoint = checkpointAt(verified, value.sequence);
   let current: Position = checkpoint;
   let committed = checkpoint.committed;
   if (current.sequence !== value.sequence) {
@@ -950,10 +978,25 @@ function readOutputJournalAttempt(
       throw new JournalError("incomplete", "Output journal identity was never committed");
     const verified = verifiedFile(output, location.file, start, size);
     const published = publishedHead(output, location, loaded, verified, capturedHead);
-    const after = options.after === undefined ? start : cursor(options.after, identity);
-    // The first request freezes a verified prefix. Later pages retain that prefix
-    // while independent appends may advance the current file beyond it.
-    const through = options.through === undefined ? published : cursor(options.through, identity);
+    const floor = storage?.floor ?? start;
+    const backward = options.backward;
+    if (backward && (options.after !== undefined || options.through !== undefined))
+      invalid("Cannot combine forward and backward output cursors");
+    // A supplied boundary freezes the page even while independent appends
+    // advance the current file beyond it.
+    const boundary = backward ? backward.before : options.through;
+    const through = boundary === undefined ? published : cursor(boundary, identity);
+    const firstSequence = Math.max(floor.sequence, through.sequence - maxFrames);
+    const seek = backward && checkpointAt(verified, firstSequence);
+    // Checkpoints also carry an internal whole-event flag. Keep the opaque
+    // cursor identical to the one issued for this position by a forward page.
+    let after = seek
+      ? { sequence: seek.sequence, offset: seek.offset, hash: seek.hash }
+      : options.after === undefined
+        ? options.retainedStart
+          ? floor
+          : start
+        : cursor(options.after, identity);
     if (
       storage &&
       (after.sequence < storage.floor.sequence || through.sequence < storage.floor.sequence)
@@ -972,27 +1015,35 @@ function readOutputJournalAttempt(
     // The entire prefix is verified under this exact file stamp. Sparse
     // positions bound seeks without allowing a cursor to skip damaged output.
     verifyPosition(output, after, verified, false);
-    verifyPosition(output, through, verified, true);
+    // A history page may end between fragments. Its boundary must identify
+    // an exact record in the published prefix, just like a forward 'after'.
+    verifyPosition(output, through, verified, !backward);
     const frames: OutputJournalFrame[] = [];
+    const sizes: Array<{ bytes: number; end: Position }> = [];
     let bytes = 0;
     let next = after;
     let current = after;
     for (const line of lines(output, after.offset, through.offset)) {
       const parsed = parseRecord(line, current);
       current = parsed.position;
-      const frame = {
-        cursor: token(identity, current),
-        sequence: current.sequence,
-        ...(parsed.value.runId !== undefined || parsed.value.run
-          ? { runId: parsed.value.runId ?? parsed.value.run!.id }
-          : {}),
-        ...(parsed.value.producer ? { producer: parsed.value.producer } : {}),
-        ...(parsed.value.event
-          ? { event: parsed.value.event }
-          : { fragment: parsed.value.fragment }),
-      };
+      if (backward && current.sequence <= firstSequence) {
+        after = next = current;
+        continue;
+      }
+      const frame = journalFrame(parsed, identity);
       const frameBytes = Buffer.byteLength(JSON.stringify(frame));
-      if (bytes + frameBytes > maxBytes) {
+      if (backward) {
+        if (frameBytes > maxBytes) invalid("Page byte budget is smaller than one output frame");
+        // Keep the contiguous suffix that fits, with no more than maxFrames
+        // records examined past the sparse checkpoint seek.
+        while (bytes + frameBytes > maxBytes) {
+          const removed = sizes.shift()!;
+          bytes -= removed.bytes;
+          after = removed.end;
+          frames.shift();
+        }
+        sizes.push({ bytes: frameBytes, end: current });
+      } else if (bytes + frameBytes > maxBytes) {
         // A too-small request cannot falsely return an empty completed page.
         if (!frames.length) invalid("Page byte budget is smaller than one output frame");
         break;
@@ -1001,6 +1052,17 @@ function readOutputJournalAttempt(
       bytes += frameBytes;
       next = current;
       if (frames.length >= maxFrames) break;
+    }
+    const frozenEnd = backward ? published : through;
+    if (options.restoreUserMessages) {
+      restoreOutputUserMessages(frames, function* () {
+        let position = next;
+        for (const line of lines(output, position.offset, frozenEnd.offset)) {
+          const parsed = parseRecord(line, position);
+          position = parsed.position;
+          yield journalFrame(parsed, identity);
+        }
+      });
     }
     if (storage) {
       refreshedStorage = new SegmentedOutputFile(
@@ -1031,15 +1093,15 @@ function readOutputJournalAttempt(
       const frozen = scan(
         finalOutput,
         refreshedStorage?.floor ?? changedHeader.start,
-        through.offset,
+        frozenEnd.offset,
       );
       if (
         changedHeader.identity !== identity ||
         changedHeader.start.hash !== start.hash ||
         changedHeader.start.offset !== start.offset ||
-        frozen.sequence !== through.sequence ||
-        frozen.hash !== through.hash ||
-        frozen.offset !== through.offset
+        frozen.sequence !== frozenEnd.sequence ||
+        frozen.hash !== frozenEnd.hash ||
+        frozen.offset !== frozenEnd.offset
       )
         invalid("Output prefix changed during recovery");
     }
@@ -1089,13 +1151,18 @@ function readOutputJournalAttempt(
         throw new JournalError("incomplete", "Published output watermark changed during recovery");
     }
     return {
-      ...(hasHistoricalOutputGap(finalLocation.state) ? { historicalGap: true as const } : {}),
+      ...(hasHistoricalOutputGap(finalLocation.state) ||
+      (floor.sequence > start.sequence && (backward || options.retainedStart))
+        ? { historicalGap: true as const }
+        : {}),
+      ...(backward ? { earlier: after.sequence > floor.sequence } : {}),
       version: 1,
       status: "ok",
       coverageIdentity: outputCoverageIncarnation(
         location.root,
         sessionId,
-        location.state.startedAt!,
+        finalLocation.state.startedAt!,
+        finalLocation.state.outputJournalBinding ?? null,
       ),
       from: token(identity, after),
       through: token(identity, through),

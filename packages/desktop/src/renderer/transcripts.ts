@@ -23,6 +23,11 @@
 
 import type { RendererStreamEvent } from "../preload/types";
 import { NO_REPO_KEY, type SessionIndex, type SessionSummary } from "../shared/session-catalog";
+import {
+  sessionProfileChoice,
+  sessionProfileChoiceFields,
+  type SessionProfileChoice,
+} from "./sessionProfileChoice";
 import { getSessionPersistence } from "./sessionPersistence";
 export type { SessionIndex, SessionSummary } from "../shared/session-catalog";
 import type { MessagesReducerState } from "./types";
@@ -882,6 +887,8 @@ export interface CreateSessionOptions {
   activate?: boolean;
   /** Bind the new Session to one workspace profile/digital human. */
   workspaceProfile?: string;
+  /** Three-state choice for the new Session; wins over `workspaceProfile`. */
+  profileChoice?: SessionProfileChoice;
   /** Mark the Session as part of a summoned team (see SessionSummary.teamId). */
   teamId?: string;
   teamRole?: "lead" | "member";
@@ -904,7 +911,11 @@ export function createSession(
     createdAt: now,
     updatedAt: now,
     pendingFirstRun: true,
-    ...(options.workspaceProfile ? { workspaceProfile: options.workspaceProfile } : {}),
+    ...(options.profileChoice
+      ? sessionProfileChoiceFields(options.profileChoice)
+      : options.workspaceProfile
+        ? { workspaceProfile: options.workspaceProfile }
+        : {}),
     ...(options.teamId ? { teamId: options.teamId } : {}),
     ...(options.teamRole ? { teamRole: options.teamRole } : {}),
     ...(options.sessionBrief ? { sessionBrief: options.sessionBrief } : {}),
@@ -1108,9 +1119,10 @@ export function unbindWorkspaceProfileEverywhere(
     const index = loadSessionIndex(projectId);
     let changed = false;
     const sessions = index.sessions.map((session) => {
-      if (session.workspaceProfile !== workspaceProfile) return session;
+      const choice = sessionProfileChoice(session);
+      if (choice?.kind !== "profile" || choice.name !== workspaceProfile) return session;
       changed = true;
-      const { workspaceProfile: _dropped, ...rest } = session;
+      const { workspaceProfile: _dropped, profileChoice: _choice, ...rest } = session;
       return { ...rest, updatedAt: Date.now() };
     });
     if (!changed) continue;
@@ -1130,9 +1142,33 @@ export function setSessionWorkspaceProfileLocal(
     ...idx,
     sessions: idx.sessions.map((session) => {
       if (session.id !== sessionId) return session;
-      if (workspaceProfile) return { ...session, workspaceProfile, updatedAt: Date.now() };
-      const { workspaceProfile: _previous, ...unbound } = session;
+      // A legacy name write replaces any three-state choice instead of hiding behind it.
+      const { workspaceProfile: _previous, profileChoice: _choice, ...unbound } = session;
+      if (workspaceProfile) return { ...unbound, workspaceProfile, updatedAt: Date.now() };
       return { ...unbound, updatedAt: Date.now() };
+    }),
+  };
+  saveSessionIndex(projectId, next);
+  return next;
+}
+
+/** Persist one Session's three-state choice locally; never touches the project default. */
+export function setSessionProfileChoiceLocal(
+  projectId: string | null,
+  sessionId: string,
+  choice: SessionProfileChoice | undefined,
+): SessionIndex {
+  const idx = loadSessionIndex(projectId);
+  const next: SessionIndex = {
+    ...idx,
+    sessions: idx.sessions.map((session) => {
+      if (session.id !== sessionId) return session;
+      const { workspaceProfile: _name, profileChoice: _choice, ...rest } = session;
+      return {
+        ...rest,
+        ...(choice ? sessionProfileChoiceFields(choice) : {}),
+        updatedAt: Date.now(),
+      };
     }),
   };
   saveSessionIndex(projectId, next);
@@ -1143,6 +1179,7 @@ export function touchSession(
   projectId: string | null,
   sessionId: string,
   firstUserText?: string,
+  fields?: Pick<SessionSummary, "modelSource">,
 ): SessionIndex {
   const idx = loadSessionIndex(projectId);
   const now = Date.now();
@@ -1150,7 +1187,7 @@ export function touchSession(
     ...idx,
     sessions: idx.sessions.map((s) => {
       if (s.id !== sessionId) return s;
-      const out: SessionSummary = { ...s, updatedAt: now };
+      const out: SessionSummary = { ...s, ...fields, updatedAt: now };
       // Auto-title from first user prompt if the session is still
       // wearing the default placeholder.
       if (firstUserText && s.title === DEFAULT_SESSION_TITLE) {

@@ -1,4 +1,5 @@
 import { parseWorkerLine, type ParsedWorkerLine } from "../worker-line.js";
+import type { HostLoopbackReplyRoute } from "../host-loopback-reply.js";
 /**
  * Pure helpers for intercepting __browser_action__ requests on the worker→main
  * line stream and building the reply line. Kept pure (no Electron) so the
@@ -112,34 +113,6 @@ export function parseBrowserActionLine(
   };
 }
 
-/**
- * Build the `agent/approve` reply line that resolves a browser action's
- * requestId with its JSON result string (wrapped in the ApprovalResult shape
- * the server's pendingApprovals handler expects: {approved:true, answer}).
- */
-export function buildBrowserActionReply(parsed: ParsedBrowserAction, resultJson: string): string {
-  return JSON.stringify({
-    jsonrpc: "2.0",
-    id: replyId(),
-    method: "agent/approve",
-    params: {
-      ...(parsed.connectionId ? { connectionId: parsed.connectionId } : {}),
-      ...(parsed.generation !== undefined ? { generation: parsed.generation } : {}),
-      sessionId: parsed.sessionId,
-      requestId: parsed.requestId,
-      decision: { approved: true, answer: resultJson },
-    },
-  });
-}
-
-// Monotonic-ish id for the reply RPC. The worker only matches on requestId
-// inside params, so this id just needs to be present/unique-enough.
-let n = 0;
-function replyId(): number {
-  n = (n + 1) % 1_000_000;
-  return 900_000_000 + n;
-}
-
 // ── __credential_action__ (InjectCredential tool) ─────────────────────────
 // Same worker→main approval-request channel as browser actions, but the action
 // is "injectCookie" (restore a cookie credential's jar into the built-in
@@ -188,26 +161,6 @@ export function parseCredentialActionLine(
   };
 }
 
-/** Build the `agent/approve` reply that resolves a credential action's
- *  requestId with its JSON result string (same ApprovalResult shape). */
-export function buildCredentialActionReply(
-  parsed: ParsedCredentialAction,
-  resultJson: string,
-): string {
-  return JSON.stringify({
-    jsonrpc: "2.0",
-    id: replyId(),
-    method: "agent/approve",
-    params: {
-      ...(parsed.connectionId ? { connectionId: parsed.connectionId } : {}),
-      ...(parsed.generation !== undefined ? { generation: parsed.generation } : {}),
-      sessionId: parsed.sessionId,
-      requestId: parsed.requestId,
-      decision: { approved: true, answer: resultJson },
-    },
-  });
-}
-
 // ── __workspace_action__ (SwitchSessionWorkspace tool) ─────────────────────
 // Same worker→main approval-request channel. Main performs the switch through
 // session-workspace-service so the model path matches the UI path.
@@ -240,34 +193,13 @@ export function parseWorkspaceActionLine(
   };
 }
 
-export function buildWorkspaceActionReply(
-  parsed: ParsedWorkspaceAction,
-  resultJson: string,
-): string {
-  return JSON.stringify({
-    jsonrpc: "2.0",
-    id: replyId(),
-    method: "agent/approve",
-    params: {
-      sessionId: parsed.sessionId,
-      requestId: parsed.requestId,
-      decision: { approved: true, answer: resultJson },
-    },
-  });
-}
-
 // ── __host_action__ (generic extension-module → host request) ──────────────
 // Emitted by ProtocolObserverHost.requestHostAction (core protocol/server.ts).
 // Main dispatches by `action` to a handler registered on AgentBridge and
 // answers with the JSON result (`{ ok:false, error }` on failure).
 
 /** Routing fields every `__host_action__` reply must echo back. */
-export interface HostActionEnvelope {
-  connectionId?: string;
-  generation?: number;
-  sessionId?: string;
-  requestId: string;
-}
+export type HostActionEnvelope = HostLoopbackReplyRoute;
 
 export interface ParsedHostAction extends HostActionEnvelope {
   action: string;
@@ -306,21 +238,6 @@ export function parseHostActionLine(
   if (!a || typeof a !== "object" || typeof a.action !== "string") return null;
   if (!a.args || typeof a.args !== "object" || Array.isArray(a.args)) return null;
   return { ...envelope, action: a.action, args: a.args as Record<string, unknown> };
-}
-
-export function buildHostActionReply(parsed: HostActionEnvelope, resultJson: string): string {
-  return JSON.stringify({
-    jsonrpc: "2.0",
-    id: replyId(),
-    method: "agent/approve",
-    params: {
-      ...(parsed.connectionId ? { connectionId: parsed.connectionId } : {}),
-      ...(parsed.generation !== undefined ? { generation: parsed.generation } : {}),
-      sessionId: parsed.sessionId,
-      requestId: parsed.requestId,
-      decision: { approved: true, answer: resultJson },
-    },
-  });
 }
 
 // ── __panel_action__ (Panel tool) ──────────────────────────────────────────
@@ -379,17 +296,4 @@ export function parsePanelActionLine(
       ? { arguments: args.arguments as Record<string, unknown> }
       : {}),
   };
-}
-
-export function buildPanelActionReply(parsed: ParsedPanelAction, resultJson: string): string {
-  return JSON.stringify({
-    jsonrpc: "2.0",
-    id: replyId(),
-    method: "agent/approve",
-    params: {
-      sessionId: parsed.sessionId,
-      requestId: parsed.requestId,
-      decision: { approved: true, answer: resultJson },
-    },
-  });
 }

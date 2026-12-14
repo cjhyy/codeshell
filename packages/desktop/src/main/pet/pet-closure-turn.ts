@@ -12,6 +12,8 @@ import { closureRequestIdentity } from "./pet-closure-receipt.js";
 import { petContextOriginForSource } from "./pet-context-links.js";
 import {
   contextAssociationFor,
+  isPetRunReplay,
+  readPetDelegationLaunch,
   NO_WORKSPACE_ID,
   readPetHostActionRequests,
   readPetWorkDelegations,
@@ -100,6 +102,7 @@ export async function runLongTaskClosureTurn(
   let closureDecision =
     task.closureDecision?.key === decisionKey ? task.closureDecision : undefined;
   let delegationError: string | undefined;
+  let replayedLaunch: { taskId: string; sessionId: string } | undefined;
 
   if (!closureDecision) {
     const replyAttachmentRoots =
@@ -283,6 +286,16 @@ export async function runLongTaskClosureTurn(
           workspacePath: task.workspacePath,
           targetSessionId: task.sessionId,
         };
+        if (isPetRunReplay(response.result)) {
+          try {
+            const original = await readPetDelegationLaunch(host.options.longTasks, continuation);
+            replayedLaunch = { taskId: original.taskId, sessionId: original.sessionId };
+          } catch (error) {
+            delegationError = error instanceof Error ? error.message : String(error);
+            text = `原任务未能继续：${delegationError}`;
+            continuation = undefined;
+          }
+        }
       }
     }
     const recorded = host.options.longTasks?.recordClosureDecision
@@ -321,7 +334,8 @@ export async function runLongTaskClosureTurn(
       ...(hostActions.length > 0 ? { hostActions } : {}),
     };
   }
-  if (closureDecision.launch) {
+  const originalLaunch = closureDecision.launch ?? replayedLaunch;
+  if (originalLaunch) {
     return {
       text,
       continued: true,
@@ -332,9 +346,9 @@ export async function runLongTaskClosureTurn(
         clientMessageId: continuation.clientMessageId,
         task: continuation.objective,
         workspacePath: continuation.workspacePath,
-        sessionId: closureDecision.launch.sessionId,
-        ...(closureDecision.launch.taskId ? { taskId: closureDecision.launch.taskId } : {}),
-        reusedSession: closureDecision.launch.sessionId === task.sessionId,
+        sessionId: originalLaunch.sessionId,
+        ...(originalLaunch.taskId ? { taskId: originalLaunch.taskId } : {}),
+        reusedSession: originalLaunch.sessionId === task.sessionId,
       },
     };
   }

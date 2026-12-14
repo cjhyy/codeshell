@@ -38,6 +38,21 @@ import type {
   TranscriptEvent,
 } from "../types.js";
 import { Transcript } from "./transcript.js";
+import {
+  recoverRunInput,
+  RunInputAlreadyAccepted,
+  runInputStagingPath,
+  stageRunInput,
+  type RunInputCommit,
+} from "./run-input-commit.js";
+import {
+  admissionReplayStamp,
+  needsCommittedReplay,
+  reloadAdmissionReplay,
+  replayUnavailable,
+  verifyArchiveInput,
+  type ReplayPredecessor,
+} from "./committed-replay.js";
 import { parseSubAgentContinuation } from "./subagent-continuation.js";
 import { SessionError } from "../exceptions.js";
 import { addCumulativeUsage, addTokenUsage, normalizeCumulativeUsageCounters } from "./usage.js";
@@ -65,6 +80,15 @@ import {
   type PersistedGoalTerminationReason,
 } from "../goal/lifecycle.js";
 import { iterateProfileReferences } from "./profile-references.js";
+import {
+  assertSessionProfileCurrent,
+  normalizeSessionProfilePatch,
+  readSessionProfileChoice,
+  sessionProfileChoiceFields,
+  sessionProfileName,
+  type ProfileChoice,
+  type SessionRunProfileBinding,
+} from "./profile-choice.js";
 import type { SessionWorkspaceCapability } from "../capabilities/index.js";
 import { assertSafeSessionId, sessionsRoot } from "./session-paths.js";
 import {
@@ -222,9 +246,14 @@ export type SessionWorkspaceResumeResolution =
     };
 
 class SessionRunStateBusy extends SessionError {}
+
 export class SessionManager {
   private readonly sessionsDir: string;
   private readonly runTranscriptCache = new TranscriptRunCache();
+  private readonly admissionReplayProofs = new WeakMap<
+    Transcript,
+    { boundary: string; stamp: string }
+  >();
   private readonly registeredCloseEpochs = new Map<string, number>();
 
   private readonly workspaceCapability?: SessionWorkspaceCapability;
@@ -578,24 +607,40 @@ export class SessionManager {
 
   /** Cheap durable digital-human binding read. */
   readSessionWorkspaceProfile(sessionId: string): string | undefined {
-    const profile = this.peekSessionState(sessionId)?.workspaceProfile;
-    return typeof profile === "string" && profile ? profile : undefined;
+    return sessionProfileName(this.peekSessionState(sessionId));
   }
 
-  /** Clear this binding only while its latest durable value still matches. */
+  readSessionProfileChoice(sessionId: string): ProfileChoice | undefined {
+    return readSessionProfileChoice(this.peekSessionState(sessionId));
+  }
+
+  setSessionProfileChoice(
+    sessionId: string,
+    choice: ProfileChoice,
+    beforeCommit?: () => void,
+  ): void {
+    const fields = sessionProfileChoiceFields(choice);
+    this.mergeSessionState(sessionId, () => fields, undefined, beforeCommit);
+  }
+
   setSessionWorkspaceProfile(
     sessionId: string,
     profile: string | undefined,
     beforeCommit?: () => void,
   ): void {
-    this.mergeSessionState(
-      sessionId,
-      () => ({ workspaceProfile: profile }),
-      undefined,
-      beforeCommit,
-    );
+    if (profile) {
+      this.setSessionProfileChoice(sessionId, { kind: "profile", name: profile }, beforeCommit);
+    } else {
+      this.mergeSessionState(
+        sessionId,
+        () => ({ workspaceProfile: undefined }),
+        undefined,
+        beforeCommit,
+      );
+    }
   }
 
+  /** Clear this binding only while its latest durable value still matches. */
   clearSessionWorkspaceProfile(
     sessionId: string,
     expectedProfile: string,
@@ -605,7 +650,7 @@ export class SessionManager {
     this.mergeSessionState(
       sessionId,
       (current) => {
-        cleared = current.workspaceProfile === expectedProfile;
+        cleared = sessionProfileName(current) === expectedProfile;
         return cleared ? { workspaceProfile: undefined } : undefined;
       },
       undefined,
@@ -668,9 +713,10 @@ export class SessionManager {
         if (info.isSymbolicLink() || !info.isFile() || info.size > 1024 * 1024) continue;
         const state = JSON.parse(readFileSync(stateFile, "utf-8")) as {
           workspaceProfile?: unknown;
+          profileChoice?: unknown;
           archivedAt?: unknown;
         };
-        if (state.workspaceProfile !== target) continue;
+        if (sessionProfileName(state) !== target) continue;
         if (!includeArchived && typeof state.archivedAt === "number") continue;
         matches.push(entry.name);
       } catch {
@@ -1271,11 +1317,32 @@ export class SessionManager {
       );
     }
     const transcriptFile = join(sessionDir, "transcript.jsonl");
+    if (existsSync(runInputStagingPath(sessionDir))) {
+      const release = acquireStateLock(stateFile);
+      if (!release) throw new SessionError(`Session input publication is busy for ${sessionId}`);
+      try {
+        state = this.readPersistedState(sessionId);
+        recoverRunInput(sessionDir, state);
+      } finally {
+        release();
+      }
+    }
     if (process.platform !== "win32") {
       chmodSync(sessionDir, 0o700);
       chmodSync(stateFile, 0o600);
     }
     state.kind = normalizedSessionKind(state.kind);
+    // Bind the completed cursor to the bytes this replay actually read. Merely
+    // resuming the same saved state must not establish a verified predecessor.
+    const mustProveReplay = replay !== "audit" && needsCommittedReplay(state);
+    const replayStamp = mustProveReplay ? admissionReplayStamp(transcriptFile) : undefined;
+    if (mustProveReplay && !replayStamp) {
+      throw replayUnavailable(
+        sessionId,
+        state.runId,
+        "Transcript is not an available regular file",
+      );
+    }
     const transcript =
       replay === "after-archive"
         ? Transcript.loadContextFromFile(transcriptFile)
@@ -1283,6 +1350,15 @@ export class SessionManager {
             transcriptFile,
             replay === "full" ? this.runTranscriptCache : undefined,
           );
+    const boundary = state.completedThroughEventId;
+    if (
+      replayStamp &&
+      boundary &&
+      transcript.findLastEvent((event) => event.id === boundary) &&
+      replayStamp === admissionReplayStamp(transcriptFile)
+    ) {
+      this.admissionReplayProofs.set(transcript, { boundary, stamp: replayStamp });
+    }
 
     state.status = "active";
     delete state.lastCompletionKind;
@@ -1310,9 +1386,17 @@ export class SessionManager {
    * workspace/profile metadata.
    */
   readSessionState(sessionId: string): SessionState | undefined {
+    return SessionManager.readSessionState(sessionId, this.sessionsDir);
+  }
+
+  /** Read a snapshot without initializing or cleaning up the storage directory. */
+  static readSessionState(
+    sessionId: string,
+    storageDir = sessionsRoot(),
+  ): SessionState | undefined {
     try {
       assertSafeSessionId(sessionId);
-      return structuredClone(this.readPersistedState(sessionId));
+      return structuredClone(SessionManager.readStateAt(storageDir, sessionId));
     } catch {
       return undefined;
     }
@@ -1404,7 +1488,7 @@ export class SessionManager {
       ) {
         throw new SessionError(`Session kind is immutable for ${sessionId}`);
       }
-      Object.assign(state, partial);
+      Object.assign(state, normalizeSessionProfilePatch(partial));
       state.sessionId = sessionId;
       const result = this.saveStateAttempt(state, undefined, beforeCommit);
       if (result.ok) return state.stateRevision!;
@@ -1431,15 +1515,105 @@ export class SessionManager {
     clientMessageId?: string,
     actualModel?: { model: string; provider: string; modelConnectionId?: string },
     generation?: number,
+    goalReply?: Omit<NonNullable<SessionState["externalGoalReply"]>, "runId" | "phase"> & {
+      phase?: "accepted";
+    },
+    profileBinding?: SessionRunProfileBinding,
+    admission?: RunInputCommit,
   ): string | undefined {
     assertSafeSessionId(state.sessionId);
     for (let attempt = 0; attempt <= SESSION_STATE_LOCK_RETRY_DELAYS_MS.length; attempt++) {
       const latest = this.readPersistedState(state.sessionId);
+      if (latest.sessionId !== state.sessionId) {
+        throw new SessionError(`Session state identity mismatch for ${state.sessionId}`);
+      }
       const previousRunId = latest.runId;
+      const previousClientId = latest.clientMessageId;
+      const previousTurnSeq = latest.turnSeq;
+      const completedThrough = latest.completedThroughEventId;
+      const completedVersion = latest.completedSnapshotVersion;
+      const predecessor: ReplayPredecessor = {
+        runId: previousRunId,
+        turnSeq: previousTurnSeq,
+        completedThroughEventId: completedThrough,
+        completedSnapshotVersion: completedVersion,
+      };
+      const historyAdvanced =
+        previousRunId !== state.runId ||
+        previousTurnSeq !== state.turnSeq ||
+        completedThrough !== state.completedThroughEventId ||
+        completedVersion !== state.completedSnapshotVersion;
+      const assertAdmission = () => {
+        profileBinding?.assertAvailable?.();
+        if (!admission) return;
+        if (historyAdvanced && clientMessageId && previousClientId === clientMessageId) {
+          throw new RunInputAlreadyAccepted();
+        }
+        const replayConfig = admission.replay;
+        const proof = this.admissionReplayProofs.get(admission.transcript);
+        const needsProof =
+          replayConfig &&
+          admission.transcript.isPersistent() &&
+          needsCommittedReplay(predecessor) &&
+          (!proof ||
+            proof.boundary !== completedThrough ||
+            proof.stamp !== admissionReplayStamp(admission.transcript.getFilePath()));
+        const replay =
+          replayConfig && (historyAdvanced || needsProof)
+            ? reloadAdmissionReplay(
+                state.sessionId,
+                admission,
+                predecessor,
+                (mode) => this.resumeWithTranscriptMode(state.sessionId, mode),
+                clientMessageId,
+              )
+            : undefined;
+        if (!replay && replayConfig) {
+          verifyArchiveInput({ state, transcript: admission.transcript }, clientMessageId);
+        } else if (!replayConfig && clientMessageId && historyAdvanced) {
+          const transcript = admission.transcript.isPersistent()
+            ? Transcript.loadFromFile(admission.transcript.getFilePath())
+            : admission.transcript;
+          if (transcript.hasClientMessageId(clientMessageId)) throw new RunInputAlreadyAccepted();
+        }
+        if (replay && replayConfig) {
+          replayConfig.refresh(replay.state, replay.transcript);
+          admission.transcript = replay.transcript;
+          admission.event.turnNumber = replay.transcript.turnNumber;
+        }
+      };
+      if (profileBinding) assertSessionProfileCurrent(latest, profileBinding);
+      if (
+        admission?.project &&
+        latest.project &&
+        (admission.project.projectId !== latest.project.projectId ||
+          admission.project.mainRootId !== latest.project.mainRootId)
+      ) {
+        throw new SessionError(`Session project binding changed for ${state.sessionId}`);
+      }
+      if (
+        goalReply?.phase === "accepted" &&
+        (previousRunId !== goalReply.sourceRunId ||
+          latest.externalGoalReply?.runId !== runId ||
+          latest.externalGoalReply.operationId !== goalReply.operationId ||
+          latest.externalGoalReply.phase !== "accepted")
+      )
+        throw new SessionError(`Goal reply identity changed for ${state.sessionId}`);
       const runFields = {
+        ...(profileBinding?.requested && sessionProfileChoiceFields(profileBinding.requested)),
+        ...(!previousRunId && latest.summary === undefined && admission?.summary !== undefined
+          ? { summary: admission.summary }
+          : undefined),
+        ...(!latest.project && admission?.project ? { project: admission.project } : undefined),
+        ...(admission?.sessionBrief ? { sessionBrief: admission.sessionBrief } : undefined),
         ...actualModel,
         runId,
         clientMessageId,
+        externalGoalReply: goalReply && {
+          ...goalReply,
+          runId,
+          phase: goalReply.phase ?? "recording",
+        },
         status: "active" as const,
         lastCompletionKind: undefined,
         lastModelStop: undefined,
@@ -1447,9 +1621,16 @@ export class SessionManager {
         turnSeq: (latest.turnSeq ?? 0) + 1,
       } satisfies SessionStateFieldPatch;
       Object.assign(latest, runFields);
-      const result = this.saveStateAttempt(latest, generation);
+      const result = this.saveStateAttempt(
+        latest,
+        generation,
+        assertAdmission,
+        !!admission,
+        admission,
+      );
       if (result.ok) {
-        Object.assign(state, runFields, { stateRevision: latest.stateRevision });
+        if (admission?.replay && historyAdvanced) rebaseLiveState(state, latest);
+        else Object.assign(state, runFields, { stateRevision: latest.stateRevision });
         return previousRunId;
       }
       if (result.reason === "lock_conflict") {
@@ -1468,13 +1649,18 @@ export class SessionManager {
     throw new SessionError(`Session state revision conflict for ${state.sessionId}`);
   }
 
-  /** Wait only for the final state claim. The transcript input has already been recorded once. */
+  /** Wait until the state claim and its input can be published together. */
   async startSessionRunWhenAvailable(
     state: SessionState,
     runId: string,
     clientMessageId: string | undefined,
     actualModel: { model: string; provider: string; modelConnectionId?: string },
-    options: { signal?: AbortSignal; assertCurrent?: () => void },
+    options: {
+      signal?: AbortSignal;
+      assertCurrent?: () => void;
+      profileBinding?: SessionRunProfileBinding;
+      admission?: RunInputCommit;
+    },
   ): Promise<string | undefined> {
     const generation =
       this.registeredCloseEpochs.get(state.sessionId) ??
@@ -1487,7 +1673,16 @@ export class SessionManager {
       if (attempt > 0) options.signal?.throwIfAborted();
       options.assertCurrent?.();
       try {
-        return this.startSessionRun(state, runId, clientMessageId, actualModel, generation);
+        return this.startSessionRun(
+          state,
+          runId,
+          clientMessageId,
+          actualModel,
+          generation,
+          undefined,
+          options.profileBinding,
+          options.admission,
+        );
       } catch (error) {
         const delay = SESSION_STATE_LOCK_RETRY_DELAYS_MS[attempt];
         if (!(error instanceof SessionRunStateBusy) || delay === undefined) throw error;
@@ -1758,13 +1953,25 @@ export class SessionManager {
     goal: GoalConfig,
     detail: GoalWaitDetail,
     expectedOpenText?: string,
+    replyRunId?: string,
   ): boolean {
     const expectedGoalId = goal.goalId ?? deriveLegacyGoalId(state.sessionId, goal);
     const expectedRevision = Math.max(1, Math.floor(goal.revision ?? 1));
     for (let attempt = 0; attempt <= SESSION_STATE_LOCK_RETRY_DELAYS_MS.length; attempt++) {
       const latest = this.readPersistedState(state.sessionId);
       const lifecycle = latest.goalLifecycle;
+      const reply = latest.externalGoalReply;
       if (
+        (replyRunId !== undefined &&
+          (expectedOpenText === undefined ||
+            latest.outputRecoveryIncomplete ||
+            reply?.runId !== replyRunId ||
+            latest.runId !== (reply.sourceRunId ?? reply.runId) ||
+            reply.phase !== "recording" ||
+            (detail.question !== undefined &&
+              (!reply.sourceRunId ||
+                detail.question.text !== expectedOpenText ||
+                detail.question.answer?.revision !== expectedRevision)))) ||
         !lifecycle ||
         lifecycle.goalId !== expectedGoalId ||
         lifecycle.revision !== expectedRevision ||
@@ -1785,8 +1992,12 @@ export class SessionManager {
         expectedOpenText ?? (lifecycle.question?.answer ? lifecycle.question.text : undefined);
       const next = withGoalWaitDetail(lifecycle, detail);
       latest.goalLifecycle = closedText ? rememberClosedGoalQuestion(next, closedText) : next;
+      if (replyRunId !== undefined && reply) {
+        // The same state CAS closes the question and fences provider dispatch.
+        latest.externalGoalReply = { ...reply, phase: "accepted" };
+      }
       hydrateGoalLifecycle(latest);
-      const result = this.saveStateAttempt(latest);
+      const result = this.saveStateAttempt(latest, undefined, undefined, replyRunId !== undefined);
       if (result.ok) {
         rebaseLiveState(state, latest);
         return true;
@@ -1883,7 +2094,7 @@ export class SessionManager {
   ): boolean {
     try {
       const stateRevision = this.updateSessionState(state.sessionId, partial, expectedRunId);
-      Object.assign(state, partial, { stateRevision });
+      Object.assign(state, normalizeSessionProfilePatch(partial), { stateRevision });
       return true;
     } catch {
       return false;
@@ -1894,6 +2105,8 @@ export class SessionManager {
     state: SessionState,
     generation?: number,
     beforeCommit?: () => void,
+    durable = false,
+    admission?: RunInputCommit,
   ): StateSaveAttempt {
     // state.sessionId could come from a deserialized state.json that was
     // tampered with on disk. Validate before joining.
@@ -1932,6 +2145,7 @@ export class SessionManager {
       beforeCommit?.();
       rebaseLiveState(processLocal.state, next);
       if (state !== processLocal.state) rebaseLiveState(state, next);
+      if (admission) admission.transcript.appendClaimedInput(admission.event);
       return { ok: true };
     }
 
@@ -1989,8 +2203,16 @@ export class SessionManager {
           : (persisted?.runActivityAt ?? state.startedAt);
 
       state.stateRevision = (persistedRevision ?? incomingRevision ?? 0) + 1;
+      recoverRunInput(sessionDir, persisted);
       beforeCommit?.();
-      this.writeStateAtomically(target, stateForPersistence(state));
+      const staged = runInputStagingPath(sessionDir);
+      if (admission) stageRunInput(staged, admission.event);
+      const publishInput = admission && (() => {
+        admission.transcript.appendClaimedInput(admission.event);
+        admission.transcript.sync();
+        rmSync(staged);
+      });
+      this.writeStateAtomically(target, stateForPersistence(state), "state", durable, publishInput);
       return { ok: true };
     } finally {
       try {
@@ -2002,17 +2224,27 @@ export class SessionManager {
   }
 
   /** Kept as an instance seam so tests can inject a state.json write failure. */
-  private writeStateAtomically(target: string, state: SessionState, label = "state"): void {
-    writeStateFileAtomically(target, state, label);
+  private writeStateAtomically(
+    target: string,
+    state: SessionState,
+    label = "state",
+    durable = false,
+    publishInput?: () => void,
+  ): void {
+    writeStateFileAtomically(target, state, label, durable, publishInput);
   }
 
   private readPersistedState(sessionId: string): SessionState {
-    const processLocal = this.processLocalBundle(sessionId);
+    return SessionManager.readStateAt(this.sessionsDir, sessionId);
+  }
+
+  private static readStateAt(storageDir: string, sessionId: string): SessionState {
+    const processLocal = processLocalSessionBundles.get(`${storageDir}\0${sessionId}`);
     if (processLocal) return hydrateGoalLifecycle(structuredClone(processLocal.state));
     if (sessionId.startsWith("qchat-")) {
       throw new SessionError(`Session state file not found: ${sessionId}`);
     }
-    const stateFile = join(this.sessionsDir, sessionId, "state.json");
+    const stateFile = join(storageDir, sessionId, "state.json");
     if (!existsSync(stateFile)) {
       throw new SessionError(`Session state file not found: ${sessionId}`);
     }

@@ -23,6 +23,7 @@ export interface PetWorkItem {
   state: PetWorkState;
   workspace?: string;
   title: string;
+  modelLabel?: string;
   detail?: string;
   lastActivityAt: number;
   /** Present when this item is an external-CLI (Codex/Claude) session. */
@@ -129,6 +130,7 @@ function itemFromSession(
     state,
     workspace: session.workspaceDisplayName,
     title: session.title ?? session.workspaceDisplayName ?? session.agentSessionId.slice(-8),
+    ...(session.modelLabel ? { modelLabel: session.modelLabel } : {}),
     detail: pending?.title ?? session.summary,
     lastActivityAt: pending
       ? Math.max(session.lastActivityAt, pending.createdAt)

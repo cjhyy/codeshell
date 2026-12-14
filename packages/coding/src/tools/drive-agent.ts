@@ -11,6 +11,7 @@ import {
   type ToolDefinition,
 } from "@cjhyy/code-shell-core/extension";
 import { runAgentOnce, type AgentRunResult } from "../cc-orchestrator/external-agent-driver.js";
+import type { CodexThreadWriter } from "../external-runtimes/codex/thread-writer.js";
 import { runCodexWorkerOnce } from "./drive-agent-codex-worker.js";
 import { driveChangedFiles } from "./drive-agent-changed-files.js";
 import {
@@ -219,6 +220,7 @@ type Runner = (opts: {
   additionalReadDirs?: string[];
   permissionPrompt?: DriveRunPermissions["permissionPrompt"];
   codexApproval?: DriveRunPermissions["codexApproval"];
+  codexThreadWriter?: CodexThreadWriter;
   onSessionId?: (sessionId: string) => void;
   onProgress?: (progress: BackgroundJobProgress) => void;
   onProcess?: (pid: number) => void;
@@ -257,6 +259,7 @@ const foregroundDriveLeases = new Map<string, ForegroundDriveLease>();
 
 export interface DriveAgentToolOptions {
   foregroundHandoffMs?: number;
+  codexThreadWriter?: () => CodexThreadWriter;
   sessionStore?: SessionStore;
   /** Test seam for external transcript attribution. */
   readChangedFiles?: typeof readExternalChangedFiles;
@@ -294,6 +297,7 @@ const defaultRunner: Runner = (opts) => {
       onSessionId: opts.onSessionId,
       onProgress: opts.onProgress,
       onProcess: opts.onProcess,
+      codexThreadWriter: opts.codexThreadWriter,
     },
     opts.signal,
   );
@@ -1344,7 +1348,8 @@ export function makeDriveAgentTool(
     };
     // The prompt bridge lives exactly as long as the external process.
     const launch = (opts: Parameters<Runner>[0]): Promise<AgentRunResult> => {
-      const started = startRun(runner, opts);
+      const codexThreadWriter = cli === "codex" ? options.codexThreadWriter?.() : undefined;
+      const started = startRun(runner, { ...opts, ...(codexThreadWriter && { codexThreadWriter }) });
       const close = () => void permissions.close();
       started.then(close, close);
       return started;

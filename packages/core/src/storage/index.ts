@@ -12,7 +12,12 @@ export {
   type StorageWorkerContext,
   type StorageWorkerHandlers,
 } from "./worker.js";
-export type { SqlValue, StorageDatabase, StorageStatement } from "./driver.js";
+export {
+  sqliteDriver,
+  type SqlValue,
+  type StorageDatabase,
+  type StorageStatement,
+} from "./driver.js";
 export {
   credentialCommands,
   credentialFileCommand,

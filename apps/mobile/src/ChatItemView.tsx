@@ -2,7 +2,7 @@ import { Brand } from "./WorkspaceArt";
 import { ChatImage } from "./ChatImage";
 import type { PhoneMessageKey } from "./phone-messages";
 import { usePhoneLanguage } from "./phone-language";
-import { memo, useEffect, useState } from "react";
+import { memo, useContext, useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
 import type { MobileHistoryDetail } from "@cjhyy/code-shell-core";
@@ -15,6 +15,7 @@ import {
 } from "@codeshell/account-ui/processActivityProjection";
 
 import { readAskQuestions, type AskQuestionView } from "./ask-question";
+import { RoomDetailContext, RoomToolDetail } from "./RoomToolDetail";
 
 export type TranscriptRow = ChatItem | ProcessActivityGroup;
 export function transcriptRows(items: ChatItem[], running = false): TranscriptRow[] {
@@ -141,6 +142,7 @@ const TOOL_OUTCOME_LABELS = {
 function ToolCard({ item, load }: { item: Extract<ChatItem, { kind: "tool" }>; load?: Loader }) {
   const [open, setOpen] = useState(false);
   const { t } = usePhoneLanguage();
+  const room = useContext(RoomDetailContext);
   const outcomeLabel = item.executionOutcome && TOOL_OUTCOME_LABELS[item.executionOutcome];
   const status = !item.done
     ? t("running")
@@ -182,7 +184,18 @@ function ToolCard({ item, load }: { item: Extract<ChatItem, { kind: "tool" }>; l
         </Text>
         <Feather name={open ? "chevron-up" : "chevron-right"} size={14} color={colors.muted} />
       </Pressable>
-      {open && (
+      {open && room && !item.detailRef && (
+        <View style={{ gap: 6, paddingBottom: 8 }}>
+          {item.args && Object.keys(item.args).length > 0 && (
+            <>
+              <Text style={ui.muted}>参数</Text>
+              <LongText text={JSON.stringify(item.args, null, 2)} code />
+            </>
+          )}
+          <RoomToolDetail item={item} source={room} />
+        </View>
+      )}
+      {open && !(room && !item.detailRef) && (
         <Detail key={item.detailRef ?? "inline"} reference={item.detailRef} load={load}>
           {(detail) => {
             const args = detail ? detail.args : item.args;
@@ -410,17 +423,17 @@ function ProcessDetails({ group, load }: { group: ProcessActivityGroup; load?: L
 
 export const writerConflict = /thread-store conflict[^\n]*already has an active writer/i;
 
-export function TranscriptError({ text }: { text: string }) {
+export function TranscriptError({ text, detail }: { text: string; detail?: string }) {
   const { t } = usePhoneLanguage();
   const [open, setOpen] = useState(false);
-  const inUse = writerConflict.test(text);
-  const hasDetails = inUse || text.length > 160 || text.includes("\n");
+  const inUse = !detail && writerConflict.test(text);
+  const hasDetails = !!detail || inUse || text.length > 160 || text.includes("\n");
   return (
     <View style={styles.error}>
       <View style={[ui.row, { gap: 8 }]}>
         <Feather name="alert-circle" size={16} color={colors.warn} />
         <Text accessibilityRole="alert" selectable style={[ui.text, { flex: 1 }]}>
-          {inUse ? t("sessionInUse") : hasDetails ? t("runInterrupted") : text}
+          {detail ? text : inUse ? t("sessionInUse") : hasDetails ? t("runInterrupted") : text}
         </Text>
       </View>
       {inUse && <Text style={ui.muted}>{t("sessionInUseHint")}</Text>}
@@ -436,7 +449,7 @@ export function TranscriptError({ text }: { text: string }) {
           <Feather name={open ? "chevron-up" : "chevron-down"} size={14} color={colors.muted} />
         </Pressable>
       )}
-      {open && <LongText text={text} code />}
+      {open && <LongText text={detail ?? text} code />}
     </View>
   );
 }
@@ -561,7 +574,7 @@ export const ChatItemView = memo(function ChatItemView({
     case "system":
       return <Text style={[ui.muted, styles.system]}>{item.text}</Text>;
     case "system_error":
-      return <TranscriptError text={item.text} />;
+      return <TranscriptError text={item.text} detail={item.detail} />;
     default:
       return null;
   }

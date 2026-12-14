@@ -108,7 +108,14 @@ export interface ChatState {
   /** Internal: tool_result events that arrived BEFORE their tool_use_start
    *  (WebSocket reordering / buffering). Keyed by tool id; applied when the
    *  matching tool_use_start lands so the result isn't silently lost. */
-  orphanResults?: Record<string, { result: string; error: boolean }>;
+  orphanResults?: Record<
+    string,
+    {
+      result: string;
+      error: boolean;
+      roomDetail?: Extract<ChatItem, { kind: "tool" }>["roomDetail"];
+    }
+  >;
 }
 
 export function initialChatState(): ChatState {
@@ -189,21 +196,20 @@ export function runtimeObservationText(event: Record<string, unknown>): string |
     const details = [agents && `${agents} 个子代理`, shells && `${shells} 个后台命令`]
       .filter(Boolean)
       .join("、");
-    return details
-      ? `Claude Code 正在等待后台任务（${details}）。`
-      : "Claude Code 正在等待后台任务。";
+    return details ? `外部运行时正在等待后台任务（${details}）。` : "外部运行时正在等待后台任务。";
   }
   if (event.type === "runtime_thread_status") {
-    const provider = event.provider === "claude-code" ? "Claude Code" : "Codex";
+    const runtime =
+      typeof event.runtimeLabel === "string" ? `${event.runtimeLabel} ` : "外部运行时";
     switch (event.status) {
       case "waiting_approval":
-        return `${provider} 正在等你审批。`;
+        return `${runtime}正在等你审批。`;
       case "waiting_input":
-        return `${provider} 正在等你输入。`;
+        return `${runtime}正在等你输入。`;
       case "system_error":
-        return `${provider} 报告了线程错误。`;
+        return `${runtime}报告了线程错误。`;
       case "active":
-        return `${provider} 已继续运行。`;
+        return `${runtime}已继续运行。`;
       default:
         return;
     }
@@ -228,7 +234,7 @@ export function runtimeObservationText(event: Record<string, unknown>): string |
     ];
   });
   return labels.length
-    ? `Codex 后台终端：${labels.join("、")}${event.hasMore === true ? " 等" : ""}`
+    ? `后台终端：${labels.join("、")}${event.hasMore === true ? " 等" : ""}`
     : undefined;
 }
 
@@ -387,6 +393,7 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
           ? { browserTakeover: readBrowserTakeover(orphan.result) }
           : {}),
         error: orphan?.error,
+        ...(orphan?.roomDetail && { roomDetail: orphan.roomDetail }),
         agentId: event.agentId as string | undefined,
         ...(typeof event.runId === "string" ? { sourceRunId: event.runId } : {}),
       };
@@ -458,7 +465,13 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
 
     case "tool_result": {
       const result = event.result as
-        | { id: string; result?: string; error?: string; isError?: boolean }
+        | {
+            id: string;
+            result?: string;
+            error?: string;
+            isError?: boolean;
+            roomDetail?: Extract<ChatItem, { kind: "tool" }>["roomDetail"];
+          }
         | undefined;
       if (!result) return s;
       const owner = toolIdentity(event, result.id);
@@ -483,6 +496,7 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
             [owner.key]: {
               result: stripSystemReminders(result.result ?? result.error ?? ""),
               error: Boolean(result.isError || result.error),
+              ...(result.roomDetail && { roomDetail: result.roomDetail }),
             },
           },
         };
@@ -501,6 +515,7 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
                 done: true,
                 result: stripSystemReminders(result.result ?? result.error ?? ""),
                 error: Boolean(result.isError || result.error),
+                ...(result.roomDetail && { roomDetail: result.roomDetail }),
               }
             : i,
         ),
@@ -623,12 +638,13 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
       return { ...s, liveByAgent: rest, items };
     }
 
+    case "room_status":
     case "runtime_thread_status":
     case "runtime_background_tasks":
     case "runtime_background_terminals": {
       if (event.agentId) return s;
-      const text = runtimeObservationText(event);
-      if (!text) return s;
+      const text = type === "room_status" ? event.text : runtimeObservationText(event);
+      if (typeof text !== "string" || !text.trim()) return s;
       const [id, next] = freshId("runtime");
       const run =
         event.type === "runtime_thread_status" &&
@@ -840,6 +856,16 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
 
     case "error": {
       const [id, s2] = freshId("err");
+      const detail =
+        typeof event.roomDiagnostic === "string" && event.roomDiagnostic.length <= 512
+          ? event.roomDiagnostic
+          : undefined;
+      const message: Extract<ChatItem, { kind: "system_error" }> = {
+        kind: "system_error",
+        id,
+        text: (event.error as string) || "运行出错",
+        ...(detail ? { detail } : {}),
+      };
       if (event.agentId) {
         const key = agentKey(event);
         const { [key]: _gone, ...rest } = s2.liveByAgent;
@@ -852,7 +878,7 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
                 ? { ...item, done: true }
                 : item,
             ),
-            { kind: "system_error", id, text: (event.error as string) || "运行出错" },
+            message,
           ],
         };
       }
@@ -860,10 +886,7 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
         ...s2,
         run: "error",
         liveByAgent: {},
-        items: [
-          ...s2.items,
-          { kind: "system_error", id, text: (event.error as string) || "运行出错" },
-        ],
+        items: [...s2.items, message],
       };
     }
 

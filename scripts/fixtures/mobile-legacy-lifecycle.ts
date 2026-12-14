@@ -18,11 +18,13 @@ import {
   RemoteHostManager,
   TrustedDeviceStore,
   MobileUploadService,
-  RoomManager,
-  ResidentAgentProcess,
-  CodexRoomAgent,
   mobileTranscriptSubscriberId,
 } from "@cjhyy/code-shell-server/mobile-remote";
+import { RoomManager, roomProcessTransport } from "@cjhyy/code-shell-host/external-rooms";
+import {
+  ResidentAgentProcess,
+  CodexRoomAgent,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes/legacy-rooms";
 import { ApprovalBridge } from "../../packages/desktop/src/main/cc-room/approval-bridge.js";
 import { createRoomTranscriptSubscriptions } from "../../packages/desktop/src/main/cc-room/transcript-subscriptions.js";
 import { resolveLinkedSessionFromDisk } from "../../packages/desktop/src/main/cc-room/linked-session-resolver.js";
@@ -32,7 +34,7 @@ import {
   RoomModeAuthority,
 } from "../../packages/desktop/src/main/cc-room/room-mode-authority.js";
 import { desktopRoomModeHostBoundary } from "../../packages/desktop/src/main/cc-room/room-mode-host-boundary.js";
-import { publishRoomEnded } from "../../packages/desktop/src/main/mobile-remote/lifecycle.js";
+import { publishRoomEnded } from "../../packages/desktop/src/host/rooms/lifecycle.js";
 import {
   handleClientEvent,
   type OrchestratorCtx,
@@ -81,6 +83,7 @@ export async function runLegacyLifecycle(root: string) {
     createAgent: (room, onEvent) =>
       room.kind === "codex"
         ? new CodexRoomAgent({
+            process: roomProcessTransport(),
             command: join(root, "bin/codex"),
             cwd: room.cwd,
             permissionMode: room.permissionMode,
@@ -89,6 +92,7 @@ export async function runLegacyLifecycle(root: string) {
             onThreadId: (id) => roomManager.setRoomSessionId(room.id, id),
           })
         : new ResidentAgentProcess({
+            process: roomProcessTransport(),
             command: join(root, "bin/claude"),
             cwd: room.cwd,
             permissionMode: room.permissionMode,

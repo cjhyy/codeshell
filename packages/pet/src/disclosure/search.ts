@@ -5,11 +5,10 @@
  * MAX_FILE_BYTES) rather than the tail reader, since a match can be anywhere
  * in the conversation history, not just recent turns.
  */
-import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { stripDelegationBrief } from "../delegation-brief.js";
-import { listWorkSessionsOnDisk } from "./catalog.js";
-import { textOfContent, type DiskTranscriptEvent } from "./jsonl.js";
+import { listWorkSessionsOnDisk, type DiskWorkSession } from "./catalog.js";
+import { readSessionFileWindow, textOfContent, type DiskTranscriptEvent } from "./jsonl.js";
 
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const SNIPPET_RADIUS = 80;
@@ -39,8 +38,10 @@ export interface SessionSearchResult {
 }
 
 function buildSnippet(text: string, index: number, matchLength: number): string {
-  const start = Math.max(0, index - SNIPPET_RADIUS);
-  const end = Math.min(text.length, index + matchLength + SNIPPET_RADIUS);
+  let start = Math.max(0, index - SNIPPET_RADIUS);
+  let end = Math.min(text.length, index + matchLength + SNIPPET_RADIUS);
+  if (/[\uDC00-\uDFFF]/u.test(text[start] ?? "")) start--;
+  if (/[\uDC00-\uDFFF]/u.test(text[end] ?? "")) end++;
   const prefix = start > 0 ? "…" : "";
   const suffix = end < text.length ? "…" : "";
   return `${prefix}${text.slice(start, end)}${suffix}`;
@@ -60,6 +61,18 @@ function originalOffset(text: string, loweredOffset: number): number {
     index += char.length;
   }
   return index;
+}
+
+export function sessionSearchSnippet(
+  text: string,
+  query: string,
+  turnNumber: number,
+): SessionSearchSnippet | null {
+  const index = text.toLowerCase().indexOf(query);
+  if (index === -1) return null;
+  const start = originalOffset(text, index);
+  const end = originalOffset(text, index + query.length);
+  return { text: buildSnippet(text, start, end - start), turnNumber };
 }
 
 function findSnippetsInSession(
@@ -83,15 +96,12 @@ function findSnippetsInSession(
           ? data.displayText
           : stripDelegationBrief(textOfContent(data.content));
     if (!text) continue;
-    const lowerText = text.toLowerCase();
-    const index = lowerText.indexOf(query);
-    if (index === -1) continue;
-    const start = originalOffset(text, index);
-    const end = originalOffset(text, index + query.length);
-    snippets.push({
-      text: buildSnippet(text, start, end - start),
-      turnNumber: typeof event.turnNumber === "number" ? event.turnNumber : 0,
-    });
+    const snippet = sessionSearchSnippet(
+      text,
+      query,
+      typeof event.turnNumber === "number" ? event.turnNumber : 0,
+    );
+    if (snippet) snippets.push(snippet);
   }
   return snippets;
 }
@@ -99,7 +109,13 @@ function findSnippetsInSession(
 export async function searchSessionTranscripts(
   sessionsRootDir: string,
   query: string,
-  options: { maxSessions?: number; maxSnippetsPerSession?: number; budgetMs?: number },
+  options: {
+    maxSessions?: number;
+    maxSnippetsPerSession?: number;
+    budgetMs?: number;
+    allowedIds?: ReadonlySet<string>;
+    include?: (session: DiskWorkSession) => boolean;
+  },
 ): Promise<SessionSearchResult> {
   const normalizedQuery = query.trim().toLowerCase();
   if (!normalizedQuery) {
@@ -117,7 +133,11 @@ export async function searchSessionTranscripts(
 
   // Ask for one extra candidate: older sessions beyond the scanned band are not
   // searched, so their existence must surface as an incomplete result.
-  const listed = await listWorkSessionsOnDisk(sessionsRootDir, { limit: CANDIDATE_LIMIT + 1 });
+  const listed = await listWorkSessionsOnDisk(sessionsRootDir, {
+    limit: CANDIDATE_LIMIT + 1,
+    allowedIds: options.allowedIds,
+    include: options.include,
+  });
   const candidates = listed.slice(0, CANDIDATE_LIMIT);
 
   const matches: SessionSearchMatch[] = [];
@@ -137,23 +157,13 @@ export async function searchSessionTranscripts(
       const candidate = candidates[myIndex]!;
 
       const transcriptPath = join(sessionsRootDir, candidate.sessionId, "transcript.jsonl");
-      let size: number;
-      try {
-        size = (await stat(transcriptPath)).size;
-      } catch {
-        continue;
-      }
-      if (size > MAX_FILE_BYTES) {
+      const window = await readSessionFileWindow(transcriptPath, MAX_FILE_BYTES, "whole");
+      if (!window) continue;
+      if (window.cutEnd) {
         truncated = true;
         continue;
       }
-
-      let text: string;
-      try {
-        text = await readFile(transcriptPath, "utf-8");
-      } catch {
-        continue;
-      }
+      const { text } = window;
       scannedSessions += 1;
 
       if (!text.toLowerCase().includes(encodedQuery)) continue;

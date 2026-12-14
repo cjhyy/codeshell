@@ -15,6 +15,7 @@ import { fenceMobileRunAdmissionsOnStop } from "./run-admission.js";
 import { notifyRunStopRequested } from "../run-stop-signals.js";
 import { bindGoalControlWorker, handleGoalControlClaim } from "../goal-control-admission.js";
 import { PendingMobileApprovals } from "@cjhyy/code-shell-server/mobile-remote";
+import { dispatchSessionInput } from "./dispatch-session-input.js";
 import {
   agentRunTimeoutMs,
   handleClientEvent,
@@ -475,6 +476,58 @@ test.each([true, false])(
 );
 
 describe("mobile existing-session workspace authorization", () => {
+  test("a reserved command uses its captured target and fences a change during preparation", async () => {
+    const harness = createHarness({
+      nativeProject: true,
+      requestedWorkspaceRoot: "/stale-selection",
+      lookupSession: () => ({
+        sessionId: "session-1",
+        cwd: "/primary",
+        workspaceRoot: "/worktree",
+        status: "confirmed",
+      }),
+    });
+    let current = true;
+    const invoke = () =>
+      dispatchSessionInput(harness.ctx, {
+        sessionId: "session-1",
+        clientMessageId: "original",
+        viewerId: "bound-tab",
+        deviceId: "paired-device",
+        input: { text: "continue", permissionMode: "acceptEdits" },
+        selection: { fallbackCwd: () => "/stale-selection", projectId: "stale-project" },
+        reserved: {
+          token: "host-reservation",
+          authority: {
+            cwd: "/worktree",
+            projectId: "actual-project",
+            rootId: "actual-root",
+            assertCurrent() {
+              if (!current) throw new Error("Selection changed");
+            },
+            release() {},
+          },
+        },
+      });
+    expect(await invoke()).toMatchObject({ status: "accepted" });
+    expect(harness.preparedRuns).toHaveLength(1);
+    expect(harness.preparedRuns[0]).toMatchObject({
+      cwd: "/worktree",
+      permissionMode: "acceptEdits",
+      clientMessageId: "original",
+      sessionInputToken: "host-reservation",
+    });
+    harness.ctx.broadcastDesktopSessionSettings = () => {
+      queueMicrotask(() => {
+        current = false;
+      });
+    };
+    expect(await invoke()).toMatchObject({ status: "rejected", message: "Selection changed" });
+    expect(harness.metas).toHaveLength(1);
+    expect(harness.preparedRuns).toHaveLength(1);
+    expect(harness.replies).toEqual([]);
+  });
+
   test("continues a worktree Session using its resolved workspace root", async () => {
     const harness = createHarness({
       requestedWorkspaceRoot: "/worktree",

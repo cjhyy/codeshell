@@ -367,11 +367,20 @@ function* walkRollouts(root: string): Generator<string> {
 function readFirstLine(file: string, maxBytes = 1 << 16): string {
   const fd = openSync(file, "r");
   try {
-    const buf = Buffer.alloc(maxBytes);
-    const n = readSync(fd, buf, 0, maxBytes, 0);
-    const text = buf.toString("utf-8", 0, n);
-    const nl = text.indexOf("\n");
-    return nl === -1 ? text : text.slice(0, nl);
+    // The lookahead is for LF or CRLF only. A JSON prefix is not proof of a complete line.
+    const buf = Buffer.alloc(maxBytes + 2);
+    let total = 0;
+    while (total < buf.length) {
+      const count = readSync(fd, buf, total, buf.length - total, total);
+      if (!count) break;
+      total += count;
+      const newline = buf.subarray(0, total).indexOf(10, total - count);
+      if (newline >= 0) {
+        const end = newline - Number(buf[newline - 1] === 13);
+        return end <= maxBytes ? buf.toString("utf8", 0, end) : "";
+      }
+    }
+    return total <= maxBytes ? buf.toString("utf8", 0, total) : "";
   } finally {
     closeSync(fd);
   }

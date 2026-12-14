@@ -121,6 +121,36 @@ describe("AgentServer host action loopback", () => {
     await f.server.close();
   });
 
+  test("Stop retires a pending host action before its late reply can settle it", async () => {
+    const f = await fixture();
+    try {
+      const pending = f.host.requestHostAction!("sess-host", "notice.create", {});
+      const { params } = await f.findRequest();
+      f.t.deliver({
+        jsonrpc: "2.0",
+        id: 98,
+        method: Methods.Cancel,
+        params: { sessionId: "sess-host" },
+      });
+      await expect(pending).rejects.toThrow(
+        "host action notice.create cancelled because the turn was stopped",
+      );
+      expect(f.session.pendingApprovals.size).toBe(0);
+      expect((f.server as any).approvalTimers.size).toBe(0);
+      expect((f.server as any).pendingApprovalTargets.size).toBe(0);
+
+      f.answer(params.requestId, { ok: true, id: "too-late" });
+      await waitFor(
+        () => f.t.sent.find((message) => message.id === 99),
+        "late reply acknowledgment",
+      );
+      expect(f.session.pendingApprovals.size).toBe(0);
+      expect((f.server as any).approvalTimers.size).toBe(0);
+    } finally {
+      await f.server.close();
+    }
+  });
+
   test("rejects a non-object reply as malformed", async () => {
     const f = await fixture();
     const pending = f.host.requestHostAction!("sess-host", "notice.create", {});

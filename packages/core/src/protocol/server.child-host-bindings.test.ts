@@ -165,6 +165,35 @@ describe("child host bindings", () => {
     expect(await resumedPage).toMatchObject({ ok: true });
   });
 
+  test("routes explicit browser tab requests under the same child binding", async () => {
+    const p = await setup();
+    const stop = new AbortController();
+    const browser = p.child("child-tab", stop.signal).browserBridge!;
+    const listing = browser.listTabs();
+    const [list] = p.requests("__browser_action__");
+    expect(list.params).toMatchObject({
+      sessionId: "child-host-parent",
+      connectionId: "host-a",
+      childHost: { sourceSessionId: "child-tab" },
+      request: { args: { action: "listTabs" } },
+    });
+    const tab = { tabId: "own", url: "about:blank", title: "Synthetic", active: true };
+    p.approve(list, { approved: true, answer: JSON.stringify([tab]) });
+    expect(await listing).toEqual([tab]);
+
+    const selecting = browser.switchTab("unavailable");
+    const select = p.requests("__browser_action__")[1];
+    expect(select.params.childHost).toEqual(list.params.childHost);
+    expect(select.params.request.args).toEqual({ action: "switchTab", tabId: "unavailable" });
+    const refusal = { ok: false, code: "FAILED", detail: "tab not found" };
+    p.approve(select, { approved: true, answer: JSON.stringify(refusal) });
+    expect(await selecting).toEqual(refusal);
+
+    const pending = browser.switchTab(tab.tabId);
+    stop.abort();
+    expect(await pending).toMatchObject({ ok: false, failure: "cancelled" });
+  });
+
   test("a legacy child owner cannot hijack restored approvals and activation precedes browser actions", async () => {
     const p = await setup();
     p.router.register("restored-child", "host-a");

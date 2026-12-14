@@ -335,14 +335,14 @@ export function handleQueueFollowUpRequest(
   host.transport.send(createResponse(req.id, { accepted: true, clientMessageId }));
 }
 
-/** Configured connections acknowledge the durable claim, not merely admission to a queue. */
+/** Configured connections and v2 inputs acknowledge the durable claim after queue admission. */
 export function runAcceptance(
   params: RunParams,
   requestId: RpcRequest["id"],
   notify: (payload: { requestId: RpcRequest["id"]; sessionId: string }) => void,
 ) {
   const { sessionId, clientMessageId } = params;
-  const configured = params.configuredModel !== undefined;
+  const durable = params.configuredModel !== undefined || params.sessionInputToken !== undefined;
   let open = true,
     sent = false;
   const publish = () => {
@@ -353,11 +353,11 @@ export function runAcceptance(
   };
   return {
     queued: () => {
-      if (!configured) publish();
+      if (!durable) publish();
     },
     observe: (event: import("../types.js").StreamEvent) => {
       if (
-        configured &&
+        durable &&
         event.type === "session_started" &&
         event.sessionId === sessionId &&
         (!("agentId" in event) || event.agentId === undefined) &&

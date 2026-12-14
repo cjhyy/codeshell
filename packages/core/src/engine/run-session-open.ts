@@ -6,7 +6,13 @@
 import { getCurrentSid, logger } from "../logging/logger.js";
 import { isDeepStrictEqual } from "node:util";
 import type { Message, SessionKind, SessionProjectBinding } from "../types.js";
+import { RunInputAlreadyAccepted } from "../session/run-input-commit.js";
+import { historyAttachmentInput } from "../session/history-attachments.js";
 import type { SessionBundle, SessionManager } from "../session/session-manager.js";
+import {
+  assertSessionProfileCurrent,
+  type SessionRunProfileBinding,
+} from "../session/profile-choice.js";
 import { parseSubAgentContinuation } from "../session/subagent-continuation.js";
 import { SessionError } from "../exceptions.js";
 import { patchOrphanedToolUses } from "./patch-orphaned-tools.js";
@@ -21,10 +27,11 @@ export interface OpenRunSessionArgs {
   parsedTask: ParsedTask;
   taskText: string;
   userMessageContent: ReturnType<typeof buildRunUserMessageContent>;
+  attachmentDisplayText?: string;
   cwd: string;
   sessionKind: SessionKind;
   transcriptReplay?: RunBehaviorProfile["transcriptReplay"];
-  sessionWorkspaceProfile: string | undefined;
+  profileBinding?: SessionRunProfileBinding;
   projectBinding?: SessionProjectBinding;
   /** Standing brief resent by the host each turn until the Session persists it. */
   sessionBrief?: string;
@@ -34,7 +41,7 @@ export interface OpenRunSessionArgs {
   isSubAgent: boolean;
   origin: EngineConfig["origin"];
   costStore: EngineConfig["costStore"];
-  cachedCompactedMessages: Message[] | undefined;
+  cachedCompactedMessages: ((session: SessionBundle) => Message[] | undefined) | undefined;
   onAgentDirectionsDelivered:
     | ((envelopeIds: NonNullable<EngineRunOptions["agentDirection"]>["envelopeIds"]) => void)
     | undefined;
@@ -84,9 +91,8 @@ export function openRunSession(
 
   let session: SessionBundle;
   let messages: Message[];
-  let freshImageMessage: Message | undefined;
+  const userMessage: Message = { role: "user", content: args.userMessageContent };
   let resumedFromDisk = false;
-  let runId: string;
   const claimClientMessageId = (
     bundle: SessionBundle,
     clientMessageId: string | undefined,
@@ -111,6 +117,9 @@ export function openRunSession(
   if (options?.sessionId && args.sessionManager.exists(options.sessionId)) {
     resumedFromDisk = true;
     session = args.sessionManager.resumeForRun(options.sessionId, args.transcriptReplay);
+    if (session.state.sessionId !== options.sessionId) {
+      throw new SessionError(`Session state identity mismatch for ${options.sessionId}`);
+    }
     const persisted = parseSubAgentContinuation(
       session.state.subAgentContinuation,
       session.state.parentSessionId,
@@ -129,92 +138,11 @@ export function openRunSession(
       // Legacy same-process callers may hold a trusted scope without a durable
       // snapshot. Do not invent or replace persisted authority on resume.
     }
-    if (!session.state.project && args.projectBinding) {
-      args.sessionManager.saveStateOrUpdateFields(session.state, { project: args.projectBinding });
-    }
-    const cachedCompacted = args.cachedCompactedMessages;
-    messages = cachedCompacted ? [...cachedCompacted] : session.transcript.toMessages();
-    // If the previous run was Ctrl+C'd or crashed between an assistant
-    // tool_use and the matching tool_result being persisted, the
-    // loaded sequence is invalid for OpenAI (which 400s on dangling
-    // tool_calls). Patch synthetic tool_results so the next API call
-    // doesn't fail before the turn even starts.
-    const patched = patchOrphanedToolUses(messages);
-    if (patched.gapsPatched > 0) {
-      logger.warn("engine.resume.patched_orphaned_tool_uses", {
-        sessionId: options.sessionId,
-        gaps: patched.gapsPatched,
-        toolResults: patched.toolResultsInjected,
-      });
-    }
-    // Restore cost state from previous session, if the caller injected a store
-    if (session.state.costState && args.costStore) {
-      const cost = session.state.costState;
-      const legacy = cost.kind === "usage-ledger" ? cost.legacyStore : cost;
-      if (legacy !== undefined) args.costStore.restore(legacy);
-    }
-    // Append new user message
-    const userMsg: Message = { role: "user", content: args.userMessageContent };
+    messages = replayHistory(session, args, args.cachedCompactedMessages?.(session));
     if (!claimClientMessageId(session, options?.clientMessageId, "submit")) {
-      const replayed = options?.clientMessageId
-        ? session.transcript.findRunResultByClientMessageId(options.clientMessageId)
-        : undefined;
-      if (replayed) {
-        logger.info("engine.client_message.result_replayed", {
-          sessionId: session.state.sessionId,
-          clientMessageId: options?.clientMessageId,
-        });
-        return { ok: false, result: replayed };
-      }
-      const usage = session.state.tokenUsage ?? {
-        promptTokens: 0,
-        completionTokens: 0,
-        totalTokens: 0,
-      };
-      return {
-        ok: false,
-        result: {
-          // A crash or receipt-write failure can leave an accepted input with
-          // no durable outcome. Keep deduplication (tools may already have run),
-          // but never report an empty success for this unresolved attempt.
-          text: "This input was already accepted, but no final result was saved. Restore the input and send it again to start a new attempt.",
-          reason: "replay_incomplete",
-          sessionId: session.state.sessionId,
-          turnCount: session.state.turnCount ?? 0,
-          usage: {
-            promptTokens: usage.promptTokens ?? 0,
-            completionTokens: usage.completionTokens ?? 0,
-            totalTokens: usage.totalTokens ?? 0,
-          },
-        },
-      };
+      return replayDuplicate(session, options?.clientMessageId);
     }
-    if (args.parsedTask.hasImages) freshImageMessage = userMsg;
-    messages.push(userMsg);
-    runId = session.transcript.appendMessage("user", args.userMessageContent, {
-      injected: options?.injected === true,
-      pendingRunInput,
-      clientMessageId: options?.clientMessageId,
-      displayText: options?.displayText?.trim() || undefined,
-      ...(options?.nativePluginId
-        ? {
-            authority: "agent" as const,
-            source: "native-plugin" as const,
-            nativePluginId: options.nativePluginId,
-          }
-        : {}),
-      ...(options?.agentDirection
-        ? {
-            authority: "agent" as const,
-            source: "agent-direction" as const,
-            envelopeIds: options.agentDirection.envelopeIds,
-            correlationIds: options.agentDirection.correlationIds,
-          }
-        : {}),
-    }).id;
-    if (options?.agentDirection) {
-      args.onAgentDirectionsDelivered?.(options.agentDirection.envelopeIds);
-    }
+    if (args.profileBinding) assertSessionProfileCurrent(session.state, args.profileBinding);
   } else {
     // Cold start: shape (2) reuses the host-supplied sid; shape (3)
     // lets sessionManager generate one with nanoid.
@@ -230,74 +158,73 @@ export function openRunSession(
       continuation,
     );
     if (args.projectBinding) {
-      args.sessionManager.saveStateOrUpdateFields(session.state, { project: args.projectBinding });
+      const receipt =
+        options?.captureSessionV2Creation === true &&
+        session.state.kind === "work" &&
+        !session.state.ephemeral &&
+        session.state.parentSessionId === null;
+      args.sessionManager.saveStateOrUpdateFields(session.state, {
+        project: args.projectBinding,
+        ...(receipt && { sessionV2CreatedAt: session.state.startedAt }),
+      });
     }
-    const userMsg: Message = { role: "user", content: args.userMessageContent };
     claimClientMessageId(session, options?.clientMessageId, "submit");
-    if (args.parsedTask.hasImages) freshImageMessage = userMsg;
-    messages = [userMsg];
-    runId = session.transcript.appendMessage("user", args.userMessageContent, {
-      injected: options?.injected === true,
-      pendingRunInput,
-      clientMessageId: options?.clientMessageId,
-      displayText: options?.displayText?.trim() || undefined,
-      ...(options?.nativePluginId
-        ? {
-            authority: "agent" as const,
-            source: "native-plugin" as const,
-            nativePluginId: options.nativePluginId,
-          }
-        : {}),
-      ...(options?.agentDirection
-        ? {
-            authority: "agent" as const,
-            source: "agent-direction" as const,
-            envelopeIds: options.agentDirection.envelopeIds,
-            correlationIds: options.agentDirection.correlationIds,
-          }
-        : {}),
-    }).id;
-    if (options?.agentDirection) {
-      args.onAgentDirectionsDelivered?.(options.agentDirection.envelopeIds);
-    }
-    // Save first user message as session summary — text only. The summary
-    // shows up in the session list; "[image]" is more informative than a
-    // truncated `[object Object]` when the prompt was purely visual.
-    const summarySrc =
-      options?.displayText?.trim() ||
-      (args.parsedTask.hasImages
-        ? args.parsedTask.text ||
-          `[image${args.parsedTask.images.length > 1 ? `s × ${args.parsedTask.images.length}` : ""}]`
-        : args.taskText);
-    session.state.summary = summarySrc.slice(0, 80).replace(/\n/g, " ");
-    args.sessionManager.saveStateOrUpdateFields(session.state, {
-      summary: session.state.summary,
-    });
+    messages = [];
   }
+
+  messages.push(userMessage);
+  const input = session.transcript.prepareMessage("user", args.userMessageContent, {
+    injected: options?.injected === true,
+    pendingRunInput,
+    sessionInputToken: options?.sessionInputToken,
+    clientMessageId: options?.clientMessageId,
+    displayText: options?.displayText?.trim() || undefined,
+    historyAttachments: historyAttachmentInput(
+      options?.attachments,
+      session.state.sessionId,
+      options?.displayText ?? args.attachmentDisplayText,
+    ),
+    ...(options?.nativePluginId
+      ? {
+          authority: "agent" as const,
+          source: "native-plugin" as const,
+          nativePluginId: options.nativePluginId,
+        }
+      : {}),
+    ...(options?.agentDirection
+      ? {
+          authority: "agent" as const,
+          source: "agent-direction" as const,
+          envelopeIds: options.agentDirection.envelopeIds,
+          correlationIds: options.agentDirection.correlationIds,
+        }
+      : {}),
+  });
+  const runId = input.id;
+  const admission = {
+    transcript: session.transcript,
+    event: input,
+    project: args.projectBinding,
+    sessionBrief: args.sessionBrief,
+    replay: {
+      mode: args.transcriptReplay,
+      refresh(state: SessionBundle["state"], transcript: SessionBundle["transcript"]) {
+        messages = replayHistory({ state, transcript }, args);
+        messages.push(userMessage);
+        session.transcript = transcript;
+      },
+    },
+    summary:
+      !session.state.runId && session.state.summary === undefined
+        ? firstInputSummary(args)
+        : undefined,
+  };
 
   // Bump the conversation-turn counter: this user message starts a new turn.
   // One user message = one turn, regardless of how many turn-loop iterations
   // or tool calls it spans. File-history snapshots taken below are tagged
   // with this value so `/undo` reverts exactly this turn's file changes.
   // (Both resume and cold-start paths converge here.)
-  if (
-    args.sessionWorkspaceProfile &&
-    session.state.workspaceProfile !== args.sessionWorkspaceProfile
-  ) {
-    session.state.workspaceProfile = args.sessionWorkspaceProfile;
-    args.sessionManager.saveStateOrUpdateFields(session.state, {
-      workspaceProfile: args.sessionWorkspaceProfile,
-    });
-  }
-  // Same first-write-wins shape as the profile binding: the host resends the
-  // standing brief every turn (a planned Session has no state yet), so persist it
-  // once and let later turns read it from state.
-  if (args.sessionBrief && session.state.sessionBrief !== args.sessionBrief) {
-    session.state.sessionBrief = args.sessionBrief;
-    args.sessionManager.saveStateOrUpdateFields(session.state, {
-      sessionBrief: args.sessionBrief,
-    });
-  }
   // Derive the predecessor and turn sequence from the same successful CAS that
   // publishes this run. The earlier resume snapshot may predate another opener.
   // Model identity belongs to this same claim; duplicates return above without relabeling it.
@@ -306,36 +233,146 @@ export function openRunSession(
     provider: args.llmProvider,
     modelConnectionId: args.modelConnectionId,
   };
-  const finish = (previousRunId: string | undefined): OpenRunSessionResult => ({
-    ok: true,
-    opened: {
-      session,
-      runId,
-      pendingRunInput,
-      previousRunId,
-      messages,
-      freshImageMessage,
-      resumedFromDisk,
-      claimClientMessageId,
-      releaseClientMessageId: (id) => {
-        claimedClientMessageIds.delete(id);
+  const finish = (previousRunId: string | undefined): OpenRunSessionResult => {
+    if (options?.agentDirection) {
+      args.onAgentDirectionsDelivered?.(options.agentDirection.envelopeIds);
+    }
+    return {
+      ok: true,
+      opened: {
+        session,
+        runId,
+        pendingRunInput,
+        previousRunId,
+        messages,
+        freshImageMessage: args.parsedTask.hasImages ? userMessage : undefined,
+        resumedFromDisk,
+        claimClientMessageId,
+        releaseClientMessageId: (id) => {
+          claimedClientMessageIds.delete(id);
+        },
       },
-    },
-  });
+    };
+  };
+  const reject = (error: unknown): OpenRunSessionResult => {
+    if (!(error instanceof RunInputAlreadyAccepted)) throw error;
+    if (error.audit) {
+      return duplicateResult(error.audit.state, options?.clientMessageId, error.audit.result);
+    }
+    return replayDuplicate(
+      args.sessionManager.resume(session.state.sessionId),
+      options?.clientMessageId,
+    );
+  };
   if (claim) {
     return args.sessionManager
       .startSessionRunWhenAvailable(session.state, runId, options?.clientMessageId, actualModel, {
         ...claim,
+        profileBinding: args.profileBinding,
+        admission,
         signal: options?.signal,
       })
-      .then(finish);
+      .then(finish, reject);
   }
-  return finish(
-    args.sessionManager.startSessionRun(
-      session.state,
-      runId,
-      options?.clientMessageId,
-      actualModel,
-    ),
-  );
+  try {
+    return finish(
+      args.sessionManager.startSessionRun(
+        session.state,
+        runId,
+        options?.clientMessageId,
+        actualModel,
+        undefined,
+        undefined,
+        args.profileBinding,
+        admission,
+      ),
+    );
+  } catch (error) {
+    return reject(error);
+  }
+}
+
+function replayHistory(
+  session: SessionBundle,
+  args: OpenRunSessionArgs,
+  cachedCompacted?: Message[],
+): Message[] {
+  const replay = cachedCompacted ? [...cachedCompacted] : session.transcript.toMessages();
+  // If the previous run was Ctrl+C'd or crashed between an assistant
+  // tool_use and the matching tool_result being persisted, the
+  // loaded sequence is invalid for OpenAI (which 400s on dangling
+  // tool_calls). Patch synthetic tool_results so the next API call
+  // doesn't fail before the turn even starts.
+  const patched = patchOrphanedToolUses(replay);
+  if (patched.gapsPatched > 0) {
+    logger.warn("engine.resume.patched_orphaned_tool_uses", {
+      sessionId: session.state.sessionId,
+      gaps: patched.gapsPatched,
+      toolResults: patched.toolResultsInjected,
+    });
+  }
+  // Restore cost state from previous session, if the caller injected a store
+  if (session.state.costState && args.costStore) {
+    const cost = session.state.costState;
+    const legacy = cost.kind === "usage-ledger" ? cost.legacyStore : cost;
+    if (legacy !== undefined) args.costStore.restore(legacy);
+  }
+  return replay;
+}
+
+/** The Session list previews the first accepted input as plain text. */
+function firstInputSummary(args: OpenRunSessionArgs): string {
+  const { hasImages, text, images } = args.parsedTask;
+  const source =
+    args.options?.displayText?.trim() ||
+    (hasImages
+      ? text || `[image${images.length > 1 ? `s × ${images.length}` : ""}]`
+      : args.taskText);
+  return source.slice(0, 80).replace(/\n/g, " ");
+}
+
+function replayDuplicate(
+  session: SessionBundle,
+  clientMessageId: string | undefined,
+): OpenRunSessionResult {
+  const replayed = clientMessageId
+    ? session.transcript.findRunResultByClientMessageId(clientMessageId)
+    : undefined;
+  return duplicateResult(session.state, clientMessageId, replayed);
+}
+
+function duplicateResult(
+  state: SessionBundle["state"],
+  clientMessageId: string | undefined,
+  replayed: EngineResult | undefined,
+): OpenRunSessionResult {
+  if (replayed) {
+    logger.info("engine.client_message.result_replayed", {
+      sessionId: state.sessionId,
+      clientMessageId,
+    });
+    return { ok: false, result: { ...replayed, replayed: true } };
+  }
+  const usage = state.tokenUsage ?? {
+    promptTokens: 0,
+    completionTokens: 0,
+    totalTokens: 0,
+  };
+  return {
+    ok: false,
+    result: {
+      // A crash or receipt-write failure can leave an accepted input with
+      // no durable outcome. Keep deduplication (tools may already have run),
+      // but never report an empty success for this unresolved attempt.
+      text: "This input was already accepted, but no final result was saved. Restore the input and send it again to start a new attempt.",
+      reason: "replay_incomplete",
+      sessionId: state.sessionId,
+      turnCount: state.turnCount ?? 0,
+      usage: {
+        promptTokens: usage.promptTokens ?? 0,
+        completionTokens: usage.completionTokens ?? 0,
+        totalTokens: usage.totalTokens ?? 0,
+      },
+    },
+  };
 }

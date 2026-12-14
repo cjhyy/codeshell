@@ -1,13 +1,18 @@
 import type { ExternalRuntimeMainCallbackPort } from "./external-runtime-main-callbacks.js";
-import type { startExternalRuntimeSession } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import type {
+  ExternalRuntimeAdmission,
+  ExternalRuntimeDescriptor,
+  startExternalRuntimeSession,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import type { ExternalRuntimeMainAuthority } from "./external-runtime-authority.js";
 import type { StreamEvent } from "@cjhyy/code-shell-core";
 import type { FeatureFlagOverrides, ToolContext } from "@cjhyy/code-shell-core/extension";
 import type { NotificationResultClaim } from "@cjhyy/code-shell-core/internal";
-import type { CodexLaunch } from "./external-runtime-launch.js";
+import type { RuntimeLaunch } from "./external-runtime-launch.js";
 import type { ExternalRuntimeMemory } from "./external-runtime-memory.js";
 import type { ExternalRuntimeMimiHost } from "./external-runtime-mimi-tools.js";
 import type { writeExternalRuntimeBinding } from "./external-runtime-binding.js";
+import type { ExternalApprovalDecision } from "./external-runtime-approvals.js";
 
 /**
  * Main-process delivery path for notificationQueue work launched by an external
@@ -34,6 +39,7 @@ export interface ExternalMemoryIndexInput {
 
 export interface ExternalRuntimeServiceDeps {
   immediateDelegation?: import("@cjhyy/code-shell-pet/protocol").ImmediateDelegationRequest;
+  mimiSessionsRead?: import("./external-runtime-tool-presets.js").ExternalMimiSessionsRead;
 
   readMemoryIndex?(input: ExternalMemoryIndexInput): Promise<string | null>;
   /** Resolved feature flags for this workspace. */
@@ -74,14 +80,7 @@ export interface ExternalRuntimeServiceDeps {
     request: { toolName: string; [key: string]: unknown },
     /** `signal`: abort withdraws the prompt from every client. */
     options?: { signal?: AbortSignal },
-  ) => Promise<{
-    approved: boolean;
-    reason?: string;
-    answer?: string;
-    /** "Allow for this session": honored per request kind, never assumed. */
-    always?: boolean;
-    scope?: "once" | "session" | "project";
-  }>;
+  ) => Promise<ExternalApprovalDecision>;
   /** A message somebody sent was accepted: per-request host state starts over. */
   userTurnInterrupted?: (sessionId: string) => void;
   userTurnStarted?: (sessionId: string) => void;
@@ -99,10 +98,24 @@ export interface ExternalRuntimeServiceDeps {
   /** Injectable sidecar writer; failure must never orphan an otherwise-live runtime. */
   writeBinding?: typeof writeExternalRuntimeBinding;
   /** Resolve the executable before reserving resources; injectable for tests. */
-  prepareCodexLaunch?: (cwd: string) => Promise<CodexLaunch>;
+  prepareRuntimeLaunch?: (cwd: string) => Promise<RuntimeLaunch>;
+  admitRuntime?: (
+    id: string,
+    cwd: string,
+    validate: (descriptor: ExternalRuntimeDescriptor) => void,
+  ) => Promise<ExternalRuntimeAdmission>;
+  /** Proof minted by Main on the scope's private port, separate from workspace authorization. */
+  isLocalRuntimeOwner?: (
+    request: import("./external-runtime-lifecycle.js").ExternalRuntimeStartRequest,
+  ) => boolean;
+  runtimeDirectory?: Pick<
+    import("../host/composition/external-runtime-directory.js").ExternalRuntimeDirectory,
+    "resolveBuiltin" | "models" | "approvedRuntime"
+  >;
   /** Start the provider runtime; injectable for tests (production: the real CLI). */
   startSession?: typeof startExternalRuntimeSession;
   providerFactories?: Parameters<typeof startExternalRuntimeSession>[0]["providerFactories"];
+  codexThreadWriter?: Parameters<typeof startExternalRuntimeSession>[0]["codexThreadWriter"];
   /** Separate background maintenance; never lends the foreground CLI or tool lease. */
   memory?: Pick<ExternalRuntimeMemory, "schedule" | "cancel" | "dispose">;
 }

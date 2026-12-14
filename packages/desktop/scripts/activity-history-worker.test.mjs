@@ -4,11 +4,20 @@
 // main-worker-suite.mjs for why it runs under node --test.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { SessionManager, UsageLedger } from "@cjhyy/code-shell-core";
+import { PET_MANAGER_TOOL_CATALOG } from "@cjhyy/code-shell-pet/capability";
+import { listDiskSessions } from "@cjhyy/code-shell-server/storage";
 import { RoomManager } from "@cjhyy/code-shell-server/mobile-remote";
 import { ModelTraceStore } from "@cjhyy/code-shell-core/internal";
 import { compileMainModules } from "./main-worker-suite.mjs";
@@ -171,6 +180,270 @@ test("real history scans leave the caller responsive and retain validation, owne
       { captureContent: false, retentionDays: 9 },
     );
     assert.equal(readFileSync(join(root, "owned", "state.json"), "utf8"), before);
+  } finally {
+    await history.close();
+  }
+});
+
+test("the real history worker reads three synthetic sources, revokes and reopens the same project", async () => {
+  const compiled = await compileMainModules([
+    "activity-history-worker-client",
+    "activity-history-worker",
+  ]);
+  cleanup.push(compiled.remove);
+  const { ActivityHistoryWorker } = compiled.module;
+  const root = mkdtempSync(join(tmpdir(), "mimi-directory-worker-"));
+  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  const project = join(root, "project");
+  const settings = join(project, ".code-shell", "settings.json");
+  function save(file, records) {
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, records.map((record) => JSON.stringify(record)).join("\n") + "\n");
+  }
+  const id = "same-id";
+  const native = join(root, "native");
+  const nativeTranscript = join(native, id, "transcript.jsonl");
+  save(join(native, id, "state.json"), [{ cwd: project, title: "Native" }]);
+  save(nativeTranscript, [{ type: "message", data: { role: "user", content: "原生历史" } }]);
+  const codexHome = join(root, "codex");
+  const claudeHome = join(root, "claude");
+  const cc = join(claudeHome, "projects", project.replace(/[^a-zA-Z0-9]/g, "-"), `${id}.jsonl`);
+  const cx = join(codexHome, "sessions", "rollout-fixture.jsonl");
+  const missing = join(codexHome, "sessions", "rollout-unreadable.jsonl");
+  const marker = "长尾中文 🧪";
+  save(cc, [
+    {
+      type: "user",
+      cwd: project,
+      sessionId: id,
+      entrypoint: "cli",
+      message: { content: "可验证首问" },
+    },
+    {
+      type: "assistant",
+      cwd: project,
+      sessionId: id,
+      message: { content: [{ type: "text", text: "CC 回答" }] },
+    },
+  ]);
+  save(cx, [
+    { type: "session_meta", payload: { id, cwd: project, originator: "vscode" } },
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: "Codex 首问" }],
+      },
+    },
+    { type: "event_msg", payload: { type: "padding", text: "x".repeat(600_000) } },
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: "🧪".repeat(265) + marker + "尾".repeat(2_000) }],
+      },
+    },
+  ]);
+  save(missing, [
+    { type: "session_meta", payload: { id: "empty", cwd: project, originator: "vscode" } },
+  ]);
+  const files = [nativeTranscript, cc, cx, missing];
+  const hashes = () =>
+    files.map((file) => createHash("sha256").update(readFileSync(file)).digest("hex"));
+  const before = hashes();
+  const configure = (claude, codex) =>
+    save(settings, [
+      {
+        capabilityOverrides: {
+          pet: {
+            "externalSessions.visible.claude-code": claude,
+            "externalSessions.visible.codex": codex,
+          },
+        },
+      },
+    ]);
+  const start = () =>
+    new ActivityHistoryWorker({
+      sessionsDir: native,
+      mimiHistoryHomes: { claudeHome, codexHome },
+    });
+  const calls = { list: 0, search: 0, describe: 0 };
+  const command = (history, query, nativeIds = [id]) => {
+    calls[query.action]++;
+    return history.mimiSessionsDirectory({ query, nativeIds });
+  };
+  const first = start();
+  try {
+    configure("off", "on");
+    const cold = await command(first, { action: "list" });
+    assert.deepEqual(
+      cold.sessions.map(({ source }) => source),
+      ["codeshell"],
+    );
+    await first.mimiExternalActivity({ projectCwds: [project] });
+    const workbench = await first.mimiRecentSessions({ sinceDays: 1 });
+    assert.deepEqual(workbench.sessions.map(({ sessionId }) => sessionId).sort(), ["empty", id]);
+    configure("on", "on");
+    const list = await command(first, { action: "list" });
+    assert.deepEqual(
+      list.sessions.map(({ source, sessionId }) => `${source}:${sessionId}`).sort(),
+      [`claude:${id}`, `codeshell:${id}`, "codex:empty", `codex:${id}`],
+    );
+    const search = await command(first, { action: "search", query: marker });
+    assert.equal(search.truncated, true);
+    assert.equal(search.matches.length, 1);
+    assert.match(search.matches[0].snippets[0].text, /长尾中文 🧪/u);
+    const described = await command(first, { action: "describe", session_id: `codex:${id}` });
+    assert.equal(described.session.initialRequest.text, "Codex 首问");
+    assert.equal(described.session.latestResult.truncated, true);
+    assert.match(described.session.latestResult.text, /长尾中文 🧪/u);
+    assert.equal(
+      (await command(first, { action: "describe", session_id: "codex:empty" })).session
+        .availability,
+      "unreadable",
+    );
+    assert.equal(
+      (await command(first, { action: "describe", session_id: `cs:${id}` }, [])).session,
+      null,
+    );
+    configure("off", "off");
+    assert.equal(
+      (await command(first, { action: "describe", session_id: `cc:${id}` })).session,
+      null,
+    );
+    assert.equal(
+      (await command(first, { action: "describe", session_id: `codex:${id}` })).session,
+      null,
+    );
+    assert.deepEqual(hashes(), before);
+    console.log(
+      "MIMI_DIRECTORY_EVIDENCE " +
+        JSON.stringify({
+          cold: cold.sessions.length,
+          workbench: workbench.sessions.length,
+          list: list.sessions.length,
+          search: search.matches.length,
+          queryCallsBeforeRestart: { ...calls },
+          originalHistorySha256: before,
+        }),
+    );
+  } finally {
+    await first.close();
+  }
+  const rebuilt = start();
+  try {
+    configure("on", "on");
+    await rebuilt.mimiExternalActivity({ projectCwds: [project] });
+    assert.equal(
+      (await command(rebuilt, { action: "describe", session_id: `cc:${id}` })).session.latestResult
+        .text,
+      "CC 回答",
+    );
+    rmSync(cx);
+    assert.equal(
+      (await command(rebuilt, { action: "describe", session_id: `codex:${id}` })).session,
+      null,
+    );
+  } finally {
+    await rebuilt.close();
+  }
+});
+
+test("registered Sessions and the workbench agree at the native state byte limit", async () => {
+  const compiled = await compileMainModules([
+    "activity-history-worker-client",
+    "activity-history-worker",
+  ]);
+  cleanup.push(compiled.remove);
+  const { ActivityHistoryWorker } = compiled.module;
+  const root = mkdtempSync(join(tmpdir(), "mimi-state-limit-"));
+  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  const fixtures = [
+    ["one-less", 1024 * 1024 - 1, true],
+    ["one-exact", 1024 * 1024, true],
+    ["one-more", 1024 * 1024 + 1, true],
+    ["astra", 1_080_309, true],
+    ["two-less", 2 * 1024 * 1024 - 1, true],
+    ["two-exact", 2 * 1024 * 1024, true],
+    ["two-more", 2 * 1024 * 1024 + 1, false],
+    ["invalid", 1_080_309, false],
+  ];
+  const rawFiles = [];
+  for (const [id, bytes] of fixtures) {
+    const dir = join(root, id);
+    mkdirSync(dir);
+    const prefix = JSON.stringify({
+      cwd: root,
+      title: id,
+      origin: "desktop",
+      parentSessionId: null,
+      status: "completed",
+      summary: "长摘要🧪",
+    }).slice(0, -2);
+    // Include multi-byte text with a large summary and match bytes, not JS length.
+    const suffix = id === "invalid" ? '"]' : '"}';
+    const state = prefix + "x".repeat(bytes - Buffer.byteLength(prefix + suffix)) + suffix;
+    assert.equal(Buffer.byteLength(state), bytes);
+    const stateFile = join(dir, "state.json");
+    const transcript = join(dir, "transcript.jsonl");
+    writeFileSync(stateFile, state);
+    writeFileSync(
+      transcript,
+      JSON.stringify({
+        type: "message",
+        data: { role: "assistant", content: "状态复核🧪" },
+      }) + "\n",
+    );
+    rawFiles.push(stateFile, transcript);
+  }
+  const digest = () =>
+    rawFiles.map((file) => createHash("sha256").update(readFileSync(file)).digest("hex"));
+  const before = digest();
+  const expected = fixtures
+    .filter(([, , visible]) => visible)
+    .map(([id]) => id)
+    .sort();
+  const history = new ActivityHistoryWorker({ sessionsDir: root });
+  const tool = PET_MANAGER_TOOL_CATALOG.find(({ definition }) => definition.name === "Sessions");
+  try {
+    const list = async () =>
+      (await listDiskSessions({ limit: 50 }, root)).sessions.map(
+        ({ engineSessionId }) => engineSessionId,
+      );
+    assert.deepEqual((await list()).sort(), expected);
+    for (const host of [false, true]) {
+      const services = host
+        ? {
+            petSessionsDirectory: async (query) =>
+              history.mimiSessionsDirectory({ query, nativeIds: await list() }),
+          }
+        : { petSessionsRootDir: root };
+      const invoke = (query) =>
+        tool.execute(query, { sessionId: "pet-state-limit", runScopedServices: services });
+      const listed = JSON.parse(await invoke({ action: "list" })).sessions;
+      const found = JSON.parse(await invoke({ action: "search", query: "状态复核🧪" })).matches;
+      assert.deepEqual(listed.map(({ sessionId }) => sessionId).sort(), expected);
+      assert.deepEqual(found.map(({ sessionId }) => sessionId).sort(), expected);
+      for (const { id } of [...listed, ...found]) {
+        const detail = JSON.parse(await invoke({ action: "describe", session_id: id }));
+        assert.equal(detail.id, id);
+        assert.equal(detail.latestResult.text, "状态复核🧪");
+      }
+      for (const [id, , visible] of fixtures) {
+        if (!visible)
+          assert.match(
+            await invoke({ action: "describe", session_id: `cs:${id}` }),
+            /not an available ordinary Work Session/u,
+          );
+      }
+    }
+    assert.deepEqual(digest(), before);
+    console.log(
+      "MIMI_NATIVE_STATE_BOUNDARIES " +
+        JSON.stringify({ fixtures, expected, untouchedFiles: rawFiles.length }),
+    );
   } finally {
     await history.close();
   }

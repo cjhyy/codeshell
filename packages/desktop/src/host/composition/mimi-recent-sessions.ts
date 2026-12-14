@@ -24,7 +24,7 @@ import { MIMI_RECENT_RANGES, recentRangeStart } from "../../shared/mimi-recent-s
 
 /** Rows kept per source. CodeShell's own runs are excluded before this limit applies. */
 export const MIMI_RECENT_SESSION_LIMIT = 30;
-const TAIL_BYTES = 256 * 1024;
+export const MIMI_EXTERNAL_TAIL_BYTES = 256 * 1024;
 const NAME_INDEX_BYTES = 4 * 1024 * 1024;
 const TITLE_MAX = 160;
 const LATEST_MAX = 400;
@@ -95,10 +95,6 @@ export function codexLineEvents(line: string): SessionTailEvent[] {
   });
 }
 
-function codexTailEvents(lines: readonly string[]): SessionTailEvent[] {
-  return lines.flatMap(codexLineEvents);
-}
-
 export type MimiRecentScopes = Record<MimiRecentSource, ExternalSessionDiscoveryScope | null>;
 
 export interface MimiRecentSessionsOptions {
@@ -110,6 +106,10 @@ export interface MimiRecentSessionsOptions {
   codexHome?: string;
   /** Returns `claude agents --json` stdout. Injectable for tests. */
   claudeAgents?: () => Promise<string>;
+  /** Only the workbench requests Claude's live status adapter. */
+  liveStatus?: boolean;
+  /** The global switches can be displayed before the project's overrides are known. */
+  projectScopeKnown?: boolean;
 }
 
 function bounded(value: string, maximum: number): string {
@@ -134,7 +134,7 @@ function readRange(fd: number, start: number, length: number): Buffer {
 }
 
 /** Complete lines from the end of a file. A cut first line is dropped, never parsed. */
-export function readTailLines(file: string, maximum = TAIL_BYTES): string[] {
+export function readTailLines(file: string, maximum = MIMI_EXTERNAL_TAIL_BYTES): string[] {
   const fd = openSync(file, "r");
   try {
     const size = fstatSync(fd).size;
@@ -230,10 +230,6 @@ export function claudeLineEvents(line: string): SessionTailEvent[] {
   });
 }
 
-function claudeTailEvents(lines: readonly string[]): SessionTailEvent[] {
-  return lines.flatMap(claudeLineEvents);
-}
-
 export interface ClaudeLiveState {
   status: MimiRecentStatus;
   waitingFor?: string;
@@ -309,77 +305,127 @@ function sortByActivity(rows: MimiRecentExternalSession[]): MimiRecentExternalSe
   );
 }
 
-async function readClaude(
+type Candidate = ReturnType<typeof discoverRecentCodexSessions>[number];
+type Discovery = NonNullable<Parameters<typeof discoverRecentCodexSessions>[0]>;
+type Homes = Pick<MimiRecentSessionsOptions, "claudeHome" | "codexHome">;
+const externalSources = {
+  claude: {
+    discover: discoverRecentClaudeSessions,
+    include: includeClaudeSession,
+    title: claudeTitleText,
+    events: claudeLineEvents,
+  },
+  codex: {
+    discover: discoverRecentCodexSessions,
+    include: includeCodexSession,
+    title: codexTitleText,
+    events: codexLineEvents,
+  },
+};
+
+export function mimiExternalHome(source: MimiRecentSource, homes: Homes): string {
+  return (source === "codex" ? homes.codexHome : homes.claudeHome) ?? join(homedir(), `.${source}`);
+}
+
+export function discoverMimiExternalSessions(
+  source: MimiRecentSource,
+  scope: ExternalSessionDiscoveryScope,
+  homes: Homes,
+  query: Discovery,
+): Candidate[] {
+  const adapter = externalSources[source];
+  return adapter.discover(
+    {
+      ...query,
+      include: (session, time) =>
+        adapter.include(session) &&
+        /^[A-Za-z0-9_.-]{1,256}$/u.test(session.sessionId) &&
+        session.sessionId !== "." &&
+        session.sessionId !== ".." &&
+        (query.include?.(session, time) ?? true),
+    },
+    mimiExternalHome(source, homes),
+    scope,
+  );
+}
+
+/** One native provider identity per source. Claude relocations can expose it twice. */
+export function uniqueMimiExternalSessions(candidates: Candidate[]): Candidate[] {
+  const seen = new Set<string>();
+  return candidates.filter(({ sessionId }) => {
+    if (seen.has(sessionId)) return false;
+    seen.add(sessionId);
+    return true;
+  });
+}
+
+export function mimiExternalEvents(
+  source: MimiRecentSource,
+  lines: readonly string[],
+): SessionTailEvent[] {
+  return lines.flatMap(externalSources[source].events);
+}
+
+export function mimiExternalRow(
+  source: MimiRecentSource,
+  session: Candidate,
+  names?: ReadonlyMap<string, string>,
+): MimiRecentExternalSession {
+  return {
+    source,
+    sessionId: session.sessionId,
+    cwd: session.cwd,
+    title: bounded(
+      names?.get(session.sessionId) ||
+        externalSources[source].title(session.firstMessage) ||
+        session.sessionId,
+      TITLE_MAX,
+    ),
+    lastActiveAt: activeAt(session),
+  };
+}
+
+async function readSource(
+  source: MimiRecentSource,
   scope: ExternalSessionDiscoveryScope,
   options: MimiRecentSessionsOptions,
   sinceMs: number,
   now: number,
 ): Promise<MimiRecentExternalSession[]> {
-  const home = options.claudeHome ?? join(homedir(), ".claude");
-  const kept = discoverRecentClaudeSessions(
-    { sinceMs, limit: MIMI_RECENT_SESSION_LIMIT, now, include: includeClaudeSession },
-    home,
-    scope,
-  );
-  if (!kept.length) return [];
-  const live = await (options.claudeAgents ?? (() => runClaudeAgents()))()
-    .then(parseClaudeAgents)
-    .catch(() => new Map<string, ClaudeLiveState>());
-  return kept.map((session) => {
-    let tail: TailSummary = { turnOpen: false };
-    try {
-      tail = summarizeTail(claudeTailEvents(readTailLines(session.file)));
-    } catch {
-      // A transcript removed between discovery and this read keeps its listing.
-    }
-    const state = live.get(session.sessionId);
-    return {
-      source: "claude" as const,
-      sessionId: session.sessionId,
-      cwd: session.cwd,
-      title: bounded(claudeTitleText(session.firstMessage) || session.sessionId, TITLE_MAX),
-      lastActiveAt: activeAt(session),
-      ...(state ? { status: state.status } : {}),
-      ...(state?.waitingFor ? { waitingFor: state.waitingFor } : {}),
-      ...(tail.latest ? { latest: tail.latest } : {}),
-    };
+  const kept = discoverMimiExternalSessions(source, scope, options, {
+    sinceMs,
+    limit: MIMI_RECENT_SESSION_LIMIT,
+    now,
   });
-}
-
-function readCodex(
-  scope: ExternalSessionDiscoveryScope,
-  options: MimiRecentSessionsOptions,
-  sinceMs: number,
-  now: number,
-): MimiRecentExternalSession[] {
-  const home = options.codexHome ?? join(homedir(), ".codex");
-  const candidates = discoverRecentCodexSessions(
-    { sinceMs, limit: MIMI_RECENT_SESSION_LIMIT, now, include: includeCodexSession },
-    home,
-    scope,
-  );
-  const names = candidates.length ? readCodexThreadNames(home) : new Map<string, string>();
-  const rows: MimiRecentExternalSession[] = [];
-  for (const session of candidates) {
+  if (!kept.length) return [];
+  const names =
+    source === "codex" ? readCodexThreadNames(mimiExternalHome(source, options)) : undefined;
+  const rows = uniqueMimiExternalSessions(kept).map((session) => {
     let tail: TailSummary = { turnOpen: false };
     try {
-      tail = summarizeTail(codexTailEvents(readTailLines(session.file)));
+      tail = summarizeTail(mimiExternalEvents(source, readTailLines(session.file)));
     } catch {
-      // Keep the listing; only the latest record is unavailable.
+      // A transcript removed after discovery keeps its listing.
     }
-    const running = tail.turnOpen && now - session.lastModified <= CODEX_RUNNING_QUIET_MS;
-    rows.push({
-      source: "codex",
-      sessionId: session.sessionId,
-      cwd: session.cwd,
-      title: bounded(
-        names.get(session.sessionId) || codexTitleText(session.firstMessage) || session.sessionId,
-        TITLE_MAX,
-      ),
-      lastActiveAt: session.lastModified,
-      ...(running ? { status: "running" as const } : {}),
-      ...(tail.latest ? { latest: tail.latest } : {}),
-    });
+    const row = mimiExternalRow(source, session, names);
+    if (tail.latest) row.latest = tail.latest;
+    if (
+      source === "codex" &&
+      tail.turnOpen &&
+      now - session.lastModified <= CODEX_RUNNING_QUIET_MS
+    ) {
+      row.status = "running";
+    }
+    return row;
+  });
+  if (source === "claude" && options.liveStatus !== false) {
+    const live = await (options.claudeAgents ?? (() => runClaudeAgents()))()
+      .then(parseClaudeAgents)
+      .catch(() => new Map<string, ClaudeLiveState>());
+    for (const row of rows) {
+      const state = live.get(row.sessionId);
+      if (state) Object.assign(row, state);
+    }
   }
   return rows;
 }
@@ -413,14 +459,18 @@ export async function readMimiRecentSessions(
     const scope = options.scopes[source];
     if (!scope) return;
     snapshot.sources[source] = { enabled: true };
+    if (options.projectScopeKnown === false) {
+      snapshot.sources[source].error = "project list not loaded";
+      return;
+    }
     try {
       snapshot.sessions.push(...(await run(scope)));
     } catch (error) {
       snapshot.sources[source] = { enabled: true, error: errorText(error) };
     }
   };
-  await read("claude", (scope) => readClaude(scope, options, sinceMs, now));
-  await read("codex", async (scope) => readCodex(scope, options, sinceMs, now));
+  await read("claude", (scope) => readSource("claude", scope, options, sinceMs, now));
+  await read("codex", (scope) => readSource("codex", scope, options, sinceMs, now));
   sortByActivity(snapshot.sessions);
   return snapshot;
 }
@@ -438,39 +488,16 @@ export function externalSessionPage(
   let ties = 0;
   const afterCursor = (time: number) =>
     before === undefined || time < before || (time === before && ++ties > skipped);
-  const codexHome = homes.codexHome ?? join(homedir(), ".codex");
-  const found =
-    source === "codex"
-      ? discoverRecentCodexSessions(
-          {
-            limit: size + 1,
-            include: (s, time) => includeCodexSession(s) && afterCursor(time),
-          },
-          codexHome,
-          scope,
-        )
-      : discoverRecentClaudeSessions(
-          {
-            limit: size + 1,
-            include: (s, time) => includeClaudeSession(s) && afterCursor(time),
-          },
-          homes.claudeHome,
-          scope,
-        );
-  const names = source === "codex" && found.length ? readCodexThreadNames(codexHome) : undefined;
+  const found = discoverMimiExternalSessions(source, scope, homes, {
+    limit: size + 1,
+    include: (_session, time) => afterCursor(time),
+  });
+  const names =
+    source === "codex" && found.length
+      ? readCodexThreadNames(mimiExternalHome(source, homes))
+      : undefined;
   const page = found.slice(0, size);
-  const sessions = page.map((s) => ({
-    source,
-    sessionId: s.sessionId,
-    cwd: s.cwd,
-    lastActiveAt: activeAt(s),
-    title: bounded(
-      names?.get(s.sessionId) ||
-        (source === "codex" ? codexTitleText : claudeTitleText)(s.firstMessage) ||
-        s.sessionId,
-      TITLE_MAX,
-    ),
-  }));
+  const sessions = page.map((session) => mimiExternalRow(source, session, names));
   // The page position is the file mtime the discovery orders by, never the
   // displayed message time (the two disagree while a CLI rewrites bookkeeping).
   const last = page.at(-1)?.lastModified;

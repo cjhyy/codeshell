@@ -15,7 +15,7 @@ function manager(input?: {
   return {
     exists: () => input?.exists === true,
     readSessionKind: () => "work",
-    readSessionWorkspaceProfile: () => undefined,
+    readSessionProfileChoice: () => undefined,
     readSessionMainRoot: () => input?.mainRoot,
     readSessionProjectBinding: () => input?.binding,
     resolveSessionWorkspaceForResume: async () =>

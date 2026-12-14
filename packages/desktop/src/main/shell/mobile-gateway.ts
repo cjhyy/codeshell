@@ -6,7 +6,14 @@ import { listDiskSessions } from "@cjhyy/code-shell-server/storage";
 import { hostname } from "node:os";
 import { environmentIdentity } from "@cjhyy/code-shell-server/remote-relay";
 import { codeShellHome } from "@cjhyy/code-shell-core";
+import {
+  mobilePrepareInputAttachments,
+  mobileSessionResolveParams,
+  mobileSessionReadRoute,
+  type SessionInputKey,
+} from "@cjhyy/code-shell-core/session-v2";
 import { resolve } from "node:path";
+import { sessionAttachmentThumbnail } from "./session-attachment-thumbnail.js";
 import {
   AccessPasscode,
   CloudflaredBinary,
@@ -35,6 +42,10 @@ import {
   type AuthenticatedMobileClientEvent,
   type MobileRemoteOrchestratorDeps,
 } from "../mobile-remote-orchestrator.js";
+import {
+  preparePhoneInputAttachments,
+  submitPhoneSessionInput,
+} from "../mobile-remote/session-v2-input.js";
 import { bindNativeRooms } from "../mobile-remote/native-rooms.js";
 import { resolveMobileStaticRoot } from "../mobile-remote/mobile-static-root.js";
 import { startMobileExternalRuntime } from "../mobile-remote/start-external-runtime.js";
@@ -110,8 +121,78 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
   const mobilePush = new MobilePushGateway(mobileDevices, async (path, body) =>
     pushAccount.current?.push(path, body),
   );
+  const lookupPhoneInput = (
+    deviceId: string,
+    params: SessionInputKey & { inputDigest?: string },
+    signal: AbortSignal,
+    draft?: import("../desktop-host/session-v2-methods.js").MobileDraftRoot,
+  ) =>
+    desktopHost.callBusiness(
+      "mobile/sessionV2Read",
+      { deviceId, method: "session-v2/sessions/getInputReceipt", params, draft },
+      signal,
+    );
+  const capturePhoneInput = (
+    viewer: string,
+    device: string,
+    key: SessionInputKey,
+    signal: AbortSignal,
+  ) => mobileOrchestrator.captureSessionV2Input(viewer, device, key, signal);
   const mobileRemote = new RemoteHostManager({
     pushGateway: mobilePush,
+    sessionRead: {
+      workAttachmentUploads: true,
+      hostId: () => desktopHost.callBusiness("mobile/sessionV2Host", undefined),
+      async read(input, lifetime) {
+        const { deviceId, method, params } = input;
+        if (method === mobilePrepareInputAttachments)
+          return preparePhoneInputAttachments(
+            {
+              capture: capturePhoneInput,
+              lookup: lookupPhoneInput,
+              uploads: mobileUploads,
+              imagesOnly: (...args) => mobileOrchestrator.workInputImagesOnly(...args),
+            },
+            input,
+            lifetime,
+          );
+        if (method === "session-v2/resolve") {
+          const route = await desktopHost.callBusiness(
+            "mobile/sessionV2Read", { deviceId, method, params }, lifetime,
+          );
+          const request = mobileSessionResolveParams.safeParse(params);
+          const resolved = "result" in route && mobileSessionReadRoute.safeParse(route.result);
+          if (request.success && request.data.allowFresh && resolved && resolved.success && resolved.data.kind === "legacy") {
+            const projectId = mobileOrchestrator.freshSessionProject(
+              input.viewerId, deviceId, request.data.sessionId,
+            );
+            if (projectId) return { result: { kind: "fresh", projectId } };
+          }
+          return route;
+        }
+        if (method !== "session-v2/sessions/submitInput")
+          return desktopHost.callBusiness(
+            "mobile/sessionV2Read",
+            { deviceId, method, params },
+            lifetime,
+          );
+        return submitPhoneSessionInput(
+          {
+            lookup: lookupPhoneInput,
+            uploads: mobileUploads,
+            reserve: (deviceId, params, signal, draft) =>
+              desktopHost.callBusiness("mobile/sessionV2Reserve", { deviceId, params, draft }, signal),
+            reject: (key, token, message, signal) =>
+              desktopHost.callBusiness("mobile/sessionV2Reject", [key, token, message], signal),
+            capture: capturePhoneInput,
+            dispatch: (command, token, authority) =>
+              mobileOrchestrator.submitSessionInput(command, token, authority),
+          },
+          input,
+          lifetime,
+        );
+      },
+    },
     describeHost: async () => ({
       environmentId: await environmentIdentity(resolve(codeShellHome(), "desktop")),
       name: hostname(),
@@ -128,6 +209,9 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     devices: mobileDevices,
     uploads: mobileUploads,
     webApi: createDesktopWebService({
+      sessionAttachment: (deviceId, params, signal) =>
+        desktopHost.callBusiness("mobile/sessionAttachment", { deviceId, params }, signal),
+      sessionAttachmentThumbnail,
       mimi: options.mimi,
       usage: {
         listProviders: () => quota.service.listProviders(),
@@ -298,6 +382,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
   });
   desktopHost.setRemoteTerminals(remoteTerminals);
   const mobileOrchestrator: MobileRemoteOrchestrator = new MobileRemoteOrchestrator({
+    registeredSessions: (ids) => desktopHost.callBusiness("mobile/sessionV2Registered", ids),
     readColdGoal: (sessionId) => desktopHost.callBusiness("goals/read", { sessionId }),
     readCcRoom: desktopHost.callBusiness,
     readMobileInput: (input) => desktopHost.callBusiness("transcripts/mobileInput", input),

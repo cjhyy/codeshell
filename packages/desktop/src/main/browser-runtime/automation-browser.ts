@@ -13,8 +13,9 @@ import {
 import { runBrowserInput } from "../browser-driver/input-control.js";
 import { readDesktopCookie } from "../credential-file-client.js";
 import { isRestorableCookieJar, restoreCookiesToBrowser } from "../credentials-service.js";
-import { prepareAutomationPartition } from "./automation-profile-migration.js";
-export { partitionForAutomation } from "./automation-profile-migration.js";
+import { app } from "electron";
+import { resolveAutomationPartition } from "./automation-partition.js";
+export { partitionForAutomation } from "./automation-partition.js";
 import { randomUUID } from "node:crypto";
 import {
   backgroundBrowserRuntime,
@@ -56,7 +57,8 @@ export class AutomationBrowsers {
       throw new Error("Invalid automation job identity");
     const token = randomUUID();
     const generation = this.generation;
-    const partition = await prepareAutomationPartition(jobId);
+    signal?.throwIfAborted();
+    const partition = await resolveAutomationPartition(jobId, app.getPath("sessionData"));
     signal?.throwIfAborted();
     if (this.generation !== generation) throw new Error("Automation scheduler disconnected");
     this.leases.set(token, {
@@ -155,7 +157,7 @@ export class AutomationBrowsers {
               await this.handoff(token, job, request.reason ?? "other", current),
             );
           if (
-            ["requestTakeover", "resumeControl", "upload", "requestPanelAccess"].includes(
+            ["requestTakeover", "resumeControl", "upload"].includes(
               request.action,
             )
           )

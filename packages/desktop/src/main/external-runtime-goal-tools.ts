@@ -96,6 +96,7 @@ export function runExternalGoalTool(
     if (run?.unreadUserReply && goals.isCurrent(run)) {
       const userReply = run.unreadUserReply;
       run.unreadUserReply = undefined;
+      run.confirmUserReplyDelivery?.();
       if (name === "get_goal") return { ...goals.get(sessionId), userReply };
       return {
         ok: false,

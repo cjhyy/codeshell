@@ -1,23 +1,18 @@
 import {
   mobileTranscriptSubscriberId,
-  type MobileServerEvent,
   type TurnQueueDispatchResult,
 } from "@cjhyy/code-shell-server/mobile-remote";
+import type { MobileServerEvent } from "@cjhyy/code-shell-core";
 import type { createOwnedRooms } from "./runtime.js";
 import {
   MobileTurnQueueHost,
+  roomInputAuthority,
   submitThroughOriginalPath,
   type QueuedDispatch,
 } from "../../main/mobile-remote/turn-queue-host.js";
-import {
-  handleRoomEvent,
-  type MobileRoomContext,
-} from "../../main/mobile-remote/handle-room-event.js";
-import {
-  handleCcRoomEvent,
-  type MobileCcRoomContext,
-} from "../../main/mobile-remote/handle-cc-room-event.js";
-import type { AuthenticatedMobileClientEvent } from "../../main/mobile-remote/handle-client-event.js";
+import { handleRoomEvent, type MobileRoomContext } from "./phone-events.js";
+import { handleCcRoomEvent, type MobileCcRoomContext } from "./phone-cc-events.js";
+import type { AuthenticatedRoomPhoneEvent } from "./phone-contracts.js";
 import {
   requireRendererLinkedSessionPath,
   requireRendererProjectPath,
@@ -40,7 +35,7 @@ export interface RoomPhoneEffects {
   history: NonNullable<MobileRoomContext["roomHistory"]>;
   read: MobileCcRoomContext["readCcRoom"];
 }
-import { isRoomPhoneEvent } from "../../main/mobile-remote/room-route.js";
+import { isRoomPhoneEvent } from "./phone-route.js";
 type Owned = ReturnType<typeof createOwnedRooms>;
 export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
   const viewers = new Map<string, string>();
@@ -74,7 +69,7 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
     roomMatchesTranscript: rooms.matches,
   };
   async function queued(dispatch: QueuedDispatch): Promise<TurnQueueDispatchResult> {
-    const { event, deviceId, roomMode } = dispatch;
+    const { event, deviceId, roomMode, assertRoomTarget } = dispatch;
     if (event.type !== "room.send") throw Error("Unsupported queued room command");
     let stopped = false;
     const current = () => {
@@ -85,6 +80,7 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
       }
       if (rooms.manager.effectiveMode(event.roomId) !== roomMode)
         throw Error("房间权限模式已变更。");
+      assertRoomTarget?.();
       if (
         !dispatch.detached &&
         (!event.viewerId || !remote.hasAuthenticatedViewer(event.viewerId, deviceId))
@@ -99,11 +95,18 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
       await authorize();
       const result = await submitThroughOriginalPath(remote, event, (transport) =>
         handleRoomEvent(
-          { ...ctx, remote: transport, authorizeSubmit: authorize, beforePhysicalSubmit: current },
+          {
+            ...ctx,
+            remote: transport,
+            authorizeSubmit: authorize,
+            beforePhysicalSubmit: current,
+            assertInputTarget: assertRoomTarget,
+            detachedQueueSubmission: dispatch.detached,
+          },
           event,
         ),
       );
-      return stopped
+      return stopped && !result.ok && !result.uncertain
         ? { ok: false, requeue: true, message: "房间已停止，排队消息尚未发送。" }
         : result;
     } catch (error) {
@@ -117,15 +120,18 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
   const queue = new MobileTurnQueueHost({
     remote,
     uploads: effects.uploads,
+    roomReceipts: rooms.manager,
     isSessionBusy: () => false,
     isSessionAuthorized: () => false,
     captureSession: async () => undefined,
     room: (id) => {
       const room = rooms.manager.getRoom(id);
+      const mode = rooms.manager.effectiveMode(id);
       return (
         room && {
           observing: room.linkedSessionMode === "observe-only",
-          mode: rooms.manager.effectiveMode(id),
+          mode,
+          authority: roomInputAuthority(room, mode),
           busy: rooms.manager.isExecutionBusy(id),
         }
       );
@@ -137,10 +143,13 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
     beforeClose: (roomId) => queue.pauseForStop({ kind: "room", roomId }),
   });
   return {
-    async handle(event: AuthenticatedMobileClientEvent, signal: AbortSignal) {
+    async handle(event: AuthenticatedRoomPhoneEvent, signal: AbortSignal) {
       const { deviceId, viewerId } = event;
       if (!deviceId || !viewerId || !isRoomPhoneEvent(event))
         throw Error("Unauthenticated room command");
+      const stopped = event.type === "room.send" ? queue.roomStopped(event.roomId) : undefined;
+      const assertTarget =
+        event.type === "room.send" ? queue.captureRoomTarget(event.roomId) : undefined;
       try {
         await effects.authorize(deviceId, viewerId);
       } catch (error) {
@@ -148,6 +157,7 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
         // the phone only as an uncorrelated "Client event failed".
         const requestId =
           event.type === "room.create" ||
+          event.type === "room.itemDetail" ||
           event.type === "ccRoom.openSession" ||
           event.type === "ccRoom.takeOver"
             ? event.requestId
@@ -179,7 +189,11 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
         event.type === "ccRoom.unsubscribeTranscript"
       )
         rooms.modes.cancelRequester(mobileRoomModeRequesterKey(viewerId));
-      if (queue.control(event) || (await queue.submit(event))) return;
+      if (
+        queue.control(event) ||
+        (await queue.submit(event, stopped && { stopped, authorize, assertTarget }))
+      )
+        return;
       current();
       queue.before(event);
       if (event.type === "room.create") {
@@ -223,11 +237,21 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
         if (event.type === "ccRoom.subscribeTranscript") return subscribed;
         // Native re-subscribes this view after a Host restart, like a subscribe.
         if (event.type === "ccRoom.openSession" && watched) return { transcriptRoomId: watched };
-      } else
+      } else {
         await handleRoomEvent(
-          { ...ctx, beforePhysicalSubmit: current, authorizeSubmit: authorize },
+          {
+            ...ctx,
+            assertInputTarget: assertTarget,
+            beforePhysicalSubmit: () => {
+              current();
+              if (stopped?.()) throw Error("房间已停止，这条消息尚未发送。");
+              assertTarget?.();
+            },
+            authorizeSubmit: authorize,
+          },
           event,
         );
+      }
     },
     presence: (online: string[]) => {
       devices = online;

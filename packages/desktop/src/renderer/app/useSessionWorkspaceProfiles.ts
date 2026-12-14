@@ -6,6 +6,8 @@ export interface SessionWorkspaceProfile {
   label: string;
   description?: string;
   active?: boolean;
+  /** Locally approved execution preference (imported hints never appear here). */
+  runtime?: import("../../shared/session-execution-model").ProfileRuntimePreference;
 }
 
 interface Options {
@@ -46,6 +48,7 @@ export function useSessionWorkspaceProfiles({
             label: profile.label,
             description: profile.description,
             ...(profile.active ? { active: true } : {}),
+            ...(profile.runtime ? { runtime: profile.runtime } : {}),
           })),
         });
       })

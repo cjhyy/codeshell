@@ -12,8 +12,8 @@
  * subsequence fuzzy filter scored by match position + filename hit.
  */
 import { spawn } from "node:child_process";
-import { readdir, stat } from "node:fs/promises";
-import { join, relative, sep, basename } from "node:path";
+import { sep, basename } from "node:path";
+import { createWorkspaceFileScope } from "@cjhyy/code-shell-host/workspace-files";
 
 export interface FileSearchHit {
   /** Path relative to cwd (forward-slashes). */
@@ -124,54 +124,43 @@ const IGNORE_DIRS = new Set([
 ]);
 const MAX_WALK_ENTRIES = 20_000;
 
-async function listViaWalk(cwd: string): Promise<SearchEntry[]> {
-  const found: SearchEntry[] = [];
-  async function walk(dir: string): Promise<void> {
-    if (found.length >= MAX_WALK_ENTRIES) return;
-    let entries: import("node:fs").Dirent[];
-    try {
-      entries = await readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (found.length >= MAX_WALK_ENTRIES) return;
-      if (entry.name.startsWith(".") && entry.name !== ".env") {
-        // skip dotfiles/dirs except .env-style which users do mention
-        if (entry.isDirectory()) continue;
-      }
-      if (IGNORE_DIRS.has(entry.name)) continue;
-      const full = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        found.push({ path: normalize(relative(cwd, full)), kind: "dir" });
-        await walk(full);
-      } else if (entry.isFile()) {
-        found.push({ path: normalize(relative(cwd, full)), kind: "file" });
-      }
-    }
-  }
-  await walk(cwd);
-  return found;
-}
-
-async function loadFileList(cwd: string): Promise<SearchEntry[]> {
+async function loadFileList(cwd: string, signal?: AbortSignal): Promise<SearchEntry[]> {
+  signal?.throwIfAborted();
   const now = Date.now();
   const cached = cache.get(cwd);
   if (cached && now - cached.fetchedAt < CACHE_TTL_MS) return cached.entries;
 
-  // git ls-files is the fast path; both tracked and untracked-not-ignored.
-  let entries = await listViaGit(cwd);
-  if (!entries) {
-    try {
-      const st = await stat(cwd);
-      if (!st.isDirectory()) return [];
-    } catch {
-      return [];
+  const workspace = createWorkspaceFileScope(cwd, { searchOnlyAncestors: true });
+  try {
+    const root = await workspace.locate("");
+    // Git returns index names, including tracked links and missing files. Verify
+    // the workspace around that enumeration without dereferencing its results.
+    const git = await listViaGit(root.path);
+    signal?.throwIfAborted();
+    let entries: SearchEntry[];
+    if (git) {
+      entries = git;
+      await root.verify();
+    } else {
+      const scanned = await root.scanTree({
+        maxEntries: MAX_WALK_ENTRIES,
+        signal,
+        allowEntry: ({ name, kind }) =>
+          !IGNORE_DIRS.has(name) &&
+          (kind !== "directory" || !name.startsWith(".") || name === ".env"),
+      });
+      entries = scanned.map(({ path, kind }) => ({
+        path,
+        kind: kind === "directory" ? "dir" : "file",
+      }));
     }
-    entries = await listViaWalk(cwd);
+    signal?.throwIfAborted();
+    cache.set(cwd, { entries, fetchedAt: now });
+    return entries;
+  } catch {
+    signal?.throwIfAborted();
+    return [];
   }
-  cache.set(cwd, { entries, fetchedAt: now });
-  return entries;
 }
 
 /**
@@ -233,9 +222,13 @@ export async function searchProjectFiles(
     .map(({ hit }) => hit);
 }
 
-export async function searchFiles(cwd: string, query: string): Promise<FileSearchHit[]> {
+export async function searchFiles(
+  cwd: string,
+  query: string,
+  signal?: AbortSignal,
+): Promise<FileSearchHit[]> {
   if (!cwd || typeof cwd !== "string") return [];
-  const entries = await loadFileList(cwd);
+  const entries = await loadFileList(cwd, signal);
   const q = query.trim();
   const scored: { entry: SearchEntry; score: number }[] = [];
   for (const entry of entries) {

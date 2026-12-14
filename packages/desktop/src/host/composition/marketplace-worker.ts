@@ -1,5 +1,7 @@
 import {
   approvePlugin,
+  setNativePluginCoreCapability,
+  setNativePluginHostCapability,
   revokePlugin,
   approvePluginHooks,
   revokePluginHooks,
@@ -32,6 +34,23 @@ function assertOpen(): void {
 }
 
 const handlers: Handlers = {
+  "plugins/nativeCapability": (decision, claim) => {
+    const write = { expectedDigest: decision.expectedDigest, beforeCommit: claim };
+    if (decision.scope === "core")
+      setNativePluginCoreCapability(
+        decision.installKey,
+        decision.capability,
+        decision.grant,
+        write,
+      );
+    else
+      setNativePluginHostCapability(
+        decision.installKey,
+        decision.capability,
+        decision.grant,
+        write,
+      );
+  },
   "plugins/approve": ({ installKey }, claim) => approvePlugin(installKey, claim),
   "plugins/revoke": ({ installKey }, claim) => revokePlugin(installKey, claim),
   "plugins/approveHooks": ({ installKey }, claim) => approvePluginHooks(installKey, claim),

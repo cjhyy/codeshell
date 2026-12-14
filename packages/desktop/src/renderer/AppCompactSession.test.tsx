@@ -228,7 +228,12 @@ function installCodeshellStub(): void {
     subscribeSession: async () => ({ entries: [], nextSeq: 0 }),
     goalGet: async () => ({ goal: null }),
     listRuns: async () => [],
-    listDiskSessions: async () => ({ sessions: [], nextCursor: null }),
+    listDiskSessions: async (opts) => ({
+      sessions: opts?.sessionId
+        ? [{ id: opts.sessionId, provider: "openai", modelConnectionId: opts.sessionId === "engine-old" ? "old-model" : "default-model" } as any]
+        : [],
+      nextCursor: null,
+    }),
     onStreamEvent: () => unsubscribe,
     onAutomationSession: () => unsubscribe,
     onMobileSession: () => unsubscribe,
@@ -340,10 +345,12 @@ describe("App compact session UI", () => {
       root?.unmount();
       await flushMicrotasks();
     });
-    localStorageMock.setItem(
-      "codeshell.overrides.model",
-      JSON.stringify({ "repoA::session-a": "codex/gpt-5.6-sol" }),
-    );
+    window.codeshell.listDiskSessions = async (opts) => ({
+      sessions: opts?.sessionId
+        ? [{ id: opts.sessionId, provider: "codex", model: "codex/gpt-5.6-sol" } as any]
+        : [],
+      nextCursor: null,
+    });
     root = createRoot(container!);
     await act(async () => {
       root?.render(<App />);

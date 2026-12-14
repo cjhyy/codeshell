@@ -27,20 +27,30 @@ export async function readTranscriptTail(
   transcriptPath: string,
   options: { maxBytes?: number } = {},
 ): Promise<DiskTranscriptEvent[]> {
-  const maxBytes = options.maxBytes ?? TAIL_BYTES;
+  return readTranscriptWindow(transcriptPath, options.maxBytes ?? TAIL_BYTES, false);
+}
+
+export function readTranscriptHead(transcriptPath: string): Promise<DiskTranscriptEvent[]> {
+  return readTranscriptWindow(transcriptPath, TAIL_BYTES, true);
+}
+
+/** Bounded, regular files directly inside an owned session directory. */
+export async function readSessionFileWindow(
+  path: string,
+  maxBytes: number,
+  mode: "head" | "tail" | "whole",
+): Promise<{ text: string; start: number; cutEnd: boolean } | null> {
   let handle: Awaited<ReturnType<typeof open>> | undefined;
-  let start: number;
-  let text: string;
   try {
-    const parent = dirname(transcriptPath);
+    const parent = dirname(path);
     const before = await lstat(parent);
-    if (!before.isDirectory()) return [];
+    if (!before.isDirectory()) return null;
     handle = await open(
-      transcriptPath,
+      path,
       constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
     );
     const opened = await handle.stat();
-    const [file, directory] = await Promise.all([lstat(transcriptPath), lstat(parent)]);
+    const [file, directory] = await Promise.all([lstat(path), lstat(parent)]);
     if (
       !file.isFile() ||
       !opened.isFile() ||
@@ -50,18 +60,41 @@ export async function readTranscriptTail(
       directory.dev !== before.dev ||
       directory.ino !== before.ino
     )
-      return [];
-    start = Math.max(0, opened.size - maxBytes);
-    const buffer = Buffer.alloc(opened.size - start);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
-    text = buffer.subarray(0, bytesRead).toString("utf-8");
+      return null;
+    const start = mode === "tail" ? Math.max(0, opened.size - maxBytes) : 0;
+    const cutEnd = mode !== "tail" && opened.size > maxBytes;
+    if (mode === "whole" && cutEnd) return { text: "", start, cutEnd };
+    const buffer = Buffer.alloc(Math.min(opened.size, maxBytes));
+    let offset = 0;
+    while (offset < buffer.length) {
+      const { bytesRead } = await handle.read(
+        buffer,
+        offset,
+        buffer.length - offset,
+        start + offset,
+      );
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    return { text: buffer.subarray(0, offset).toString("utf8"), start, cutEnd };
   } catch {
-    return [];
+    return null;
   } finally {
     await handle?.close();
   }
+}
+
+async function readTranscriptWindow(
+  transcriptPath: string,
+  maxBytes: number,
+  head: boolean,
+): Promise<DiskTranscriptEvent[]> {
+  const window = await readSessionFileWindow(transcriptPath, maxBytes, head ? "head" : "tail");
+  if (!window) return [];
+  const { text, start, cutEnd } = window;
   const lines = text.split("\n");
   if (start > 0) lines.shift();
+  if (cutEnd) lines.pop();
   const events: DiskTranscriptEvent[] = [];
   for (const raw of lines) {
     const line = raw.trim();

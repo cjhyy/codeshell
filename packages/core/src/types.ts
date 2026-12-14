@@ -8,6 +8,7 @@ import type { ProtocolStreamObservation, StreamEventMetadata } from "./protocol/
 import type { TurnDiffSnapshot } from "./session/turn-diff-types.js";
 export type { TurnDiffFile, TurnDiffSnapshot } from "./session/turn-diff-types.js";
 import type { GoalConfig, GoalLifecycleV1, GoalTerminal } from "./goal/lifecycle.js";
+import type { ProfileChoice } from "./session/profile-choice.js";
 
 export interface SubAgentWorktree {
   root: string;
@@ -295,6 +296,8 @@ export type TranscriptEventType =
   // added to model context; duplicate submits replay the original EngineResult
   // instead of returning a synthetic empty response.
   | "run_result"
+  /** Host receipt for a logical external run, anchored to its accepted user event. */
+  | "external_run_result"
   | "run_input_admitted"
   | "goal_progress"
   // User interrupted the in-flight turn (pressed Stop). Persisted so a resume
@@ -406,7 +409,9 @@ export interface SessionState {
   sessionId: string;
   /** Durable local classification. Missing on legacy state and normalized to `work`. */
   kind?: SessionKind;
-  /** Durable per-session digital-human binding. It overrides the Workspace default profile. */
+  /** Durable session choice. Legacy states may have only a named workspaceProfile. */
+  profileChoice?: ProfileChoice;
+  /** Legacy name for a session-bound digital human. */
   workspaceProfile?: string;
   /**
    * Standing brief for this Session, injected as system context on every run.
@@ -435,6 +440,8 @@ export interface SessionState {
   startedAt: number;
   model: string;
   provider: string;
+  /** Desktop's last negotiated ACP binding, including evidence if its sidecar is lost. */
+  externalAcpBinding?: { runtimeId: string; cwd: string; sessionIdDigest: string };
   /** Explicit configured text connection for this Session; never inferred from model labels. */
   modelConnectionId?: string;
   /**
@@ -462,8 +469,25 @@ export interface SessionState {
   lastModelStop?: TurnOutcome["modelStop"];
   /** Time of the most recent run or status transition; metadata edits keep it stable. */
   runActivityAt?: number;
+  /** Creation proof for admitted v2 workbench Sessions. Old state has no receipt. */
+  sessionV2CreatedAt?: number;
   /** Current run's durable user-message identity; optional on historical state. */
   runId?: string;
+  /** Host checkpoint for accepting a recorded external Goal reply. */
+  externalGoalReply?: {
+    /** Canonical transcript event for the reply, also its public turn ID. */
+    runId: string;
+    /** A live reply was first recorded inside this preceding run's journal. */
+    sourceRunId?: string;
+    operationId: string;
+    questionDigest: string;
+    inputDigest: string;
+    deviceId?: string;
+    decision?: "Agree" | "Disagree";
+    /** Journal head before the input/start pair, for cold verification. */
+    after?: string;
+    phase: "recording" | "accepted" | "delivered";
+  };
   runPermissionProfile?: import("./session/run-permission-profile.js").RunPermissionProfile;
   /** Sticky recovery barrier after an output persistence/budget failure. */
   outputRecoveryIncomplete?: boolean;
@@ -797,6 +821,8 @@ export interface TurnOutcome {
 export type StreamEvent = StreamEventMetadata & StreamEventPayload;
 
 type UserMessageDisplayPayload = {
+  /** Host-only attachment custody. Remote Item projection omits storage names and digests. */
+  historyAttachments?: import("./session/history-attachments.js").HistoryAttachmentInput;
   /** Journal replay projection. Image bytes remain in the canonical input. */
   transcriptMessage?: {
     cwd?: string;
@@ -826,6 +852,8 @@ type StreamEventPayload =
   | {
       type: "session_started";
       sessionId: string;
+      /** Creation receipt emitted only by the run that created a durable project session. */
+      createdSessionAt?: number;
       /** Persisted run identity replaced when this run opened the session. */
       previousRunId?: string;
       /** Start of the whole logical submission, before run preparation. */

@@ -10,7 +10,7 @@ import type {
   LinkedSessionTarget,
   RoomKind,
   RoomPermissionMode,
-} from "@cjhyy/code-shell-server/mobile-remote";
+} from "@cjhyy/code-shell-host/external-rooms";
 
 const MAX_CLAUDE_IDENTITY_BYTES = 256 * 1024;
 /** How far back from a transcript's end the last recorded mode is looked for. */

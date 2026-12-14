@@ -49,6 +49,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { SimpleSelect } from "@/components/ui/simple-select";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { StarterBaseCards, type StarterBaseChoice } from "./StarterBaseCards";
+import type { RuntimeBase } from "../../shared/profile-runtime-bases";
+import type { ProfileRuntimePreference } from "../../shared/session-execution-model";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -99,6 +102,11 @@ interface Props {
    * profile that no longer exists.
    */
   onProfileDeleted?: (name: string) => void;
+  /** DK-25: bases from the model picker's directory snapshot. */
+  starterBases?: readonly RuntimeBase[];
+  /** Start a no-digital-human Session on a base (real create path; writes no profile). */
+  onStartWithBase?: (choice: StarterBaseChoice) => void | Promise<void>;
+  onRefreshStarterBases?: () => void;
 }
 
 export interface DigitalHumanDeleteRequest {
@@ -135,6 +143,9 @@ export function DigitalHumansView({
   confirmDelete,
   onOpenSettings,
   onProfileDeleted,
+  starterBases,
+  onStartWithBase,
+  onRefreshStarterBases,
 }: Props) {
   const { t } = useT();
   const toast = useToast();
@@ -158,7 +169,10 @@ export function DigitalHumansView({
   const [marketKind, setMarketKind] = React.useState<MarketKind>("single");
   const [detail, setDetail] = React.useState<DigitalHumanDetail | null>(null);
   const [teamEditor, setTeamEditor] = React.useState<{ team?: DigitalHumanTeam } | null>(null);
-  const [editor, setEditor] = React.useState<{ profile?: DigitalHumanProfileEntry } | null>(null);
+  const [editor, setEditor] = React.useState<{
+    profile?: DigitalHumanProfileEntry;
+    runtime?: ProfileRuntimePreference;
+  } | null>(null);
   const [memoryProfile, setMemoryProfile] = React.useState<DigitalHumanProfileEntry | null>(null);
   const editorOpener = React.useRef<HTMLButtonElement | null>(null);
   const memoryOpener = React.useRef<HTMLButtonElement | null>(null);
@@ -1035,6 +1049,18 @@ export function DigitalHumansView({
                 </TabsContent>
 
                 <TabsContent value="mine" className="mt-0">
+                  {starterBases && onStartWithBase && (
+                    <StarterBaseCards
+                      bases={starterBases}
+                      disabled={selectionBusy}
+                      onDirectUse={onStartWithBase}
+                      onRefresh={onRefreshStarterBases}
+                      onWrap={({ base, model }) => {
+                        editorOpener.current = null;
+                        setEditor({ runtime: model ? { id: base.id, model } : { id: base.id } });
+                      }}
+                    />
+                  )}
                   {profiles.length === 0 ? (
                     <LibraryEmptyState
                       onCreate={(opener) => {
@@ -1167,6 +1193,8 @@ export function DigitalHumansView({
         open={editor !== null}
         opener={editorOpener.current}
         profile={editor?.profile}
+        initialRuntime={editor?.runtime}
+        runtimeBases={starterBases}
         existingIds={profiles.map((profile) => profile.name)}
         skills={availableSkills.filter((skill) => skill.source !== "project")}
         projectSkills={availableSkills.filter((skill) => skill.source === "project")}

@@ -4,7 +4,6 @@ import type { BrowserActionRequest } from "../browser-driver/automation-host.js"
 
 const passive = new Set([
   "listTabs",
-  "requestPanelAccess",
   "waitForLoad",
   "requestTakeover",
   "resumeControl",

@@ -9,7 +9,7 @@
  *
  *   browser_observe  — observe the page: snapshot (a11y elements) / read (text) /
  *                      extract (link+image+video URLs). [+ image/vision in P4]
- *   browser_act      — interact: click / type / select / press_key / hover /
+ *   browser_act      — interact: click / set_value / type_text / select / press_key / hover /
  *                      scroll / wait / list_tabs / switch_tab (action-dispatched).
  *   browser_navigate — load a URL (high-frequency, kept standalone).
  *
@@ -356,6 +356,29 @@ function tabPlacementLabel(tab: BrowserTab): string {
 // browser_act — interact with the page (action-dispatched)
 // ════════════════════════════════════════════════════════════════════════════
 
+const BROWSER_ACT_ACTIONS = [
+  "click",
+  "download",
+  "download_status",
+  "wait_download",
+  "cancel_download",
+  "upload",
+  "accept_dialog",
+  "dismiss_dialog",
+  "set_value",
+  "type_text",
+  "steps",
+  "select",
+  "press_key",
+  "hover",
+  "scroll",
+  "wait",
+  "request_takeover",
+  "resume_control",
+  "list_tabs",
+  "switch_tab",
+];
+
 export const browserActToolDef: ToolDefinition = {
   name: "browser_act",
   description:
@@ -369,7 +392,8 @@ export const browserActToolDef: ToolDefinition = {
     "- download {ref}: start a host-owned download. Small files return a path. A running receipt includes the id and bytes. Continue other work; a background result arrives on completion.\n" +
     "- download_status / wait_download / cancel_download {downloadId}: check, briefly wait for, or cancel this session’s transfer.\n" +
     "- set_value {ref, text}: replace the whole value of an input or editable field " +
-    "(focuses first). `type` is the same action under its older name.\n" +
+    "(focuses first).\n" +
+    "- type_text {ref, text}: insert literal text at the selection in an editable field.\n" +
     "- select {ref, value}: choose an option in a NATIVE <select> (value = option " +
     "value or visible text). Custom dropdowns: click to expand, then click the option.\n" +
     "- press_key {key, ref?}: press a key/combo (Enter, Tab, Escape, ArrowDown, " +
@@ -401,29 +425,7 @@ export const browserActToolDef: ToolDefinition = {
     properties: {
       action: {
         type: "string",
-        enum: [
-          "click",
-          "download",
-          "download_status",
-          "wait_download",
-          "cancel_download",
-          "upload",
-          "accept_dialog",
-          "dismiss_dialog",
-          "set_value",
-          "type_text",
-          "steps",
-          "type",
-          "select",
-          "press_key",
-          "hover",
-          "scroll",
-          "wait",
-          "request_takeover",
-          "resume_control",
-          "list_tabs",
-          "switch_tab",
-        ],
+        enum: BROWSER_ACT_ACTIONS,
         description: "The interaction to perform",
       },
       ref: {
@@ -500,6 +502,7 @@ export async function browserActTool(
   const b = bridge(ctx);
   if (!b) return NO_BROWSER;
   const action = args.action as string;
+  if (!BROWSER_ACT_ACTIONS.includes(action)) return `Error: unknown action "${action}"`;
   const ref = args.ref as string | undefined;
   const tabId = args.tabId as string | undefined;
 
@@ -613,15 +616,6 @@ export async function browserActTool(
         return "Error: invalid handoff reason";
       return requestBrowserTakeover(b, ctx?.sessionId, reason);
     }
-    case "request_panel_access": {
-      if (!b.requestPanelAccess) {
-        return "Error: this host has no BrowserPanel to grant";
-      }
-      const r = await b.requestPanelAccess();
-      return r.ok
-        ? `BrowserPanel tab granted${r.detail ? ` — ${r.detail}` : ""}. Take a new snapshot before acting.`
-        : `Error: ${r.detail ?? "the BrowserPanel tab was not granted"}`;
-    }
     case "list_tabs": {
       const tabs = await b.listTabs();
       if (tabs.length === 0) return "(no open browser tabs)";
@@ -649,9 +643,7 @@ export async function browserActTool(
       if (r.ok) return `Clicked ${ref}${r.detail ? ` — ${r.detail}` : ""}`;
       return r.staleRef ? STALE(ref) : browserFailure(r, "click failed", true);
     }
-    case "set_value":
-    case "type": {
-      // One action, two names: the driver replaces the field's whole value.
+    case "set_value": {
       const text = args.text;
       if (!ref) return `Error: ref is required for ${action}`;
       if (typeof text !== "string") return `Error: text is required for ${action}`;

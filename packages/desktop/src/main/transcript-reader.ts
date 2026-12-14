@@ -1,5 +1,6 @@
 import {
   isContextEvent,
+  readOutputJournal,
   sanitizeExternalChangedFilesProvenance,
   splitAttachmentReferences,
 } from "@cjhyy/code-shell-core/internal";
@@ -12,11 +13,19 @@ import {
  * TranscriptEvent shape: packages/core/src/types.ts:84-90.
  * StreamEvent shapes:     packages/core/src/types.ts:241-271.
  */
-import { sessionsRoot, type ContentBlock, type TurnDiffSnapshot } from "@cjhyy/code-shell-core";
+import {
+  SessionManager,
+  sessionsRoot,
+  type ContentBlock,
+  type StreamEvent,
+  type ToolResult,
+  type TurnDiffSnapshot,
+} from "@cjhyy/code-shell-core";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { FoldItem } from "../preload/types";
 import { replayedGoalQuestionDetail, type GoalQuestionDetail } from "../shared/goal-questions.js";
+import { externalRunTerminal } from "./external-runtime-receipt.js";
 
 interface TranscriptEvent {
   id: string;
@@ -24,6 +33,21 @@ interface TranscriptEvent {
   timestamp?: number;
   turnNumber: number;
   data: Record<string, unknown>;
+}
+
+function readBlockingQuestion(data: Record<string, unknown>): ToolResult["question"] {
+  if (data.toolName !== "AskUserQuestion" || !data.question || typeof data.question !== "object")
+    return undefined;
+  const { status, answer } = data.question as Record<string, unknown>;
+  if (
+    status === "answered" &&
+    typeof answer === "string" &&
+    answer.trim() &&
+    answer === data.result
+  )
+    return { status, answer };
+  if (status === "timed_out" || status === "cancelled" || status === "skipped") return { status };
+  return undefined;
 }
 
 /** Persisted data is untrusted; reject malformed snapshots as a unit. */
@@ -344,8 +368,51 @@ function imageBlockCount(content: unknown): number {
 const AUTO_COMPACTIONS = ["summary", "snip", "window", "emergency"] as const;
 type AutoCompaction = (typeof AUTO_COMPACTIONS)[number];
 
-export function transcriptToFoldItems(jsonl: string): FoldItem[] {
+type Terminal = Extract<StreamEvent, { type: "turn_complete" }>;
+
+export function transcriptToFoldItems(
+  jsonl: string,
+  options: {
+    persistedIncompleteRunId?: string;
+    journalRun?: (turnId: string) => { terminal?: Terminal } | undefined;
+    journalIdentityLost?: () => boolean;
+  } = {},
+): FoldItem[] {
   const items: FoldItem[] = [];
+  let externalTurnId: string | undefined;
+  let lastExternalTerminal: string | undefined;
+  let turnId: string | undefined;
+  let clientMessageId: string | undefined;
+  let nativeRequest = false;
+  let nativeTerminal = false;
+  let fallbackBoundary: number | undefined;
+  const appendBoundary = (timestamp?: number) => {
+    fallbackBoundary = items.length;
+    items.push({
+      kind: "stream",
+      event: {
+        type: "turn_complete",
+        reason:
+          !nativeRequest && options.journalIdentityLost?.() ? "replay_incomplete" : "completed",
+      },
+      timestamp,
+    });
+  };
+  const finishExternal = (timestamp?: number) => {
+    if (!externalTurnId) return;
+    if (fallbackBoundary !== undefined) items.splice(fallbackBoundary, 1);
+    items.push({
+      kind: "stream",
+      event: options.journalRun?.(externalTurnId)?.terminal ?? {
+        type: "turn_complete",
+        reason: "replay_incomplete",
+      },
+      timestamp,
+    });
+    lastExternalTerminal = externalTurnId;
+    externalTurnId = undefined;
+    fallbackBoundary = undefined;
+  };
   // Current turn boundaries follow the model response. Older transcripts could
   // write a boundary before that response, so close any trailing content once
   // more at EOF to keep its completion/footer at the real end.
@@ -398,6 +465,7 @@ export function transcriptToFoldItems(jsonl: string): FoldItem[] {
     // replay can stamp the original createdAt/doneAt (proper "asked at / answered
     // at / elapsed") instead of leaving them blank (which read as 0s elapsed).
     const ts = typeof ev.timestamp === "number" ? ev.timestamp : undefined;
+    const previousTs = lastTs;
     if (ts !== undefined) lastTs = ts;
     if (ev.type === "turn_boundary") {
       sawBoundary = true;
@@ -406,7 +474,9 @@ export function transcriptToFoldItems(jsonl: string): FoldItem[] {
       if (d.role === "assistant") pendingContentAfterBoundary = true;
       else if (
         d.role === "user" &&
-        ((!d.steerId && d.injected !== true) ||
+        d.source !== "goal-control" &&
+        (d.externalRuntimeSubmission ||
+          (!d.steerId && d.injected !== true) ||
           (d.injected === true &&
             typeof d.clientMessageId === "string" &&
             d.clientMessageId.trim()))
@@ -415,6 +485,21 @@ export function transcriptToFoldItems(jsonl: string): FoldItem[] {
         // In particular, a crash after input persistence must not manufacture
         // an instantaneous successful completion at that user's timestamp.
         pendingContentAfterBoundary = false;
+        finishExternal(previousTs);
+        turnId = ev.id || undefined;
+        clientMessageId = typeof d.clientMessageId === "string" ? d.clientMessageId : undefined;
+        nativeRequest = false;
+        nativeTerminal = false;
+        fallbackBoundary = undefined;
+        const journal = ev.id ? options.journalRun?.(ev.id) : undefined;
+        if (
+          ev.id &&
+          (d.externalRuntimeSubmission ||
+            journal?.terminal ||
+            (!d.pendingRunInput && (journal || ev.id === options.persistedIncompleteRunId)))
+        ) {
+          externalTurnId = ev.id;
+        }
       }
     } else if (ev.type === "tool_use" || ev.type === "tool_result") {
       pendingContentAfterBoundary = true;
@@ -543,7 +628,8 @@ export function transcriptToFoldItems(jsonl: string): FoldItem[] {
         }
         break;
       }
-      case "tool_result":
+      case "tool_result": {
+        const question = readBlockingQuestion(d);
         items.push({
           kind: "stream",
           event: {
@@ -554,6 +640,7 @@ export function transcriptToFoldItems(jsonl: string): FoldItem[] {
               result: d.result as string | undefined,
               error: d.error as string | undefined,
               isError: d.isError as boolean | undefined,
+              ...(question ? { question } : {}),
               ...(Array.isArray(d.contentBlocks)
                 ? {
                     contentBlocks: d.contentBlocks.filter(
@@ -567,6 +654,7 @@ export function transcriptToFoldItems(jsonl: string): FoldItem[] {
           timestamp: ts,
         });
         break;
+      }
       case "subagent": {
         // Sub-agent spawn anchor → rebuild its card. We emit agent_start here
         // (sync, from the anchor); the async getSessionTranscript post-pass
@@ -633,12 +721,58 @@ export function transcriptToFoldItems(jsonl: string): FoldItem[] {
         break;
       }
       case "turn_boundary":
-        items.push({
-          kind: "stream",
-          event: { type: "turn_complete", reason: "completed" },
-          timestamp: ts,
-        });
+        if (!externalTurnId && !nativeTerminal) appendBoundary(ts);
         break;
+      case "model_request_boundary":
+        if (turnId && d.version === 1 && typeof d.logicalCallId === "string") nativeRequest = true;
+        break;
+      case "run_result": {
+        // An exported native run may have a receipt even when it never wrote a boundary.
+        if (
+          nativeTerminal ||
+          !turnId ||
+          externalTurnId ||
+          lastExternalTerminal === turnId ||
+          !clientMessageId ||
+          d.clientMessageId !== clientMessageId ||
+          !options.journalIdentityLost?.()
+        )
+          break;
+        const result = d.result as Record<string, unknown> | undefined;
+        if (
+          !result ||
+          (result.runId !== turnId &&
+            (result.runId !== undefined || fallbackBoundary === undefined))
+        )
+          break;
+        const terminal = externalRunTerminal(result);
+        if (!terminal) break;
+        const item: FoldItem = { kind: "stream", event: terminal, timestamp: ts };
+        if (fallbackBoundary === undefined) items.push(item);
+        else items[fallbackBoundary] = item;
+        fallbackBoundary = undefined;
+        nativeTerminal = true;
+        pendingContentAfterBoundary = false;
+        break;
+      }
+      case "external_run_result": {
+        const terminal = d.version === 1 && externalRunTerminal(d);
+        if (
+          terminal &&
+          typeof d.turnId === "string" &&
+          d.turnId !== lastExternalTerminal &&
+          (!turnId || (externalTurnId ?? turnId) === d.turnId)
+        ) {
+          const item: FoldItem = { kind: "stream", event: terminal, timestamp: ts };
+          if (!externalTurnId && fallbackBoundary !== undefined) items[fallbackBoundary] = item;
+          else items.push(item);
+          lastExternalTerminal = d.turnId;
+          externalTurnId = undefined;
+          fallbackBoundary = undefined;
+          pendingContentAfterBoundary = false;
+        }
+        break;
+      }
       case "context_checkpoint":
         // Checkpoints carry model replay snapshots, never user-facing chat.
         // Restore only the boundary marker when hydrating desktop/mobile.
@@ -719,6 +853,10 @@ export function transcriptToFoldItems(jsonl: string): FoldItem[] {
         break;
       }
       case "error":
+        // Older recorders tagged external errors even before per-run receipts.
+        // The error proves attribution. A later verified terminal owns the reason.
+        if (d.source === "external-runtime" && turnId && turnId !== lastExternalTerminal)
+          externalTurnId ??= turnId;
         items.push({
           kind: "stream",
           event: { type: "error", error: String(d.error ?? "error") },
@@ -751,21 +889,49 @@ export function transcriptToFoldItems(jsonl: string): FoldItem[] {
       // session lifecycle events with no renderer representation are ignored.
     }
     if (items.length > MAX_FOLD_ITEMS * 2) {
-      items.splice(0, items.length - MAX_FOLD_ITEMS);
+      const discarded = items.length - MAX_FOLD_ITEMS;
+      items.splice(0, discarded);
+      fallbackBoundary =
+        fallbackBoundary !== undefined && fallbackBoundary >= discarded
+          ? fallbackBoundary - discarded
+          : undefined;
     }
   }
   // Close the final turn if its content (the trailing summary message and any
   // late tools) arrived after the last turn_boundary. Without this the last
   // turn never gets a turn_complete, so its files_changed card stays pinned
   // before the closing summary text instead of at the turn's end.
-  if (sawBoundary && pendingContentAfterBoundary) {
-    items.push({
-      kind: "stream",
-      event: { type: "turn_complete", reason: "completed" },
-      timestamp: lastTs,
-    });
-  }
+  if (externalTurnId) finishExternal(lastTs);
+  else if (!nativeTerminal && sawBoundary && pendingContentAfterBoundary) appendBoundary(lastTs);
   return items.slice(-MAX_FOLD_ITEMS);
+}
+
+function transcriptJournalRuns(baseDir: string, sessionId: string) {
+  const runs = new Map<string, { terminal?: Terminal }>();
+  let after: string | undefined;
+  let through: string | undefined;
+  let identityLost = false;
+  for (let page = 0; page < 8; page++) {
+    const result = readOutputJournal(baseDir, sessionId, { after, through });
+    if (result.status !== "ok") {
+      identityLost = result.status === "cursor_invalid";
+      if (identityLost) runs.clear();
+      break;
+    }
+    for (const { runId, event } of result.frames) {
+      if (!runId) continue;
+      const run = runs.get(runId) ?? {};
+      runs.set(runId, run);
+      if (event?.type === "turn_complete" && !event.agentId) {
+        const terminal = externalRunTerminal(event);
+        if (terminal && !run.terminal) run.terminal = terminal;
+      }
+    }
+    if (result.complete || !result.next || result.next === after) break;
+    after = result.next;
+    through = result.through;
+  }
+  return { runs, identityLost };
 }
 
 /**
@@ -814,7 +980,20 @@ export async function getSessionTranscriptPage(
     const source = await resolveTranscriptSource(sessionId, baseDir);
     if (!source) return { items: [], loadedBytes: 0, hasMore: false };
     const page = await readTranscriptWindow(source, maxBytes);
-    const items = await enrichSubagentCards(transcriptToFoldItems(page.text), baseDir);
+    const state = SessionManager.readSessionState(sessionId, baseDir);
+    // Starting or selecting a provider can update state.provider before it owns any input.
+    const persistedIncompleteRunId =
+      state?.status === "replay_incomplete" ? state.runId : undefined;
+    let runs: ReturnType<typeof transcriptJournalRuns> | undefined;
+    const journal = () => (runs ??= transcriptJournalRuns(baseDir, sessionId));
+    const items = await enrichSubagentCards(
+      transcriptToFoldItems(page.text, {
+        persistedIncompleteRunId,
+        journalRun: (id) => journal().runs.get(id),
+        journalIdentityLost: () => journal().identityLost,
+      }),
+      baseDir,
+    );
     return { items, loadedBytes: page.loadedBytes, hasMore: page.hasMore };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {

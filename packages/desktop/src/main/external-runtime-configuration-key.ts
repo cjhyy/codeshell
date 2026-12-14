@@ -15,6 +15,7 @@ export function externalRuntimeRoutingKey(
   hostToolsEnabled: boolean,
 ): string {
   return JSON.stringify({
+    runtimeId: request.runtimeId ?? request.kind,
     kind: request.kind,
     cwd: request.cwd,
     mainRoot: request.mainRoot ?? request.cwd,

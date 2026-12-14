@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { CodexDiscoveredModel } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import { externalRuntimeModelEntries } from "../shared/external-runtime-models.js";
+import { externalRuntimeModelEntries } from "../main/__fixtures__/external-runtime-models.js";
 import type { RuntimeAvailability } from "./external-runtime-availability.js";
 import { ExternalRuntimeModelService } from "./external-runtime-model-service.js";
 
@@ -21,7 +21,7 @@ describe("external runtime model discovery cache", () => {
     const service = new ExternalRuntimeModelService({
       isEnabled: () => true,
       probe: () => installed,
-      discoverCodex: async (options) => {
+      discover: async (options) => {
         command = options?.command;
         return [
           {
@@ -41,8 +41,7 @@ describe("external runtime model discovery cache", () => {
       label: "Codex · Future Model",
       kind: "codex",
       provider: "codex",
-      // Older CLIs omit inputModalities: Codex models accept images by default.
-      supportsVision: true,
+      supportsVision: false,
     });
     expect(entries.find((entry) => entry.key === "codex/small-model")?.supportsVision).toBe(false);
     expect(entries.filter((entry) => entry.kind === "codex").map((entry) => entry.key)).toEqual([
@@ -64,7 +63,7 @@ describe("external runtime model discovery cache", () => {
         probed = pathValue;
         return installed;
       },
-      discoverCodex: async (options) => {
+      discover: async (options) => {
         inherited = options?.env?.PATH;
         return [futureModel];
       },
@@ -82,7 +81,7 @@ describe("external runtime model discovery cache", () => {
       isEnabled: () => true,
       probe: () => installed,
       now: () => now,
-      discoverCodex: () => {
+      discover: () => {
         calls++;
         return new Promise((done) => (resolve = done));
       },
@@ -104,6 +103,26 @@ describe("external runtime model discovery cache", () => {
     expect((await refreshed)[0]?.key).toBe("codex/newly-released-model");
   });
 
+  test("presentation reads reuse discovery results without starting a process even after expiry", async () => {
+    let now = 0;
+    let calls = 0;
+    const service = new ExternalRuntimeModelService({
+      isEnabled: () => true,
+      probe: () => installed,
+      now: () => now,
+      discover: async () => {
+        calls++;
+        return [futureModel];
+      },
+    });
+    expect(await service.list("/safe", true)).toEqual(externalRuntimeModelEntries(["codex", "claude-code"]));
+    expect(calls).toBe(0);
+    const discovered = await service.list("/safe");
+    now = FIVE_MINUTES + 1;
+    expect(await service.list("/safe", true)).toEqual(discovered);
+    expect(calls).toBe(1);
+  });
+
   test("falls back on first failure, throttles retries, and recovers later", async () => {
     let now = 0;
     let calls = 0;
@@ -111,7 +130,7 @@ describe("external runtime model discovery cache", () => {
       isEnabled: () => true,
       probe: () => installed,
       now: () => now,
-      discoverCodex: () => {
+      discover: () => {
         calls++;
         if (calls === 1) throw new Error("unsupported method");
         return Promise.resolve([futureModel]);
@@ -131,7 +150,7 @@ describe("external runtime model discovery cache", () => {
       isEnabled: () => true,
       probe: () => installed,
       now: () => now,
-      discoverCodex: async () => {
+      discover: async () => {
         if (now > 0) throw new Error("offline");
         return [futureModel];
       },
@@ -145,7 +164,7 @@ describe("external runtime model discovery cache", () => {
     const service = new ExternalRuntimeModelService({
       isEnabled: () => true,
       probe: () => installed,
-      discoverCodex: async () => [],
+      discover: async () => [],
     });
     expect(await service.list()).toEqual(externalRuntimeModelEntries(["claude-code"]));
   });
@@ -160,7 +179,7 @@ describe("external runtime model discovery cache", () => {
         probes++;
         return [{ kind: "claude-code", binary: "claude", path: "/runtime/claude" }];
       },
-      discoverCodex: async () => {
+      discover: async () => {
         discoveries++;
         return [futureModel];
       },
@@ -178,7 +197,7 @@ describe("external runtime model discovery cache", () => {
     const service = new ExternalRuntimeModelService({
       isEnabled: () => true,
       probe: () => [{ kind: "codex", binary: "codex", path: command }],
-      discoverCodex: async (options) => {
+      discover: async (options) => {
         commands.push(options!.command!);
         return [futureModel];
       },
@@ -189,13 +208,55 @@ describe("external runtime model discovery cache", () => {
     expect(commands).toEqual(["/first/codex", "/second/codex"]);
   });
 
+  test("a stale PATH response cannot replace the current catalog", async () => {
+    let finishOld!: (models: CodexDiscoveredModel[]) => void;
+    const service = new ExternalRuntimeModelService({
+      isEnabled: () => true,
+      probe: () => installed,
+      discover: async (options) =>
+        options?.env?.PATH === "/old" ? new Promise((done) => (finishOld = done)) : [futureModel],
+    });
+    const old = service.list("/old");
+    expect((await service.list("/new"))[0]?.key).toBe("codex/future-model");
+    finishOld([{ ...futureModel, model: "stale" }]);
+    expect(await old).toEqual([]);
+    expect((await service.list("/new"))[0]?.key).toBe("codex/future-model");
+  });
+
+  test("a configuration revision replaces pending discovery and its model facts", async () => {
+    let revision = "first";
+    let finishOld!: (models: CodexDiscoveredModel[]) => void;
+    let cancelled: AbortSignal | undefined;
+    const service = new ExternalRuntimeModelService({
+      isEnabled: () => true,
+      probe: () => installed,
+      revision: () => revision,
+      discover: (options) => {
+        if (revision === "first") {
+          cancelled = options?.signal;
+          return new Promise((done) => (finishOld = done));
+        }
+        return Promise.resolve([{ ...futureModel, supportsImages: false }]);
+      },
+    });
+    const old = service.list();
+    await Promise.resolve();
+    revision = "second";
+    expect((await service.list())[0]).toMatchObject({ supportsVision: false });
+    expect(cancelled?.aborted).toBe(true);
+    finishOld([{ ...futureModel, model: "stale", supportsImages: true }]);
+    expect(await old).toEqual([]);
+    expect(service.modelSupportsVision("future-model")).toBe(false);
+    expect(service.modelSupportsVision("stale")).toBeUndefined();
+  });
+
   test("disabling during discovery hides its eventual result", async () => {
     let enabled = true;
     let resolve!: (models: CodexDiscoveredModel[]) => void;
     const service = new ExternalRuntimeModelService({
       isEnabled: () => enabled,
       probe: () => installed,
-      discoverCodex: () => new Promise((done) => (resolve = done)),
+      discover: () => new Promise((done) => (resolve = done)),
     });
     const listing = service.list();
     await Promise.resolve();

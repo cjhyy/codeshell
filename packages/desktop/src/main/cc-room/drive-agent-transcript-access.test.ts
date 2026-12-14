@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readCodexRecentHistory } from "@cjhyy/code-shell-capability-coding/orchestration";
-import { RoomManager } from "@cjhyy/code-shell-server/mobile-remote";
+import { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
 import type { TaskInboxBackgroundEntry } from "../task-inbox/task-inbox-sources.js";
 import { requireRendererLinkedSessionPath } from "../renderer-project-path.js";
 import { DriveAgentTranscriptAccess } from "./drive-agent-transcript-access.js";

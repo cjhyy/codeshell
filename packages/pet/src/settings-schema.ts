@@ -23,6 +23,10 @@ const PET_MODEL_KEY = z
   .max(512)
   .refine((key) => key.trim() === key && !/[\u0000-\u001f\u007f]/u.test(key));
 
+// Preserve an invalid explicit selection as unavailable in parsed settings.
+// Null is the settings writer's deletion marker.
+const PET_MODEL_SETTING = PET_MODEL_KEY.nullish().catch("");
+
 const petPersonaFields = z
   .object({
     personality: z.string().max(2_000).optional().catch(undefined),
@@ -35,13 +39,12 @@ const petPersonaFields = z
 /** Mimi preferences stored under the existing top-level pet key. */
 export const PetSettingsSchema = z
   .object({
-    /**
-     * Show external Codex CLI/App sessions in the Pet global view. When off,
-     * the host does not scan or tail Codex session files at all. Default off.
-     */
-    showExternalCodexSessions: z.boolean().default(false),
-    /** Same, for external Claude Code CLI sessions. Default off. */
-    showExternalClaudeSessions: z.boolean().default(false),
+    /** Opt-in visibility keyed by canonical runtime ID. Absent entries are off. */
+    externalSessions: z
+      .object({
+        visible: z.record(z.string().regex(/^[a-z][a-z0-9-]{0,62}$/), z.boolean()).default({}),
+      })
+      .optional(),
     /**
      * Auto-extract durable memories + an event-journal entry from each closed
      * Mimi topic segment. When off, segment closure still archives the model
@@ -49,6 +52,7 @@ export const PetSettingsSchema = z
      * Default on.
      */
     memoryAutoExtract: z.boolean().default(true),
+    chatModelKey: PET_MODEL_SETTING,
     /**
      * Permission mode for Work Sessions Mimi delegates. "inherit" (the
      * default when absent) follows the owner's default Session mode, with
@@ -166,7 +170,7 @@ export const PetSettingsSchema = z
           .object({
             enabled: z.boolean().optional().catch(undefined),
             time: z.string().regex(PET_HH_MM).optional().catch(undefined),
-            modelKey: PET_MODEL_KEY.optional().catch(undefined),
+            modelKey: PET_MODEL_SETTING,
           })
           .optional()
           .catch(undefined),

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { loadPetChatModelKey, savePetChatModelKey } from "./petPreferences";
 
 function settingsBridge(seed?: unknown) {
-  let settings: Record<string, unknown> = seed ? { pet: { chatModelKey: seed } } : {};
+  let settings: Record<string, unknown> = seed === undefined ? {} : { pet: { chatModelKey: seed } };
   return {
     getSettings: async () => settings,
     updateSettings: async (_scope: "user", patch: Record<string, unknown>) => {
@@ -22,9 +22,13 @@ describe("Pet model preference", () => {
     expect(await loadPetChatModelKey(bridge)).toBeNull();
   });
 
-  test("rejects malformed persisted keys", async () => {
-    expect(await loadPetChatModelKey(settingsBridge("\u0000bad"))).toBeNull();
-    expect(await loadPetChatModelKey(settingsBridge(" padded "))).toBeNull();
+  test.each(["\u0000bad", " padded ", "", 42])("marks the persisted key %s unavailable", async (key) => {
+    const bridge = settingsBridge(key);
+    expect(await loadPetChatModelKey(bridge)).toBe("");
+    await expect(savePetChatModelKey(key as never, bridge)).rejects.toThrow();
+    expect(await loadPetChatModelKey(bridge)).toBe("");
+    await savePetChatModelKey(null, bridge);
+    expect(await loadPetChatModelKey(bridge)).toBeNull();
   });
 
   test("round-trips external runtime models as Mimi's explicit override", async () => {

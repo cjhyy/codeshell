@@ -73,8 +73,10 @@ test.each(["run", "compaction"])("delivers a queued follow-up when its backgroun
       setGoalOverrides: noop,
       modelOverrides: {},
       setModelOverrides: noop,
-      defaultActiveModelKey: null,
       quickChatDefaultModelKey: null,
+      workbenchModelRoute: (bucket) =>
+        bucket === A || bucket === B ? { key: "fixture-native" } : { reason: "reselect" },
+      externalHandoffPending: false,
     },
     runtime: {
       setBusyForKey: (key, value) => {

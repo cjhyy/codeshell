@@ -9,6 +9,9 @@ import { Button } from "@/components/ui/button";
 import { useT } from "../i18n/I18nProvider";
 import { useToast } from "../ui/ToastProvider";
 import { useConfirm } from "../ui/DialogProvider";
+import type { NativePluginCapabilityDecision } from "../../shared/plugin-library";
+import { NativePluginCapabilities } from "./NativePluginCapabilities";
+import { NativePluginCompanionPanel, type OpenCompanionPanel } from "./NativePluginCompanionPanel";
 import { signalHotReload } from "./applyUpdates";
 import {
   changePluginApproval,
@@ -16,6 +19,8 @@ import {
   nativeSurfaceRows,
   type NativeRuntimePlace,
 } from "./pluginPresentation";
+
+type NativeAction = "approve" | "revoke" | "restart" | "capability" | "refresh";
 
 const PLACE_TEXT = {
   off: "off",
@@ -32,17 +37,25 @@ export function NativePluginSection({
   installKey,
   name,
   review,
+  cwd,
+  projectPath,
+  onManageCompanionPanel,
+  onOpenCompanionPanel,
   onDetail,
 }: {
   installKey: string;
   name: string;
   review: NativePluginReview;
+  cwd: string;
+  projectPath: string | null;
+  onManageCompanionPanel?: (appId: string) => void;
+  onOpenCompanionPanel?: OpenCompanionPanel;
   onDetail(detail: PluginDetail | null): void;
 }) {
   const { t } = useT();
   const toast = useToast();
   const confirm = useConfirm();
-  const [busy, setBusy] = useState<"approve" | "revoke" | "restart" | null>(null);
+  const [busy, setBusy] = useState<NativeAction | null>(null);
   const [runtime, setRuntime] = useState<NativePluginRuntimeView | null>(null);
   const [log, setLog] = useState<string | null>(null);
   const approved = review.state === "approved";
@@ -97,6 +110,36 @@ export function NativePluginSection({
     }
   };
 
+  const changeCapability = async (scope: "core" | "host", capability: string, grant: boolean) => {
+    const expectedDigest = review.capabilityGrantDigest;
+    if (!expectedDigest) return;
+    const action = grant ? "grant" : "withdraw";
+    setBusy("capability");
+    try {
+      const confirmed = await confirm({
+        title: t(`ext.pluginDetail.native.capability.${action}Title`),
+        message: t(`ext.pluginDetail.native.capability.${action}Message`, { name, capability }),
+        confirmLabel: t(`ext.pluginDetail.native.capability.${action}`),
+      });
+      if (!confirmed) return;
+      await window.codeshell.setNativePluginCapability({
+        installKey,
+        scope,
+        capability,
+        grant,
+        expectedDigest,
+      } as NativePluginCapabilityDecision);
+      onDetail(await window.codeshell.getPluginDetail(installKey));
+    } catch (cause) {
+      toast({
+        message: t("ext.pluginDetail.native.approvalFailed", { error: errorText(cause) }),
+        variant: "error",
+      });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const readLog = async () => {
     try {
       setLog(await window.codeshell.nativePluginLog(installKey));
@@ -107,9 +150,20 @@ export function NativePluginSection({
 
   // An open log describes the process it was read from; read it again whenever
   // the status is, so a restart or a refresh never leaves an old process's log.
-  const refresh = () => {
-    void refreshRuntime();
-    if (log !== null) void readLog();
+  const refresh = async () => {
+    setBusy("refresh");
+    try {
+      const [detail] = await Promise.all([
+        window.codeshell.getPluginDetail(installKey),
+        refreshRuntime(),
+        log !== null ? readLog() : undefined,
+      ]);
+      onDetail(detail);
+    } catch (cause) {
+      toast({ message: t("ext.common.loadFailed", { error: errorText(cause) }), variant: "error" });
+    } finally {
+      setBusy(null);
+    }
   };
 
   const restart = async () => {
@@ -207,30 +261,43 @@ export function NativePluginSection({
                 : t("ext.pluginDetail.native.diffNoBaseline")}
             </p>
           )}
-          {rows.map((row) => (
-            <div key={row.list} className="flex flex-wrap items-baseline gap-1">
-              <span className="w-24 shrink-0 text-[11px] text-muted-foreground">
-                {t(`ext.pluginDetail.native.list.${row.list}`)}
-              </span>
-              {row.items.map((item) => (
-                <span
-                  key={`${item.change ?? "same"}:${item.name}`}
-                  title={
-                    item.change ? t(`ext.pluginDetail.native.change.${item.change}`) : undefined
-                  }
-                  className={`rounded px-1 font-mono text-[10px] ${
-                    item.change === "added"
-                      ? "bg-status-warn/10 text-status-warn"
-                      : item.change === "removed"
-                        ? "bg-status-err/10 text-status-err line-through"
-                        : "bg-muted"
-                  }`}
-                >
-                  {item.name}
+          {rows.map((row) =>
+            row.list === "coreCapabilities" || row.list === "hostCapabilities" ? (
+              <NativePluginCapabilities
+                key={row.list}
+                scope={row.list === "coreCapabilities" ? "core" : "host"}
+                items={row.items}
+                review={review}
+                busy={busy !== null}
+                onDecision={(scope, capability, grant) =>
+                  void changeCapability(scope, capability, grant)
+                }
+              />
+            ) : (
+              <div key={row.list} className="flex flex-wrap items-baseline gap-1">
+                <span className="w-24 shrink-0 text-[11px] text-muted-foreground">
+                  {t(`ext.pluginDetail.native.list.${row.list}`)}
                 </span>
-              ))}
-            </div>
-          ))}
+                {row.items.map((item) => (
+                  <span
+                    key={`${item.change ?? "same"}:${item.name}`}
+                    title={
+                      item.change ? t(`ext.pluginDetail.native.change.${item.change}`) : undefined
+                    }
+                    className={`rounded px-1 font-mono text-[10px] ${
+                      item.change === "added"
+                        ? "bg-status-warn/10 text-status-warn"
+                        : item.change === "removed"
+                          ? "bg-status-err/10 text-status-err line-through"
+                          : "bg-muted"
+                    }`}
+                  >
+                    {item.name}
+                  </span>
+                ))}
+              </div>
+            ),
+          )}
           {(surface.background || backgroundChanged) && (
             <div className="text-[11px] text-muted-foreground">
               {t(
@@ -247,8 +314,22 @@ export function NativePluginSection({
           )}
           {(surface.coreCapabilities.length > 0 || surface.hostCapabilities.length > 0) && (
             <p className="text-[11px] text-muted-foreground">
-              {t("ext.pluginDetail.native.capabilitiesNote")}
+              {t(
+                review.capabilityGrantDigest
+                  ? "ext.pluginDetail.native.capability.note"
+                  : "ext.pluginDetail.native.capability.pendingNote",
+              )}
             </p>
+          )}
+          {surface.companionPanel && onManageCompanionPanel && (
+            <NativePluginCompanionPanel
+              key={JSON.stringify([surface.companionPanel, cwd, projectPath])}
+              appId={surface.companionPanel}
+              cwd={cwd}
+              projectPath={projectPath}
+              onManage={onManageCompanionPanel}
+              onOpen={onOpenCompanionPanel}
+            />
           )}
         </div>
       )}
@@ -257,7 +338,7 @@ export function NativePluginSection({
           place={place}
           busy={busy}
           log={log}
-          onRefresh={refresh}
+          onRefresh={() => void refresh()}
           onRestart={() => void restart()}
           onToggleLog={() => void toggleLog()}
         />
@@ -275,7 +356,7 @@ function NativeRuntimeRow({
   onToggleLog,
 }: {
   place: NativeRuntimePlace;
-  busy: "approve" | "revoke" | "restart" | null;
+  busy: NativeAction | null;
   log: string | null;
   onRefresh(): void;
   onRestart(): void;
@@ -321,6 +402,7 @@ function NativeRuntimeRow({
           size="sm"
           variant="ghost"
           className="h-6 gap-1 px-1.5 text-[11px]"
+          disabled={busy !== null}
           onClick={onRefresh}
         >
           <RefreshCw className="h-3 w-3" />

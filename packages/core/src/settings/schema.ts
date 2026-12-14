@@ -9,6 +9,26 @@ import {
   MAX_MCP_CONNECT_RETRIES,
   MAX_MCP_CONNECT_TIMEOUT_MS,
 } from "../utils/mcp-connection-policy.js";
+const EXTERNAL_RUNTIME_SETTINGS_ID = /^(?!claude$)[a-z][a-z0-9-]{0,62}$/;
+
+const ExternalAgentsSettingsSchema = z.preprocess(
+  (value) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).filter(([id]) => EXTERNAL_RUNTIME_SETTINGS_ID.test(id)))
+      : value,
+  z.record(
+    z.string().regex(EXTERNAL_RUNTIME_SETTINGS_ID),
+    z.object({
+      command: z.string().optional(),
+      args: z.array(z.string()).optional(),
+      defaultMode: z.enum(["safe", "dangerous"]).optional(),
+      dangerousArgs: z.array(z.string()).optional(),
+      trustedWorkspaces: z.array(z.string()).optional(),
+      autoStartInTrustedWorkspaces: z.boolean().optional(),
+    }),
+  ),
+);
+
 const DEFAULT_WORKTREE_BRANCH_PREFIX = "worktree/";
 const McpToolNameListSchema = z
   .array(
@@ -673,25 +693,7 @@ export const SettingsSchema = z
      * is config-provided (not hardcoded) so it tracks CLI flag changes;
      * project-default dangerous mode only applies inside trustedWorkspaces.
      */
-    externalAgents: z
-      .object({
-        claudeCode: z
-          .object({
-            command: z.string().optional(),
-            defaultMode: z.enum(["safe", "dangerous"]).optional(),
-            dangerousArgs: z.array(z.string()).optional(),
-            trustedWorkspaces: z.array(z.string()).optional(),
-            autoStartInTrustedWorkspaces: z.boolean().optional(),
-          })
-          .optional(),
-        codex: z
-          .object({
-            command: z.string().optional(),
-            args: z.array(z.string()).optional(),
-          })
-          .optional(),
-      })
-      .optional(),
+    externalAgents: ExternalAgentsSettingsSchema.optional(),
 
     /**
      * Credential-use gate (凭证模块第二期). Controls whether the AI's

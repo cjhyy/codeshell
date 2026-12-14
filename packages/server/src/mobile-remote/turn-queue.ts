@@ -243,9 +243,11 @@ export class MobileTurnQueue<P> {
     queue.entries.splice(index, 1);
     if (queue.proof?.entry === entry) queue.proof = undefined;
     this.retire(entry, "cancelled");
-    // The pause belonged to a failed/uncertain entry; once none is left the
-    // rest may run. A Stop pause stays until an explicit resume.
+    // Removing the blockage can release a Session queue. In a room, removing
+    // one entry remains separate from the user's decision to resume the queue.
+    const wasPaused = queue.paused;
     this.releaseFailurePause(queue);
+    if (target.kind === "room" && wasPaused && !queue.paused) queue.paused = "stopped";
     this.changed(queue);
     void this.pump(target);
     return { ok: true };
@@ -260,7 +262,7 @@ export class MobileTurnQueue<P> {
     queue.entries = queue.entries.filter((entry) => entry.status === "dispatching");
     if (queue.proof && removed.includes(queue.proof.entry)) queue.proof = undefined;
     for (const entry of removed) this.retire(entry, "cancelled");
-    queue.paused = undefined;
+    if (target.kind !== "room" || queue.paused !== "stopped") queue.paused = undefined;
     this.changed(queue);
     return removed.length;
   }
@@ -275,8 +277,14 @@ export class MobileTurnQueue<P> {
   pause(target: MobileTurnQueueTarget, reason: "stopped"): void {
     const key = turnQueueTargetKey(target);
     this.stopGenerations.set(key, this.stopGeneration(target) + 1);
-    const queue = this.queues.get(key);
-    if (!queue?.entries.length || queue.paused === reason) return;
+    let queue = this.queues.get(key);
+    if (!queue) {
+      if (target.kind !== "room") return;
+      // A room can have a phone submission retaining uploads before it has an entry.
+      queue = { target, entries: [], revision: 0 };
+      this.queues.set(key, queue);
+    }
+    if (queue.paused === reason) return;
     queue.paused = reason;
     this.changed(queue);
   }
@@ -517,13 +525,17 @@ export class MobileTurnQueue<P> {
         checking: false,
         nextCheck: 0,
       };
+    const generation = this.stopGeneration(target);
     head.status = "dispatching";
     head.message = undefined;
     this.pumping.add(key);
     this.changed(queue);
     let result: TurnQueueDispatchResult;
     try {
-      result = await this.deps.dispatch(head);
+      result =
+        this.stopGeneration(target) === generation
+          ? await this.deps.dispatch(head)
+          : { ok: false, requeue: true, message: "房间或会话已停止，排队消息尚未发送。" };
     } catch (error) {
       result = { ok: false, message: error instanceof Error ? error.message : String(error) };
     } finally {
@@ -599,7 +611,7 @@ export class MobileTurnQueue<P> {
   private changed(queue: TargetQueue<P>): void {
     queue.revision = ++this.revision;
     const key = turnQueueTargetKey(queue.target);
-    if (!queue.entries.length) {
+    if (!queue.entries.length && !(queue.target.kind === "room" && queue.paused === "stopped")) {
       // Keep the revision monotonic for clients while an empty state is published.
       this.queues.delete(key);
     }
@@ -618,7 +630,7 @@ export class MobileTurnQueue<P> {
   }
 
   private stopTimerIfIdle(): void {
-    if (this.queues.size || !this.timer) return;
+    if (!this.timer || [...this.queues.values()].some((queue) => queue.entries.length)) return;
     clearInterval(this.timer);
     this.timer = undefined;
   }

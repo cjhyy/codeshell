@@ -66,12 +66,12 @@ export async function withNoticeTurn<T>(
   if (!gate || !sessionId) return run();
   const profile = params.profileParams as { hostActions?: unknown } | undefined;
   const kinds = Array.isArray(profile?.hostActions) ? profile.hostActions : [];
-  await gate.begin(
-    sessionId,
-    kinds.some((kind) => NOTICE_TOOL_KINDS.has(kind as string)),
-    current,
-  );
   try {
+    await gate.begin(
+      sessionId,
+      kinds.some((kind) => NOTICE_TOOL_KINDS.has(kind as string)),
+      current,
+    );
     return await run();
   } finally {
     await gate.end(sessionId);

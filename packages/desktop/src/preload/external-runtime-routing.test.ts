@@ -145,3 +145,25 @@ describe("the shipped preload actually routes", () => {
     );
   });
 });
+
+test("legacy room read methods send both runtime IDs through one native IPC per operation", async () => {
+  const { createCcRoomReads } = await import("./cc-room-reads.js");
+  const calls: unknown[][] = [];
+  const reads = createCcRoomReads({
+    invoke: async (...args: unknown[]) => calls.push(args),
+  });
+  await reads.probe(true);
+  await reads.codexProbe(true);
+  await reads.listSessions("/fixture", true);
+  await reads.listCodexSessions("/fixture", true);
+  await reads.readHistory("/fixture", "original", 20);
+  await reads.readCodexHistory("/fixture", "original", 20);
+  expect(calls).toEqual([
+    ["ccRoom/probe", { kind: "claude-code", force: true }],
+    ["ccRoom/probe", { kind: "codex", force: true }],
+    ["ccRoom/sessions", { kind: "claude-code", cwd: "/fixture", all: true }],
+    ["ccRoom/sessions", { kind: "codex", cwd: "/fixture", all: true }],
+    ["ccRoom/history", { kind: "claude-code", cwd: "/fixture", sessionId: "original", limit: 20 }],
+    ["ccRoom/history", { kind: "codex", cwd: "/fixture", sessionId: "original", limit: 20 }],
+  ]);
+});

@@ -677,6 +677,9 @@ export interface WorkspaceProfileSummary {
   portableMemory: boolean;
   exclusiveCapabilities: boolean;
   version: string | undefined;
+  runtime?: WorkspaceProfile["runtime"];
+  runtimeHint?: WorkspaceProfile["runtimeHint"];
+  permissionCeiling?: WorkspaceProfile["permissionCeiling"];
 }
 
 export interface CreatedWorktree {
@@ -1114,6 +1117,18 @@ export interface CodeshellApi
     ProfilePluginExportApi,
     ProfileMemoryPromotionApi,
     NativePluginsApi {
+  sessionV2?: Pick<
+    import("@cjhyy/code-shell-web/session-v2").SessionV2Reader,
+    | "initialize"
+    | "listProjects"
+    | "listSessions"
+    | "readOutput"
+    | "readItem"
+    | "output"
+    | "resolveSession"
+    | "submitInput"
+    | "getInputReceipt"
+  >;
   /** Workbench only. Subscribers receive the current connection state immediately. */
   onDesktopHostStatus?(listener: (status: DesktopHostStatus) => void): () => void;
   /** Main-owned sidebar catalogue and transcript checkpoints. Optional for older hosts. */
@@ -1157,6 +1172,8 @@ export interface CodeshellApi
       behaviorMode?: "quickChatRestricted";
       /** Bind this Session to a workspace profile/digital human. */
       workspaceProfile?: string;
+      /** Three-state choice; wins over workspaceProfile when present. */
+      profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
       /** Standing brief injected as system context. */
       sessionBrief?: string;
       /** Closed same-project Session choices available to SendMessageToSession. */
@@ -1524,11 +1541,22 @@ export interface CodeshellApi
    * External Agent Runtimes (Codex / Claude Code), selected from the ordinary
    * model dropdown as `codex/gpt-5.6-sol` — see shared/external-runtime-models.ts.
    */
+  runtimeSettings: import("../shared/runtime-settings.js").RuntimeSettingsApi;
   externalRuntime: Readonly<{
+    onCatalogChanged?: (callback: () => void) => () => void;
+    workspaceVersion: import("../shared/workspace-runtime-version.js").WorkspaceVersionApi;
     /** Runtime kinds whose binary is installed; empty when the flag is off. */
     available(): Promise<string[]>;
     /** Discovered models, cached across windows; bundled choices are the fallback. */
-    models(): Promise<ExternalRuntimeModelEntry[]>;
+    models(
+      refresh?: boolean,
+      target?: RendererConfigurationTarget,
+      presentationOnly?: true,
+    ): Promise<ExternalRuntimeModelEntry[]>;
+    modelInfo(
+      modelKey: string,
+      target?: RendererConfigurationTarget,
+    ): Promise<ExternalRuntimeModelEntry | undefined>;
     start(payload: {
       sessionId: string;
       cwd: string;
@@ -1538,16 +1566,25 @@ export interface CodeshellApi
       hasGoal?: boolean;
       initialContext?: string;
       developerInstructions?: string;
-    }): Promise<{ kind: string; runtimeSessionId: string | null; tools: string[] }>;
+      workspaceProfile?: string;
+      profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
+    }): Promise<{
+      kind: string;
+      runtimeSessionId: string | null;
+      tools: string[];
+      submissionTarget?: string;
+      profileSwitch?: "changed" | "legacy";
+    }>;
     send(payload: {
       sessionId: string;
       text: string;
+      submissionTarget?: string;
       goal?: string | GoalConfig;
       disableGoal?: boolean;
       goalReplyKey?: string;
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
-    }): Promise<{ ok: boolean; reason?: string; text?: string; streamed?: boolean }>;
+    }): Promise<{ ok: boolean; reason?: string; text?: string; streamed?: boolean; code?: string }>;
     interrupt(sessionId: string): Promise<void>;
     /** End the running Goal run after its current provider turn, without
      *  pausing it, so queued chat input is sent next. False when none runs. */
@@ -1945,6 +1982,9 @@ export interface CodeshellApi
       portableMemory: boolean;
       exclusiveCapabilities: boolean;
       version: string | undefined;
+      runtime?: WorkspaceProfile["runtime"];
+      runtimeHint?: WorkspaceProfile["runtimeHint"];
+      permissionCeiling?: WorkspaceProfile["permissionCeiling"];
     }>
   >;
   activateProfile(target: RendererConfigurationTarget, name: string): Promise<void>;
@@ -1962,6 +2002,11 @@ export interface CodeshellApi
   setSessionWorkspaceProfile(
     sessionId: string,
     profileName: string,
+  ): Promise<{ persisted: boolean }>;
+  /** Persist one Session's three-state choice; never changes the project default. */
+  setSessionProfileChoice(
+    sessionId: string,
+    choice: NonNullable<import("@cjhyy/code-shell-core").SessionState["profileChoice"]>,
   ): Promise<{ persisted: boolean }>;
   listProfileCatalog(): Promise<
     Array<{
@@ -2075,7 +2120,9 @@ export interface CodeshellApi
   compactSession(
     sessionId: string,
   ): Promise<{ type: "compact"; data: { before: number; after: number; strategy: string } }>;
-  readRunPermissionProfile(sessionId: string): Promise<import("@cjhyy/code-shell-core").RunPermissionProfile | null>;
+  readRunPermissionProfile(
+    sessionId: string,
+  ): Promise<import("@cjhyy/code-shell-core").RunPermissionProfile | null>;
   uninstallPlugin(
     pluginName: string,
     marketplaceName: string,
@@ -2588,6 +2635,10 @@ export interface CodeshellApi
       hasMore: boolean;
       totalCount: number;
       roomCursor: number;
+      roomActivity?: Extract<
+        MobileServerEvent,
+        { type: "ccRoom.transcriptSubscribed" }
+      >["roomActivity"];
       /** CLI approvals the room is still waiting on (a remounted view missed their push). */
       approvals?: Array<Extract<MobileServerEvent, { type: "ccRoom.approvalRequest" }>["req"]>;
     }>;

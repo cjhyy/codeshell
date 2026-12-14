@@ -12,6 +12,7 @@ export interface PreparedAgentRunMetadata {
   bucket?: string;
   browserPartition?: string;
   meta: WorkerFrameMeta;
+  resolvedProjectId?: string;
   tentative?: Omit<SessionCwdIndexEntry, "sessionId" | "status">;
 }
 
@@ -125,6 +126,7 @@ export function prepareAgentRunMetadata(
     delete paramsRecord.browserPartition;
     delete paramsRecord.workspaceContext;
     delete paramsRecord.projectTrusted;
+    delete paramsRecord.captureSessionV2Creation;
     const projectId =
       typeof paramsRecord.projectId === "string" && paramsRecord.projectId.length > 0
         ? paramsRecord.projectId
@@ -330,6 +332,7 @@ function prepareResolvedProject(args: {
     bucket: args.bucket,
     browserPartition: args.browserPartition,
     meta: args.meta,
+    resolvedProjectId: resolution.projectId,
     ...(args.tentative
       ? {
           tentative: {

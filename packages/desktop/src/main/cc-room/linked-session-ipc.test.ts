@@ -7,11 +7,11 @@ import type {
   RoomHistoryRequest,
   RoomManager,
   RoomMessage,
-} from "@cjhyy/code-shell-server/mobile-remote";
+} from "@cjhyy/code-shell-host/external-rooms";
 import { workbenchRoomMethods } from "../../host/rooms/workbench-methods.js";
 import type { HostRequestContext } from "../desktop-host/authority.js";
 import type { RoomHistoryAccess } from "../../shared/room-history.js";
-import { RoomManager as DiskRoomManager } from "../../../../server/src/mobile-remote/room-manager.js";
+import { RoomManager as DiskRoomManager } from "@cjhyy/code-shell-host/external-rooms";
 import { openLinkedSessionFromIpc, takeOverLinkedSessionFromIpc } from "./linked-session-ipc.js";
 import { openRoomSettings, roomSettingsState } from "./room-settings-ipc.js";
 

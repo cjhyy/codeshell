@@ -43,7 +43,11 @@ import { installExternalCliFixture } from "./external-cli-fixture.mjs";
 import { startMockProviderServer } from "./mock-provider-server.mjs";
 
 const appDir = fileURLToPath(new URL("..", import.meta.url));
-const external = process.argv.includes("--external");
+const workbenchDefault = process.argv.includes("--workbench-default");
+const malformedFocus = process.argv.includes("--malformed-model");
+const invalidFocus = process.argv.includes("--unavailable-model") || malformedFocus;
+const external = process.argv.includes("--external") || workbenchDefault || invalidFocus;
+const orchard = "external-runtime/codex-app-server/orchard/orchard-spark";
 if (external) process.env[ACCEPTANCE_MOCK_KEYCHAIN_ENV] = "1";
 
 const RELEASE = "0.12 发版";
@@ -299,7 +303,7 @@ async function apiModel() {
           },
         ],
         defaults: { text: "offline" },
-        pet: { showExternalClaudeSessions: true, showExternalCodexSessions: true },
+        pet: { externalSessions: { visible: { "claude-code": true, codex: true } }, },
       }),
       { mode: 0o600 },
     );
@@ -527,11 +531,28 @@ async function apiModel() {
 async function externalModel() {
   await mkdir(isolated.codeShellHome, { recursive: true });
   await seedOfflinePluginBootstrap(isolated.codeShellHome);
+  const organizeAnswer = {
+    newItems: [{ key: "n1", title: RELEASE }],
+    records: [{ ref: "s1", item: "n1", text: "核对了发版清单，只差 Windows 签名" }],
+    days: [{ day: dayOf(Date.now() - 3000), text: "主要在收尾 0.12 发版。" }],
+  };
+  const native = workbenchDefault || malformedFocus
+    ? await startMockProviderServer({ scriptResponse: () => ({ text: JSON.stringify(organizeAnswer) }) })
+    : undefined;
+  const settingsPath = join(isolated.codeShellHome, "settings.json");
   await writeFile(
-    join(isolated.codeShellHome, "settings.json"),
+    settingsPath,
     JSON.stringify({
       autoUpdates: false,
-      pet: { chatModelKey: "claude-code/sonnet" },
+      ...(native ? {
+        credentials: [{ id: "offline", catalogId: "deepseek", apiKey: "fixture", baseUrl: native.baseUrl }],
+        modelConnections: [{ id: "offline", catalogId: "deepseek", model: "deepseek-v4-flash", tag: "text", credentialId: "offline" }],
+        defaults: { text: "offline" },
+      } : {}),
+      ...(workbenchDefault ? { sessionDefaults: { model: orchard } } : { pet: {
+        chatModelKey: "claude-code/sonnet",
+        ...(invalidFocus ? { focus: { organize: { modelKey: malformedFocus ? orchard + " " : orchard } } } : {}),
+      } }),
     }),
     { mode: 0o600 },
   );
@@ -542,6 +563,7 @@ async function externalModel() {
   const cli = await installExternalCliFixture(join(isolated.home, "cli"));
   await cli.script([
     {
+      inspectTools: true,
       text: JSON.stringify({
         newItems: [{ key: "n1", title: RELEASE }],
         records: [{ ref: "s1", item: "n1", text: "核对了发版清单，只差 Windows 签名" }],
@@ -549,12 +571,85 @@ async function externalModel() {
       }),
     },
   ]);
+  const environment = { [ACCEPTANCE_MOCK_KEYCHAIN_ENV]: "1", ...cli.environment };
+  if (malformedFocus) await seedViewOnlyWorkbench(isolated);
   try {
-    const win = await launch({
-      [ACCEPTANCE_MOCK_KEYCHAIN_ENV]: "1",
-      PATH: cli.bin + ":" + process.env.PATH,
-      CODE_SHELL_EXTERNAL_CLI_DIR: cli.bin,
-    });
+    const win = await launch(environment);
+    if (malformedFocus) {
+      const assertRejected = async (window, pane, phase) => {
+        const result = await organizeInTab(window, pane);
+        const claude = await cli.invocations();
+        const codex = await cli.codexEvents();
+        console.log("Focus malformed organize", JSON.stringify({
+          phase, result, claude, codex, http: native.requests.length,
+        }));
+        assert.equal(result.status, "failed");
+        assert.equal(result.code, "model-unavailable");
+        await pane.locator("[data-focus-status]").getByText(/重新选择|Choose another/).waitFor();
+        assert.deepEqual(claude, []);
+        assert.deepEqual(codex, []);
+        assert.equal(native.requests.length, 0);
+        assert.deepEqual((await read(window, { view: "overview" })).items, []);
+      };
+      await assertRejected(win, await openFocusTab(win), "loaded");
+      const savedFocus = async () =>
+        JSON.parse(await readFile(settingsPath, "utf8")).pet.focus.organize;
+      await win.evaluate(() => window.codeshell.updateSettings("user", {
+        pet: { focus: { organize: { time: "19:15" } } },
+      }));
+      assert.deepEqual(await savedFocus(), { modelKey: orchard + " ", time: "19:15" });
+      const pid = app.process().pid;
+      await app.close();
+      const reopened = await launch(environment);
+      assert.notEqual(app.process().pid, pid, "Focus reopened in a new Desktop process");
+      const pane = await openFocusTab(reopened);
+      await assertRejected(reopened, pane, "reopened after unrelated save");
+
+      const select = (modelKey) => reopened.evaluate((key) => window.codeshell.updateSettings("user", {
+        pet: { focus: { organize: { modelKey: key } } },
+      }), modelKey);
+      await select("offline");
+      const explicit = await organizeInTab(reopened, pane);
+      assert.equal(explicit.status, "done");
+      assert.equal(explicit.records, 1);
+      assert.equal(native.requests.length, 1);
+      assert.match(JSON.stringify(native.requests[0].body.messages), /核对 0.12 发版清单/);
+      assert.deepEqual(await cli.invocations(), []);
+      await select(null);
+      assert.deepEqual(await savedFocus(), { time: "19:15" });
+
+      await appendFile(nativeTranscript, nativeExchange(at + 1500, "DK14 clear Focus fresh excerpt", "合成答复。"));
+      await cli.script([{ text: JSON.stringify({
+        newItems: [], records: [{ ref: "s1", item: null, text: "清除覆盖后的摘录。" }], days: [],
+      }), expectedInput: "DK14 clear Focus fresh excerpt" }]);
+      const inherited = await organizeInTab(reopened, pane);
+      assert.equal(inherited.status, "done", JSON.stringify(inherited));
+      const turns = await cli.invocations();
+      assert.deepEqual(turns.map(({ expectedInputOccurrences }) => expectedInputOccurrences), [1]);
+      assert.equal(native.requests.length, 1);
+      assert.deepEqual(await cli.codexEvents(), []);
+      console.log("PASS Focus malformed, reopened, native reselection and clear", JSON.stringify({
+        nativeAfterReselection: 1,
+        inheritedClaudeAfterClear: turns.length,
+      }));
+      return;
+    }
+    if (workbenchDefault || invalidFocus) {
+      const result = await organize(win);
+      if (invalidFocus) {
+        assert.equal(result.status, "failed");
+        assert.equal(result.code, "model-unavailable");
+      } else {
+        assert.equal(result.status, "done");
+        assert.equal(result.records, 1);
+        assert.equal((await read(win, { view: "overview" })).status.by, "api");
+        assert.equal(native.requests.length, 1);
+      }
+      assert.deepEqual(await cli.invocations(), []);
+      assert.deepEqual(await cli.codexEvents(), []);
+      console.log("PASS Focus model policy", JSON.stringify(result));
+      return;
+    }
     // The external runtime service comes up shortly after the window does.
     let result;
     for (const deadline = Date.now() + 30_000; ; await sleep(500)) {
@@ -582,18 +677,26 @@ async function externalModel() {
     const turns = await cli.invocations();
     assert.equal(turns.length, 1, "One hidden question was asked");
     assert(turns[0].prompt.includes("segments"), "The question carried the session excerpts");
-    // Which tools the hidden Session is given is held by external-runtime-tool-presets.test.ts
-    // (`catalog: []`): the stand-in only records the calls its own script makes.
+    assert.deepEqual(turns[0].advertisedTools, [], "The hidden question had no Host tools");
+    assert.equal(turns[0].hostGuidance, false, "The hidden question received Host tool guidance");
+    assert(turns[0].instructionBytes > 0 && turns[0].instructionBytes < 5_000,
+      "The hidden question must receive only its task instructions");
+    console.log(`Hidden Focus question instructions: ${turns[0].instructionBytes} bytes; tools: 0`);
     assert.deepEqual(
       (await readdir(sessionsDir)).filter((name) => name.startsWith("pet-focus-")),
       [],
       "The hidden question Session is removed once its runtime has stopped",
     );
-    console.log(
-      "PASS: Focus organized through Mimi's external runtime; the hidden question Session left nothing behind",
-    );
+    await app.close();
+    app = undefined;
+    const recovered = await launch(environment);
+    const restored = await read(recovered, { view: "overview" });
+    assert.deepEqual(restored.items.map((item) => item.title), [RELEASE]);
+    assert.equal((await cli.invocations()).length, 1, "The recovered result must not ask the CLI again");
+    console.log("PASS: Focus recovered the saved hidden question result without another CLI input");
   } finally {
     await app?.close();
+    await native?.close();
   }
 }
 

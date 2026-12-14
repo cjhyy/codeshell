@@ -176,6 +176,12 @@ export interface DigitalHumanProfileEntry {
     }>;
     tools: Array<{ bin: string; minVersion?: string; hint?: string }>;
   };
+  /** Locally approved execution preference. */
+  runtime?: import("../../shared/session-execution-model").ProfileRuntimePreference;
+  /** Imported suggestion; inert until adopted in the editor. */
+  runtimeHint?: import("../../shared/session-execution-model").ProfileRuntimePreference;
+  /** Narrow-only permission ceiling (preserved by the editor, never widened). */
+  permissionCeiling?: import("../../preload/types").WorkspaceProfileSummary["permissionCeiling"];
 }
 
 /**

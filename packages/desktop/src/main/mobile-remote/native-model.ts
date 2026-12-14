@@ -6,6 +6,7 @@ import {
   readConfiguredTextModelSource,
 } from "@cjhyy/code-shell-core/internal";
 import type { MobileExternalRuntimeCommands } from "./external-runtime-commands.js";
+import { isBuiltinRuntimeId } from "../../shared/external-runtime-models.js";
 
 type NativeAuthority = Awaited<ReturnType<MobileExternalRuntimeCommands["authorizeNative"]>>;
 
@@ -97,7 +98,11 @@ export async function answerMobileModelCatalog(
   const external = await Promise.resolve()
     .then(() => ctx.externalRuntimeModels?.() ?? [])
     .then(
-      (models) => ({ models }),
+      (models) => ({
+        models: models.flatMap((row) =>
+          !row.runtimeId && isBuiltinRuntimeId(row.kind) ? [{ ...row, kind: row.kind }] : [],
+        ),
+      }),
       () => ({ models: [], message: "暂时无法读取桌面的外部运行时模型。请稍后刷新。" }),
     );
   if (!ctx.remote.hasAuthenticatedViewer(viewerId, deviceId)) return;

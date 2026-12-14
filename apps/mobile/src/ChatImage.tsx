@@ -14,6 +14,10 @@ export function ChatImageScope({ api, cwd, id, children }: Scope & { children: R
   return <ImageContext.Provider value={scope}>{children}</ImageContext.Provider>;
 }
 
+export function useChatWorkbenchApi() {
+  return useContext(ImageContext)?.api;
+}
+
 export function ChatImage({
   name,
   preview,
@@ -25,7 +29,7 @@ export function ChatImage({
 }: {
   name: string;
   preview?: string;
-  fullImage?: () => Promise<string>;
+  fullImage?: (signal: AbortSignal) => Promise<string>;
   path?: string;
   remoteUrl?: string;
   compact?: boolean;
@@ -64,7 +68,7 @@ export function ChatImage({
     setLoaded(undefined);
     setFailed(false);
     const request = getOriginal
-      ? fullImage?.()
+      ? fullImage?.(controller.signal)
       : getHostImage && sourcePath && scope?.cwd
         ? scope.api.readChatImage(sourcePath, scope.cwd, controller.signal)
         : undefined;
@@ -84,6 +88,7 @@ export function ChatImage({
   }, [scope, sourcePath, fullImage, getOriginal, getHostImage, attempt]);
   const uri = loaded ?? preview ?? (requested ? remoteUrl : undefined);
   const unavailable = failed && !preview;
+  const viewerUnavailable = unavailable || (getOriginal && failed);
   const thumbnail = compact ? styles.compact : styles.image;
   const close = () => setOpen(false);
   return (
@@ -138,7 +143,7 @@ export function ChatImage({
                 <Feather name="x" size={22} color={colors.text} />
               </Pressable>
             </View>
-            {uri && !unavailable ? (
+            {uri && !viewerUnavailable ? (
               <Image
                 accessibilityLabel={name}
                 accessible
@@ -147,7 +152,7 @@ export function ChatImage({
                 style={{ flex: 1, width: "100%" }}
                 onError={() => setFailed(true)}
               />
-            ) : unavailable || (!(scope?.cwd && sourcePath) && !remoteUrl && !fullImage) ? (
+            ) : viewerUnavailable || (!(scope?.cwd && sourcePath) && !remoteUrl && !fullImage) ? (
               <Text style={styles.status}>{t("imageUnavailable")}</Text>
             ) : (
               <ActivityIndicator style={{ flex: 1 }} color={colors.chatAccent} />

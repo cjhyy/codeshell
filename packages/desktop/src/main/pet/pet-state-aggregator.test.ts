@@ -129,6 +129,40 @@ function deferred<T>() {
 }
 
 describe("PetStateAggregator", () => {
+  test("projects persisted model evidence on cold and live CodeShell rows", async () => {
+    const bridge = new FakeBridge();
+    bridge.active = true;
+    bridge.snapshot = workerSnapshot(1, [live("same-id"), live("live-only")]);
+    const aggregator = new PetStateAggregator({
+      bridge,
+      catalogRefreshIntervalMs: 0,
+      listDiskSessions: pagedCatalog([
+        disk("same-id", { provider: "codex", model: "gpt-synthetic" }),
+        disk("cc-backed", { provider: "claude-code" }),
+        disk("native", { provider: "openrouter", model: "anthropic/claude-synthetic" }),
+        disk("no-evidence", { title: "Codex", model: " " }),
+      ]).list,
+    });
+    try {
+      await aggregator.start();
+      const models = () =>
+        Object.fromEntries(
+          aggregator.getSnapshot().sessions.map((row) => [row.agentSessionId, row.modelLabel]),
+        );
+      expect(models()).toEqual({
+        "same-id": "Codex",
+        "cc-backed": "Claude Code",
+        native: "anthropic/claude-synthetic",
+        "no-evidence": undefined,
+        "live-only": undefined,
+      });
+      await bridge.emit({ kind: "lifecycle", state: "reclaimed" });
+      expect(models()["same-id"]).toBe("Codex");
+    } finally {
+      aggregator.stop();
+    }
+  });
+
   test("keeps sub-agent catalog rows out of Mimi's ordinary work view", async () => {
     const aggregator = new PetStateAggregator({
       bridge: new FakeBridge(),

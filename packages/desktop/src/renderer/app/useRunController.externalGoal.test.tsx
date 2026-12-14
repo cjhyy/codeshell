@@ -19,6 +19,7 @@ afterEach(async () => {
 });
 
 const A = `${NO_REPO_KEY}::A`;
+const B = `${NO_REPO_KEY}::B`;
 const runningGoal: ActiveGoal = {
   objective: "持续推进",
   goalId: "g1",
@@ -65,7 +66,10 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
     },
   });
   const index = {
-    sessions: [{ id: "A", title: "A", createdAt: 1, updatedAt: 1 }],
+    sessions: [
+      { id: "A", title: "A", createdAt: 1, updatedAt: 1 },
+      { id: "B", title: "B", createdAt: 1, updatedAt: 1 },
+    ],
     activeSessionId: "A",
   };
   saveSessionIndex(null, index);
@@ -88,8 +92,12 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
       setGoalOverrides: noop,
       modelOverrides: { [A]: "codex/gpt-test" },
       setModelOverrides: noop,
-      defaultActiveModelKey: null,
       quickChatDefaultModelKey: null,
+      workbenchModelRoute: (bucket) =>
+        bucket === A || bucket === B
+          ? { key: params.preferences.modelOverrides[bucket] ?? "fixture-native" }
+          : { reason: "reselect" },
+      externalHandoffPending: false,
     },
     runtime: {
       setBusyForKey: noop,
@@ -213,7 +221,7 @@ test.each(["parked", "background", "changed", "paused"] as const)(
       for (let i = 0; i < 3; i++)
         hook.result.current.queueInput("同意", { bucket: A, goalReplyKey: key });
       if (next === "background") {
-        params.session.activeBucket = NO_REPO_KEY + "::B";
+        params.session.activeBucket = B;
         params.session.activeSessionId = "B";
         params.runtime.busy = false;
         params.transcript.transcriptsRef.current[A] = { ...INITIAL_STATE, activeGoal: goal };

@@ -46,7 +46,7 @@ const { MobileOutputRecovery } =
   await import("../packages/desktop/src/main/mobile-remote/output-recovery.js");
 const { recoverMobileOutput } = await import("../packages/web/src/lib/mobileOutputRecovery.js");
 const { applyOutputJournalPage } = await import("../packages/web/src/lib/outputJournalRecovery.js");
-const { HubRunReplay } = await import("../packages/server/src/hub/run-replay.js");
+const { HubStreamCoverage } = await import("../packages/server/src/hub/stream-coverage.js");
 const { chatFromOutputJournal } = await import("../packages/web/app/chat.js");
 const { NotificationQueue } =
   await import("../packages/core/src/tool-system/builtin/agent-notifications.js");
@@ -97,7 +97,7 @@ function fixture() {
       maxPerSession: 1,
     });
   let snapshots = makeSnapshots();
-  let hub = new HubRunReplay(undefined, new SessionOutputCoverageStore(() => root));
+  let hub = new HubStreamCoverage(new SessionOutputCoverageStore(() => root));
   const sent: any[] = [];
   let deliver: (message: any) => void = () => {};
   const transport = {
@@ -204,7 +204,7 @@ function fixture() {
     mobileRecover,
     restart() {
       snapshots = makeSnapshots();
-      hub = new HubRunReplay(undefined, new SessionOutputCoverageStore(() => root));
+      hub = new HubStreamCoverage(new SessionOutputCoverageStore(() => root));
     },
     revoke() {
       authority = "revoked";

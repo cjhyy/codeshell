@@ -80,14 +80,11 @@ import { assertOutputHistoryWriteAvailable } from "./session-output-history-leas
 import { projectWorkerOutput, type WorkerOutputObserver } from "./desktop-host/worker-output.js";
 import {
   parseBrowserActionLine,
-  buildBrowserActionReply,
   parseCredentialActionLine,
-  buildCredentialActionReply,
   parseWorkspaceActionLine,
-  buildWorkspaceActionReply,
   parsePanelActionLine,
-  buildPanelActionReply,
 } from "./browser-driver/intercept.js";
+import { buildHostLoopbackReply, encodeHostLoopbackError } from "./host-loopback-reply.js";
 import { HostActionHandlers, type HostActionHandler } from "./host-action-dispatch.js";
 import {
   browserRuntime,
@@ -1258,12 +1255,9 @@ export class AgentBridge implements PetStateBridge {
           );
         }
       } catch (e) {
-        resultJson = JSON.stringify({
-          ok: false,
-          detail: e instanceof Error ? e.message : String(e),
-        });
+        resultJson = encodeHostLoopbackError(e, "detail");
       }
-      this.core.sendLine(buildBrowserActionReply(parsed, resultJson));
+      this.core.sendLine(buildHostLoopbackReply(parsed, resultJson));
     })();
     return true;
   }
@@ -1613,13 +1607,10 @@ export class AgentBridge implements PetStateBridge {
           ),
         );
       } catch (e) {
-        resultJson = JSON.stringify({
-          ok: false,
-          error: e instanceof Error ? e.message : String(e),
-        });
+        resultJson = encodeHostLoopbackError(e, "error");
       }
       if (this.localOAuthLinkEpoch === epoch)
-        this.core.sendLine(buildCredentialActionReply(parsed, resultJson));
+        this.core.sendLine(buildHostLoopbackReply(parsed, resultJson));
     })();
     return true;
   }
@@ -1645,7 +1636,7 @@ export class AgentBridge implements PetStateBridge {
             this.agentRunMetadataDeps(),
           );
           this.sessionCwd.set(parsed.target, workspace.cwd);
-          this.core.sendLine(buildWorkspaceActionReply(parsed, JSON.stringify(workspace)));
+          this.core.sendLine(buildHostLoopbackReply(parsed, JSON.stringify(workspace)));
           return;
         }
         if (parsed.action !== "switch")
@@ -1660,12 +1651,9 @@ export class AgentBridge implements PetStateBridge {
         });
         resultJson = JSON.stringify(list.current);
       } catch (e) {
-        resultJson = JSON.stringify({
-          ok: false,
-          error: e instanceof Error ? e.message : String(e),
-        });
+        resultJson = encodeHostLoopbackError(e, "error");
       }
-      this.core.sendLine(buildWorkspaceActionReply(parsed, resultJson));
+      this.core.sendLine(buildHostLoopbackReply(parsed, resultJson));
     })();
     return true;
   }
@@ -1786,7 +1774,7 @@ export class AgentBridge implements PetStateBridge {
           });
         }
       }
-      this.core.sendLine(buildPanelActionReply(parsed, JSON.stringify(result)));
+      this.core.sendLine(buildHostLoopbackReply(parsed, JSON.stringify(result)));
     })();
     return true;
   }

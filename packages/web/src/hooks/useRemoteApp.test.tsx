@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import {
+  mobilePrepareInputAttachments,
+  sessionReadMethods,
+  sessionVersion,
+  unassignedSessionProject,
+} from "@cjhyy/code-shell-core/session-v2";
 import { act } from "react";
+import { MobileMessageDraft } from "../../../../apps/mobile/src/message-draft";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { useRemoteApp } from "./useRemoteApp";
 import { useRemoteGoalControls } from "./useRemoteGoalControls";
@@ -3418,6 +3425,520 @@ describe("confirmed empty draft reconnect", () => {
   }
 });
 
+describe("v2 empty draft replacement authority", () => {
+  const hostId = "00000000-0000-4000-8000-000000000001";
+  const root = { projectId: "work", rootId: "root", cwd: "/fixture/root" };
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const auth = { type: "auth.ok", device: { id: "device-1" }, sessionReadHostId: hostId,
+    workAttachmentUploads: 1 };
+  const originalStream = { type: "session.stream", sessionId: "old", seq: 1, epoch: "worker",
+    event: { type: "session_started", sessionId: "old" } };
+  const registeredRoute = { kind: "v2", projectId: root.projectId, cwd: root.cwd };
+  const frames = (ws: FakeWebSocket) => ws.sent.map((line) => JSON.parse(line));
+  const creates = (ws: FakeWebSocket) => frames(ws).filter(({ type }) => type === "session.create");
+  const probe = (ws: FakeWebSocket, sessionId = "old") => frames(ws).findLast((event) =>
+    event.method === "session-v2/resolve" && event.params.sessionId === sessionId &&
+    event.params.allowFresh === undefined);
+  const reply = (ws: FakeWebSocket, query: { requestId: string }, result: unknown) =>
+    ws.message({ type: "session.v2.reply", requestId: query.requestId, result });
+  async function openAndNegotiate(ws: FakeWebSocket, event = auth) {
+    ws.open();
+    ws.message(event);
+    const initialize = frames(ws).find(({ method }) => method === "initialize");
+    if (initialize) ws.message({
+      type: "session.v2.reply", requestId: initialize.requestId,
+      result: {
+        sessionVersion, hostId: event.sessionReadHostId,
+        capabilities: { methods: sessionReadMethods, maxPageFrames: 64, ordinaryInput: true, inputReceipts: true },
+      },
+    });
+    await settle();
+  }
+  async function reconnect(event = auth) {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp({ workSessionV2: true }));
+    const first = FakeWebSocket.instances[0]!;
+    await act(async () => {
+      await openAndNegotiate(first);
+      expect(hook.result.current.newSession({ projectId: root.projectId })).toBe(true);
+      first.message({
+        type: "chat.accepted", clientRequestId: creates(first)[0].clientRequestId, sessionId: "old", ...root,
+      });
+      await settle();
+    });
+    await act(async () => {
+      first.close();
+      window.dispatchEvent(new Event("online"));
+      await settle();
+    });
+    const next = FakeWebSocket.instances.at(-1)!;
+    expect(next).not.toBe(first);
+    await act(async () => { await openAndNegotiate(next, event); });
+    return { hook, next };
+  }
+  async function interruptReplacement(next: FakeWebSocket) {
+    const originalProbe = probe(next);
+    await act(async () => {
+      reply(next, originalProbe, { kind: "legacy" });
+      await settle();
+      expect(creates(next)).toHaveLength(1);
+      next.message(originalStream);
+      await settle();
+    });
+    const restore = probe(next);
+    expect(restore.requestId).not.toBe(originalProbe.requestId);
+    return restore;
+  }
+  const currentResolve = (ws: FakeWebSocket) =>
+    frames(ws).findLast(({ method, params }) => method === "session-v2/resolve" && params.sessionId === "old");
+  const inputFrames = (ws: FakeWebSocket) => frames(ws).filter(({ method }) =>
+    method === "session-v2/sessions/submitInput" || method?.includes("prepareAttachments"));
+  async function grant(ws: FakeWebSocket, query: { requestId: string }, cwd = root.cwd, projectId = root.projectId) {
+    await act(async () => {
+      reply(ws, query, { kind: "v2", projectId, cwd });
+      await settle();
+      const output = frames(ws).findLast((frame) => frame.method === "session-v2/sessions/readOutput");
+      reply(ws, output, {
+        hostId, projectId, sessionId: "old", turns: [], items: [],
+        journal: { status: "ok", from: "zero", next: "zero", through: "zero",
+          complete: true, historicalGap: false },
+        state: { stateVersion: 1, status: { kind: "active" } },
+      });
+      await settle();
+    });
+  }
+
+  for (const change of ["manual reload", "authentication after denial", "authentication before resolve"] as const) {
+    test(`the original draft scope survives ${change}`, async () => {
+      const { hook, next } = await reconnect();
+      const key = hook.result.current.workSessionRead?.draftTarget?.key;
+      try {
+        const restore = await interruptReplacement(next);
+        expect(key).toBeDefined();
+        if (change !== "authentication before resolve") {
+          await act(async () => {
+            reply(next, restore, { ...registeredRoute, projectId: "other", cwd: "/elsewhere" });
+            await settle();
+          });
+          expect(hook.result.current.workSessionRead?.selection?.phase).toBe("denied");
+        }
+        let latest = next;
+        await act(async () => {
+          if (change === "manual reload") hook.result.current.reloadHistory();
+          else {
+            next.close();
+            window.dispatchEvent(new Event("online"));
+            await settle();
+            latest = FakeWebSocket.instances.at(-1)!;
+            await openAndNegotiate(latest);
+          }
+          await settle();
+        });
+        const retry = currentResolve(latest);
+        expect(retry.params).toEqual({ hostId, sessionId: "old" });
+        expect(retry.requestId).not.toBe(restore.requestId);
+        await act(async () => {
+          reply(latest, retry, { ...registeredRoute, cwd: "/different-root" });
+          await settle();
+          expect(await hook.result.current.sendChat({
+            text: "original draft", attachments: [], expectedSessionId: "old", expectedDraftKey: key,
+          })).toBe(false);
+        });
+        expect(hook.result.current.workSessionRead?.draftTarget?.key).toBe(key);
+        expect(hook.result.current.workSessionRead?.selection?.phase).toBe("denied");
+        expect(inputFrames(latest)).toEqual([]);
+        await act(async () => { hook.result.current.reloadHistory(); await settle(); });
+        await grant(latest, currentResolve(latest));
+        expect(hook.result.current.workSessionRead?.draftTarget?.key).toBe(key);
+        const api = hook.result.current;
+        let send!: Promise<boolean>;
+        await act(async () => {
+          send = api.sendChat({ text: "original draft", attachments: [], expectedDraftKey: key });
+          await settle();
+        });
+        const [submit] = inputFrames(latest);
+        expect(submit.params).toMatchObject({ sessionId: "old", projectId: root.projectId,
+          input: { text: "original draft" } });
+        expect(inputFrames(latest)).toHaveLength(1);
+        await act(async () => {
+          const { input: _input, channel: _channel, ...scope } = submit.params;
+          reply(latest, submit, { receipt: { ...scope, status: "accepted", turnId: "one-turn" } });
+          expect(await send).toBe(true);
+        });
+      } finally { await hook.unmount(); }
+    });
+  }
+
+  test("explicitly reopening the same ID in another project has an independent draft", async () => {
+    const { hook, next } = await reconnect();
+    try {
+      const originalKey = hook.result.current.workSessionRead?.draftTarget?.key;
+      expect(originalKey).toBeDefined();
+      await grant(next, await interruptReplacement(next));
+      const reopen = async (cwd: string, projectId: string) => {
+        await act(async () => {
+          hook.result.current.selectSession("old");
+          await settle();
+        });
+        expect(hook.result.current.workSessionRead?.draftTarget).toBeUndefined();
+        await grant(next, currentResolve(next), cwd, projectId);
+        return hook.result.current.workSessionRead?.draftTarget?.key;
+      };
+      const otherKey = await reopen("/other-root", "other");
+      expect(otherKey).toBeDefined();
+      expect(otherKey).not.toBe(originalKey);
+      await act(async () => {
+        expect(await hook.result.current.sendChat({
+          text: "old draft and model", attachments: [], expectedSessionId: "old", expectedDraftKey: originalKey,
+        })).toBe(false);
+      });
+      expect(inputFrames(next)).toEqual([]);
+      let send!: Promise<boolean>;
+      await act(async () => {
+        send = hook.result.current.sendChat({
+          text: "new draft", attachments: [], expectedSessionId: "old", expectedDraftKey: otherKey,
+        });
+        await settle();
+      });
+      expect(inputFrames(next)).toHaveLength(1);
+      const [submit] = inputFrames(next);
+      expect(submit.params).toMatchObject({ sessionId: "old", projectId: "other", input: { text: "new draft" } });
+      await act(async () => {
+        const { input: _input, channel: _channel, ...scope } = submit.params;
+        reply(next, submit, { receipt: { ...scope, status: "accepted", turnId: "other-turn" } });
+        expect(await send).toBe(true);
+      });
+      expect(await reopen(root.cwd, root.projectId)).toBe(originalKey);
+    } finally { await hook.unmount(); }
+  });
+
+  for (const point of ["ticket", "upload"] as const) {
+    test(`attachment ${point} from the original scope cannot follow a same-ID reselect`, async () => {
+      const { hook, next } = await reconnect();
+      const putUrls: string[] = [];
+      let finishUpload!: (response: Response) => void;
+      const restoreFetch = defineTestProperty(window, "fetch", {
+        value: (url: string) => {
+          putUrls.push(url);
+          return new Promise<Response>((resolve) => { finishUpload = resolve; });
+        },
+        writable: true,
+      });
+      try {
+        await grant(next, await interruptReplacement(next));
+        const key = hook.result.current.workSessionRead?.draftTarget?.key;
+        expect(key).toBeDefined();
+        const attachments = [{ clientId: "scope-image", file: new File([
+          new Uint8Array(256 * 1024 + 1),
+        ], "scope.png", { type: "image/png" }) }];
+        let send!: Promise<boolean>;
+        await act(async () => {
+          send = hook.result.current.sendChat({
+            text: "a draft with a ticket", attachments, expectedSessionId: "old", expectedDraftKey: key,
+          });
+          await settle();
+        });
+        const [prepare] = inputFrames(next);
+        expect(prepare.params).toMatchObject({ sessionId: "old", projectId: root.projectId });
+        const uploadId = "a".repeat(32);
+        const putUrl = `/api/mobile/uploads/${uploadId}`;
+        const ticket = [{ clientId: "scope-image", uploadId, putUrl, expiresAt: 1000 }];
+        if (point === "upload") {
+          await act(async () => { reply(next, prepare, ticket); await settle(); });
+          expect(putUrls).toEqual([putUrl]);
+        }
+        await act(async () => { hook.result.current.selectSession("old"); await settle(); });
+        await grant(next, currentResolve(next), "/other-root", "other");
+        await act(async () => {
+          if (point === "ticket") reply(next, prepare, ticket);
+          else finishUpload(new Response(null, { status: 201 }));
+          expect(await send).toBe(false);
+        });
+        expect(inputFrames(next)).toEqual([prepare]);
+        expect(putUrls).toEqual(point === "ticket" ? [] : [putUrl]);
+      } finally { restoreFetch(); await hook.unmount(); }
+    });
+  }
+
+  test("navigation while checking an input receipt ends the old send before preparing attachments", async () => {
+    const { hook, next } = await reconnect();
+    try {
+      await grant(next, await interruptReplacement(next));
+      let send!: Promise<boolean>;
+      await act(async () => {
+        const app = hook.result.current;
+        send = app.sendChat({
+          text: "original draft", expectedSessionId: "old",
+          attachments: [{ clientId: "held", file: new File([
+            new Uint8Array(256 * 1024 + 1),
+          ], "held.png", { type: "image/png" }) }],
+        });
+        app.selectSession("old");
+        await settle();
+      });
+      await grant(next, currentResolve(next), "/other-root", "other");
+      expect(await send).toBe(false);
+      expect(inputFrames(next)).toEqual([]);
+    } finally { await hook.unmount(); }
+  });
+
+  for (const [label, event] of [
+    ["another device", { ...auth, device: { id: "another-device" } }],
+    ["another Host", { ...auth, sessionReadHostId: "00000000-0000-4000-8000-000000000002" }],
+  ] as const) {
+    test(`does not acquire a replacement on ${label}`, async () => {
+      const { hook, next } = await reconnect(event);
+      try {
+        expect(hook.result.current.emptySessionReplacement).toBeUndefined();
+        expect(creates(next)).toEqual([]);
+      } finally { await hook.unmount(); }
+    });
+  }
+
+  for (const notification of ["sequenced stream", "worker stream", "catalog", "stream before probe"]) {
+    test(`restores the registered original after ${notification} interrupts replacement`, async () => {
+      const { hook, next } = await reconnect();
+      const originalProbe = probe(next);
+      try {
+        if (notification !== "stream before probe") {
+          await act(async () => { reply(next, originalProbe, { kind: "legacy" }); await settle(); });
+          expect(creates(next)).toHaveLength(1);
+        }
+        const replacement = creates(next)[0];
+        const list = frames(next).findLast((frame) => frame.type === "session.list" && frame.requestId);
+        await act(async () => {
+          if (notification === "worker stream")
+            next.message({ method: "agent/streamEvent", params: { sessionId: "old", event: originalStream.event } });
+          else if (notification === "catalog") next.message({
+            type: "session.list.ok", requestId: list.requestId, activeSessionId: "old",
+            sessions: [{ id: "old", cwd: root.cwd, title: "Original" }],
+          });
+          else next.message(originalStream);
+          if (notification === "stream before probe") reply(next, originalProbe, { kind: "legacy" });
+          if (replacement) next.message({
+            type: "chat.accepted", clientRequestId: replacement.clientRequestId, sessionId: "late", ...root,
+          });
+          await settle();
+        });
+        expect(hook.result.current.activeSessionId).toBe("old");
+        expect(hook.result.current.emptySessionReplacement).toBeUndefined();
+        expect(hook.result.current.workSessionRead?.selection).toMatchObject({
+          sessionId: "old", phase: "loading",
+        });
+        expect(creates(next)).toHaveLength(replacement ? 1 : 0);
+        const restore = frames(next).findLast((event) => event.method === "session-v2/resolve" &&
+          event.params.sessionId === "old" && event.requestId !== originalProbe.requestId);
+        expect(restore.params).toEqual({ hostId, sessionId: "old" });
+        await act(async () => {
+          reply(next, restore, registeredRoute);
+          await settle();
+        });
+        const output = frames(next).findLast((frame) => frame.method === "session-v2/sessions/readOutput");
+        expect(output.params.sessionId).toBe("old");
+        await act(async () => {
+          reply(next, output, {
+            hostId, projectId: root.projectId, sessionId: "old", turns: [], items: [],
+            journal: { status: "ok", from: "zero", next: "zero", through: "zero",
+              complete: true, historicalGap: false },
+            state: { stateVersion: 1, status: { kind: "active" } },
+          });
+          await settle();
+        });
+        expect(hook.result.current.workSessionRead?.selection?.phase).toBe("v2");
+        expect(frames(next).filter((event) => event.type === "session.select").map((event) => event.sessionId))
+          .toEqual(["old"]);
+        expect(frames(next).filter((event) => event.method === "session-v2/sessions/submitInput")).toEqual([]);
+      } finally { await hook.unmount(); }
+    });
+  }
+
+  for (const [label, result] of [
+    ["legacy directory", { kind: "legacy" }],
+    ["fresh grant", { kind: "fresh", projectId: root.projectId }],
+    ["different project", { ...registeredRoute, projectId: "other" }],
+    ["different root", { ...registeredRoute, cwd: "/fixture/other-root" }],
+    ["revoked access", undefined],
+  ] as const) {
+    test(`registered original recovery rejects ${label}`, async () => {
+      const { hook, next } = await reconnect();
+      try {
+        const restore = await interruptReplacement(next);
+        await act(async () => {
+          if (result) reply(next, restore, result);
+          else next.message({
+            type: "session.v2.reply", requestId: restore.requestId,
+            error: { code: -32010, message: "revoked" },
+          });
+          await settle();
+        });
+        expect(hook.result.current.workSessionRead?.selection?.phase).toBe("denied");
+        expect(frames(next).filter(({ type, method }) => type === "session.select" ||
+          type === "chat.send" || method === "session-v2/sessions/submitInput")).toEqual([]);
+      } finally { await hook.unmount(); }
+    });
+  }
+
+  for (const action of ["back", "different project", "A/B/A", "room", "new creation", "new connection"]) {
+    test(`registered original recovery cannot reselect after ${action}`, async () => {
+      const { hook, next } = await reconnect();
+      try {
+        const restore = await interruptReplacement(next);
+        await act(async () => {
+          const app = hook.result.current;
+          if (action === "back") app.cancelPendingCreation?.();
+          if (action === "different project") app.selectProject("/fixture/elsewhere");
+          if (action === "A/B/A") {
+            app.selectSession("other");
+            app.selectSession("old");
+          }
+          if (action === "room") app.openCcSession("room-thread", root.cwd);
+          if (action === "new creation") expect(app.newSession({ projectId: root.projectId })).toBe(true);
+          if (action === "new connection") {
+            next.close();
+            window.dispatchEvent(new Event("online"));
+            await settle();
+            const latest = FakeWebSocket.instances.at(-1)!;
+            expect(latest).not.toBe(next);
+            await openAndNegotiate(latest);
+          }
+          reply(next, restore, registeredRoute);
+          next.message({
+            type: "chat.accepted", clientRequestId: creates(next)[0].clientRequestId, sessionId: "late", ...root,
+          });
+          await settle();
+        });
+        expect(hook.result.current.activeSessionId).not.toBe("late");
+        expect(frames(next).filter(({ type, method }) => type === "session.select" ||
+          method === "session-v2/sessions/readOutput" || method === "session-v2/sessions/submitInput")).toEqual([]);
+      } finally { await hook.unmount(); }
+    });
+  }
+
+  for (const route of ["v2", "legacy"] as const) {
+    test(`checks the old grant before replacement and fences the root (${route})`, async () => {
+      const { hook, next } = await reconnect();
+      try {
+        expect(creates(next)).toEqual([]);
+        const old = probe(next);
+        expect(old).toBeDefined();
+        await act(async () => {
+          next.message({
+            type: "session.v2.reply", requestId: old.requestId,
+            result: route === "v2" ? { kind: route, projectId: root.projectId, cwd: root.cwd } : { kind: route },
+          });
+          await settle();
+        });
+        if (route === "v2") {
+          expect(hook.result.current.emptySessionReplacement).toBeUndefined();
+          expect(creates(next)).toEqual([]);
+        } else {
+          const replacement = creates(next)[0];
+          expect(replacement).toMatchObject({ projectId: root.projectId, rootId: root.rootId });
+          await act(async () => {
+            next.message({
+              type: "chat.accepted", clientRequestId: replacement.clientRequestId, sessionId: "wrong",
+              ...root, rootId: "other-root",
+            });
+            await settle();
+          });
+          expect(hook.result.current.emptySessionReplacement?.status).toBe("failed");
+        }
+        expect(hook.result.current.activeSessionId).toBe("old");
+        expect(frames(next).filter(({ method, type }) =>
+          method === "session-v2/sessions/submitInput" || type === "chat.send")).toEqual([]);
+      } finally { await hook.unmount(); }
+    });
+  }
+
+  test("a failed replacement can retry on the same root, and a later renewal uses the acknowledged new ID", async () => {
+    const { hook, next } = await reconnect();
+    try {
+      await act(async () => {
+        reply(next, probe(next), { kind: "legacy" });
+        await settle();
+      });
+      const failed = creates(next)[0];
+      await act(async () => {
+        next.message({ type: "error", clientRequestId: failed.clientRequestId, message: "fixture rejects create" });
+        await settle();
+      });
+      expect(hook.result.current.emptySessionReplacement?.status).toBe("failed");
+      await act(async () => {
+        hook.result.current.retryEmptySessionReplacement?.();
+        await settle();
+        reply(next, probe(next), { kind: "legacy" });
+        await settle();
+      });
+      const retry = creates(next)[1];
+      expect(retry.clientRequestId).not.toBe(failed.clientRequestId);
+      await act(async () => {
+        next.message({ type: "chat.accepted", clientRequestId: failed.clientRequestId, sessionId: "late", ...root });
+        next.message({ type: "chat.accepted", clientRequestId: retry.clientRequestId, sessionId: "middle", ...root });
+        await settle();
+      });
+      expect(hook.result.current.emptySessionReplacement).toEqual({
+        fromSessionId: "old", toSessionId: "middle", status: "complete",
+      });
+      await act(async () => {
+        next.close();
+        window.dispatchEvent(new Event("online"));
+        await settle();
+      });
+      const latest = FakeWebSocket.instances.at(-1)!;
+      expect(latest).not.toBe(next);
+      await act(async () => {
+        await openAndNegotiate(latest);
+        await settle();
+      });
+      expect(creates(latest)).toEqual([]);
+      await act(async () => {
+        reply(latest, probe(latest, "middle"), { kind: "legacy" });
+        await settle();
+        latest.message({
+          type: "chat.accepted", clientRequestId: creates(latest)[0].clientRequestId, sessionId: "latest", ...root,
+        });
+        await settle();
+      });
+      expect(hook.result.current.activeSessionId).toBe("latest");
+      expect(hook.result.current.emptySessionReplacement).toEqual({
+        fromSessionId: "middle", toSessionId: "latest", status: "complete",
+      });
+      expect(FakeWebSocket.instances.flatMap(frames)
+        .filter(({ method }) => method === "session-v2/sessions/submitInput")).toEqual([]);
+    } finally { await hook.unmount(); }
+  });
+
+  for (const gesture of ["back", "select A/B/A", "visibility revoked"] as const) {
+    test(`does not migrate on a delayed probe after ${gesture}`, async () => {
+      const { hook, next } = await reconnect();
+      try {
+        const outstanding = probe(next);
+        await act(async () => {
+          if (gesture === "back") hook.result.current.cancelPendingCreation?.();
+          if (gesture === "select A/B/A") {
+            next.message({ type: "room.projects.ok", projects: [
+              { id: "work", name: "Same project name", path: root.cwd },
+              { id: "other-work", name: "Same project name", path: "/fixture/other" },
+            ] });
+            hook.result.current.selectSession("old");
+            hook.result.current.selectProject("/fixture/other");
+            hook.result.current.selectSession("other");
+            hook.result.current.selectProject(root.cwd);
+            hook.result.current.selectSession("old");
+          }
+          if (gesture === "visibility revoked")
+            next.message({ type: "session.v2.reply", requestId: outstanding.requestId, error: { code: -32010, message: "revoked" } });
+          else reply(next, outstanding, { kind: "legacy" });
+          await settle();
+        });
+        expect(hook.result.current.activeSessionId).toBe("old");
+        expect(hook.result.current.emptySessionReplacement?.status).toBe(gesture === "visibility revoked" ? "failed" : undefined);
+        expect(creates(next)).toEqual([]);
+      } finally { await hook.unmount(); }
+    });
+  }
+});
+
 describe("useRemoteApp project V2 session creation", () => {
   test("permission edits while creation awaits acceptance target only the new session and resist the initial echo", async () => {
     setupBrowser();
@@ -4812,6 +5333,657 @@ describe("useRemoteApp shared workbench integration", () => {
     await hook.unmount();
     restoreFetch();
   });
+});
+
+describe("ordinary v2 selection during session creation", () => {
+  const hostId = "00000000-0000-4000-8000-000000000001";
+  const projectId = "fixture-project";
+  const projectRoot = { projectId, rootId: "fixture-root", cwd: "/fixture" };
+  const secondaryRoot = { projectId, rootId: "secondary-root", cwd: "/fixture/secondary" };
+  const resolveMethod = "session-v2/resolve";
+  const submitMethod = "session-v2/sessions/submitInput";
+  const isLegacySelection = (event: { type: string }) =>
+    event.type === "session.select" || event.type === "session.recovery.cancel";
+
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  async function connect(readHost = hostId) {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp({ workSessionV2: true }));
+    const ws = FakeWebSocket.instances[0]!;
+    const events = () => ws.sent.map((line) => JSON.parse(line));
+    const requests = (method: string) => events().filter((event) => event.method === method);
+    const reply = (request: { requestId: string }, result: unknown) =>
+      ws.message({ type: "session.v2.reply", requestId: request.requestId, result });
+    await act(async () => {
+      ws.open();
+      ws.message({
+        type: "auth.ok",
+        device: { id: "device-1", name: "Phone" },
+        sessionReadHostId: readHost,
+        workAttachmentUploads: 1,
+      });
+      if (readHost !== hostId) return;
+      await settle();
+      reply(requests("initialize")[0], {
+        sessionVersion, hostId,
+        capabilities: { methods: sessionReadMethods, maxPageFrames: 64, ordinaryInput: true, inputReceipts: true },
+      });
+      await settle();
+      reply(requests("session-v2/projects/list")[0], { hostId, projects: [{ projectId, name: "Fixture" }] });
+      await settle();
+      reply(requests("session-v2/sessions/list")[0], { hostId, projectId, directoryVersion: 1, sessions: [] });
+    });
+    const select = async (id: string) => {
+      await act(async () => {
+        expect(hook.result.current.selectSession(id)).toBe(true);
+        await settle();
+      });
+      const request = requests(resolveMethod).at(-1);
+      expect(request.params.sessionId).toBe(id);
+      return request;
+    };
+    return { hook, ws, events, requests, reply, select };
+  }
+
+  const targetWrites = (event: { type: string; method?: string }) =>
+    isLegacySelection(event) || event.type === "permission.setMode" || event.type === "chat.send" ||
+    event.type === "attachment.upload.begin" || event.method === submitMethod ||
+    event.method === mobilePrepareInputAttachments;
+
+  for (const [label, target, fields, readHost] of [
+    ["missing project", { projectId }, { ...projectRoot, projectId: undefined }, hostId],
+    ["missing root", { projectId }, { ...projectRoot, rootId: undefined }, hostId],
+    ["missing cwd", { projectId }, { ...projectRoot, cwd: undefined }, hostId],
+    ["wrong project", { projectId }, { ...projectRoot, projectId: "other" }, hostId],
+    ["wrong requested root", { projectId, rootId: secondaryRoot.rootId }, projectRoot, hostId],
+    ["root on unassigned work", { projectId: null }, { projectId: null, cwd: null, rootId: "other" }, hostId],
+    ["cwd on unassigned work", { projectId: null }, { projectId: null, cwd: "/other" }, hostId],
+    ["missing Host identity", { projectId }, projectRoot, ""],
+  ] as const) {
+    test(`initial confirmation rejects ${label} before binding and ends the waiting send`, async () => {
+      const { hook, ws, events, requests, reply } = await connect(readHost);
+      const readImage = spyOn({ bytes: async () => new ArrayBuffer(500_000) }, "bytes");
+      const put = spyOn({
+        fetch: async (..._args: Parameters<typeof fetch>) => new Response(null, { status: 200 }),
+      }, "fetch");
+      const restoreFetch = defineTestProperty(window, "fetch", { value: put, writable: true });
+      const rejected = spyOn({ notice: (_reason: string) => {} }, "notice");
+      const send = spyOn({
+        input: (input: Parameters<ReturnType<typeof useRemoteApp>["sendChat"]>[0]) =>
+          hook.result.current.sendChat({ ...input, onRejected: rejected }),
+      }, "input");
+      const draft = new MobileMessageDraft();
+      const text = "Keep this original draft";
+      const model = { kind: "external" as const, id: "fixture-model", label: "Fixture" };
+      const attachment = {
+        clientId: "picture",
+        previewUri: "blob:fixture-preview",
+        file: {
+          kind: "native-image" as const, name: "same.png", type: "image/png" as const,
+          size: 500_000, arrayBuffer: readImage,
+        },
+      };
+      const refreshDraft = () => {};
+      draft.edit(text);
+      draft.model = model;
+      draft.addAttachments([attachment]);
+      const start = events().length;
+      const failures = hook.result.current.sessionCreationFailures ?? 0;
+      try {
+        let waiting!: Promise<void>;
+        await act(async () => {
+          expect(hook.result.current.newSession(target)).toBe(true);
+          hook.result.current.setPermissionMode("acceptEdits");
+          waiting = draft.send(send, undefined, refreshDraft);
+          await settle();
+        });
+        expect(draft.sending).toBe(true);
+        const first = events().find((event) => event.type === "session.create");
+        const confirm = (request: typeof first, sessionId: string, metadata: object) =>
+          ws.message({ type: "chat.accepted", clientRequestId: request.clientRequestId, sessionId, ...metadata });
+        await act(async () => {
+          confirm(first, "invalid", fields);
+          await settle();
+        });
+        expect(hook.result.current.activeSessionId).toBeUndefined();
+        expect(hook.result.current.workSessionRead.draftTarget).toBeUndefined();
+        expect(hook.result.current.workSessionRead.selection).toBeUndefined();
+        expect(hook.result.current.sessionCreationFailures).toBe(failures + 1);
+        expect(hook.result.current.notice).toContain("请重试创建");
+        expect(requests(resolveMethod)).toEqual([]);
+        expect(events().slice(start).filter(targetWrites)).toEqual([]);
+        expect(readImage).not.toHaveBeenCalled();
+        expect(put).not.toHaveBeenCalled();
+        expect(rejected).toHaveBeenCalledTimes(1);
+        expect(rejected.mock.calls[0]?.[0]).toContain("请重试创建");
+        expect(draft.sending).toBe(false);
+        expect(await send.mock.results[0]?.value).toBe(false);
+        await waiting;
+        expect(draft.text).toBe(text);
+        expect(draft.attachments).toEqual([attachment]);
+        expect(draft.model).toBe(model);
+
+        if (readHost !== hostId) return;
+        const confirmed = target.projectId === null
+          ? { projectId: null, cwd: null }
+          : "rootId" in target ? secondaryRoot : projectRoot;
+        const scopeProject = confirmed.projectId ?? unassignedSessionProject;
+        let retry: typeof first;
+        await act(async () => {
+          expect(hook.result.current.newSession(target)).toBe(true);
+          retry = events().findLast((event) => event.type === "session.create");
+          expect(retry.clientRequestId).not.toBe(first.clientRequestId);
+          expect(retry).toMatchObject(target);
+          confirm(first, "late", confirmed);
+          ws.message({ type: "chat.accepted", sessionId: "uncorrelated", ...confirmed });
+          await settle();
+          expect(requests(resolveMethod)).toEqual([]);
+        });
+        expect(hook.result.current.activeSessionId).toBeUndefined();
+        expect(hook.result.current.workSessionRead.draftTarget).toBeUndefined();
+        await act(async () => {
+          confirm(retry, "correct", confirmed);
+          await settle();
+          const [resolve] = requests(resolveMethod);
+          expect(resolve.params).toMatchObject({ hostId, sessionId: "correct", allowFresh: true });
+          reply(resolve, { kind: "fresh", projectId: scopeProject });
+          confirm(retry, "duplicate", confirmed);
+          await settle();
+        });
+        expect(hook.result.current.activeSessionId).toBe("correct");
+        const draftTarget = hook.result.current.workSessionRead.draftTarget;
+        expect(draftTarget).toMatchObject({
+          sessionId: "correct", projectId: confirmed.projectId, cwd: confirmed.cwd ?? undefined,
+        });
+        expect(hook.result.current.workSessionRead.selection).toMatchObject({
+          sessionId: "correct", phase: "v2", fresh: true,
+        });
+        expect(hook.result.current.sessionCreationFailures).toBe(failures + 1);
+        expect(requests(resolveMethod)).toHaveLength(1);
+        expect(events().slice(start).filter(targetWrites)).toEqual([]);
+        expect(put).not.toHaveBeenCalled();
+        expect(readImage).not.toHaveBeenCalled();
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(draft.text).toBe(text);
+        expect(draft.attachments[0]).toBe(attachment);
+        expect(draft.model).toBe(model);
+
+        const uploadId = "u".repeat(32);
+        let manual!: Promise<void>;
+        await act(async () => {
+          manual = draft.send(send, "correct", refreshDraft, undefined, "session", draftTarget?.key);
+          await settle();
+          const writes = events().slice(start).filter(targetWrites);
+          expect(writes).toHaveLength(1);
+          const [prepare] = writes;
+          expect(prepare.method).toBe(mobilePrepareInputAttachments);
+          expect(prepare.params).toMatchObject({
+            hostId, projectId: scopeProject, sessionId: "correct", modelKey: model.id,
+            uploads: [{ clientId: "picture", name: "same.png", mime: "image/png", size: 500_000 }],
+          });
+          reply(prepare, [{
+            clientId: "picture", uploadId, putUrl: `/api/mobile/uploads/${uploadId}`,
+            expiresAt: Date.now() + 10_000,
+          }]);
+          await settle();
+        });
+        expect(put).toHaveBeenCalledTimes(1);
+        expect(put.mock.calls[0]?.[1]).toMatchObject({ method: "PUT" });
+        expect(readImage).toHaveBeenCalledTimes(1);
+        expect(requests(submitMethod)).toHaveLength(1);
+        const submit = requests(submitMethod)[0];
+        const { input, channel, ...scope } = submit.params;
+        expect({ ...scope, channel }).toMatchObject({
+          hostId, projectId: scopeProject, sessionId: "correct", channel: "mobile",
+        });
+        expect(input).toMatchObject({
+          text, modelKey: model.id, attachments: [{ uploadId }],
+        });
+        await act(async () => {
+          reply(submit, { receipt: { ...scope, status: "accepted", turnId: "fixture-turn" } });
+          expect(await send.mock.results[1]?.value).toBe(true);
+          await manual;
+        });
+        expect(draft.empty).toBe(true);
+        expect(draft.model).toBe(model);
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(requests(submitMethod)).toHaveLength(1);
+      } finally {
+        await hook.unmount();
+        restoreFetch();
+      }
+    });
+  }
+
+  test("a valid initial confirmation pins the target before a foreign route can authorize the waiting text", async () => {
+    const { hook, ws, events, requests, reply } = await connect();
+    try {
+      let waiting!: Promise<boolean>;
+      await act(async () => {
+        expect(hook.result.current.newSession({ projectId, rootId: projectRoot.rootId })).toBe(true);
+        waiting = hook.result.current.sendChat({ text: "Keep this text", attachments: [] });
+        const create = events().find((event) => event.type === "session.create");
+        ws.message({
+          type: "chat.accepted", clientRequestId: create.clientRequestId, sessionId: "assigned", ...projectRoot,
+        });
+        await settle();
+        expect(hook.result.current.workSessionRead.draftTarget).toMatchObject({ sessionId: "assigned", projectId });
+        reply(requests(resolveMethod)[0], { kind: "v2", projectId: "other", cwd: "/other" });
+        await settle();
+        expect(await waiting).toBe(false);
+      });
+      expect(hook.result.current.workSessionRead.selection).toMatchObject({ sessionId: "assigned", phase: "denied" });
+      expect(hook.result.current.workSessionRead.draftTarget).toMatchObject({
+        sessionId: "assigned", projectId, cwd: projectRoot.cwd,
+      });
+      expect(events().filter(targetWrites)).toEqual([]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  for (const [target, fields, scopeProject] of [
+    [{ projectId }, projectRoot, projectId],
+    [{ projectId, rootId: secondaryRoot.rootId }, secondaryRoot, projectId],
+    [{ projectId: null }, { projectId: null, cwd: null }, unassignedSessionProject],
+  ] as const) {
+    const root = target.projectId === null ? "unassigned" : "rootId" in target ? "specified root" : "primary root";
+    test(`initial confirmation accepts the Host-issued scope for the ${root}`, async () => {
+      const { hook, ws, events, requests, reply } = await connect();
+      try {
+        let waiting!: Promise<boolean>;
+        let confirm!: () => void;
+        await act(async () => {
+          expect(hook.result.current.newSession(target)).toBe(true);
+          waiting = hook.result.current.sendChat({ text: "first text", attachments: [] });
+          const create = events().find((event) => event.type === "session.create");
+          expect(create.rootId).toBe("rootId" in target ? target.rootId : undefined);
+          confirm = () => ws.message({
+            type: "chat.accepted", clientRequestId: create.clientRequestId, sessionId: "assigned", ...fields,
+          });
+          confirm();
+          confirm();
+          await settle();
+          expect(requests(resolveMethod)).toHaveLength(1);
+          reply(requests(resolveMethod)[0], { kind: "fresh", projectId: scopeProject });
+          await settle();
+        });
+        expect(hook.result.current.activeSessionId).toBe("assigned");
+        expect(hook.result.current.workSessionRead.draftTarget).toMatchObject({
+          sessionId: "assigned", projectId: target.projectId, cwd: fields.cwd ?? undefined,
+        });
+        const writes = events().filter(targetWrites);
+        expect(writes).toHaveLength(1);
+        const [submit] = writes;
+        expect(submit.method).toBe(submitMethod);
+        const { input, channel, ...scope } = submit.params;
+        expect({ ...scope, channel }).toMatchObject({ hostId, projectId: scopeProject, sessionId: "assigned", channel: "mobile" });
+        expect(input.text).toBe("first text");
+        await act(async () => {
+          confirm();
+          reply(submit, { receipt: { ...scope, status: "accepted", turnId: "initial-turn" } });
+          expect(await waiting).toBe(true);
+          confirm();
+          await settle();
+        });
+        expect(hook.result.current.activeSessionId).toBe("assigned");
+        expect(events().filter(targetWrites)).toHaveLength(1);
+      } finally {
+        await hook.unmount();
+      }
+    });
+  }
+
+  test("an existing legacy session remains read-only and offers to create a new session", async () => {
+    const { hook, events, requests, reply, select } = await connect();
+    try {
+      const old = await select("legacy");
+      await act(async () => {
+        reply(old, { kind: "legacy" });
+        await settle();
+        expect(await hook.result.current.sendChat({ text: "keep editable", attachments: [] }))
+          .toBe(false);
+      });
+      expect(hook.result.current.activeSessionId).toBe("legacy");
+      expect(hook.result.current.workSessionRead.selection).toMatchObject({
+        sessionId: "legacy", phase: "legacy",
+      });
+      expect(hook.result.current.notice).toContain("此旧会话仅供查看。请新建会话继续发送。");
+      expect(requests(submitMethod)).toEqual([]);
+      expect(events().filter((event) => event.type === "chat.send")).toEqual([]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("revocation ends an initial creation before a delayed confirmation can bind it", async () => {
+    const { hook, ws, events, requests } = await connect();
+    try {
+      let waiting!: Promise<boolean>;
+      await act(async () => {
+        expect(hook.result.current.newSession({ projectId })).toBe(true);
+        waiting = hook.result.current.sendChat({ text: "still local", attachments: [] });
+        ws.message({ type: "auth.failed", message: "revoked" });
+        await settle();
+      });
+      const create = events().find((event) => event.type === "session.create");
+      await act(async () => {
+        ws.message({
+          type: "chat.accepted", clientRequestId: create.clientRequestId, sessionId: "late", ...projectRoot,
+        });
+        expect(await waiting).toBe(false);
+      });
+      expect(hook.result.current.status).toBe("unpaired");
+      expect(hook.result.current.activeSessionId).toBeUndefined();
+      expect(hook.result.current.workSessionRead.draftTarget).toBeUndefined();
+      expect(requests(resolveMethod)).toEqual([]);
+      expect(events().filter(targetWrites)).toEqual([]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  for (const oldFirst of [true, false]) {
+    for (const oldKind of ["legacy", "v2"]) {
+      test(`the draft submits only to the created ID when the ${oldKind} read returns ${oldFirst ? "first" : "last"}`, async () => {
+        const { hook, ws, events, requests, reply, select } = await connect();
+        try {
+          const old = await select("old");
+          const start = events().length;
+          const body = "first input";
+          let send!: Promise<boolean>;
+          await act(async () => {
+            expect(hook.result.current.newSession({ projectId })).toBe(true);
+            expect(hook.result.current.newSession({ projectId })).toBe(false);
+            send = hook.result.current.sendChat({ text: body, attachments: [] });
+            await settle();
+          });
+          const create = events().slice(start).filter((event) => event.type === "session.create");
+          expect(create).toHaveLength(1);
+          const releaseOld = () => reply(old, oldKind === "legacy" ? { kind: "legacy" } : { kind: "v2", projectId });
+          const releaseCreation = () => ws.message({
+            type: "chat.accepted", clientRequestId: create[0].clientRequestId, sessionId: "new", ...projectRoot,
+          });
+          await act(async () => {
+            ws.message({ type: "chat.accepted", sessionId: "uncorrelated" });
+            ws.message({ type: "chat.accepted", clientRequestId: create[0].clientRequestId });
+            await settle();
+          });
+          expect(hook.result.current.activeSessionId).toBeUndefined();
+          if (oldFirst) await act(async () => { releaseOld(); await settle(); });
+          expect(requests(submitMethod)).toHaveLength(0);
+          expect(events().slice(start).filter(isLegacySelection)).toEqual([]);
+          await act(async () => {
+            releaseCreation();
+            await settle();
+            const fresh = requests(resolveMethod).at(-1);
+            expect(fresh.params.sessionId).toBe("new");
+            reply(fresh, { kind: "fresh", projectId });
+            if (!oldFirst) releaseOld();
+            await settle();
+          });
+          expect(requests(submitMethod)).toHaveLength(1);
+          const submit = requests(submitMethod)[0];
+          const { input, channel, ...scope } = submit.params;
+          expect({ ...scope, channel }).toMatchObject({ hostId, sessionId: "new", projectId, channel: "mobile" });
+          expect(input.text).toBe(body);
+          await act(async () => {
+            reply(submit, { receipt: { ...scope, status: "accepted", turnId: "fixture-turn" } });
+            expect(await send).toBe(true);
+          });
+          expect(hook.result.current.activeSessionId).toBe("new");
+          expect(events().slice(start).filter(isLegacySelection)).toEqual([]);
+          expect(events().filter((event) => event.type === "chat.send")).toEqual([]);
+        } finally {
+          await hook.unmount();
+        }
+      });
+    }
+  }
+
+  test("a failed socket send leaves the in-progress selection and earlier creation intact", async () => {
+    const { hook, ws, events, requests, reply, select } = await connect();
+    try {
+      const old = await select("old");
+      const send = ws.send.bind(ws);
+      const failCreate = () => {
+        ws.send = (frame) => {
+          if (JSON.parse(frame).type === "session.create") throw new Error("socket closed during send");
+          send(frame);
+        };
+      };
+      await act(async () => {
+        failCreate();
+        expect(hook.result.current.newSession({ projectId })).toBe(false);
+        reply(old, { kind: "legacy" });
+        await settle();
+      });
+      expect(hook.result.current.activeSessionId).toBe("old");
+      expect(events().filter((event) => event.type === "session.select").map((event) => event.sessionId)).toEqual(["old"]);
+      await act(async () => {
+        ws.send = send;
+        expect(hook.result.current.newSession({ projectId })).toBe(true);
+        failCreate();
+        expect(hook.result.current.newSession({ projectId: "another-project" })).toBe(false);
+        const create = events().find((event) => event.type === "session.create");
+        ws.message({ type: "chat.accepted", clientRequestId: create.clientRequestId, sessionId: "new", ...projectRoot });
+        await settle();
+        reply(requests(resolveMethod).at(-1), { kind: "fresh", projectId });
+        await settle();
+      });
+      expect(hook.result.current.activeSessionId).toBe("new");
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("A/B/A reselect accepts only the newest read even though the ID is the same", async () => {
+    const { hook, events, reply, select } = await connect();
+    try {
+      const firstA = await select("session-a");
+      const b = await select("session-b");
+      const lastA = await select("session-a");
+      await act(async () => {
+        reply(firstA, { kind: "legacy" });
+        reply(b, { kind: "legacy" });
+        await settle();
+      });
+      expect(events().filter(isLegacySelection)).toEqual([]);
+      await act(async () => {
+        reply(lastA, { kind: "legacy" });
+        await settle();
+      });
+      expect(events().filter(isLegacySelection).map((event) => event.sessionId)).toEqual(["session-a"]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  for (const delivery of ["after render", "before render", "never"]) {
+    test(`online renewal immediately retires the old v2 creation (confirmation ${delivery})`, async () => {
+      setupBrowser();
+      window.location.origin = "https://127.0.0.1:52172";
+      const now = 1_800_000_000_000;
+      const restoreClock = defineTestProperty(Date, "now", { value: () => now });
+      const set = globalThis.setTimeout;
+      let renew: (() => void) | undefined;
+      const creationTimers: (() => void)[] = [];
+      const restoreTimer = defineTestProperty(globalThis, "setTimeout", {
+        value: (run: () => void, ms: number, ...args: unknown[]) => {
+          if (ms === 240_000) renew = run;
+          else if (ms === 30_000) creationTimers.push(run);
+          return set(run, ms, ...args);
+        },
+      });
+      const restoreFetch = defineTestProperty(globalThis, "fetch", {
+        value: async (url: string, opts: RequestInit) => {
+          if (url === "/__relay/session/resume")
+            return Response.json({ handoff: "h".repeat(43), expiresAt: now + 300_000 });
+          expect(url).toBe("/api/v1/relay/session");
+          return Response.json({
+            ...(opts.method === "POST" ? {} : { active: true }),
+            deviceId: "fixture",
+            secretHash: "a".repeat(43),
+            expiresAt: now + 300_000,
+          });
+        },
+      });
+      const hook = await renderHook(() => useRemoteApp({ workSessionV2: true }));
+      const old = FakeWebSocket.instances[0]!;
+      const auth = { type: "auth.ok", device: { id: "fixture", name: "Local" }, sessionReadHostId: hostId, capabilities: { turnQueue: 1 } };
+      const frames = (socket: FakeWebSocket) => socket.sent.map((line) => JSON.parse(line));
+      const writes = () => FakeWebSocket.instances.flatMap(frames)
+        .filter((event) => event.method === submitMethod || event.type === "chat.send");
+      const draft = { text: "retained on renewal", attachments: [] };
+      const queue = (epoch: string) => ({
+        type: "queue.state", target: { kind: "room", roomId: "queued-room" },
+        epoch, revision: 1, entries: [],
+      });
+      try {
+        await act(async () => { old.open(); old.message(auth); await settle(); });
+        let attempted!: Promise<boolean>;
+        await act(async () => {
+          expect(hook.result.current.newSession({ projectId })).toBe(true);
+          expect(hook.result.current.newSession({ projectId })).toBe(false);
+          attempted = hook.result.current.sendChat(draft);
+          await settle();
+        });
+        const first = frames(old).find((event) => event.type === "session.create");
+        expect(creationTimers).toHaveLength(1);
+        expect(renew).toBeDefined();
+        await act(async () => { renew!(); await settle(); });
+        const next = FakeWebSocket.instances[1]!;
+        const oldCallback = old.onmessage!;
+        const late = { type: "chat.accepted", clientRequestId: first.clientRequestId, sessionId: "expired", ...projectRoot };
+        await act(async () => {
+          next.open();
+          next.message(queue("premature"));
+          next.message(auth);
+          oldCallback({ data: JSON.stringify(queue("retired")) });
+          next.message(queue("current"));
+          if (delivery === "before render") next.message(late);
+          await settle();
+        });
+        await act(async () => {
+          const initialize = frames(next).find((event) => event.method === "initialize");
+          expect(initialize).toBeDefined();
+          next.message({
+            type: "session.v2.reply", requestId: initialize.requestId,
+            result: {
+              sessionVersion, hostId,
+              capabilities: { methods: sessionReadMethods, maxPageFrames: 64, ordinaryInput: true, inputReceipts: true },
+            },
+          });
+          await settle();
+        });
+        expect(hook.result.current.status).toBe("online");
+        expect(old.readyState).toBe(FakeWebSocket.CLOSED);
+        await act(async () => {
+          old.message(late);
+          if (delivery === "after render") next.message(late);
+          expect(await attempted).toBe(false);
+        });
+        expect(hook.result.current.activeSessionId).toBeUndefined();
+        expect(writes()).toEqual([]);
+        const retry = await act(async () => hook.result.current.newSession({ projectId }));
+        console.log("SWAP_RETRY", JSON.stringify({ delivery, retry, draft: draft.text, writes: writes().length }));
+        expect(retry).toBe(true);
+        const second = frames(next).find((event) => event.type === "session.create");
+        expect(second.clientRequestId).not.toBe(first.clientRequestId);
+        await act(async () => {
+          creationTimers[0]!(); // A callback queued before its timer was cleared.
+          next.message(late);
+          next.message({ type: "error", clientRequestId: first.clientRequestId, message: "expired" });
+          next.message({ type: "chat.accepted", sessionId: "unassociated" });
+          next.message({ ...late, clientRequestId: second.clientRequestId, sessionId: "replacement" });
+          next.message({ type: "chat.accepted", sessionId: "unassociated" });
+          await settle();
+        });
+        expect(hook.result.current.activeSessionId).toBe("replacement");
+        expect(writes()).toEqual([]);
+        await act(async () => {
+          const resolve = frames(next).findLast((event) => event.method === resolveMethod);
+          expect(resolve.params.sessionId).toBe("replacement");
+          next.message({
+            type: "session.v2.reply", requestId: resolve.requestId,
+            result: { kind: "fresh", projectId },
+          });
+          await settle();
+        });
+        let retrySend!: Promise<boolean>;
+        await act(async () => {
+          retrySend = hook.result.current.sendChat(draft);
+          await settle();
+        });
+        expect(writes()).toHaveLength(1);
+        const request = writes()[0];
+        expect(frames(old)).not.toContainEqual(request);
+        expect(request.params).toMatchObject({ sessionId: "replacement", projectId, input: draft });
+        const { input: _input, channel: _channel, ...scope } = request.params;
+        await act(async () => {
+          next.message({
+            type: "session.v2.reply", requestId: request.requestId,
+            result: { receipt: { ...scope, status: "accepted", turnId: "retained-turn" } },
+          });
+          expect(await retrySend).toBe(true);
+        });
+        expect(frames(next).filter((event) => event.type === "queue.resume")).toEqual([]);
+      } finally {
+        await hook.unmount();
+        restoreFetch();
+        restoreTimer();
+        restoreClock();
+      }
+    });
+  }
+
+  for (const action of ["cancel", "project", "newer creation", "disconnect"]) {
+    test(`a late confirmation cannot send the waiting draft after ${action}`, async () => {
+      const { hook, ws, events, requests, reply, select } = await connect();
+      try {
+        const old = await select("old");
+        let send!: Promise<boolean>;
+        await act(async () => {
+          expect(hook.result.current.newSession({ projectId })).toBe(true);
+          send = hook.result.current.sendChat({ text: "unsent", attachments: [] });
+          await settle();
+        });
+        const first = events().find((event) => event.type === "session.create");
+        await act(async () => {
+          if (action === "cancel") hook.result.current.cancelPendingCreation?.();
+          if (action === "project") hook.result.current.selectProject("/other");
+          if (action === "newer creation")
+            expect(hook.result.current.newSession({ projectId: "other-project" })).toBe(true);
+          if (action === "disconnect") ws.close();
+          reply(old, { kind: "legacy" });
+          ws.message({ type: "chat.accepted", clientRequestId: first.clientRequestId, sessionId: "late" });
+          await settle();
+        });
+        expect(await send).toBe(false);
+        expect(hook.result.current.activeSessionId).toBeUndefined();
+        expect(requests(submitMethod)).toHaveLength(0);
+        expect(events().filter(isLegacySelection)).toEqual([]);
+        if (action === "newer creation") {
+          const second = events().findLast((event) => event.type === "session.create");
+          expect(second.clientRequestId).not.toBe(first.clientRequestId);
+          await act(async () => {
+            ws.message({
+              type: "chat.accepted", clientRequestId: second.clientRequestId, sessionId: "newest",
+              projectId: "other-project", rootId: "other-root", cwd: "/other",
+            });
+            await settle();
+            reply(requests(resolveMethod).at(-1), { kind: "fresh", projectId: "other-project" });
+            await settle();
+          });
+          expect(hook.result.current.activeSessionId).toBe("newest");
+          expect(requests(submitMethod)).toHaveLength(0);
+        }
+      } finally {
+        await hook.unmount();
+      }
+    });
+  }
 });
 
 describe("useRemoteApp correlated session creation", () => {
@@ -7084,6 +8256,160 @@ describe("useRemoteApp CLI room controls", () => {
     return fixture;
   }
 
+  test("a room wait survives reconnect and paging once without clearing approvals or ending a turn", async () => {
+    const { hook, ws: first, approval } = await runningRoom();
+    let ws = first;
+    const reply = { seq: 2, ts: 20, from: "agent", type: "text", text: "reply" };
+    const wait = { seq: 3, ts: 30, from: "system", type: "status", text: "waiting" };
+    const live = (msg: unknown, roomId = room.id) =>
+      ws.message({ type: "room.message", roomId, msg });
+    const items = () => hook.result.current.chat.items.map((item) => item.kind);
+    try {
+      await act(async () => {
+        approval("still-open");
+        live(wait, "other-room");
+        live(reply);
+        live(wait);
+        live(wait);
+        await flushMicrotasks();
+      });
+      expect(items()).toEqual(["tool", "assistant", "system"]);
+      expect(hook.result.current.chat.run).toBe("running");
+      expect(hook.result.current.approvals.map((a) => a.requestId)).toContain("still-open");
+      await act(async () => {
+        ws.close();
+        window.dispatchEvent(new Event("online"));
+        await flushMicrotasks();
+      });
+      ws = FakeWebSocket.instances.at(-1)!;
+      expect(ws).not.toBe(first);
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
+        await flushMicrotasks();
+        ws.message({
+          type: "ccRoom.transcriptSubscribed",
+          roomId: room.id,
+          sessionId: "thread-cli",
+          active: true,
+          messages: [{ role: "assistant", text: "continued", ts: 40 }],
+          hasMore: true,
+          totalCount: 2,
+          startIndex: 1,
+          roomCursor: 4,
+          roomActivity: [wait, wait],
+        });
+        await flushMicrotasks();
+        const request = ws.sent
+          .map((line) => JSON.parse(line))
+          .findLast((e) => e.type === "room.history");
+        expect(request.sinceSeq).toBe(4);
+        const next = { ...wait, seq: 5, ts: 50, text: "waiting again" };
+        live(next);
+        ws.message({
+          type: "room.history.ok",
+          roomId: room.id,
+          requestId: request.requestId,
+          messages: [next],
+          latestSeq: 5,
+          page: { snapshotId: "catchup", throughSeq: 5, complete: true },
+        });
+        live(wait);
+        await flushMicrotasks();
+      });
+      expect(items()).toEqual(["assistant", "system"]);
+      await act(async () => {
+        const loaded = hook.result.current.loadEarlierHistory!();
+        await flushMicrotasks();
+        ws.message({
+          type: "ccRoom.readHistory.ok",
+          sessionId: "thread-cli",
+          messages: [{ role: "assistant", text: "reply", ts: 20 }],
+          hasMore: false,
+          totalCount: 2,
+          startIndex: 0,
+          before: 1,
+        });
+        await loaded;
+      });
+      expect(items()).toEqual(["assistant", "system", "assistant", "system"]);
+      expect(hook.result.current.chat.items.map((item) => "text" in item && item.text)).toEqual([
+        "reply",
+        "waiting",
+        "continued",
+        "waiting again",
+      ]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("a late wait in a plain room cannot reappear after its sequence leaves the recent set", async () => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    const request = (type: string) =>
+      ws.sent.map((line) => JSON.parse(line)).findLast((e) => e.type === type);
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok", capabilities: { roomCreate: 1 } });
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        hook.result.current.createCcRoom?.(room.cwd, room.kind, "default");
+        await flushMicrotasks();
+        ws.message({
+          type: "room.opened",
+          roomId: room.id,
+          status: "running",
+          requestId: request("room.create").requestId,
+        });
+        await flushMicrotasks();
+      });
+      const wait = { from: "system", type: "status", seq: 2, text: "old wait" };
+      const rows = [
+        { from: "agent", type: "text", seq: 1, text: "reply" },
+        wait,
+        ...Array.from({ length: 1000 }, (_, i) => ({
+          from: "system",
+          type: "approval",
+          seq: i + 3,
+        })),
+        { from: "agent", type: "turn_end", seq: 1003, reason: "completed" },
+        { from: "agent", type: "text", seq: 1004, text: "new turn" },
+      ];
+      await act(async () => {
+        for (let start = 0; start < rows.length; start += 200) {
+          const complete = start + 200 >= rows.length;
+          ws.message({
+            type: "room.history.ok",
+            roomId: room.id,
+            requestId: request("room.history").requestId,
+            messages: rows.slice(start, start + 200),
+            latestSeq: rows.length,
+            page: {
+              snapshotId: "many",
+              throughSeq: rows.length,
+              complete,
+              nextCursor: complete ? undefined : String(start + 200),
+            },
+          });
+        }
+        ws.message({ type: "room.message", roomId: room.id, msg: wait });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.chat.items.map((i) => i.kind)).toEqual([
+        "assistant",
+        "system",
+        "assistant",
+      ]);
+      expect(hook.result.current.chat.run).toBe("running");
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("a room closed on Desktop (only an authoritative room list arrives) ends the remote run", async () => {
     const { hook, ws } = await runningRoom();
     try {
@@ -7522,6 +8848,64 @@ describe("useRemoteApp CLI room controls", () => {
     }
   });
 
+
+  test("linked cold history retains the occupied input and pages it once by its original order", async () => {
+    const { hook, ws, sent } = await openRoom();
+    const row = {
+      seq: 6, ts: 60, from: "user", type: "text", text: "held input",
+      attachments: [1, 2, 3].map((n) => ({ name: `photo-${n}.png`, path: `attachments/${n}.png`, size: n })),
+    };
+    const reason = {
+      seq: 7, ts: 70, from: "system", type: "error", reason: "thread_occupied",
+      text: "原线程正在占用", summary: "原线程 · original-id",
+    };
+    const linked = {
+      type: "ccRoom.transcriptSubscribed", roomId: room.id, sessionId: "thread-cli",
+      active: true, messages: [{ role: "assistant", text: "writer-echo", ts: 80 }],
+      hasMore: true, totalCount: 3, startIndex: 2, roomCursor: 8, roomActivity: [row, reason],
+    };
+    const page = {
+      type: "ccRoom.readHistory.ok", sessionId: "thread-cli",
+      messages: [{ role: "user", text: "original", ts: 15 }, { role: "assistant", text: "answer", ts: 50 }],
+      hasMore: false, totalCount: 3, startIndex: 0, before: 2,
+    };
+    const visible = () => hook.result.current.chat.items.flatMap((item) =>
+      item.kind === "user" || item.kind === "assistant" || item.kind === "system_error" ? [item] : [],
+    );
+    try {
+      await act(async () => {
+        ws.message({ ...linked, roomId: "wrong-room" });
+        ws.message({ ...linked, sessionId: "wrong-thread" });
+        ws.message(linked);
+        await flushMicrotasks();
+        const history = sent().findLast((event) => event.type === "room.history");
+        expect(history).toMatchObject({ roomId: room.id, sinceSeq: 8 });
+        ws.message({ type: "room.history.ok", roomId: room.id, requestId: history.requestId,
+          messages: [], latestSeq: 8, page: { snapshotId: "occ", throughSeq: 8, complete: true } });
+        for (const msg of [row, reason, row, reason])
+          ws.message({ type: "room.message", roomId: room.id, msg });
+        await flushMicrotasks();
+      });
+      expect(visible().map((item) => item.text)).toEqual(["writer-echo"]);
+      let loading!: Promise<void>;
+      await act(async () => {
+        loading = hook.result.current.loadEarlierHistory!();
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        ws.message({ ...page, sessionId: "wrong-thread" });
+        ws.message(page);
+        ws.message(page);
+        await loading;
+      });
+      expect(visible().map((item) => item.text)).toEqual(["original", "answer", "held input", "原线程正在占用", "writer-echo"]);
+      expect(visible()[2]).toMatchObject({ kind: "user", attachments: row.attachments });
+      expect(visible()[3]).toMatchObject({ kind: "system_error", detail: reason.summary });
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("a room list that still shows the room running keeps the run", async () => {
     const { hook, ws } = await runningRoom();
     try {
@@ -7702,6 +9086,75 @@ describe("remote subagents", () => {
       await hook.unmount();
     }
   });
+});
+
+test("an external Goal consent reaches the native workbench on its selected connection", async () => {
+  setupBrowser();
+  const hook = await renderHook(() =>
+    useRemoteApp({ sessionCatalog: "all", externalGoalConsent: true }),
+  );
+  const ws = FakeWebSocket.instances[0]!;
+  const question = {
+    requestId: "current-question",
+    goalId: "goal",
+    revision: 2,
+    text: "允许写入临时夹具吗？",
+  };
+  let selectionId: string;
+  try {
+    await act(async () => {
+      ws.open();
+      ws.message({ type: "auth.ok", capabilities: { externalGoalConsent: 1 } });
+      await flushMicrotasks();
+      hook.result.current.selectSession("codex-fixture");
+      const selection = ws.sent
+        .map((line) => JSON.parse(line))
+        .findLast((event) => event.type === "session.select");
+      selectionId = selection?.goalConsentId;
+      ws.message({
+        type: "session.history.ok",
+        sessionId: "codex-fixture",
+        events: [],
+      });
+      ws.message({
+        type: "goal.consent.state",
+        sessionId: "codex-fixture",
+        selectionId,
+        consent: question,
+      });
+      await flushMicrotasks();
+    });
+    expect(hook.result.current.goalConsent).toMatchObject(question);
+    const reply = hook.result.current.replyGoalConsent!;
+    await act(async () => {
+      reply(question.requestId, "disagree");
+      reply(question.requestId, "agree");
+    });
+    expect(
+      ws.sent.map((line) => JSON.parse(line)).filter((e) => e.type === "goal.consent.reply"),
+    ).toEqual([
+      {
+        type: "goal.consent.reply",
+        sessionId: "codex-fixture",
+        selectionId,
+        requestId: question.requestId,
+        goalId: question.goalId,
+        revision: question.revision,
+        decision: "disagree",
+      },
+    ]);
+    await act(async () => {
+      ws.message({
+        type: "goal.consent.state",
+        sessionId: "codex-fixture",
+        selectionId,
+        consent: null,
+      });
+    });
+    expect(hook.result.current.goalConsent).toBeUndefined();
+  } finally {
+    await hook.unmount();
+  }
 });
 
 describe("versioned remote Goal controls", () => {

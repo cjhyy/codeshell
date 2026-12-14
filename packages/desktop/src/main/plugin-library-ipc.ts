@@ -1,6 +1,7 @@
 import { ipcMain, type IpcMainInvokeEvent } from "electron";
 import type { NativeAutomationClient } from "./desktop-host/main-automation.js";
 import { reviewedLocalPlugins } from "./reviewed-local-plugins.js";
+import type { NativePluginCapabilityDecision } from "../shared/plugin-library.js";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 
 /** Native mutation adapters bind each request and each local package review to its document. */
@@ -84,26 +85,49 @@ export function registerPluginLibraryIpc(
   ipcMain.handle("plugins:installLocal", (event, input) =>
     localPluginReviews.install(input, desktopHost.documentSignal(event)),
   );
-  // One approval for the whole plugin: its native entry, hooks and MCP servers.
-  ipcMain.handle("plugins:approval", async (event, action: unknown, installKey: unknown) => {
-    if (typeof installKey !== "string" || !installKey) {
+  // Whole-plugin approval and individual native capability decisions share the document authority.
+  ipcMain.handle("plugins:approval", async (event, action: unknown, input: unknown) => {
+    if (action === "nativeCapability") {
+      const decision = input as Partial<NativePluginCapabilityDecision> | null;
+      if (
+        !decision ||
+        (decision.scope !== "core" && decision.scope !== "host") ||
+        typeof decision.installKey !== "string" ||
+        !decision.installKey ||
+        decision.installKey.length > 512 ||
+        decision.installKey.includes("\0") ||
+        typeof decision.expectedDigest !== "string" ||
+        !/^[a-f0-9]{64}$/.test(decision.expectedDigest) ||
+        typeof decision.capability !== "string" ||
+        !decision.capability ||
+        decision.capability.length > 70 ||
+        typeof decision.grant !== "boolean"
+      )
+        throw new Error("Invalid native plugin capability decision");
+      return desktopHost.callBusiness(
+        "plugins/nativeCapability",
+        decision as NativePluginCapabilityDecision,
+        desktopHost.documentSignal(event),
+      );
+    }
+    if (typeof input !== "string" || !input) {
       throw new Error("plugins:approval requires installKey");
     }
     if (action === "approve") {
       return desktopHost.callBusiness(
         "plugins/approve",
-        { installKey },
+        { installKey: input },
         desktopHost.documentSignal(event),
       );
     }
     if (action === "revoke") {
       return desktopHost.callBusiness(
         "plugins/revoke",
-        { installKey },
+        { installKey: input },
         desktopHost.documentSignal(event),
       );
     }
-    throw new Error("plugins:approval requires approve or revoke");
+    throw new Error("plugins:approval requires approve, revoke or nativeCapability");
   });
   ipcMain.handle("hooks:approvePlugin", async (event, installKey: string) => {
     if (typeof installKey !== "string" || !installKey) {

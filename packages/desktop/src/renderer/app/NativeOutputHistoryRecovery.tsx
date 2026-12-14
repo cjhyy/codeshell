@@ -47,7 +47,11 @@ export function NativeOutputHistoryRecovery(props: {
               <li key={item.clientMessageId}>
                 {item.displayText ?? item.text}
                 {item.manualReviewOnly && (
-                  <p className="text-xs text-muted-foreground">{t("chat.recoveryCachedDraft")}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {item.manualReviewOnly === "unconfirmed"
+                      ? t("chat.recoveryUnconfirmedInput", { id: item.clientMessageId })
+                      : t("chat.recoveryCachedDraft")}
+                  </p>
                 )}
                 {item.cachedAttachments?.map((attachment) => (
                   <p className="text-xs" key={attachment.absPath}>

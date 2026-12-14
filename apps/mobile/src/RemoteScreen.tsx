@@ -1,3 +1,4 @@
+import { WorkSessionTranscript } from "./WorkSessionTranscript";
 import { HistoryRecovery } from "./HistoryRecovery";
 import { historyPaging, LatestMessageButton } from "./HistoryPaging";
 import { MobilePushSettings, useNotificationOpen } from "./MobilePushSettings";
@@ -6,7 +7,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { CurrentComputer } from "./direct-computer-list";
 import { updateRecentComputer } from "./recent-computers";
 import { type HostTarget } from "./host-target";
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
@@ -60,8 +61,9 @@ import {
 } from "./SettingsPanel";
 import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
+import { GoalConsentCard } from "./GoalConsentCard";
 import { formatSessionActivity } from "./session-activity";
-import { MobileMessageDraft, type PhoneModelChoice } from "./message-draft";
+import { MobileMessageDraft, moveUnusedWorkDraft, type PhoneModelChoice } from "./message-draft";
 import { PhoneComposer } from "./PhoneComposer";
 import { SessionChatControls } from "./SessionChatControls";
 import { usePhoneLanguage } from "./phone-language";
@@ -137,6 +139,8 @@ export function RemoteScreen({
   const mimiPushes = useMimiChatPushes();
   const app = useRemoteApp({
     sessionCatalog: "all",
+    externalGoalConsent: true,
+    workSessionV2: true,
     externalCliSessions: tab === "mimi" || drawerCli || !!roomRoute || !!creatingCli,
     discoverExternalCliSessions: false,
     externalRoomApprovals: tab === "mimi" || !!roomRoute,
@@ -145,7 +149,16 @@ export function RemoteScreen({
   const relay = !!(target.relay || target.accountRelay);
   const insets = useSafeAreaInsets();
   const keyboardVisible = useKeyboardVisible();
-  const [selection, setSelection] = useState<{ id?: string; creationFailures: number }>();
+  const [selection, setSelection] = useState<{
+    id?: string;
+    viewKey?: string;
+    draftKey?: string;
+    creationFailures: number;
+    pendingDraft?: MobileMessageDraft;
+    pendingKey?: string;
+    pendingAuthority?: string;
+    project?: MobileProjectMeta | null;
+  }>();
   const chatList = useRef<FlatList<TranscriptRow>>(null);
   const recentTranscripts = useRef(new RecentTranscripts<TranscriptRow>()).current;
   const drafts = useRef(new Map<string, MobileMessageDraft>());
@@ -254,39 +267,55 @@ export function RemoteScreen({
     page.kind === "project" ? app.projects.find((p) => (p.id ?? p.path) === page.key) : undefined;
   const mimiVisible = place === "computer" && tab === "mimi" && !sheet && !mimiSettings;
   const view = selection ? "chat" : page.kind;
-  const sessionId = selection?.id ?? app.activeSessionId;
-  const draft = sessionId ? drafts.current.get(sessionId) : undefined;
+  const replacement = app.emptySessionReplacement;
+  const moveTo = selection?.id && !app.activeRoomId && replacement?.status === "complete" &&
+    replacement.fromSessionId === selection.id && replacement.toSessionId === app.activeSessionId
+    ? replacement.toSessionId : undefined;
+  const creationFailed = selection?.pendingDraft && !selection.id &&
+    (app.sessionCreationFailures ?? 0) !== selection.creationFailures;
+  const sessionId = moveTo ?? selection?.id ?? (!creationFailed ? app.activeSessionId : undefined);
+  const read = app.workSessionRead;
+  const sessionRead = read?.selection?.sessionId === sessionId ? read?.selection : undefined;
+  const draftTarget = read?.draftTarget?.sessionId === sessionId ? read?.draftTarget : undefined;
+  const draftKey = draftTarget?.key ??
+    (sessionRead?.phase === "legacy" ? JSON.stringify(["read-only", read?.draftAuthority, sessionId]) : undefined);
+  const sourceDraft = moveTo && selection?.draftKey ? drafts.current.get(selection.draftKey) : undefined;
+  const pendingDraft = selection?.pendingAuthority === read?.draftAuthority ? selection?.pendingDraft : undefined;
+  const draft = draftKey
+    ? drafts.current.get(draftKey) ?? (sourceDraft?.canMoveToReplacement ? sourceDraft : pendingDraft)
+    : pendingDraft;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!selection) return;
-    if (
-      (selection.id && app.activeSessionId !== selection.id) ||
-      (!selection.id && (app.sessionCreationFailures ?? 0) !== selection.creationFailures)
-    ) {
-      // A failed switch must not hand its model and draft to a later new chat.
-      if (!selection.id) pendingModel.current = undefined;
-      setSelection(undefined);
-    } else if (!selection.id && app.activeSessionId) {
-      setSelection({ ...selection, id: app.activeSessionId });
-    }
-    if (sessionId && !drafts.current.has(sessionId)) {
-      const next = new MobileMessageDraft();
-      const carried = pendingModel.current;
-      if (carried && selection && !selection.id) {
-        // The native session created by a model switch inherits the draft.
-        pendingModel.current = undefined;
-        next.edit(carried.text);
-        next.model = modelChoice(carried.choice, carried.label);
+    if (selection.id && app.activeSessionId !== selection.id) {
+      if (!moveTo) {
+        setSelection(undefined);
+        return;
       }
-      drafts.current.set(sessionId, next);
+      if (!draftKey) return;
+      if (selection.draftKey) moveUnusedWorkDraft(drafts.current, selection.draftKey, draftKey);
+      if (!drafts.current.has(draftKey)) drafts.current.set(draftKey, new MobileMessageDraft());
+      setSelection({ ...selection, id: moveTo, draftKey, viewKey: selection.viewKey ?? selection.id });
+      return;
+    }
+    const confirmed = selection.id ?? (!creationFailed ? app.activeSessionId : undefined);
+    if (!confirmed || !draftKey) return;
+    if (!drafts.current.has(draftKey)) {
+      drafts.current.set(draftKey, pendingDraft ?? new MobileMessageDraft());
       refreshDraft();
     }
-  }, [selection, sessionId, app.activeSessionId, app.sessionCreationFailures]);
+    if (selection.pendingKey && drafts.current.get(draftKey) === selection.pendingDraft)
+      drafts.current.delete(selection.pendingKey);
+    if (selection.id !== confirmed || selection.draftKey !== draftKey)
+      setSelection({ ...selection, id: confirmed, draftKey, pendingDraft: undefined, pendingKey: undefined });
+  }, [selection, app.activeSessionId, creationFailed, moveTo, draftKey, pendingDraft, refreshDraft]);
 
   const selectedModel = draft?.model
     ? (draft.model.kind === "native" ? NATIVE_PREFIX : "") + draft.model.id
     : "";
-  const selectedTitle = app.sessions.find((s) => s.id === selection?.id)?.title ?? app.chat.title;
+  const selectedTitle = app.sessions.find((s) =>
+    s.id === selection?.id && (!draftTarget?.cwd || s.cwd === draftTarget.cwd),
+  )?.title ?? (draftTarget && sessionRead?.phase !== "v2" ? "原会话草稿" : app.chat.title);
   useEffect(() => {
     if (selection?.id && selection.id === app.activeSessionId && app.status === "online") {
       lastOpenRevision.current += 1;
@@ -319,6 +348,7 @@ export function RemoteScreen({
       return true;
     }
     if (selection) {
+      app.cancelPendingCreation?.();
       setSelection(undefined);
       if (sessionOrigin.current !== "chat") setTab(sessionOrigin.current);
       sessionOrigin.current = "chat";
@@ -340,6 +370,7 @@ export function RemoteScreen({
     settingsTarget,
     selection,
     page.kind,
+    app.cancelPendingCreation,
     app.refreshSessions,
     app.subagents,
   ]);
@@ -360,20 +391,33 @@ export function RemoteScreen({
     // A new conversation supersedes a pending CLI open (the Host cancels it too).
     if (!id && app.ccModeRequest) setRoomRoute(null);
     const opened = id
-      ? id === app.activeSessionId || app.selectSession(id)
+      ? app.selectSession(id)
       : app.newSession(
           target?.id ? { projectId: target.id } : (target?.path ?? { projectId: null }),
           undefined,
           "desktop",
         );
     if (opened) {
-      if (id && id === app.activeSessionId && !app.loading.sessionHistory) app.reloadHistory?.();
       setSheet(null);
       sessionOrigin.current = tab;
       setSettingsTarget(null);
       setPlace("computer");
       setTab("chat");
-      setSelection({ id, creationFailures: app.sessionCreationFailures ?? 0 });
+      const pendingKey = !id ?
+        JSON.stringify(["pending-work", read?.draftAuthority, target?.id ?? target?.path ?? null]) :
+        undefined;
+      const pendingDraft = pendingKey
+        ? drafts.current.get(pendingKey) ?? new MobileMessageDraft()
+        : undefined;
+      if (pendingKey && pendingDraft) drafts.current.set(pendingKey, pendingDraft);
+      if (pendingDraft && pendingModel.current) {
+        const carried = pendingModel.current;
+        pendingModel.current = undefined;
+        pendingDraft.edit(carried.text);
+        pendingDraft.model = modelChoice(carried.choice, carried.label);
+      }
+      setSelection({ id, creationFailures: app.sessionCreationFailures ?? 0, pendingDraft, pendingKey,
+        pendingAuthority: read?.draftAuthority, project: target });
     }
   };
   const whenOnline = useWhenOnline(app.status);
@@ -439,16 +483,19 @@ export function RemoteScreen({
     });
   };
   const picker = sheet === "sessions";
-  const currentProject = selection
+  const currentProject = selection && draftTarget
+    ? app.projects.find((p) => p.id === draftTarget.projectId)
+    : selection
     ? projectForCwd(
         app.sessions.find((s) => s.id === sessionId)?.cwd ?? app.activeCwd,
         app.projects,
-      )
+      ) ?? selection.project ?? undefined
     : project;
-  const currentCwd = currentProject?.path ?? app.activeCwd ?? undefined;
+  const currentCwd = selection && draftTarget ? draftTarget.cwd :
+    currentProject?.path ?? app.activeCwd ?? undefined;
   const targetScope: SettingsTarget =
     settingsTarget ?? (currentCwd ? { kind: "project", cwd: currentCwd } : { kind: "global" });
-  const panelCwd = selection
+  const panelCwd = selection && draftTarget ? draftTarget.cwd : selection
     ? (app.activeCwd ?? app.sessions.find((s) => s.id === selection.id)?.cwd ?? undefined)
     : currentProject?.path;
   const openPicker = () => {
@@ -496,6 +543,7 @@ export function RemoteScreen({
     setSheet(null);
   };
   const leaveChat = () => {
+    app.cancelPendingCreation?.();
     app.subagents?.close();
     setSelection(undefined);
     setSheet(null);
@@ -626,6 +674,11 @@ export function RemoteScreen({
             </Text>
           )}
           {app.notice ? <WorkbenchNotice text={app.notice} /> : null}
+          {app.workSessionRead?.status === "upgrade" ? (
+            <WorkbenchNotice text="会话读协议不匹配，请升级手机和电脑到配套版本。" />
+          ) : app.workSessionRead?.status === "denied" ? (
+            <WorkbenchNotice text="工作会话授权已结束，请核对电脑与设备身份。" />
+          ) : null}
           <ConnectWaitNotice state={whenOnline.state} />
           <View style={{ flex: 1, display: tab === "mimi" ? "flex" : "none" }}>
             <MimiWorkspace
@@ -646,7 +699,7 @@ export function RemoteScreen({
               <Text style={[ui.muted, { flex: 1 }]} numberOfLines={1}>
                 {currentProject
                   ? "项目 · " + (currentProject.name || currentProject.path)
-                  : "无项目"}
+                  : draftTarget?.projectId ? "原项目" : "无项目"}
               </Text>
               {view === "chat" &&
                 app.status === "online" &&
@@ -748,14 +801,15 @@ export function RemoteScreen({
               activeSessionId={app.activeSessionId}
               online={app.status === "online"}
             />
-          ) : sessionId && sessionId === app.activeSessionId && draft ? (
+          ) : sessionId && sessionId === app.activeSessionId && draft && draftKey ? (
             <ChatImageScope api={api} cwd={panelCwd} id={sessionId}>
               <ChatView
                 list={chatList}
                 recent={recentTranscripts}
-                key={sessionId}
+                key={selection?.viewKey ?? selection?.id ?? sessionId}
                 app={app}
                 sessionId={sessionId}
+                draftKey={draftKey}
                 composer={draft}
                 refreshDraft={refreshDraft}
                 bottomInset={0}
@@ -778,6 +832,25 @@ export function RemoteScreen({
                 }}
               />
             </ChatImageScope>
+          ) : draft && selection?.pendingDraft ? (
+            <KeyboardAvoidingBox style={{ flex: 1, justifyContent: "flex-end" }}>
+              {creationFailed && (
+                <Row title="重新创建会话" disabled={app.status !== "online"}
+                  onPress={() => openSession(undefined, selection.project)} />
+              )}
+              <PhoneComposer
+                draft={draft}
+                online={app.status === "online" && !creationFailed}
+                onChange={refreshDraft}
+                bottomInset={0}
+                onSend={() => draft.send(app.sendChat, undefined, refreshDraft, app.permissionMode)}
+                onStop={app.stopRun}
+                canStop={false}
+                placeholder={t("messageCodeshell")}
+              />
+            </KeyboardAvoidingBox>
+          ) : selection?.id && read ? (
+            <WorkSessionTranscript read={read} selection={sessionRead} />
           ) : (
             <ActivityIndicator accessibilityLabel="正在打开会话" color={colors.muted} />
           )}
@@ -1082,6 +1155,7 @@ export function RemoteScreen({
                   text: request.prompt,
                   attachments: [],
                   expectedSessionId: panelSessionId,
+                  expectedDraftKey: draftKey,
                   modelTraceSource: request.modelTraceSource,
                   ...modelRoute(selectedModel),
                   permissionMode: app.permissionMode,
@@ -1341,6 +1415,7 @@ function ChatView({
   recent,
   app,
   sessionId,
+  draftKey,
   composer,
   refreshDraft,
   bottomInset,
@@ -1351,6 +1426,7 @@ function ChatView({
 }: {
   app: RemoteApp;
   sessionId: string;
+  draftKey: string;
   composer: MobileMessageDraft;
   refreshDraft: () => void;
   bottomInset: number;
@@ -1362,13 +1438,18 @@ function ChatView({
   recent: RecentTranscripts<TranscriptRow>;
 }) {
   // Offset zero is the live tail, even before variable-height Markdown rows are measured.
-  const running = app.chat.run === "running" || app.chat.run === "waiting";
+  const read = app.workSessionRead;
+  const selectedRead = read?.selection?.sessionId === sessionId ? read.selection : undefined;
+  const v2View = read && selectedRead?.phase !== "legacy";
+  const running = v2View
+    ? selectedRead?.output?.turns.at(-1)?.status.kind === "active"
+    : app.chat.run === "running" || app.chat.run === "waiting";
   const fresh = useMemo(
     () => transcriptRows(app.chat.items, running).reverse(),
     [app.chat.items, running],
   );
   const loadingHistory = app.loading.sessionHistory;
-  const settled = !loadingHistory && !app.outputHistoryFailed;
+  const settled = !v2View && !loadingHistory && !app.outputHistoryFailed;
   useEffect(() => {
     if (settled && app.activeSessionId === sessionId) recent.remember(sessionId, fresh);
   }, [recent, settled, app.activeSessionId, sessionId, fresh]);
@@ -1379,7 +1460,11 @@ function ChatView({
   const scroll = useInvertedChatScroll();
   const { t } = usePhoneLanguage();
   const { sending } = composer;
-  const online = app.status === "online" && !app.loading.sessionHistory && !app.outputHistoryFailed;
+  const replacement = app.emptySessionReplacement;
+  const replacing = replacement?.fromSessionId === sessionId && replacement.status !== "complete";
+  const online = !replacing && app.status === "online" && (v2View
+    ? selectedRead?.phase === "v2" && (!!selectedRead.fresh || (!!selectedRead.output && !selectedRead.coverage))
+    : !app.loading.sessionHistory && !app.outputHistoryFailed);
   const approvals = app.approvals.filter(
     (a) => !a.roomId && (!a.sessionId || a.sessionId === sessionId),
   );
@@ -1405,7 +1490,7 @@ function ChatView({
 
   const send = () => {
     list.current?.scrollToOffset({ offset: 0, animated: false });
-    return composer.send(app.sendChat, sessionId, refreshDraft, app.permissionMode);
+    return composer.send(app.sendChat, sessionId, refreshDraft, app.permissionMode, "session", draftKey);
   };
 
   return (
@@ -1415,6 +1500,9 @@ function ChatView({
           🎯 {app.chat.goal}
         </Text>
       ) : null}
+      {v2View ? (
+        <WorkSessionTranscript key={sessionId} read={read} selection={selectedRead} />
+      ) : <>
       {app.loading.sessionHistory ? (
         <View style={[ui.row, styles.loading]}>
           <ActivityIndicator color={colors.muted} />
@@ -1477,6 +1565,14 @@ function ChatView({
           onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
         />
       )}
+      </>}
+      {app.goalConsent?.sessionId === sessionId && app.replyGoalConsent && (
+        <GoalConsentCard
+          consent={app.goalConsent}
+          disabled={!online}
+          reply={app.replyGoalConsent}
+        />
+      )}
       {approvals.map((approval) => (
         <ApprovalCard
           key={approval.requestId}
@@ -1520,11 +1616,15 @@ function ChatView({
         onNewNativeSession={onNewNativeSession}
         onDetails={onSettings}
       />
+      {replacing && replacement.status === "failed" && (
+        <Row title="重新创建会话" disabled={app.status !== "online"}
+          onPress={() => app.retryEmptySessionReplacement?.()} />
+      )}
       <PhoneComposer
         draft={composer}
         onGoal={onGoal}
         onPlugins={onPlugins}
-        online={online}
+        online={online || (!replacing && composer.deliveryUncertain && app.status === "online")}
         onChange={refreshDraft}
         bottomInset={bottomInset}
         onSend={send}

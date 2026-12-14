@@ -1,4 +1,10 @@
 import {
+  ROOM_INPUT_ACCEPTED,
+  roomInputReceipt,
+  type RoomManager,
+  type RoomMeta,
+} from "@cjhyy/code-shell-host/external-rooms";
+import {
   MobileTurnQueue,
   type MobileServerEvent,
   type MobileTurnQueueTarget,
@@ -43,6 +49,7 @@ interface QueuedTurn {
   session?: QueuedSessionAuthority;
   /** Room permission mode the turn was submitted under. */
   roomMode?: PermissionMode;
+  assertRoomTarget?: () => void;
 }
 
 /** One queued turn handed to the original submit path. */
@@ -84,7 +91,16 @@ export interface MobileTurnQueueHostDeps {
    * (active/queued CLI inputs, live Codex turn child, approvals, mode handoff,
    * retiring process) and never counts Host-held turns.
    */
-  room(roomId: string): { observing: boolean; mode?: PermissionMode; busy: boolean } | undefined;
+  room(roomId: string):
+    | {
+        observing: boolean;
+        mode?: PermissionMode;
+        busy: boolean;
+        authority: ReturnType<typeof roomInputAuthority>;
+      }
+    | undefined;
+  /** The native room Host owns the same receipt index used at physical submission. */
+  roomReceipts?: Pick<RoomManager, "prepareInputReceipts" | "hasAcceptedInput">;
   releaseReconciled?(sessionId: string, clientMessageId: string): void;
   inputEvidence?(
     entry: Readonly<TurnQueueEntry<QueuedTurn>>,
@@ -161,6 +177,24 @@ export async function submitThroughOriginalPath<R extends ReplyTransport>(
 const STOPPED_BEFORE_INPUT = "当前任务已停止，这条排队消息没有发送，已暂停等待继续执行。";
 const DEVICE_REVOKED = "提交设备已被撤销或移除，这条排队消息没有执行。";
 const AUTHORITY_CHANGED = "会话或项目授权已变化，这条排队消息没有执行。";
+const ROOM_TARGET_CHANGED = "CLI 会话或权限已经变化。请确认原目标后重新发送。";
+
+export function roomInputAuthority(room: RoomMeta, mode: PermissionMode | undefined) {
+  return {
+    stamp: JSON.stringify([
+      room.id,
+      room.createdAt,
+      room.kind,
+      room.cwd,
+      room.modelKey,
+      room.permissionMode,
+      mode,
+      room.linkedSessionMode,
+    ]),
+    thread: room.claudeSessionId,
+  };
+}
+
 const ROOM_MODE_CHANGED =
   "CLI 会话的权限模式已变化，这条排队消息没有按新模式执行。请确认后重新发送。";
 
@@ -199,7 +233,7 @@ export async function runQueuedDispatch(
 ): Promise<TurnQueueDispatchResult> {
   const { event } = dispatch;
   let ctx = deps.ctx;
-  if (!dispatch.detached)
+  if (!dispatch.detached && event.type !== "room.send")
     return submitThroughOriginalPath(ctx.remote, event, (remote) =>
       deps.handle({ ...ctx, remote }, event),
     );
@@ -223,9 +257,13 @@ export async function runQueuedDispatch(
       failure = new QueuedAdmissionError(ROOM_MODE_CHANGED, false);
     else {
       try {
+        dispatch.assertRoomTarget?.();
         sessionAuthority?.assertCurrent();
       } catch {
-        failure = new QueuedAdmissionError(AUTHORITY_CHANGED, false);
+        failure = new QueuedAdmissionError(
+          event.type === "room.send" ? ROOM_TARGET_CHANGED : AUTHORITY_CHANGED,
+          false,
+        );
       }
     }
     if (!failure) return;
@@ -323,7 +361,7 @@ export class MobileTurnQueueHost {
         );
       },
       dispatch: (entry) => {
-        const { event, session, roomMode } = entry.payload;
+        const { event, session, roomMode, assertRoomTarget } = entry.payload;
         const { queue: _queue, viewerId: _viewerId, ...rest } = event;
         const detached = !entry.transient;
         // Only a tab-bound Session turn acts through a (same-device) tab; a
@@ -340,6 +378,7 @@ export class MobileTurnQueueHost {
           stopped: () => this.queue.stopGeneration(entry.target) !== generation,
           ...(session ? { session } : {}),
           ...(roomMode ? { roomMode } : {}),
+          ...(assertRoomTarget ? { assertRoomTarget } : {}),
         });
       },
       publish: (target) => this.publish(target),
@@ -368,10 +407,45 @@ export class MobileTurnQueueHost {
    * re-check: idleness is always read from the RoomManager's own state.
    */
   observeRoomMessage(roomId: string, message: unknown): void {
-    const msg = (message ?? {}) as { from?: unknown; type?: unknown };
-    if (msg.from === "agent" && msg.type === "turn_end")
-      this.queue.terminal({ kind: "room", roomId });
-    else if (msg.from !== "user") void this.queue.pump({ kind: "room", roomId });
+    const msg = (message ?? {}) as { from?: unknown; type?: unknown; reason?: unknown };
+    const target = { kind: "room" as const, roomId };
+    if (msg.from === "system" && msg.type === "error" && msg.reason === "thread_occupied") {
+      // The handed-off entry retains its receipt. Hold later inputs until
+      // the user chooses to continue, even if the turn's process has exited.
+      this.pauseForStop(target);
+      this.queue.terminal(target);
+    } else if (msg.from === "agent" && msg.type === "turn_end") {
+      // A shared connection can lose the result of an already accepted turn.
+      // Keep its receipt, but pause successors and do not use this as evidence
+      // that any unresolved input was absent.
+      if (msg.reason === "replay_incomplete") this.pauseForStop(target);
+      else this.queue.terminal(target);
+    }
+    else if (msg.from !== "user") void this.queue.pump(target);
+  }
+
+  /** Direct room sends share the Stop fence while their attachments are staging. */
+  roomStopped(roomId: string): () => boolean {
+    const target = { kind: "room" as const, roomId };
+    const generation = this.queue.stopGeneration(target);
+    return () => this.queue.stopGeneration(target) !== generation;
+  }
+
+  /** Bind one draft before its first wait; a new room may receive its first thread ID. */
+  captureRoomTarget(roomId: string): () => void {
+    const original = this.deps.room(roomId)?.authority;
+    let thread = original?.thread;
+    return () => {
+      const current = this.deps.room(roomId)?.authority;
+      if (
+        !original ||
+        !current ||
+        current.stamp !== original.stamp ||
+        (thread !== undefined && current.thread !== thread)
+      )
+        throw Error(ROOM_TARGET_CHANGED);
+      thread ??= current.thread;
+    };
   }
 
   /** Pending (including failed/uncertain) turns exist: no permission-mode change. */
@@ -389,7 +463,14 @@ export class MobileTurnQueueHost {
    * its legacy path (no explicit target, no intent id, or no current
    * authority) so the original handler reports the same error it always did.
    */
-  async submit(event: AuthenticatedMobileClientEvent): Promise<boolean> {
+  async submit(
+    event: AuthenticatedMobileClientEvent,
+    roomRequest?: {
+      stopped: () => boolean;
+      authorize: () => Promise<void>;
+      assertTarget?: () => void;
+    },
+  ): Promise<boolean> {
     if ((event.type !== "chat.send" && event.type !== "room.send") || event.queue !== true)
       return false;
     const viewerId = event.viewerId;
@@ -408,27 +489,44 @@ export class MobileTurnQueueHost {
       target = { kind: "room", roomId: event.roomId };
       roomMode = room.mode;
     }
-    const identity = fingerprint(event);
-    const reject = (message: string): void => {
+    const stopped =
+      event.type === "room.send"
+        ? (roomRequest?.stopped ?? this.roomStopped(event.roomId))
+        : undefined;
+    const assertRoomTarget =
+      event.type === "room.send"
+        ? (roomRequest?.assertTarget ?? this.captureRoomTarget(event.roomId))
+        : undefined;
+    const receipt =
+      event.type === "room.send" ? roomInputReceipt(event, clientMessageId, deviceId) : undefined;
+    const identity = receipt?.clientIntentHash ?? fingerprint(event);
+    const reject = (message: string, uncertain = false): void => {
       this.deps.remote.sendToViewer(
         viewerId,
         event.type === "room.send"
-          ? { type: "room.error", roomId: event.roomId, clientMessageId, message }
+          ? {
+              type: "room.error",
+              roomId: event.roomId,
+              clientMessageId,
+              message,
+              ...(uncertain ? { uncertain } : {}),
+            }
           : { type: "error", clientMessageId, message },
       );
     };
+    const accept = () =>
+      this.deps.remote.sendToViewer(
+        viewerId,
+        event.type === "room.send"
+          ? { type: "room.accepted", roomId: event.roomId, clientMessageId }
+          : { type: "chat.accepted", sessionId: event.sessionId, clientMessageId },
+      );
     const answer = (found: TurnQueueLookup<QueuedTurn>): true => {
       if (found.kind === "conflict") reject(found.message);
       else if (found.kind === "settled") {
         if (found.outcome === "cancelled") reject("这条消息已从队列中取消，没有执行。");
         // A replay of an admitted turn gets its original receipt, never a rerun.
-        else
-          this.deps.remote.sendToViewer(
-            viewerId,
-            event.type === "room.send"
-              ? { type: "room.accepted", roomId: event.roomId, clientMessageId }
-              : { type: "chat.accepted", sessionId: event.sessionId, clientMessageId },
-          );
+        else accept();
       } else {
         this.deps.remote.sendToViewer(viewerId, {
           type: "chat.queued",
@@ -445,6 +543,33 @@ export class MobileTurnQueueHost {
     // admitted turn's uploads are already consumed.
     const replay = this.queue.lookup(target, deviceId, clientMessageId, identity);
     if (replay) return answer(replay);
+    const roomReceipts = this.deps.roomReceipts;
+    const checkRoomReplay =
+      roomReceipts && target.kind === "room" && receipt
+        ? async (): Promise<boolean> => {
+            const { roomId } = target;
+            try {
+              try {
+                await roomReceipts.prepareInputReceipts(roomId);
+              } finally {
+                // Even a read failure must not reveal receipt state to a revoked viewer.
+                await roomRequest?.authorize();
+              }
+              assertRoomTarget?.();
+              const raced = this.queue.lookup(target, deviceId, clientMessageId, identity);
+              if (raced) return answer(raced);
+              if (!roomReceipts.hasAcceptedInput(roomId, receipt)) return false;
+              accept();
+            } catch (error) {
+              reject(
+                error instanceof Error ? error.message : String(error),
+                (error as { code?: unknown } | null)?.code === ROOM_INPUT_ACCEPTED,
+              );
+            }
+            return true;
+          }
+        : undefined;
+    if (checkRoomReplay && (await checkRoomReplay())) return true;
     let session: QueuedSessionAuthority | undefined;
     if (event.type === "chat.send") {
       session = await this.deps.captureSession(viewerId, deviceId, event);
@@ -457,12 +582,42 @@ export class MobileTurnQueueHost {
       item.transport === "upload" ? [item.uploadId] : [],
     );
     try {
+      assertRoomTarget?.();
+    } catch (error) {
+      reject(error instanceof Error ? error.message : String(error));
+      return true;
+    }
+    try {
       for (const uploadId of uploadIds) await this.deps.uploads?.retain(deviceId, uploadId);
       if (uploadIds.length && !this.deps.remote.hasAuthenticatedViewer(viewerId, deviceId))
         throw Error("设备连接已结束");
     } catch (error) {
+      // A concurrent submission may have consumed these uploads after the read.
+      if (checkRoomReplay && (await checkRoomReplay())) return true;
       reject(`附件已失效，无法加入队列：${error instanceof Error ? error.message : String(error)}`);
       return true;
+    }
+    if (event.type === "room.send") {
+      try {
+        await roomRequest?.authorize();
+      } catch (error) {
+        reject(error instanceof Error ? error.message : String(error));
+        return true;
+      }
+      const raced = this.queue.lookup(target, deviceId, clientMessageId, identity);
+      if (raced) return answer(raced);
+      try {
+        assertRoomTarget?.();
+      } catch (error) {
+        reject(error instanceof Error ? error.message : String(error));
+        return true;
+      }
+      if (stopped?.() && this.queue.snapshot(target).paused !== "stopped") {
+        // Even a resume cannot adopt a request that was still preparing at that point.
+        // retain extends the ready spool's bounded TTL. Discard would destroy the draft.
+        reject("房间已停止，这条消息尚未发送。请确认后重新发送。");
+        return true;
+      }
     }
     const permissionMode = event.type === "chat.send" ? event.permissionMode : roomMode;
     const result = this.queue.enqueue({
@@ -489,6 +644,7 @@ export class MobileTurnQueueHost {
         event: { ...event, clientMessageId } as QueueableMobileSend,
         ...(session ? { session } : {}),
         ...(roomMode ? { roomMode } : {}),
+        ...(assertRoomTarget ? { assertRoomTarget } : {}),
       },
       fingerprint: identity,
       transient: true,

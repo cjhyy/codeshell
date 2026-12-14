@@ -1,6 +1,6 @@
+import { buildHostLoopbackReply, encodeHostLoopbackError } from "./host-loopback-reply.js";
 import { parseWorkerLine, type ParsedWorkerLine } from "./worker-line.js";
 import {
-  buildHostActionReply,
   parseHostActionEnvelope,
   parseHostActionLine,
   type ParsedHostAction,
@@ -54,14 +54,14 @@ export class HostActionHandlers {
       // Same isolation as the async path: a failed send must never throw back
       // into the worker line handler.
       try {
-        sendLine(buildHostActionReply(envelope, malformed));
+        sendLine(buildHostLoopbackReply(envelope, malformed));
       } catch (error) {
         log(error);
       }
       return true;
     }
     void this.dispatch(parsed)
-      .then((resultJson) => sendLine(buildHostActionReply(parsed, resultJson)))
+      .then((resultJson) => sendLine(buildHostLoopbackReply(parsed, resultJson)))
       .catch(log);
     return true;
   }
@@ -77,7 +77,7 @@ export class HostActionHandlers {
       const result = await handler(parsed.sessionId, parsed.args);
       return JSON.stringify(result) ?? "null";
     } catch (e) {
-      return JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) });
+      return encodeHostLoopbackError(e, "error");
     }
   }
 }

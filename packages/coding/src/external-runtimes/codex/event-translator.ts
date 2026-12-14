@@ -134,8 +134,10 @@ function terminalReasonFor(status: string | undefined): TerminalReason {
       return "aborted_streaming";
     case "failed":
       return "model_error";
-    default:
+    case "completed":
       return "completed";
+    default:
+      return "replay_incomplete";
   }
 }
 

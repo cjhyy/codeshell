@@ -95,6 +95,20 @@ describe("model trace collection at the provider boundary", () => {
     expect(trace.attempts[0].inputState).toBe("recorded");
     expect(trace.attempts[0].coverage).toBe("provider-wire");
   });
+  test("transient context reaches the model without appearing in diagnostic input or output", async () => {
+    store.setConfig({ captureContent: true });
+    const llm = await client(
+      mock((body) => {
+        expect(JSON.stringify(body)).toContain("private system");
+        return Response.json(response("private echoed excerpt"));
+      }),
+    );
+    await withModelTraceContext({ omitContent: true }, () => llm.createMessage(options()));
+    const trace = only();
+    expect(trace).toMatchObject({ inputState: "not-recorded", outputState: "not-recorded" });
+    expect(trace.attempts[0]).toMatchObject({ httpStatus: 200, inputState: "not-recorded" });
+    expect(JSON.stringify(trace)).not.toContain("private");
+  });
   test("captures final provider messages and parameters with images, credentials and sensitive tool results removed", async () => {
     store.setConfig({ captureContent: true });
     let sent: any;

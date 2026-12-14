@@ -101,6 +101,39 @@ describe("external Session catalog", () => {
     hidden: { ...codexState, kind: "automation" },
   };
 
+  test("legacy keyed sessions remain idle notice entries with the usual eligibility checks", () => {
+    const legacy = { provider: "legacy-runtime", model: "codex/gpt-5", summary: "legacy work" };
+    const excludedLegacy = Object.fromEntries(
+      Object.entries(excluded).map(([id, state]) => [id, { ...state, ...legacy }]),
+    );
+    const { catalog: known } = catalog({}, { legacy, ...excludedLegacy }, "absent");
+    expect(known.get("legacy")).toEqual({ sessionId: "legacy", title: "legacy work", busy: false });
+    expect(known.isLive("legacy")).toBe(false);
+    for (const id of Object.keys(excludedLegacy)) expect(known.has(id)).toBe(false);
+  });
+
+  test("legacy model keys cannot override native identity or identify a local runtime", () => {
+    const model = "claude-code/opus";
+    const provider = "legacy-runtime";
+    const { catalog: known } = catalog(
+      {},
+      {
+        native: { provider: "custom", model },
+        connected: { provider, model, modelConnectionId: "native-connection" },
+        connectionOnly: { model, modelConnectionId: "native-connection" },
+        nativeLocal: { provider: "openai", model: "external-runtime/codex-app-server/orchard/spark" },
+        unknownLocal: { provider, model: "external-runtime/codex-app-server/orchard/spark" },
+        missingModel: { provider, model: "claude-code/" },
+        malformedModel: { provider, model: model + " " },
+        nativeLabel: { provider, model: "anthropic/claude-opus" },
+      },
+    );
+    for (const id of [
+      "native", "connected", "connectionOnly", "nativeLocal", "unknownLocal",
+      "missingModel", "malformedModel", "nativeLabel",
+    ]) expect(known.has(id)).toBe(false);
+  });
+
   test("native, sub-agent, child, ephemeral, archived, non-work and unknown are not external", () => {
     const { catalog: known } = catalog(
       {},

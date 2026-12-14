@@ -217,3 +217,21 @@ describe("SettingsPage", () => {
     expect(source).toContain("key={contentTargetKey}");
   });
 });
+
+test("external runtime review is a machine-local Settings module", () => {
+  const html = renderToStaticMarkup(
+    <SettingsPage
+      activeProjectPath={null}
+      initialModule="external-runtimes"
+      projects={[]}
+      sessionIndices={{}}
+      onRestoreArchivedSession={() => undefined}
+      onDeleteArchivedSession={() => undefined}
+      isMac={false}
+      isFullscreen={false}
+      onBack={() => undefined}
+    />,
+  );
+  expect(html).toContain('data-settings-module="external-runtimes"');
+  expect(html).toContain("external-runtime-settings");
+});

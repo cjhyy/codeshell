@@ -10,8 +10,8 @@
  *    `event.type: message_start | content_block_start | content_block_delta | …`.
  *
  * Tool lifecycle comes from the RAW events, because only they carry the tool id
- * at `content_block.id`. Text likewise: `assistant` repeats the whole message, so
- * translating both it and the deltas would double every character.
+ * at `content_block.id`. This translator emits text deltas for the direct
+ * stream. The runtime reconciles those deltas with assistant envelopes on resume.
  *
  * §15.2 still applies: a CodeShell Host Tool already emits its own lifecycle
  * through `ToolExecutor`, so a `mcp__codeshell_tools__*` tool_use must NOT get a
@@ -97,7 +97,7 @@ function addResultUsage(a?: ResultUsage, b?: ResultUsage): ResultUsage | undefin
 function terminalReasonFor(subtype: string | undefined, isError: boolean): TerminalReason {
   if (subtype === "error_max_turns") return "max_turns";
   if (subtype === "error_during_execution" || isError) return "model_error";
-  return "completed";
+  return subtype === "success" ? "completed" : "replay_incomplete";
 }
 
 export class ClaudeEventTranslator {
@@ -164,9 +164,8 @@ export class ClaudeEventTranslator {
       case "result":
         return this.onResult(message);
       default:
-        // `assistant` is deliberately ignored: it repeats the full message text,
-        // which the content_block deltas have already delivered. Translating both
-        // would double every character.
+        // Assistant envelopes are handled by the runtime's resume collector.
+        // Direct streams render their text deltas once.
         return [];
     }
   }
@@ -309,6 +308,13 @@ export class ClaudeEventTranslator {
   }
 
   private onResult(message: Record<string, unknown>): StreamEvent[] {
+    const resultSessionId = str(message.session_id);
+    if (
+      message.parent_tool_use_id != null ||
+      (resultSessionId && this.runtimeSessionId && resultSessionId !== this.runtimeSessionId)
+    ) {
+      return [];
+    }
     // `result` is the single terminal line. Guard against a duplicate closing the
     // turn twice — the same hazard Codex has with turn/completed.
     if (this.terminal) return [];

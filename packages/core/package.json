@@ -10,6 +10,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./session-v2": {
+      "types": "./dist/protocol/session-v2.d.ts",
+      "import": "./dist/protocol/session-v2.js"
+    },
     "./contracts": {
       "types": "./dist/contracts.d.ts",
       "import": "./dist/contracts.js"

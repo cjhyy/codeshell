@@ -3,7 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { BUILTIN_CHANNEL_CAPABILITIES } from "@cjhyy/code-shell-chat";
 import { validatePetRunParams } from "@cjhyy/code-shell-pet";
 import { serializePetWorldJson } from "@cjhyy/code-shell-pet/protocol";
-import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
+import { PET_SESSIONS_READ_ACTION, sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
+import { createPetModule, PET_MANAGER_TOOL_CATALOG } from "@cjhyy/code-shell-pet/capability";
 import type { DesktopPetProjectionSnapshot } from "./pet-state-aggregator";
 import {
   ARCHIVE_SUMMARY_MAX_LENGTH,
@@ -4918,3 +4919,234 @@ test.each(["stale", "error"] as const)(
     );
   },
 );
+
+test("an admitted Mimi chat grants Sessions through the worker loopback only for that turn", async () => {
+  const module = createPetModule();
+  const profile = module.engine!.behaviorProfiles!.find((entry) => entry.id === "pet")!;
+  const tool = PET_MANAGER_TOOL_CATALOG.find(({ definition }) => definition.name === "Sessions")!;
+  const reads: unknown[] = [];
+  const actions: string[] = [];
+  let token: string | undefined;
+  let output: string | undefined;
+  const service = new PetDispatchService({
+    metadata: { ensure: async () => ({ petSessionId: "pet-one" }) },
+    aggregator: {
+      getSnapshot: () => snapshot,
+      resolveNavigation: async () => ({ status: "not-found" }),
+    },
+    hostCwd: "/fixture",
+    sessionsRootDir: "/fixture/sessions",
+    sessionsDirectory: async (query) => {
+      reads.push(query);
+      return {
+        action: "list",
+        sessions: [
+          {
+            source: "codex",
+            sessionId: "work-a",
+            cwd: "/fixture",
+            title: "合成只读",
+            updatedAt: 1,
+          },
+        ],
+      };
+    },
+    worker: {
+      requestWorker: async (method, params) => {
+        expect(method).toBe("agent/run");
+        token = petProfileParams(params).sessionsDirectoryToken as string | undefined;
+        expect(token).toMatch(/^[0-9a-f-]{36}$/);
+        await expect(
+          service.readSessions("other", { token, query: { action: "list" } }),
+        ).rejects.toThrow("expired");
+        await expect(
+          service.readSessions("pet-one", { token, query: { action: "list", root: "/" } }),
+        ).rejects.toThrow("Sessions");
+        const runScopedServices = profile.createRunServices!({
+          profileParams: petProfileParams(params),
+          reportResult: () => {
+            throw Error("A history query must not record a run effect");
+          },
+        });
+        output = String(
+          await tool.execute({ action: "list" }, {
+            sessionId: "pet-one",
+            runScopedServices,
+          } as never),
+        );
+        return { ok: true, result: { text: "已读取" } };
+      },
+    },
+    startWorkSession: async () => {
+      throw Error("A history query must not start work");
+    },
+  });
+  const observer = module.protocol!.createObserver!({
+    getLiveSessionSnapshot: () => [],
+    projectionGeneration: () => 1,
+    getSessionKind: () => "pet",
+    isTransportDisconnected: () => false,
+    notify() {},
+    registerQuery: () => () => {},
+    async requestHostAction(id, action, args) {
+      actions.push(action);
+      return service.readSessions(id, args);
+    },
+  });
+  try {
+    expect(
+      await service.dispatch({
+        type: "chat",
+        message: "列出会话",
+        clientMessageId: "sessions-test",
+      }),
+    ).toMatchObject({ ok: true });
+    expect(JSON.parse(output!).sessions).toMatchObject([
+      { id: "codex:work-a", sessionId: "codex:work-a", canContinue: false },
+    ]);
+    expect(reads).toEqual([{ action: "list" }]);
+    expect(actions).toEqual([PET_SESSIONS_READ_ACTION]);
+    await expect(
+      service.readSessions("pet-one", { token, query: { action: "list" } }),
+    ).rejects.toThrow("expired");
+  } finally {
+    observer.onServerClose?.();
+  }
+});
+
+test("the Desktop Host and native Mimi client carry the Sessions grant over the private port", async () => {
+  const { HostedMimiDispatch } = await import("../../host/composition/mimi-dispatch.js");
+  const { NativeMimiDispatch } = await import("../desktop-host/mimi-dispatch-client.js");
+  const workerModule = createPetModule();
+  const profile = workerModule.engine!.behaviorProfiles!.find(({ id }) => id === "pet")!;
+  const sessions = PET_MANAGER_TOOL_CATALOG.find(
+    ({ definition }) => definition.name === "Sessions",
+  )!;
+  const reads: unknown[] = [];
+  let directoryOutput = "";
+  let token: unknown;
+  let workerRequests = 0;
+  let effects = 0;
+  const hosted = new HostedMimiDispatch(
+    Promise.resolve({
+      request: async () => ({ result: { petSessionId: "pet-private-port" } }),
+    }) as never,
+    "/fixture/sessions",
+    async () => ({ sessions: [], nextCursor: null }),
+    { snapshot: async () => ({ tasks: [] }) } as never,
+    { getSnapshot: () => snapshot, resolveNavigation: async () => ({ status: "not-found" }) },
+    { chat: { updateQuietly() {} }, render: async () => ({ text: "" }) } as never,
+    async (command) => {
+      if (command.method === "hasClosureReply") return false;
+      effects++;
+      throw Error(`unexpected task effect: ${command.method}`);
+    },
+    async () => ({}),
+    async () => [],
+    undefined,
+    async (query) => {
+      reads.push(query);
+      return {
+        action: "list",
+        sessions: [
+          {
+            source: "claude",
+            sessionId: "private-fixture",
+            title: "合成",
+            updatedAt: 1,
+            cwd: null,
+          },
+        ],
+      };
+    },
+  );
+  const native = new NativeMimiDispatch(async () => {
+    throw Error("fixture port not connected");
+  });
+  const observer = workerModule.protocol!.createObserver!({
+    getLiveSessionSnapshot: () => [],
+    projectionGeneration: () => 1,
+    getSessionKind: () => "pet",
+    isTransportDisconnected: () => false,
+    notify() {},
+    registerQuery: () => () => {},
+    requestHostAction: (id, action, args) => {
+      expect(action).toBe(PET_SESSIONS_READ_ACTION);
+      return native.readSessions(id, args);
+    },
+  });
+  native.configure({
+    hostCwd: "/fixture",
+    hostActions: {},
+    segmentController: { beginTurn: async () => undefined },
+    noticeTurns: { isOwnerConversation: () => true, begin() {}, end() {} },
+    taskInbox: async () => undefined,
+    listFollowUps: async () => [],
+    listOutboundTargets: async () => [],
+    listWorkspaces: async () => [],
+    replyAttachmentRoots: async () => [],
+    recentProactive: async () => [],
+    remoteContext: async () => ({}),
+    worker: {
+      requestWorker: async (method: string, params: Record<string, unknown>) => {
+        workerRequests++;
+        expect(method).toBe("agent/run");
+        const profileParams = petProfileParams(params);
+        token = profileParams.sessionsDirectoryToken;
+        expect(typeof token).toBe("string");
+        const runScopedServices = profile.createRunServices!({
+          profileParams,
+          reportResult: () => {
+            effects++;
+          },
+        });
+        directoryOutput = String(
+          await sessions.execute({ action: "list" }, {
+            sessionId: params.sessionId,
+            runScopedServices,
+          } as never),
+        );
+        return { ok: true, result: { text: "已读取" } };
+      },
+    },
+  } as never);
+  // Exercise both production peers with structured-cloned frames, using an
+  // in-process transport so the fixture starts no native process.
+  const handlers = new Map<number, (frame: unknown) => void>();
+  const port = (index: number): import("../../host/native-peer.js").PrivatePort => ({
+    listen: (receive) => {
+      handlers.set(index, receive);
+    },
+    send: (frame) => {
+      const copied = structuredClone(frame);
+      queueMicrotask(() => handlers.get(1 - index)?.(copied));
+    },
+    close: () => {
+      handlers.delete(index);
+    },
+  });
+  hosted.bind(port(0));
+  native.bind(port(1));
+  try {
+    expect(await native.dispatch({ type: "chat", message: "列出合成会话" })).toMatchObject({
+      ok: true,
+    });
+    expect(JSON.parse(directoryOutput).sessions).toMatchObject([
+      { id: "cc:private-fixture", canContinue: false },
+    ]);
+    expect(reads).toEqual([{ action: "list" }]);
+    await expect(
+      native.readSessions("pet-private-port", { token, query: { action: "list" } }),
+    ).rejects.toThrow("expired");
+    expect(workerRequests).toBe(1);
+    expect(effects).toBe(0);
+    console.log(
+      "MIMI_PRIVATE_PORT_EVIDENCE " +
+        JSON.stringify({ fakeAgentRuns: workerRequests, directoryReads: reads.length, effects }),
+    );
+  } finally {
+    observer.onServerClose?.();
+    native.disconnect();
+    hosted.close();
+  }
+});

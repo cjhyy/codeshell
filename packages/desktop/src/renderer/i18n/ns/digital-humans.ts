@@ -127,6 +127,13 @@ export const digitalHumans = {
         cleared: "已取消数字人绑定，下一轮生效",
         switched: "当前 Session 已切换为 {name}，下一轮生效",
         failed: "切换数字人失败：{message}",
+        none: "不使用数字人",
+        noneHint: "本会话不加载项目默认数字人及其专属记忆和技能，项目通用设置照常生效",
+        noneBadge: "无数字人",
+        noneSet: "当前 Session 已设为不使用数字人，下一轮生效",
+        inheritSet: "当前 Session 已改为继承项目默认，下一轮生效",
+        runtimeSwitched: "数字人设置已变化，已在新的运行时线程继续；之前的会话历史保留",
+        runtimeLegacy: "旧的运行时线程没有数字人依据，已在新的运行时线程继续；之前的会话历史保留",
       },
       memory: {
         button: "编辑长期记忆",
@@ -281,7 +288,29 @@ export const digitalHumans = {
         title: "还没有数字人",
         description: "点击“创建数字人”，或先去数字人广场添加一个模板。",
       },
+      starter: {
+        title: "从执行底座开始",
+        description: "来自与模型选择器相同的本机目录。浏览和刷新不会写入任何内容。",
+        refresh: "刷新底座",
+        empty: "当前没有可用的执行底座，请先在设置里配置模型或启用外部运行时。",
+        model: "模型",
+        directUse: "直接用",
+        directUseHint: "新建一个不使用数字人的会话，不会创建数字人",
+        wrap: "包装成数字人",
+        wrapHint: "用这个底座创建数字人，保存前会再次核验",
+        unavailable: "不可用",
+        started: "已用 {name} 新建会话",
+      },
       editor: {
+        runtimeLabel: "执行底座",
+        runtimeDescription:
+          "数字人偏好的运行时与模型；会话里手动选的模型优先，不可用时会明确报错而不是换成别的。",
+        runtimeNone: "不指定（使用会话或项目默认）",
+        runtimeModel: "模型",
+        runtimeModelAuto: "由底座决定（仅当它只有一个模型）",
+        runtimeHint: "导入的定义建议使用 {name}，尚未批准。",
+        runtimeAdopt: "采用这个建议",
+        runtimeMissing: "当前目录里找不到执行底座 {name}，保存时会被拒绝。",
         create: "创建数字人",
         navigationLabel: "数字人编辑区域",
         sectionComplete: "已填写",
@@ -628,6 +657,17 @@ export const digitalHumans = {
         cleared: "Digital human unbound; takes effect next turn",
         switched: "This Session switched to {name}; it takes effect on the next turn",
         failed: "Could not switch digital human: {message}",
+        none: "No digital human",
+        noneHint:
+          "This Session skips the project default digital human, its memory and skills; project settings still apply",
+        noneBadge: "No digital human",
+        noneSet: "This Session now uses no digital human; it takes effect on the next turn",
+        inheritSet:
+          "This Session now follows the project default; it takes effect on the next turn",
+        runtimeSwitched:
+          "The digital-human setting changed, so this conversation continues in a new runtime thread; earlier history is kept",
+        runtimeLegacy:
+          "The previous runtime thread had no digital-human record, so this conversation continues in a new runtime thread; earlier history is kept",
       },
       memory: {
         button: "Edit long-term memory",
@@ -792,7 +832,32 @@ export const digitalHumans = {
         title: "No digital humans yet",
         description: "Create a digital human or add a starter from the market.",
       },
+      starter: {
+        title: "Start from an execution base",
+        description:
+          "From the same local directory as the model picker. Browsing and refreshing write nothing.",
+        refresh: "Refresh bases",
+        empty:
+          "No execution base is available. Configure a model or enable an external runtime in Settings.",
+        model: "Model",
+        directUse: "Use directly",
+        directUseHint: "Start a Session without a digital human; no digital human is created",
+        wrap: "Wrap as digital human",
+        wrapHint: "Create a digital human on this base; it is re-checked before saving",
+        unavailable: "Unavailable",
+        started: "Started a Session on {name}",
+      },
       editor: {
+        runtimeLabel: "Execution base",
+        runtimeDescription:
+          "Preferred runtime and model. A model picked in the Session wins; an unavailable base is reported, never replaced.",
+        runtimeNone: "Not set (use the Session or project default)",
+        runtimeModel: "Model",
+        runtimeModelAuto: "Let the base decide (only when it has one model)",
+        runtimeHint: "The imported definition suggests {name}; not approved yet.",
+        runtimeAdopt: "Adopt this suggestion",
+        runtimeMissing:
+          "Execution base {name} is not in the current directory; saving will be refused.",
         create: "Create digital human",
         navigationLabel: "Digital-human editor sections",
         sectionComplete: "Complete",

@@ -183,7 +183,9 @@ function actionLabel(action: unknown): string {
   switch (action) {
     case "click":
       return "点击页面元素";
-    case "type":
+    case "set_value":
+    case "type_text":
+    case "type": // Historical tool results still carry the former action.
       return "输入文字";
     case "select":
       return "选择选项";

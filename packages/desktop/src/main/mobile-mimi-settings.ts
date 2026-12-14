@@ -1,3 +1,8 @@
+import {
+  externalSessionSources,
+  externalSessionVisibility,
+  externalSessionVisibilityKey,
+} from "../shared/external-session-visibility.js";
 import { SettingsManager } from "@cjhyy/code-shell-core";
 import type {
   MobileMimiField,
@@ -45,20 +50,16 @@ function preferenceFields(raw: Record<string, unknown>): Row[] {
     value: MimiFieldValue,
     extra: Partial<Row> = {},
   ) => rows.push({ group, id, label, kind, value, ...extra });
-  add(
-    "活动与记忆",
-    "showExternalCodexSessions",
-    "显示外部 Codex 会话",
-    "toggle",
-    pet.showExternalCodexSessions === true,
-  );
-  add(
-    "活动与记忆",
-    "showExternalClaudeSessions",
-    "显示外部 Claude Code 会话",
-    "toggle",
-    pet.showExternalClaudeSessions === true,
-  );
+  const visible = externalSessionVisibility(raw);
+  for (const { runtimeId, label } of Object.values(externalSessionSources)) {
+    add(
+      "活动与记忆",
+      externalSessionVisibilityKey(runtimeId),
+      `显示外部 ${label} 会话`,
+      "toggle",
+      visible[runtimeId] === true,
+    );
+  }
   add(
     "活动与记忆",
     "memoryAutoExtract",

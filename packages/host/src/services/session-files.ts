@@ -94,6 +94,7 @@ export function readSessionFileSync(
   id: string,
   leaf: string,
   maximumBytes: number,
+  durable = false,
 ): string {
   return withFileSync(root, id, leaf, maximumBytes, (fd, info) => {
     const data = Buffer.alloc(info.size);
@@ -103,6 +104,7 @@ export function readSessionFileSync(
       if (!bytes) break;
       offset += bytes;
     }
+    if (durable) fs.fsyncSync(fd);
     return data.subarray(0, offset).toString("utf8");
   });
 }

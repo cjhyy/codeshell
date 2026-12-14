@@ -1,3 +1,10 @@
+import {
+  externalSessionSources,
+  externalSessionVisibility,
+  externalSessionVisibilityKey,
+  externalSessionVisibilityPatch,
+  settingsRecord,
+} from "../../shared/external-session-visibility";
 import React from "react";
 import { readScopedSettings } from "../settingsAuthority";
 import { Download, ExternalLink, Loader2, Pencil, Plus, RotateCcw, Upload } from "lucide-react";
@@ -592,72 +599,46 @@ function DigitalHumanReposPanel() {
   );
 }
 
-export interface PetSettings {
-  showExternalCodexSessions?: boolean;
-  showExternalClaudeSessions?: boolean;
-  [key: string]: unknown;
-}
+type PetSettings = Record<string, unknown>;
+type PetExternalSessionKey = string;
+type PetExternalSessionOverrides = Partial<Record<string, "on" | "off">>;
 
-export type PetExternalSessionKey = "showExternalCodexSessions" | "showExternalClaudeSessions";
-export type PetExternalSessionOverride = "on" | "off";
-type PetExternalSessionOverrides = Partial<
-  Record<PetExternalSessionKey, PetExternalSessionOverride>
->;
-
-function petOf(v: unknown): PetSettings {
-  return v && typeof v === "object" && !Array.isArray(v) ? (v as PetSettings) : {};
-}
-
-/**
- * Compute the `pet` subtree to write when one external-session toggle flips.
- * Spreads the current subtree so the other toggle's value is preserved even if
- * the settings backend ever switched to a shallow merge.
- */
-export function nextPetPatch(
-  current: PetSettings,
-  key: PetExternalSessionKey,
-  next: boolean,
-): PetSettings {
-  return { ...current, [key]: next };
-}
-
-function projectPetOverridesOf(settings: unknown): PetExternalSessionOverrides {
-  if (!settings || typeof settings !== "object" || Array.isArray(settings)) return {};
-  const capabilityOverrides = (settings as Record<string, unknown>).capabilityOverrides;
-  if (!capabilityOverrides || typeof capabilityOverrides !== "object") return {};
-  const pet = (capabilityOverrides as Record<string, unknown>).pet;
-  if (!pet || typeof pet !== "object" || Array.isArray(pet)) return {};
-  const raw = pet as Record<string, unknown>;
+export function nextPetPatch(current: PetSettings, key: string, next: boolean): PetSettings {
+  const externalSessions = settingsRecord(current.externalSessions);
   return {
-    ...(raw.showExternalCodexSessions === "on" || raw.showExternalCodexSessions === "off"
-      ? { showExternalCodexSessions: raw.showExternalCodexSessions }
-      : {}),
-    ...(raw.showExternalClaudeSessions === "on" || raw.showExternalClaudeSessions === "off"
-      ? { showExternalClaudeSessions: raw.showExternalClaudeSessions }
-      : {}),
-  };
-}
-
-export function nextPetProjectOverridePatch(
-  key: PetExternalSessionKey,
-  next: boolean | "inherit",
-): Record<string, unknown> {
-  return {
-    capabilityOverrides: {
-      pet: { [key]: next === "inherit" ? null : next ? "on" : "off" },
+    ...current,
+    externalSessions: {
+      ...externalSessions,
+      visible: { ...settingsRecord(externalSessions.visible), [key]: next },
     },
   };
 }
 
-function effectivePetToggle(
-  pet: PetSettings,
-  overrides: PetExternalSessionOverrides,
-  key: PetExternalSessionKey,
-): boolean {
+function projectPetOverridesOf(settings: unknown): PetExternalSessionOverrides {
+  const raw = settingsRecord(settingsRecord(settingsRecord(settings).capabilityOverrides).pet);
+  return Object.fromEntries(
+    Object.values(externalSessionSources).flatMap(({ runtimeId }) => {
+      const value = raw[externalSessionVisibilityKey(runtimeId)];
+      return value === "on" || value === "off" ? [[runtimeId, value]] : [];
+    }),
+  );
+}
+
+export function nextPetProjectOverridePatch(
+  key: string,
+  next: boolean | "inherit",
+): Record<string, unknown> {
+  return {
+    capabilityOverrides: {
+      pet: { [externalSessionVisibilityKey(key)]: next === "inherit" ? null : next ? "on" : "off" },
+    },
+  };
+}
+
+function effectivePetToggle(pet: PetSettings, overrides: PetExternalSessionOverrides, key: string) {
   const override = overrides[key];
-  if (override === "on") return true;
-  if (override === "off") return false;
-  return pet[key] ?? false;
+  if (override) return override === "on";
+  return externalSessionVisibility({ pet })[key] === true;
 }
 
 /**
@@ -695,19 +676,16 @@ export function PetExternalSessionsToggles({
         window.codeshell.getSettings("user"),
         readScopedSettings("project", projectPath),
       ]);
-      setPet(petOf((userSettings as Record<string, unknown> | null)?.pet));
+      setPet(settingsRecord((userSettings as Record<string, unknown> | null)?.pet));
       setOverrides(projectPetOverridesOf(projectSettings));
       return;
     }
     const settings = (await window.codeshell.getSettings("user")) ?? {};
-    setPet(petOf((settings as Record<string, unknown>).pet));
+    setPet(settingsRecord((settings as Record<string, unknown>).pet));
     setOverrides({});
   }, [projectPath, scope]);
 
   useRefreshOnSettingsChange(() => void load(), [load]);
-
-  const codex = effectivePetToggle(pet, overrides, "showExternalCodexSessions");
-  const claude = effectivePetToggle(pet, overrides, "showExternalClaudeSessions");
 
   const setToggle = async (key: PetExternalSessionKey, next: boolean) => {
     if (scope === "project" && projectPath) {
@@ -728,7 +706,7 @@ export function PetExternalSessionsToggles({
     petRef.current = optimistic;
     setPet(optimistic);
     try {
-      await writeSettings("user", { pet: optimistic });
+      await writeSettings("user", { pet: externalSessionVisibilityPatch(key, next) });
     } catch {
       // Revert to the value observed before this toggle; the settings-changed
       // listener re-loads truth anyway.
@@ -756,9 +734,10 @@ export function PetExternalSessionsToggles({
     const override = overrides[key];
     if (override) return t("settingsX.digitalHumans.projectOverride");
     return t("settingsX.digitalHumans.projectInherit", {
-      state: pet[key]
-        ? t("settingsX.digitalHumans.enabled")
-        : t("settingsX.digitalHumans.disabled"),
+      state:
+        externalSessionVisibility({ pet })[key] === true
+          ? t("settingsX.digitalHumans.enabled")
+          : t("settingsX.digitalHumans.disabled"),
     });
   };
 
@@ -776,72 +755,42 @@ export function PetExternalSessionsToggles({
           )}
         </p>
       </div>
-      <div className="flex items-start justify-between gap-3">
-        <span className="min-w-0">
-          <span className="block text-sm text-foreground">
-            {t("settingsX.digitalHumans.codexLabel")}
-          </span>
-          <span className="block text-xs text-muted-foreground">
-            {t("settingsX.digitalHumans.codexDesc")}
-          </span>
-          {scope === "project" ? (
-            <span className="block text-xs text-muted-foreground">
-              {scopeHint("showExternalCodexSessions")}
+      {Object.values(externalSessionSources).map(({ runtimeId, label, directory }) => {
+        const title = t("settingsX.digitalHumans.externalSourceLabel", { runtime: label });
+        return (
+          <div key={runtimeId} className="flex items-start justify-between gap-3">
+            <span className="min-w-0">
+              <span className="block text-sm text-foreground">{title}</span>
+              <span className="block text-xs text-muted-foreground">
+                {t("settingsX.digitalHumans.externalSourceDescription", { directory })}
+              </span>
+              {scope === "project" && (
+                <span className="block text-xs text-muted-foreground">{scopeHint(runtimeId)}</span>
+              )}
             </span>
-          ) : null}
-        </span>
-        <span className="flex shrink-0 items-center gap-1">
-          {scope === "project" && overrides.showExternalCodexSessions ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-7 px-2"
-              aria-label={t("settingsX.digitalHumans.resetCodexOverride")}
-              onClick={() => void resetOverride("showExternalCodexSessions")}
-            >
-              <RotateCcw className="size-3.5" aria-hidden />
-            </Button>
-          ) : null}
-          <Switch
-            aria-label={t("settingsX.digitalHumans.codexLabel")}
-            checked={codex}
-            onCheckedChange={(next) => void setToggle("showExternalCodexSessions", next)}
-          />
-        </span>
-      </div>
-      <div className="flex items-start justify-between gap-3">
-        <span className="min-w-0">
-          <span className="block text-sm text-foreground">
-            {t("settingsX.digitalHumans.claudeLabel")}
-          </span>
-          <span className="block text-xs text-muted-foreground">
-            {t("settingsX.digitalHumans.claudeDesc")}
-          </span>
-          {scope === "project" ? (
-            <span className="block text-xs text-muted-foreground">
-              {scopeHint("showExternalClaudeSessions")}
+            <span className="flex shrink-0 items-center gap-1">
+              {scope === "project" && overrides[runtimeId] && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2"
+                  aria-label={t("settingsX.digitalHumans.resetExternalSourceOverride", {
+                    runtime: label,
+                  })}
+                  onClick={() => void resetOverride(runtimeId)}
+                >
+                  <RotateCcw className="size-3.5" aria-hidden />
+                </Button>
+              )}
+              <Switch
+                aria-label={title}
+                checked={effectivePetToggle(pet, overrides, runtimeId)}
+                onCheckedChange={(next) => void setToggle(runtimeId, next)}
+              />
             </span>
-          ) : null}
-        </span>
-        <span className="flex shrink-0 items-center gap-1">
-          {scope === "project" && overrides.showExternalClaudeSessions ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-7 px-2"
-              aria-label={t("settingsX.digitalHumans.resetClaudeOverride")}
-              onClick={() => void resetOverride("showExternalClaudeSessions")}
-            >
-              <RotateCcw className="size-3.5" aria-hidden />
-            </Button>
-          ) : null}
-          <Switch
-            aria-label={t("settingsX.digitalHumans.claudeLabel")}
-            checked={claude}
-            onCheckedChange={(next) => void setToggle("showExternalClaudeSessions", next)}
-          />
-        </span>
-      </div>
+          </div>
+        );
+      })}
     </div>
   );
 }

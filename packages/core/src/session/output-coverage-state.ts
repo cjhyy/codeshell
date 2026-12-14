@@ -57,7 +57,7 @@ export function outputCoverageIncarnation(
   root: string,
   sessionId: string,
   startedAt: number,
-  admittedBinding?: OutputJournalBinding,
+  admittedBinding?: OutputJournalBinding | null,
 ): string {
   if (
     !/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/.test(sessionId) ||
@@ -107,7 +107,7 @@ export function outputCoverageIncarnation(
       if (fd !== undefined) closeSync(fd);
     }
   }
-  if (binding !== undefined) {
+  if (binding != null) {
     validateOutputJournalBinding(canonicalRoot, join(canonicalRoot, sessionId), undefined, binding);
     return binding.coverageIdentity;
   }

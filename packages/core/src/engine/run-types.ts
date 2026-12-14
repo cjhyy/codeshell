@@ -106,6 +106,8 @@ export interface RunBehaviorProfile {
   buildRunContextReminder?: (
     profileParams: Readonly<Record<string, unknown>>,
   ) => string | { text: string; status: string } | undefined;
+  /** This run's system-prompt section. Never added to transcript messages or the context ledger. */
+  buildTransientContext?: (profileParams: Readonly<Record<string, unknown>>) => string | undefined;
   /**
    * Per-run services injected into ToolContext.runScopedServices for tools
    * that share the profile's domain conventions. reportResult(key, value)
@@ -142,6 +144,9 @@ export {
 } from "../composition/behavior-profiles.js";
 
 export interface EngineRunOptions {
+  captureSessionV2Creation?: boolean;
+  /** Private Host reservation linked to the canonical input record. */
+  sessionInputToken?: string;
   /** A trusted host may park between model rounds while the user owns a resource.
    * The tool result has already been recorded and its execution timer has ended. */
   pendingHostInput?: (
@@ -218,6 +223,8 @@ export interface EngineRunOptions {
   profileParams?: Record<string, unknown>;
   /** Digital human bound to this Work Session; persisted on first use. */
   workspaceProfile?: string;
+  /** Explicit choice for this Work Session. Omission retains its saved choice. */
+  profileChoice?: import("../session/profile-choice.js").ProfileChoice;
   /**
    * Standing brief for this Session, injected as a system section every turn and
    * persisted on first use (see SessionState.sessionBrief).

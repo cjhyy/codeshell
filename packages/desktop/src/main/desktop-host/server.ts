@@ -32,7 +32,7 @@ interface HostPort {
 
 export interface DesktopHostMethod {
   /** Allows an unowned row only when run verifies current, visible disk history. */
-  readonly historyRead?: "output" | "operation";
+  readonly historyRead?: "output" | "operation" | "session-v2";
   readonly admission?: boolean | "external-lifecycle";
   /** A session-scoped method derives its scope from its validated arguments. */
   sessionId?(params: RpcRequest["params"]): string | undefined;
@@ -59,6 +59,7 @@ interface Connection {
   port: HostPort;
   authority: HostPortAuthority;
   initialized: boolean;
+  sessionV2Sessions?: Set<string>;
   commits: Map<Int32Array, { guard?: HostRequestContext; abort?: () => void }>;
   pending: Map<RpcRequest["id"], PendingRequest & { guard: HostRequestContext }>;
   compatibilityReads: Set<PendingRequest>;
@@ -169,7 +170,22 @@ export class DesktopHostServer {
     private readonly version: string,
     private readonly methods: ReadonlyMap<string, DesktopHostMethod>,
     private readonly changed?: () => void,
+    private readonly sessionV2?: {
+      initialize: DesktopHostMethod;
+      reads: ReadonlyMap<string, DesktopHostMethod>;
+    },
   ) {}
+
+  async dispatchSessionInput(
+    channel: "native" | "external",
+    params: Record<string, unknown>,
+    ctx: HostRequestContext,
+  ) {
+    const method = this.methods.get(channel === "native" ? "agent/run" : "external/send");
+    if (!method) throw new InvalidParams("Session input runtime is unavailable");
+    ctx.assertCurrent();
+    return method.run(ctx, params);
+  }
 
   observeMobileRun(requestId: string, sessionId: string, input: MobileUserEvent): () => void {
     const run = { sessionId, shared: this.sessions.isUnowned(sessionId), input };
@@ -285,7 +301,11 @@ export class DesktopHostServer {
     };
   }
 
-  captureOperation(identity: DesktopHostIdentity, sessionId: string) {
+  captureOperation(
+    identity: DesktopHostIdentity,
+    sessionId: string,
+    mode: "operation" | "output" = "operation",
+  ) {
     const connection = this.windows.get(identity.webContentsId);
     if (
       !connection ||
@@ -293,7 +313,15 @@ export class DesktopHostServer {
       connection.authority.identity.frameGeneration !== identity.frameGeneration
     )
       throw new HostRevokedError();
-    return connection.authority.captureHistoryRead(sessionId, "operation");
+    return connection.authority.captureHistoryRead(sessionId, mode);
+  }
+
+  sessionV2VisibilityRevision() {
+    return this.sessions.sessionV2VisibilityRevision();
+  }
+
+  allowsSessionV2Read(sessionId: string, windowId: number) {
+    return this.sessions.allowsSessionV2Read(sessionId, windowId);
   }
 
   /** A trusted Host handler reserves a one-shot write for its bound document.
@@ -386,18 +414,47 @@ export class DesktopHostServer {
     if (owner !== null && owner !== this.sessions.owner(sessionId))
       this.revokeMobileRuns(sessionId);
     this.sessions.setOwner(sessionId, owner, externalRelease);
+    this.notifySessionV2Revocation(sessionId);
     this.rejectRevoked();
   }
 
   setStreamView(sessionId: string, enabled: boolean): void {
     this.sessions.setStreamView(sessionId, enabled);
+    this.notifySessionV2Revocation(sessionId);
     this.rejectRevoked();
   }
 
   setDeleting(sessionId: string, deleting: boolean): void {
     if (deleting) this.revokeMobileRuns(sessionId);
     this.sessions.setDeleting(sessionId, deleting);
+    this.notifySessionV2Revocation(sessionId);
     this.rejectRevoked();
+  }
+
+  sessionV2WorkspaceChanged(sessionId?: string) {
+    this.sessions.sessionV2WorkspaceChanged(sessionId);
+    this.notifySessionV2Revocation(sessionId, true);
+    this.rejectRevoked();
+  }
+
+  notifySessionV2Revocation(sessionId?: string, workspaceChanged = false) {
+    for (const [id, connection] of this.windows) {
+      const seen = connection.sessionV2Sessions;
+      if (!seen?.size) continue;
+      if (sessionId !== undefined) {
+        if (!workspaceChanged && this.sessions.allowsSessionV2Read(sessionId, id)) continue;
+        if (!seen.delete(sessionId)) continue;
+      } else seen.clear();
+      try {
+        connection.port.postMessage({
+          jsonrpc: "2.0",
+          method: "session-v2/accessRevoked",
+          params: sessionId === undefined ? {} : { sessionId },
+        });
+      } catch {
+        this.detach(connection);
+      }
+    }
   }
 
   notifyWindow(id: number, method: string, params: Record<string, unknown>): void {
@@ -547,7 +604,9 @@ export class DesktopHostServer {
       this.detach(connection);
       return;
     }
-    if (method === "initialize") {
+    const sessionInitialize =
+      method === "initialize" && params && Object.hasOwn(params, "sessionVersions");
+    if (method === "initialize" && !sessionInitialize) {
       if (!Array.isArray(params?.protocolVersions) || !params.protocolVersions.includes("2.0")) {
         sendError(port, id, -32602, "Desktop Host requires protocol 2.0");
         return;
@@ -566,11 +625,19 @@ export class DesktopHostServer {
       });
       return;
     }
-    if (!connection.initialized) {
-      sendError(port, id, -32600, "Initialize the Desktop Host port first");
+    const sessionRead = this.sessionV2?.reads.get(method);
+    if (sessionRead ? !connection.sessionV2Sessions : !sessionInitialize && !connection.initialized) {
+      sendError(
+        port,
+        id,
+        -32600,
+        sessionRead ? "Initialize the session protocol first" : "Initialize the Desktop Host port first",
+      );
       return;
     }
-    const handler = this.methods.get(method);
+    const handler = sessionInitialize
+      ? this.sessionV2?.initialize
+      : sessionRead ?? this.methods.get(method);
     if (!handler) {
       sendError(port, id, -32601, "Method not found");
       return;
@@ -598,6 +665,13 @@ export class DesktopHostServer {
       pending.set(id, { guard, method, startedAt: performance.now() });
       const result = await handler.run(guard, params);
       guard.assertCurrent();
+      if (sessionInitialize) connection.sessionV2Sessions ??= new Set();
+      const seen = connection.sessionV2Sessions;
+      if (seen && sessionId && method === "session-v2/sessions/readOutput") {
+        seen.delete(sessionId);
+        seen.add(sessionId);
+        if (seen.size > 128) seen.delete(seen.values().next().value!);
+      }
       port.postMessage({ jsonrpc: "2.0", id, result });
     } catch (error) {
       // Revocation already delivered the error, and the peer may have reused

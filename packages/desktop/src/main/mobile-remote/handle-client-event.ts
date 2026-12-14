@@ -1,3 +1,4 @@
+import type { AuthenticatedRoomPhoneEvent as AuthenticatedMobileClientEvent } from "../../host/rooms/phone-contracts.js";
 import { getTrustCachedSync } from "../trust-store.js";
 import { randomUUID } from "node:crypto";
 import type { MobileApprovalAccess } from "../../shared/pending-approvals.js";
@@ -5,18 +6,15 @@ import { logPhoneDecision, phoneVia, type PhoneApprovalLog } from "./approval-lo
 import { readMobileSnapshot } from "./read-snapshot.js";
 import {
   buildSessionHistory,
-  dispatchMobileChatTurn,
   desktopDefaultPermission,
   type ClaimedMobileUpload,
   type MobileClientEvent,
   type MobileServerEvent,
-  type MobileUploadService,
   type PermissionMode,
   type RemoteHostManager,
-  type RoomManager,
-  type RoomMeta,
   type RoomPublic,
 } from "@cjhyy/code-shell-server/mobile-remote";
+import type { RoomManager, RoomMeta } from "@cjhyy/code-shell-host/external-rooms";
 import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
 import { openGoalControlAdmission } from "../goal-control-admission.js";
 import { transcriptUserDisplay } from "@cjhyy/code-shell-web";
@@ -30,43 +28,31 @@ import {
 import type { TranscriptSubscriptionManager } from "../cc-room/transcript-subscriptions.js";
 import { getSessionTranscript } from "../transcript-reader.js";
 import { SessionManager } from "@cjhyy/code-shell-core";
-import { handleCcRoomEvent } from "./handle-cc-room-event.js";
+import { handleCcRoomEvent } from "../../host/rooms/phone-cc-events.js";
 import {
   handleSubagentCommand,
   isSubagentEvent,
   type SubagentCommandDeps,
 } from "./subagent-commands.js";
-import type { MobileExternalRuntimeCommands } from "./external-runtime-commands.js";
-import {
-  parseExternalRuntimeModelKey,
-  type ExternalRuntimeModelEntry,
-} from "../../shared/external-runtime-models.js";
+import type { ExternalRuntimeModelEntry } from "../../shared/external-runtime-models.js";
 import type { mobileNewSessionAuthority } from "./output-recovery-authority.js";
 import type { MobileOutputRecovery } from "./output-recovery.js";
-import { handleRoomEvent } from "./handle-room-event.js";
+import { handleRoomEvent } from "../../host/rooms/phone-events.js";
 import { readSessionListPreviews } from "./session-list-preview.js";
 import {
   handleOutputHistoryRecoveryCommand,
   type MobileOutputHistoryService,
 } from "./output-history-commands.js";
-import { captureMobileHistoryWrite, submitMobileHistoryWrite } from "./output-history-chat.js";
-import {
-  answerMobileModelCatalog,
-  persistMobileNativeModel,
-  prepareMobileNativeModel,
-} from "./native-model.js";
-import type { MobileNativeSubmissions } from "./native-submissions.js";
-import { captureMobileRunAdmission, cancelMobileRunAdmissions } from "./run-admission.js";
+import { dispatchSessionInput, type SessionInputDispatchContext } from "./dispatch-session-input.js";
+import { answerMobileModelCatalog } from "./native-model.js";
+import { cancelMobileRunAdmissions } from "./run-admission.js";
 
 /**
  * The remote host tags authenticated events with both the device id and a
  * per-socket viewer id. Device state/replies remain shared per phone, while
  * transcript ownership follows the exact tab that subscribed.
  */
-export type AuthenticatedMobileClientEvent = MobileClientEvent & {
-  deviceId?: string;
-  viewerId?: string;
-};
+export type { AuthenticatedMobileClientEvent };
 
 /**
  * Per-device mobile state. Each connected phone/tablet drives its OWN session
@@ -94,7 +80,7 @@ export interface MobileDeviceState {
 }
 
 /** Narrow facade over the orchestrator state used by the three domain handlers. */
-export interface OrchestratorCtx {
+export interface OrchestratorCtx extends SessionInputDispatchContext {
   /** Mimi's own Session: the phone may view it but never run, stop or reconfigure it. */
   isMimiSession?(sessionId: string): boolean;
   readColdGoal?(
@@ -104,16 +90,12 @@ export interface OrchestratorCtx {
   >;
   readCcRoom: import("../../shared/cc-room-reads.js").ReadCcRoom;
   listDiskSessions?: typeof listDiskSessions;
+  registeredSessions?: (ids: string[]) => Promise<string[]>;
   outputRecovery?: MobileOutputRecovery;
-  externalCommands?: MobileExternalRuntimeCommands;
-  nativeSubmissions?: MobileNativeSubmissions;
-  prepareNativeModel?: typeof prepareMobileNativeModel;
-  persistNativeModel?: typeof persistMobileNativeModel;
   externalRuntimeModels?: () => Promise<ExternalRuntimeModelEntry[]>;
   outputHistoryRecovery?: MobileOutputHistoryService;
   newSessionAuthority?: typeof mobileNewSessionAuthority;
   remote: RemoteHostManager;
-  uploads: MobileUploadService;
   roomManager?: RoomManager;
   roomHistory?: import("../../shared/room-history.js").RoomHistoryAccess;
   approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;
@@ -121,9 +103,6 @@ export interface OrchestratorCtx {
   /** Desktop's local log of people's decisions. Recording never changes a decision. */
   approvalLog: PhoneApprovalLog;
   transcriptSubscriptions?: TranscriptSubscriptionManager;
-  getBridge: () => AgentBridge | null;
-  mobileSessionCwds: Map<string, string | null>;
-  mobilePermissionModes: Map<string, PermissionMode>;
   deviceState: (deviceId: string) => MobileDeviceState;
   ensureMobileSessionId: (state: MobileDeviceState) => string;
   lookupDiskSessionCwd: (sessionId: string) => Promise<string | null | undefined>;
@@ -133,7 +112,6 @@ export interface OrchestratorCtx {
     rootId?: string,
   ) => { projectId: string; rootId: string; cwd: string };
   validateMobileSessionCwd: (cwd: string) => Promise<boolean>;
-  resolveSessionWorkspaceRoot: (sessionId: string, fallbackCwd: string) => Promise<string>;
   sendMobilePermissionMode: (deviceId: string | undefined, sessionId: string) => void;
   sendSelectedMobilePermissionModes: () => void;
   replayPendingMobileApprovals: (
@@ -141,20 +119,6 @@ export interface OrchestratorCtx {
     deviceId?: string,
     viewerId?: string,
   ) => void | Promise<void>;
-  /** Mirrors Host-accepted phone choices onto the Desktop Session's composer. */
-  broadcastDesktopSessionSettings: (params: {
-    sessionId: string;
-    permissionMode?: PermissionMode;
-    modelKey?: string;
-  }) => void;
-  broadcastMobileSession: (meta: {
-    sessionId: string;
-    cwd: string;
-    title: string;
-    prompt: string;
-    clientMessageId?: string;
-    permissionMode?: PermissionMode;
-  }) => void;
   broadcastApprovalResolved: (params: {
     requestId: string;
     sessionId?: string;
@@ -174,13 +138,6 @@ export interface OrchestratorCtx {
   sessionReadAuthority?: (sessionId: string) => Promise<unknown>;
   /** Subagent reads (tests inject; Desktop uses the disk Session store). */
   subagents?: SubagentCommandDeps;
-  /**
-   * Set only for a Host-queued turn: its admission authority and Stop fence.
-   * Asserted synchronously immediately before the input is physically handed
-   * to a worker, runtime or CLI (and before a room/runtime is started); a throw
-   * means nothing was submitted. Ordinary sends leave it unset.
-   */
-  beforePhysicalSubmit?: () => void;
   roomMatchesTranscript: (
     roomId: string,
     cwd: string,
@@ -373,6 +330,11 @@ export async function handleClientEvent(
   ctx: OrchestratorCtx,
   event: AuthenticatedMobileClientEvent,
 ): Promise<void> {
+  if (event.type === "goal.consent.reply") {
+    if (event.viewerId && event.deviceId)
+      await ctx.externalCommands?.replyGoalConsent(event, event.viewerId, event.deviceId);
+    return;
+  }
   if (
     event.type === "session.outputRecovery.plan" ||
     event.type === "session.outputRecovery.apply"
@@ -663,292 +625,63 @@ export async function handleClientEvent(
   }
   if (event.type === "chat.send") {
     const sessionId = resolveSessionId(event.sessionId);
-    const admission = captureMobileRunAdmission(ctx.remote, sessionId);
-    // One fence for everything not yet physically submitted. A Host-queued turn
-    // checks its queue admission first, so a Stop is reported as "paused for
-    // resume" (requeue) rather than as this direct send's rejection.
-    const assertSubmissionCurrent = (): void => {
-      ctx.beforePhysicalSubmit?.();
-      admission.assertCurrent();
-    };
-    try {
-      let assertHistoryCurrent: () => void;
-      try {
-        assertHistoryCurrent = captureMobileHistoryWrite(sessionId);
-      } catch {
-        reply({
-          type: "error",
-          message: "会话正在恢复，请完成历史核对后重新发送。",
-          ...(event.clientMessageId ? { clientMessageId: event.clientMessageId } : {}),
-        });
-        return;
-      }
-      const requestedRuntime = event.modelKey ? parseExternalRuntimeModelKey(event.modelKey) : null;
-      if ((event.modelKey && !requestedRuntime) || (event.modelKey && event.nativeConnectionId)) {
-        reply({
-          type: "error",
-          message: "请选择有效的外部运行时模型。",
-          clientMessageId: event.clientMessageId,
-        });
-        return;
-      }
-      // Capture once: preparing the producer awaits I/O and can overlap an older
-      // Desktop permission snapshot. The actual turn must use the phone's choice.
-      const permissionMode =
-        event.permissionMode ??
-        ctx.mobilePermissionModes.get(sessionId) ??
-        st.permissionMode ??
-        "default";
-      let external =
-        !!requestedRuntime ||
-        (ctx.externalCommands?.isExternal(sessionId, event.viewerId, sessionId === st.sessionId) ??
-          false);
-      if (external && event.nativeConnectionId && !requestedRuntime && ctx.externalCommands) {
-        // Same as Desktop: leaving Codex / Claude Code keeps the Session.
-        const connectionId = event.nativeConnectionId;
-        try {
-          await ctx.externalCommands.leaveExternal(
-            event.viewerId,
-            deviceId,
-            sessionId,
-            (cwd, assertCurrent) =>
-              (ctx.persistNativeModel ?? persistMobileNativeModel)(
+    const viewerId = event.viewerId;
+    const { text, attachments, permissionMode, nativeConnectionId, modelKey, modelTraceSource } =
+      event;
+    const result = await dispatchSessionInput(ctx, {
+      sessionId,
+      clientMessageId: event.clientMessageId,
+      viewerId,
+      deviceId,
+      input: { text, attachments, permissionMode, nativeConnectionId, modelKey, modelTraceSource },
+      selection: {
+        fallbackCwd: () => ctx.effectiveMobileRunCwd(st),
+        projectId: st.selectedProjectId ?? undefined,
+        rootId: st.selectedRootId,
+        permissionMode: st.permissionMode,
+        freshNative: sessionId === st.sessionId,
+      },
+      nativeAccepted:
+        viewerId && deviceId
+          ? () =>
+              ctx.externalCommands?.observe({
+                type: "session.select",
                 sessionId,
-                connectionId,
-                cwd,
-                assertCurrent,
-              ),
-          );
-          external = false;
-        } catch (error) {
-          reply({
-            type: "error",
-            message: error instanceof Error ? error.message : "未能切换到原生模型。",
-            clientMessageId: event.clientMessageId,
-          });
-          return;
-        }
-      }
-      let nativeSubmission: Awaited<ReturnType<MobileNativeSubmissions["begin"]>> | undefined;
-      let nativeTarget: ReturnType<typeof prepareMobileNativeModel> | undefined;
-      if (
-        event.nativeConnectionId ||
-        ctx.nativeSubmissions?.has(sessionId, event.clientMessageId)
-      ) {
-        try {
-          if (external || !ctx.nativeSubmissions)
-            throw new Error("请新建原生会话后选择文字模型，不可更改外部运行时会话的类型。");
-          nativeSubmission = await ctx.nativeSubmissions.begin(
-            event.viewerId,
-            deviceId,
-            sessionId,
-            event,
-            permissionMode,
-          );
-          if (nativeSubmission.cached) {
-            const cached = nativeSubmission.cached;
-            if (cached.ok)
-              reply({
-                type: "chat.accepted",
-                sessionId,
-                cwd: cached.cwd,
-                clientMessageId: cached.clientMessageId,
-                attachments: cached.summaries,
-                nativeConnectionId: event.nativeConnectionId,
-              });
-            else if (cached.uncertain)
-              reply({
-                type: "chat.uncertain",
-                sessionId,
-                clientMessageId: cached.clientMessageId,
-                message: cached.message,
-              });
-            return;
-          }
-          nativeTarget = (ctx.prepareNativeModel ?? prepareMobileNativeModel)(
-            sessionId,
-            event.nativeConnectionId!,
-            nativeSubmission.authority,
-          );
-        } catch (error) {
-          nativeSubmission?.reject?.();
-          reply({
-            type: "error",
-            message: error instanceof Error ? error.message : "无法确认会话模型选择。",
-            clientMessageId: event.clientMessageId,
-          });
-          return;
-        }
-      }
-      let externalTarget: Awaited<ReturnType<MobileExternalRuntimeCommands["prepare"]>> | undefined;
-      if (external) {
-        try {
-          externalTarget = await ctx.externalCommands!.prepare(
-            event.viewerId,
-            deviceId,
-            sessionId,
-            {
-              modelKey: event.modelKey,
-              permissionMode,
-              assertSubmissionCurrent,
-            },
-          );
-        } catch (error) {
-          if (event.viewerId)
-            ctx.remote.sendToViewer(event.viewerId, {
-              type: "error",
-              message:
-                error instanceof Error
-                  ? error.message
-                  : "无法启动桌面的外部运行时。请重新选择会话。",
-              ...(event.clientMessageId ? { clientMessageId: event.clientMessageId } : {}),
-            });
-          return;
-        }
-      }
-      const fallbackCwd = nativeTarget?.cwd ?? externalTarget?.cwd ?? ctx.effectiveMobileRunCwd(st);
-      ctx.mobilePermissionModes.set(sessionId, permissionMode);
-      ctx.broadcastDesktopSessionSettings({ sessionId, permissionMode });
-      const text = typeof event.text === "string" ? event.text.trim() : "";
-      const runId = `mobile-run-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
-      const dispatched = await dispatchMobileChatTurn({
-        deviceId: deviceId ?? "",
-        sessionId,
-        fallbackCwd,
-        ...(!nativeTarget && typeof st.selectedProjectId === "string"
-          ? { projectId: st.selectedProjectId }
-          : {}),
-        ...(!nativeTarget && st.selectedRootId ? { rootId: st.selectedRootId } : {}),
-        text,
-        attachments: event.attachments,
-        clientMessageId: event.clientMessageId,
-        modelTraceSource: event.modelTraceSource,
-        ...(nativeTarget
-          ? {
-              configuredModel: nativeTarget.configuredModel,
-              workspaceProfile: nativeTarget.workspaceProfile,
-              ...(nativeTarget.projectId ? { projectId: nativeTarget.projectId } : {}),
-              ...(nativeTarget.rootId ? { rootId: nativeTarget.rootId } : {}),
-            }
-          : {}),
-        permissionMode,
-        runId,
-        bridge,
-        meta: { origin: "mobile", producer: "mobile-chat" },
-        uploads: ctx.uploads,
-        resolveWorkspace: nativeTarget
-          ? async () => nativeTarget!.cwd
-          : externalTarget
-            ? async () => externalTarget!.cwd
-            : ctx.resolveSessionWorkspaceRoot,
-        submit: (request) => {
-          try {
-            // The final authority/Stop check; the worker injection below is
-            // synchronous, so nothing can change in between.
-            assertSubmissionCurrent();
-            if (
-              nativeTarget &&
-              (ctx.getBridge() !== bridge || bridge.isSessionRunning?.(sessionId))
-            )
-              throw new Error("请等待当前任务完成后再使用所选模型发送。");
-            nativeTarget?.assertCurrent();
-          } catch (error) {
-            return Promise.resolve({
-              ok: false as const,
-              message: error instanceof Error ? error.message : "会话模型选择已改变。",
-            });
-          }
-          return submitMobileHistoryWrite(
-            assertHistoryCurrent,
-            bridge,
-            { origin: "mobile", producer: "mobile-chat", mirrorMobileChat: true },
-            request,
-            externalTarget?.submit,
-          );
-        },
-      });
-      const chatReply =
-        external && event.viewerId
-          ? (e: MobileServerEvent) => ctx.remote.sendToViewer(event.viewerId!, e)
-          : reply;
-      if (!dispatched.ok) {
-        nativeSubmission?.settle?.(dispatched);
-        if (dispatched.uncertain) {
-          // Older clients ignore this additive event and keep waiting for their
-          // existing acknowledgement timeout. A correlated
-          // generic error would incorrectly tell them the run was rejected.
-          chatReply({
-            type: "chat.uncertain",
-            sessionId,
-            clientMessageId: dispatched.clientMessageId,
-            message: dispatched.message,
-          });
-          return;
-        }
-        chatReply({
-          type: "error",
-          message: dispatched.message,
-          ...(event.clientMessageId ? { clientMessageId: event.clientMessageId } : {}),
-        });
-        return;
-      }
-      ctx.mobileSessionCwds.set(sessionId, dispatched.cwd);
-      // The phone's model choice is a next-turn intent until the Host accepts the
-      // turn on it. Mirror it before the announcement so Desktop adopts it even
-      // for a Session it has not placed yet.
-      const acceptedModelKey = externalTarget?.modelKey ?? nativeTarget?.nativeConnectionId;
-      if (acceptedModelKey)
-        ctx.broadcastDesktopSessionSettings({ sessionId, modelKey: acceptedModelKey });
-      const title =
-        text ||
-        dispatched.metas
-          .map((item) => item.originalName)
-          .filter(Boolean)
-          .join("、")
-          .slice(0, 160) ||
-        "附件";
-      ctx.broadcastMobileSession({
-        sessionId,
-        cwd: dispatched.cwd,
-        title,
-        prompt: text,
-        clientMessageId: dispatched.clientMessageId,
-        permissionMode,
-      });
-      if (!external && event.viewerId && deviceId)
-        await ctx.externalCommands?.observe({
-          type: "session.select",
+                viewerId,
+                deviceId,
+              })
+          : undefined,
+    });
+    if (result.status === "no_reply") return;
+    const send =
+      result.external && viewerId
+        ? (response: MobileServerEvent) => ctx.remote.sendToViewer(viewerId, response)
+        : reply;
+    switch (result.status) {
+      case "rejected":
+        send({ type: "error", message: result.message, clientMessageId: event.clientMessageId });
+        break;
+      case "unknown":
+        send({
+          type: "chat.uncertain",
           sessionId,
-          viewerId: event.viewerId,
-          deviceId,
+          clientMessageId: result.clientMessageId,
+          message: result.message,
         });
-      let acceptedStamp: string | undefined;
-      if (nativeSubmission && event.viewerId && deviceId) {
-        try {
-          acceptedStamp = ctx.externalCommands?.captureSelectedAuthority(
-            event.viewerId,
-            deviceId,
-            sessionId,
-          ).stamp;
-        } catch {
-          /* A changed selection cannot reuse this receipt on its new authority. */
-        }
-        nativeSubmission.settle?.(dispatched, acceptedStamp);
-      }
-      // External acceptance belongs only to the authenticated submitting tab.
-      chatReply({
-        type: "chat.accepted",
-        sessionId,
-        cwd: dispatched.cwd,
-        clientMessageId: dispatched.clientMessageId,
-        attachments: dispatched.summaries,
-        ...(externalTarget?.modelKey ? { modelKey: externalTarget.modelKey } : {}),
-        ...(nativeTarget ? { nativeConnectionId: nativeTarget.nativeConnectionId } : {}),
-      });
-      return;
-    } finally {
-      admission.release();
+        break;
+      case "accepted":
+        send({
+          type: "chat.accepted",
+          sessionId,
+          cwd: result.cwd,
+          clientMessageId: result.clientMessageId,
+          attachments: result.attachments,
+          ...(result.modelKey ? { modelKey: result.modelKey } : {}),
+          ...(result.nativeConnectionId ? { nativeConnectionId: result.nativeConnectionId } : {}),
+        });
+        break;
     }
+    return;
   }
   if (
     ["model.set"].includes(event.type) &&
@@ -1130,9 +863,12 @@ export async function handleClientEvent(
     const awaitingApprovalSessionIds = await ctx.pendingApprovals?.pendingSessions?.();
     const awaitingApproval = new Set(awaitingApprovalSessionIds);
     for (const s of sessions) ctx.mobileSessionCwds.set(s.id, s.cwd || null);
+    const registered = event.legacyOnly
+      ? new Set(await ctx.registeredSessions?.(sessions.map((session) => session.id)))
+      : undefined;
     const visible = sessions.filter(
       (s): s is typeof s & { origin: "desktop" | "automation" } =>
-        !s.parentSessionId && s.origin !== "subagent",
+        !s.parentSessionId && s.origin !== "subagent" && !registered?.has(s.id),
     );
     const previews = await readSessionListPreviews(visible.map((s) => s.id));
     const activeSessionId = st.selectedSessionId ?? implicitSessionId;

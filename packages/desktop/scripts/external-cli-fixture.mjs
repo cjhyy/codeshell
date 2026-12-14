@@ -22,8 +22,8 @@
  * `browser_observe` of the same step (`refFrom: { call, name }`): refs carry a
  * per-snapshot prefix, so a script cannot know them in advance.
  */
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { delimiter, join } from "node:path";
 
 // Shared by both stand-ins. `tokenFrom.label` may be a list of accepted labels
 // (localized buttons); `subrole` narrows further. Omitted fields match anything.
@@ -105,6 +105,11 @@ process.stdin.on("end", async () => {
     const goal = /goalId: ([0-9a-f-]{36}); revision: (\\d+)/.exec(input + "\\n" + instructions);
     record.goal = goal ? { goalId: goal[1], revision: Number(goal[2]) } : null;
     record.prompt = input.slice(0, 400);
+    if (step.expectedInput)
+      record.expectedInputOccurrences = input.split(step.expectedInput).length - 1;
+    record.instructionBytes = Buffer.byteLength(instructions);
+    record.hostGuidance = instructions.includes("mcp__codeshell_tools__");
+    record.resumeId = option("--resume") ?? null;
     const servers = JSON.parse(readFileSync(option("--mcp-config"), "utf8")).mcpServers;
     const bridge = servers.codeshell_tools;
     const computer = servers.codeshell_computer;
@@ -112,14 +117,22 @@ process.stdin.on("end", async () => {
     record.permissionMode = option("--permission-mode") ?? null;
     record.computerSession = computer?.env?.CODE_SHELL_CUA_SESSION_ID ?? null;
     let bridgeCalls = 0;
-    const callBridge = async (name, args) => {
+    const bridgeRequest = async (method, params) => {
       const response = await fetch(bridge.url, {
         method: "POST",
         headers: { ...bridge.headers, "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: ++bridgeCalls, method: "tools/call", params: { name, arguments: args } }),
+        body: JSON.stringify({ jsonrpc: "2.0", id: ++bridgeCalls, method, params }),
       });
-      return { name, status: response.status, body: (await response.text()).slice(0, 4000) };
+      return { status: response.status, body: await response.text() };
     };
+    const callBridge = async (name, args) => {
+      const { status, body } = await bridgeRequest("tools/call", { name, arguments: args });
+      return { name, status, body: body.slice(0, 4000) };
+    };
+    if (step.inspectTools) {
+      const listed = await bridgeRequest("tools/list", {});
+      record.advertisedTools = JSON.parse(listed.body).result.tools.map(tool => tool.name);
+    }
     // The ref browser_observe printed for the one element with this name.
     // The session's computer-use server, spoken to as the CLI's MCP client would.
     let computerServer;
@@ -252,10 +265,11 @@ process.stdin.on("end", async () => {
 // \`mcpToolCall\` item, then (unless the approval policy is \`never\`) an approval
 // elicitation that names the server and carries \`tool_params\` but no tool name.
 // \`afterSignal\` calls are made when \`turn/interrupt\` arrives.
-const codexSource = ({ logFile, queueFile, computerLogFile }) => `#!${process.execPath}
+const codexSource = ({ logFile, queueFile, computerLogFile, modelsByCommand }) => `#!${process.execPath}
 import { spawn } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { basename } from "node:path";
 ${resolveTokenSource}
 ${observedRefSource}
 const args = process.argv.slice(2);
@@ -266,6 +280,8 @@ if (args.includes("--version")) {
 if (args[0] !== "app-server") process.exit(1);
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 const log = (record) => appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ pid: process.pid, ppid:process.ppid, ...record }) + "\\n");
+const command = basename(process.argv[1]);
+const modelRows = ${JSON.stringify(modelsByCommand ?? {})}[command];
 const threadId = "acceptance-worker-thread";
 const turn = { id: "acceptance-worker-turn" };
 
@@ -432,9 +448,18 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     return answers.delete(message.id);
   }
   if (message.method === "initialize") return send({ id: message.id, result: { userAgent: "fixture/0.162.0" } });
+  if (message.method === "config/read") {
+    const mcp_servers = overrides["mcp_servers.codeshell_tools.url"] ? { codeshell_tools: {} } : {};
+    return send({ id: message.id, result: { config: { mcp_servers } } });
+  }
+  if (message.method === "model/list" && modelRows) {
+    log({ event: "model/list", command });
+    return send({ id: message.id, result: { data: modelRows, nextCursor: null } });
+  }
   if (message.method === "thread/start" || message.method === "thread/resume") {
+    if (modelRows) log({ event: message.method, command, threadId: message.params?.threadId });
     thread = { approvalPolicy: message.params?.approvalPolicy ?? null, sandbox: message.params?.sandbox ?? null };
-    return send({ id: message.id, result: { thread: { id: threadId } } });
+    return send({ id: message.id, result: { thread: { id: threadId }, sandbox: thread.sandbox } });
   }
   if (message.method === "turn/interrupt" && interruptActive) {
     send({ id: message.id, result: {} });
@@ -480,7 +505,7 @@ process.stdin.on("end", () => process.exit(0));
 `;
 
 /** Install both stand-ins in `directory`; put it first on the app's PATH. */
-export async function installExternalCliFixture(directory) {
+export async function installExternalCliFixture(directory, modelsByCommand) {
   const bin = join(directory, "bin");
   const queueFile = join(directory, "claude-queue.json");
   const logFile = join(directory, "claude-invocations.jsonl");
@@ -500,13 +525,19 @@ export async function installExternalCliFixture(directory) {
   await writeFile(codexQueueFile, "[]");
   for (const [name, source] of [
     ["claude", claudeSource({ queueFile, logFile, computerLogFile })],
-    ["codex", codexSource({ logFile: codexLogFile, queueFile: codexQueueFile, computerLogFile })],
+    ["codex", codexSource({ logFile: codexLogFile, queueFile: codexQueueFile, computerLogFile, modelsByCommand })],
   ]) {
     await writeFile(join(bin, name), source);
     await chmod(join(bin, name), 0o755);
   }
+  // The Linux/macOS Desktop login probe would otherwise add host executable paths.
+  const shell = join(directory, "fixture-login-shell");
+  if (process.platform !== "win32") await symlink(process.execPath, join(bin, "node"));
+  await writeFile(shell, '#!/bin/sh\nprintf "PATH=%s\\n" "$PATH"\n', { mode: 0o700 });
+  const environment = { PATH: [bin, "/usr/bin", "/bin"].join(delimiter), SHELL: shell };
   return {
     bin,
+    environment,
     /** Replace the pending steps; each later `claude` turn consumes one. */
     script: (steps) => writeFile(queueFile, JSON.stringify(steps)),
     invocations: () => lines(logFile),

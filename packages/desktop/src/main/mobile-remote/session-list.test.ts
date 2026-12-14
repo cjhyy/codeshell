@@ -10,7 +10,7 @@ import {
   type OrchestratorCtx,
 } from "./handle-client-event.js";
 import { listDiskSessions } from "@cjhyy/code-shell-server/storage";
-import { handleCcRoomEvent } from "./handle-cc-room-event.js";
+import { handleCcRoomEvent } from "../../host/rooms/phone-cc-events.js";
 
 test("mobile CLI discovery exposes its total and can load sessions beyond both default limits", async () => {
   const workspace = mkdtempSync(join(tmpdir(), "mobile-cli-pages-"));

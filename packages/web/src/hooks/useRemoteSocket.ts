@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MobileClientEvent, MobileServerEvent } from "@cjhyy/code-shell-core";
+import { RoomQueueControlFence } from "./roomQueueControl.js";
 import { deviceStore } from "../lib/storage.js";
 import { generateSecret } from "../lib/deviceCredential.js";
 import { hostWebSocketUrl, remotePlatform, type AccountRelayRecovery } from "../lib/platform.js";
@@ -49,7 +50,7 @@ export interface RemoteSocket {
 
 export interface RemoteSocketHandlers {
   /** A typed server event (auth/session/approval/room/…). */
-  onServerEvent?: (event: MobileServerEvent) => void;
+  onServerEvent?: (event: MobileServerEvent, generation: number) => void;
   /** Any raw line (used to fold agent/streamEvent through streamReducer). */
   onRawLine?: (raw: unknown) => void;
   /** The transport is usable again, or the page returned from background. */
@@ -89,6 +90,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
   const [connectionGeneration, setConnectionGeneration] = useState(0);
   const wsRef = useRef<WebSocket | null>(null);
   const connectionGenerationRef = useRef(0);
+  const [roomQueueFence] = useState(() => new RoomQueueControlFence());
   const retryRef = useRef(0);
   const closedByUs = useRef(false);
   const stopSocket = useRef<(() => void) | undefined>(undefined);
@@ -109,13 +111,15 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
     ) {
       return false;
     }
-    try {
-      ws.send(JSON.stringify(event));
-      return true;
-    } catch {
-      return false;
-    }
-  }, []);
+    return roomQueueFence.send(event, () => {
+      try {
+        ws.send(JSON.stringify(event));
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  }, [roomQueueFence]);
 
   const logout = useCallback(() => {
     setLogoutError(undefined);
@@ -478,6 +482,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
           if (device?.name) setDeviceName(device.name);
           statusRef.current = "online";
           setStatus("online");
+          roomQueueFence.reset();
           connectionGenerationRef.current += 1;
           setConnectionGeneration(connectionGenerationRef.current);
           log("socket.online", {
@@ -495,7 +500,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
               Math.max(1000, accountExpiresAt - Date.now() - RENEW_LEAD_MS),
             );
           }
-          handlersRef.current.onServerEvent?.(msg as MobileServerEvent);
+          handlersRef.current.onServerEvent?.(msg as MobileServerEvent, connectionGenerationRef.current);
           handlersRef.current.onResyncNeeded?.(reason);
           return;
         }
@@ -518,7 +523,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
           if (obj.type === "auth.failed" && !accountSession) deviceStore.clearId();
           statusRef.current = "unpaired";
           setStatus("unpaired");
-          handlersRef.current.onServerEvent?.(msg as MobileServerEvent);
+          handlersRef.current.onServerEvent?.(msg as MobileServerEvent, connectionGenerationRef.current);
           retire(ws, false, obj.type);
           stopSocket.current?.();
           return;
@@ -526,7 +531,14 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
         // Typed server events carry a string `type`; raw worker lines carry a
         // `method` (agent/streamEvent, agent/approvalRequest, …). Route both.
         if (typeof obj.type === "string") {
-          handlersRef.current.onServerEvent?.(msg as MobileServerEvent);
+          const event = msg as MobileServerEvent;
+          if (
+            event.type === "queue.state" &&
+            (wsRef.current !== ws || statusRef.current !== "online" || !roomQueueFence.observe(event))
+          ) {
+            return;
+          }
+          handlersRef.current.onServerEvent?.(event, connectionGenerationRef.current);
         }
         if (typeof obj.method === "string") {
           handlersRef.current.onRawLine?.(msg);
@@ -634,7 +646,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       if (stopSocket.current === stop) stopSocket.current = undefined;
       if (reconnectRef.current === reconnectNow) reconnectRef.current = undefined;
     };
-  }, []);
+  }, [roomQueueFence]);
 
   const reauthenticate = useCallback(() => reconnectRef.current?.(true), []);
   const reconnectNow = useCallback(() => reconnectRef.current?.(), []);

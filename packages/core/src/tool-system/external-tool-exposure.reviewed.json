@@ -49,8 +49,8 @@
     "kind": "host-loopback",
     "status": "exposed",
     "requires": "mimi-host",
-    "reason": "A Host-scoped manager launch validates its authenticated session, current turn, workspace, reusable session and attachments. Each external mutation uses one disclosed operation ticket. A work selector restricts control to the original task, attempt and physical input. Older manager turns retain their bounded pending list.",
-    "contractFingerprint": "b1e98c734b809656a62a3c68d9dd701b90f1d07056abeac7d96d159e1063e5c0"
+    "reason": "A Host-scoped manager launch validates its authenticated session, current turn, workspace, reusable session and attachments. Each external mutation uses one disclosed operation ticket. A work selector restricts control to the original task, attempt and physical input. Turns without immediate launch can only record new work for launch after the turn.",
+    "contractFingerprint": "bbc452cf1dbb8f30fa627e40749926c2c7dd0e845dbec451c65ce633d24e81ec"
   },
   {
     "tool": "DelegatedTasks",
@@ -402,7 +402,7 @@
     "kind": "host-loopback",
     "status": "exposed",
     "reason": "Click / type / interact — the mutating third of the browser surface, and the one that combines with InjectCredential to act as the logged-in user. Exposed on the product owner's call, under the same ToolExecutor rules as every other entry here.",
-    "contractFingerprint": "7db26b8b9fff1a747f538d7397341bf5f01abc3c778d018e668c25a5a3b73807"
+    "contractFingerprint": "cd5726fcc7fd4fd7b0141a331d94f5d4a6b04e9f901de4636ca403f6b5d0c739"
   },
   {
     "tool": "browser_inspect",

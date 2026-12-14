@@ -1,4 +1,5 @@
 import { assertWorkspaceProfileName } from "./external-runtime-profile.js";
+import { parseExternalRuntimeProfileChoice } from "./external-runtime-profile-choice.js";
 import { parseExternalRuntimeModelKey } from "../shared/external-runtime-models.js";
 import { resolveExternalRuntimeStartWorkspace } from "./external-runtime-start-workspace.js";
 import { assertDesktopSessionId } from "./session-validation.js";
@@ -26,6 +27,8 @@ export async function startExternalRendererSession(
   }
   const parsed = parseExternalRuntimeModelKey(modelKey);
   if (!parsed) throw new Error(`not an external runtime model: ${modelKey}`);
+  // An explicit three-state choice is never replaced by the catalog's legacy name.
+  const profileChoice = parseExternalRuntimeProfileChoice(payload?.profileChoice);
   const permissionMode =
     payload?.permissionMode === "default" ||
     payload?.permissionMode === "acceptEdits" ||
@@ -56,6 +59,7 @@ export async function startExternalRendererSession(
   assertCurrent();
   const started = await control.ensure({
     kind: parsed.kind,
+    ...(parsed.runtimeId ? { runtimeId: parsed.runtimeId } : {}),
     sessionId,
     cwd: workspace.cwd,
     mainRoot: workspace.mainRoot,
@@ -71,13 +75,19 @@ export async function startExternalRendererSession(
     ...(initialContext ? { initialContext } : {}),
     ...(instructions ? { developerInstructions: instructions } : {}),
     ...(parsed.model ? { model: parsed.model } : {}),
-    workspaceProfile:
-      assertWorkspaceProfileName(payload?.workspaceProfile) ?? context.workspaceProfile,
+    ...(profileChoice
+      ? { profileChoice }
+      : {
+          workspaceProfile:
+            assertWorkspaceProfileName(payload?.workspaceProfile) ?? context.workspaceProfile,
+        }),
     ownerWebContentsId: ownerId,
   });
   return {
     kind: started.kind,
     runtimeSessionId: started.runtimeSessionId ?? null,
     tools: started.tools,
+    ...(started.submissionTarget ? { submissionTarget: started.submissionTarget } : {}),
+    ...(started.profileSwitch ? { profileSwitch: started.profileSwitch } : {}),
   };
 }

@@ -64,5 +64,9 @@ export function useInvertedChatScroll() {
     () => visibleContentPosition(scrolledUp),
     [scrolledUp],
   );
-  return { scrolledUp, onScroll, maintainVisibleContentPosition };
+  const reset = useCallback(() => {
+    up.current = false;
+    setScrolledUp(false);
+  }, []);
+  return { scrolledUp, onScroll, maintainVisibleContentPosition, reset };
 }

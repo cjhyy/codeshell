@@ -168,6 +168,42 @@ describe("withClaudePermissionPrompt (E08)", () => {
     expect(asked).toHaveLength(6);
   });
 
+  test("only an AskUserQuestion answer may replace the asked tool's input", async () => {
+    const answered = { questions: [{ question: "Pick" }], answers: { Pick: "A" } };
+    const host = withClaudePermissionPrompt(
+      inner,
+      async () => ({ approved: true, updatedInput: answered }),
+      "codeshell_tools",
+    );
+    const question = { questions: [{ question: "Pick" }] };
+    expect(await ask(host, { tool_name: "AskUserQuestion", input: question })).toEqual({
+      behavior: "allow",
+      updatedInput: answered,
+    });
+    // Any other tool keeps exactly what the model asked to run.
+    const command = { command: "git status" };
+    expect(await ask(host, { tool_name: "Bash", input: command })).toEqual({
+      behavior: "allow",
+      updatedInput: command,
+    });
+  });
+
+  test("a remembered-grant wrapper passes an answered input through", async () => {
+    const answered = { answers: { Pick: "B" } };
+    const grants = rememberClaudePermissionGrants(
+      async () => ({ approved: true, updatedInput: answered }),
+      { sessionId: "sess-answer", cwd: process.cwd() },
+    );
+    expect(await grants.decide({ toolName: "AskUserQuestion", input: { questions: [] } })).toEqual({
+      approved: true,
+      updatedInput: answered,
+    });
+    expect(await grants.decide({ toolName: "Bash", input: { command: "ls" } })).toEqual({
+      approved: true,
+      updatedInput: answered,
+    });
+  });
+
   test("an aborted request is denied even if the user later approves", async () => {
     const controller = new AbortController();
     const host = wrap(async () => {

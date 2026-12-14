@@ -67,7 +67,7 @@ const LEGACY_MAX_LINES: Record<string, number> = {
   "packages/desktop/src/main/external-runtime-lifecycle.ts": 2_500,
   "packages/tui/src/ui/App.tsx": 2_500,
   "packages/server/src/links/service.ts": 2_500,
-  "packages/server/src/mobile-remote/room-manager.ts": 2_500,
+  "packages/host/src/services/external-rooms/room-manager.ts": 2_500,
   "packages/desktop/src/renderer/settings/AdvancedSections.tsx": 2_500,
   "packages/core/src/tool-system/permission.ts": 2_500,
   "packages/tui/src/render/ink.tsx": 2_500,
@@ -544,8 +544,19 @@ describe("architecture growth budgets", () => {
       // built-in tools the worker composes (FE-5/D20). Read-only; no execution authority.
       // +1 the transcript last-message reader, so the phone session list shows the
       // same tail preview Core's own list reads, without opening whole transcripts.
-      "packages/core/src/index.internal.ts": 142,
+      // +2 internal statements for the indexed external receipt reader's file and SQLite primitives.
+      // The v2 incarnation check joins the existing coverage-store statement.
+      "packages/core/src/index.internal.ts": 146,
+      // The Desktop utility reads verified attachment bytes through the Host entry.
+      "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,
+      // Desktop and Hub share the focused read-only workspace file scope.
+      "packages/host/src/index.workspace-files.ts": 1,
+      // The previous Server room surface now has a focused authority entry and
+      // a reader that does not bring in CLI lifecycles or process ownership.
+      "packages/host/src/index.external-rooms.ts": 1,
+      "packages/host/src/index.external-room-history.ts": 2,
+      "packages/coding/src/external-runtimes/legacy-rooms/index.ts": 4,
       // +1 for conversation-session.ts, which re-exports the four modules
       // behind entering a Work Session from a chat (route record, IM list,
       // visit receipt, deterministic commands). They are one feature and are

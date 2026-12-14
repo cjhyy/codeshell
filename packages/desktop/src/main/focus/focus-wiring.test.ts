@@ -448,7 +448,7 @@ describe("the model an organize asks", () => {
         ...pet,
         ...(organize ? { focus: { organize } } : {}),
       },
-    } as never;
+    } as unknown as ReturnType<SettingsManager["get"]>;
   }
   const request = () => ({ systemPrompt: "s", user: "u", signal: new AbortController().signal });
 
@@ -480,6 +480,29 @@ describe("the model an organize asks", () => {
     await chosen.models[0]!(request());
     expect(chosen.asked).toEqual(["claude-code/sonnet"]);
     expect(chosen.reads()).toBe(1);
+  });
+
+  test("a workbench-only default leaves Focus on the configured native defaults", async () => {
+    const base = settings(undefined, { chatModelKey: undefined });
+    const chosen = ask({
+      ...base,
+      sessionDefaults: { model: "external-runtime/codex-app-server/orchard/spark" },
+    });
+    expect(chosen.channel).toBe("api");
+    await chosen.models[0]!(request());
+    expect(chosen.asked).toEqual(["gpt-4o-mini"]);
+  });
+
+  test("existing unsupported Mimi and Focus choices require reselection without fallback", async () => {
+    const orchard = "external-runtime/codex-app-server/orchard/spark";
+    for (const key of [orchard, orchard + " ", "", 42]) {
+      for (const value of [settings({ modelKey: key }), settings(undefined, { chatModelKey: key })]) {
+        const chosen = ask(value);
+        expect(chosen.channel).toBe("unavailable");
+        await expect(chosen.models[0]!(request())).rejects.toThrow("请重新选择模型");
+        expect(chosen.asked).toEqual([]);
+      }
+    }
   });
 
   test("the chosen model is asked alone, whatever Mimi uses", async () => {

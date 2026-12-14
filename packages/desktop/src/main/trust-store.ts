@@ -173,12 +173,19 @@ function serializeMutation(mutation: (target: string) => void): Promise<void> {
   return result;
 }
 
-export async function getTrust(projectPath: string): Promise<TrustLevel | "unknown"> {
-  if (!validTrustPath(projectPath)) return "unknown";
+export async function readProjectTrustSnapshot() {
   await mutationQueue.catch(() => undefined);
   const map = await load();
-  const key = canonicalTrustPath(projectPath);
-  return revoking.has(key) ? "untrusted" : (map[key] ?? "unknown");
+  return (projectPath: string): TrustLevel | "unknown" => {
+    if (!validTrustPath(projectPath)) return "unknown";
+    const key = canonicalTrustPath(projectPath);
+    return revoking.has(key) ? "untrusted" : (map[key] ?? "unknown");
+  };
+}
+
+export async function getTrust(projectPath: string): Promise<TrustLevel | "unknown"> {
+  if (!validTrustPath(projectPath)) return "unknown";
+  return (await readProjectTrustSnapshot())(projectPath);
 }
 
 export function setTrust(

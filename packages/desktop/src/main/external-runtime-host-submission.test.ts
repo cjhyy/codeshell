@@ -81,19 +81,24 @@ function harness(
     hasSession: () => runtimeExists,
     isSessionRunning: () => busy,
   };
+  const start = async (request: ExternalRuntimeControlStartRequest) => {
+    starts.push(request);
+    options.duringEnsure?.();
+    await request.authorize?.();
+    if (options.ensureFailure) throw options.ensureFailure;
+    return {};
+  };
   const fake = {
     epoch: 1,
-    releaseIdle: async () => {
-      releases++;
-      return options.idle === true;
+    prepareSubmission: async (request: ExternalRuntimeControlStartRequest) => {
+      if (busy) {
+        releases++;
+        if (!options.idle)
+          throw new Error("当前外部会话仍在运行，请等待本轮结束后重试；未切换到 API 模型。");
+      }
+      return { started: await start(request) };
     },
-    ensureContinuation: async (request: ExternalRuntimeControlStartRequest) => {
-      starts.push(request);
-      options.duringEnsure?.();
-      await request.authorize?.();
-      if (options.ensureFailure) throw options.ensureFailure;
-      return {};
-    },
+    lookupSubmission: async () => undefined,
     send: (
       sessionId: string,
       input: DesktopExternalRuntimeTurnInput,
@@ -517,8 +522,8 @@ describe("Main-originated external runtime submissions", () => {
     expect(result.reason).toContain("未切换到 API");
     expect(f.starts).toEqual([]);
     expect(f.sends).toEqual([]);
-    expect(f.ownerLookups()).toBe(0);
-    expect(f.workspaceRequests).toEqual([]);
+    expect(f.ownerLookups()).toBe(1);
+    expect(f.workspaceRequests).toHaveLength(1);
     expect(f.releases()).toBe(1);
   });
 
@@ -589,6 +594,21 @@ describe("Main-originated external runtime submissions", () => {
     expect(f.sends).toEqual([]);
   });
 
+  test("an unknown provider with a legacy model key cannot automatically resume externally", async () => {
+    const f = harness();
+    const sessionId = "notice-only-legacy";
+    f.sessions.create("/persisted/project", "claude-code/opus", "legacy-runtime", sessionId);
+    expect(f.submit.isExternal(sessionId)).toBe(false);
+    const result = await f.submit.runBound({
+      sessionId,
+      text: "Keep this input private until a target is selected",
+      clientMessageId: "im-session:legacy:one",
+    });
+    expect(result).toMatchObject({ started: false, reason: expect.stringContaining("模型配置无效") });
+    expect(f.starts).toEqual([]);
+    expect(f.sends).toEqual([]);
+  });
+
   test("external completion before acceptance reports failure without retry or provider fallback", async () => {
     const f = harness();
     const result = f.submit.run(NEW_RUN);
@@ -639,5 +659,37 @@ describe("Main-originated external runtime submissions", () => {
     f.fail(rejected);
     expect(await result).toMatchObject({ ok: false });
     expect(f.sends).toHaveLength(1);
+  });
+
+  test("a Panel submission carries the three-state choice to the runtime start", async () => {
+    const f = harness();
+    const result = f.submit.run({ ...NEW_RUN, profileChoice: { kind: "none" } });
+    await f.sent;
+    expect(f.starts[0]).toMatchObject({ profileChoice: { kind: "none" } });
+    expect(f.starts[0]!.workspaceProfile).toBeUndefined();
+    await f.accept();
+    expect(await result).toEqual({ ok: true });
+  });
+
+  test("an invalid Panel choice is refused before any start", async () => {
+    const f = harness();
+    expect(await f.submit.run({ ...NEW_RUN, profileChoice: { kind: "everyone" } })).toMatchObject({
+      ok: false,
+    });
+    expect(f.starts).toEqual([]);
+    expect(f.sends).toEqual([]);
+  });
+
+  test("a none → inherit switch during startup is a persona change, not the same empty name", async () => {
+    const sessionId = "panel-choice-race";
+    const f = harness({
+      duringEnsure: () => f.sessions.setSessionProfileChoice(sessionId, { kind: "inherit" }),
+    });
+    f.sessions.create("/persisted/main", NEW_RUN.model, "codex", sessionId);
+    f.sessions.setSessionProfileChoice(sessionId, { kind: "none" });
+    expect(
+      await f.submit.runBound({ sessionId, text: "Continue", clientMessageId: "choice-race" }),
+    ).toMatchObject({ started: false, reason: expect.stringContaining("人设已改变") });
+    expect(f.sends).toEqual([]);
   });
 });

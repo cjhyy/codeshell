@@ -1,7 +1,10 @@
+import { codeShellHome } from "@cjhyy/code-shell-core";
+import { SessionV2Directory, type SessionV2Registration } from "@cjhyy/code-shell-host/session-v2";
 import { FocusLogStore } from "../../host/composition/focus-log-store.js";
 import { isApprovalLogCommand, runApprovalLog } from "../../host/composition/approval-log.js";
 import { runCookieFileWork } from "../../host/composition/cookie-files.js";
 import { commitLinkedFileSources, type LinkedFileWork } from "../../host/composition/linked-file-sources.js";
+import { readExternalSubmissionHistory } from "../external-submission-history.js";
 import { readMobileInputEvidence } from "../../host/composition/mobile-input-evidence.js";
 import { readTranscriptContext } from "../../host/composition/transcript-context.js";
 import { storedAttentionReceipts } from "../../host/composition/mimi-attention-receipts.js";
@@ -91,11 +94,72 @@ let mimiWork: StoredMimiWorkMemory | undefined;
 let mimi: StoredMimiRecords | undefined;
 let batches: OperationBatches | undefined;
 let focusLog: FocusLogStore | undefined;
+let sessionV2: SessionV2Directory | undefined;
 // Link-backed source definitions are validated against this process-local registry.
 installDefaultLinkProviders();
 await serveSessionIndexWorker({
   ...tasks,
+  close(ctx) {
+    sessionV2?.close();
+    sessionV2 = undefined;
+    return tasks.close?.(ctx);
+  },
   async handle(ctx, command, payload) {
+    if (command.startsWith("session-v2/")) {
+      sessionV2 ??= new SessionV2Directory(
+        join(codeShellHome(), "session-v2"), ctx.sessionsRoot, join(codeShellHome(), "no-repo"),
+      );
+      switch (command) {
+        case "session-v2/hostId":
+          return sessionV2.hostId;
+        case "session-v2/register":
+          return sessionV2.register(payload as SessionV2Registration);
+        case "session-v2/recover":
+          return sessionV2.recover(payload as Parameters<SessionV2Directory["recover"]>[0]);
+        case "session-v2/registeredProject":
+          return { projectId: sessionV2.registeredProject(payload as string) ?? null };
+        case "session-v2/registeredSessions":
+          return (payload as string[]).filter((id) => sessionV2!.ownsSession(id));
+        case "session-v2/inputReservation":
+          return sessionV2.inputReservation(
+            ...(payload as Parameters<SessionV2Directory["inputReservation"]>),
+          );
+        case "session-v2/rejectInput":
+          return sessionV2.rejectInput(
+            ...(payload as Parameters<SessionV2Directory["rejectInput"]>),
+          );
+        case "session-v2/inputEvidence": {
+          const key = payload as Parameters<SessionV2Directory["rememberInput"]>[0] & {
+            token: string;
+          };
+          const { sessionId, inputId, token } = key;
+          const prior = sessionV2.rememberInput(key, token, null);
+          if (prior) return prior;
+          const { accepted } = readExternalSubmissionHistory(
+            join(ctx.sessionsRoot, sessionId, "transcript.jsonl"),
+            inputId,
+            token,
+          );
+          const turnId =
+            accepted?.data.role === "user" &&
+            !accepted.data.injected &&
+            accepted.data.sessionInputToken === token
+              ? accepted.id
+              : null;
+          return sessionV2.rememberInput(key, token, turnId);
+        }
+        case "session-v2/list":
+          return sessionV2.list(...payload as Parameters<SessionV2Directory["list"]>);
+        case "session-v2/output":
+          return sessionV2.output(...payload as Parameters<SessionV2Directory["output"]>);
+        case "session-v2/attachment":
+          return sessionV2.attachment(...payload as Parameters<SessionV2Directory["attachment"]>);
+        case "session-v2/item":
+          return sessionV2.item(...payload as Parameters<SessionV2Directory["item"]>);
+        default:
+          throw new Error("Unknown Session v2 storage command");
+      }
+    }
     if (command === "cookies/materialize" || command === "cookies/inspect" || command === "cookies/sweep")
       return runCookieFileWork(command, payload as Parameters<typeof runCookieFileWork>[1]);
     if (command === "sources/addLinkedFiles") return commitLinkedFileSources(payload as LinkedFileWork);

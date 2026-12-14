@@ -3,30 +3,20 @@ import {
   type ExternalSessionDiscoveryScope,
 } from "@cjhyy/code-shell-capability-coding/orchestration";
 
-export type ExternalCli = "codex" | "claude";
+import {
+  externalSessionSources,
+  externalSessionVisibility,
+  externalSessionVisibilityKey,
+  externalSessionVisibilityPrefix,
+  settingsRecord as objectOf,
+  type ExternalSessionSource,
+} from "../../shared/external-session-visibility.js";
 
-export type ExternalSessionVisibilityKey =
-  | "showExternalCodexSessions"
-  | "showExternalClaudeSessions";
-
+export type ExternalCli = ExternalSessionSource;
 export type SettingsRecord = Record<string, unknown> | null | undefined;
 type OverrideState = "inherit" | "on" | "off";
 
-const VISIBILITY_KEYS: Record<ExternalCli, ExternalSessionVisibilityKey> = {
-  codex: "showExternalCodexSessions",
-  claude: "showExternalClaudeSessions",
-};
-
-function objectOf(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function projectOverride(
-  settings: SettingsRecord,
-  key: ExternalSessionVisibilityKey,
-): OverrideState | undefined {
+function projectOverride(settings: SettingsRecord, key: string): OverrideState | undefined {
   const capabilityOverrides = objectOf(settings?.capabilityOverrides);
   const pet = objectOf(capabilityOverrides.pet);
   const value = pet[key];
@@ -39,8 +29,9 @@ export function resolveExternalSessionVisibility(
   userSettings: SettingsRecord,
   projectSettings?: SettingsRecord,
 ): boolean {
-  const key = VISIBILITY_KEYS[cli];
-  const baseline = objectOf(userSettings?.pet)[key] === true;
+  const { runtimeId } = externalSessionSources[cli];
+  const key = externalSessionVisibilityKey(runtimeId);
+  const baseline = externalSessionVisibility(userSettings)[runtimeId] === true;
   const override = projectOverride(projectSettings, key);
   if (override === "on") return true;
   if (override === "off") return false;
@@ -53,12 +44,11 @@ export function touchesExternalSessionVisibility(
   patch: SettingsRecord,
 ): boolean {
   if (scope === "user") {
-    const pet = objectOf(patch?.pet);
-    return Object.values(VISIBILITY_KEYS).some((key) => key in pet);
+    return Object.hasOwn(objectOf(patch?.pet), "externalSessions");
   }
   const overrides = objectOf(patch?.capabilityOverrides);
   const pet = objectOf(overrides.pet);
-  return Object.values(VISIBILITY_KEYS).some((key) => key in pet);
+  return Object.keys(pet).some((key) => key.startsWith(externalSessionVisibilityPrefix));
 }
 
 /**

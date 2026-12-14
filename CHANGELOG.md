@@ -8,6 +8,31 @@ breaking.
 
 ## [Unreleased]
 
+### Added
+
+- Pick a saved digital human for a session, inherit the project's choice or explicitly start without one. A starter card can open a model directly or become a saved digital human.
+- Select recent CodeShell, Claude Code and Codex sessions when asking Mimi a question. Recent sessions show the recorded model when available.
+- Review a native plugin's individual capabilities in Extensions and open its companion Panel App from the same page.
+- The web workspace adds conversation search, a session explorer, a conversation outline and support for dropping attachments into a draft.
+
+### Changed
+
+- Desktop and the phone read Mimi's conversation from the same chat log. A follow-up shows when it has joined a running conversation.
+- Desktop and mobile workspaces use a new indigo theme. The web workspace keeps the selected conversation in view as you move between projects.
+- The phone and Hub use session receipts to check whether a message was accepted after a disconnect. The Hub reads saved output in pages and refreshes it when a run finishes.
+- Codex and Claude Code rooms share the external session connection. A compatible phone client can expand stored tool results and view file changes page by page.
+
+### Fixed
+
+- Claude Code sessions that moved into a worktree can open from the session list. A room waiting for background work now displays a status message, and an expired approval no longer leaves a card behind.
+- Opening the same Claude Code session from a room and a regular conversation no longer gives both views permission to write at once.
+- When a connection changes while a new session is opening, stale replies can no longer redirect the first message to an unrelated session.
+
+### Preview scope
+
+- This release includes desktop installers and npm packages. Phone features require a compatible mobile build distributed separately.
+- External runtime availability depends on the installed runtime and its approved capabilities. This preview does not claim full ACP interoperability.
+
 ## [0.12.0-rc.9] - 2026-12-10
 
 ### Added

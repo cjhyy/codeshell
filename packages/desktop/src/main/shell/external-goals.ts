@@ -95,7 +95,7 @@ export function nativeExternalGoals(deps: {
             );
             check();
             const model = parseExternalRuntimeModelKey(initial.modelKey);
-            if (!model) throw Error("External goal model unavailable");
+            if (!model || model.runtimeId) throw Error("External goal model unavailable");
             let projectBound = initial.projectBound;
             await service.ensure({
               kind: model.kind,

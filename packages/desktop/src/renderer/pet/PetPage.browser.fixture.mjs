@@ -107,7 +107,7 @@ function setBusy(busy){
  streamRun({type:'session_started',sessionId:'fixture-mimi-chat',promptTokens:0,...(runCount>1&&{previousRunId:'fixture-run-'+(runCount-1)})});
  streamRun({type:'stream_request_start',turnNumber:1});
 }
-window.codeshell={pet:api,log:()=>{},onStreamEvent:listener=>{streamListener=listener;return()=>{streamListener=()=>{}}},openExternal:async url=>{calls.external.push(url)},revealInFinder:async()=>{},getSettings:async()=>({pet:{showExternalClaudeSessions:true,showExternalCodexSessions:true}}),updateSettings:async()=>{}};
+window.codeshell={pet:api,log:()=>{},onStreamEvent:listener=>{streamListener=listener;return()=>{streamListener=()=>{}}},openExternal:async url=>{calls.external.push(url)},revealInFinder:async()=>{},getSettings:async()=>({pet:{externalSessions: { visible: { ""claude-code": true, codex: true } },}}),updateSettings:async()=>{}};
 function openFixtureSession(request){
  calls.opened.push(request);
  window.dispatchEvent(new CustomEvent('mimi-preview-session',{detail:request}));

@@ -1,9 +1,11 @@
 import { closeSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { PluginSessionTranscript } from "../plugin-sdk.js";
 import { isContextMessageEvent, isDisplayOnlyMessageEvent } from "../session/context-messages.js";
 import { openRegularSessionListFile, readSessionListState } from "../session/session-list.js";
 import type { SessionManager } from "../session/session-manager.js";
+import { readSessionProfileChoice } from "../session/profile-choice.js";
 import { assertSafeSessionId } from "../session/session-paths.js";
 import { isEphemeralSessionState, normalizedSessionKind } from "../session/session-state-shape.js";
 import { readAppendEvents } from "../session/transcript-append.js";
@@ -17,13 +19,19 @@ const MAX_MESSAGES = 32;
 const MAX_MESSAGE_CHARS = 1_000;
 
 function sameSessionScope(source: SessionState, target: SessionState): boolean {
-  return (
-    Boolean(source.cwd && target.cwd) &&
-    canonicalKey(source.cwd) === canonicalKey(target.cwd) &&
-    source.project?.projectId === target.project?.projectId &&
-    source.project?.mainRootId === target.project?.mainRootId &&
-    source.workspaceProfile === target.workspaceProfile
-  );
+  try {
+    const sourceChoice = readSessionProfileChoice(source) ?? { kind: "inherit" };
+    const targetChoice = readSessionProfileChoice(target) ?? { kind: "inherit" };
+    return (
+      Boolean(source.cwd && target.cwd) &&
+      canonicalKey(source.cwd) === canonicalKey(target.cwd) &&
+      source.project?.projectId === target.project?.projectId &&
+      source.project?.mainRootId === target.project?.mainRootId &&
+      isDeepStrictEqual(sourceChoice, targetChoice)
+    );
+  } catch {
+    return false;
+  }
 }
 
 export interface NativePluginSessionScopeOptions {

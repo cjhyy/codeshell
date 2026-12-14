@@ -1,5 +1,9 @@
 import { imageDataUri } from "./chat-image-source";
-import { MOBILE_MAX_IMAGE_BYTES } from "@codeshell/web/lib/mobileAttachments";
+import type { SessionAttachmentParams } from "@cjhyy/code-shell-core/session-v2";
+import {
+  MOBILE_MAX_ATTACHMENT_TOTAL_BYTES,
+  MOBILE_MAX_IMAGE_BYTES,
+} from "@codeshell/web/lib/mobileAttachments";
 import { fetch as nativeFetch } from "expo/fetch";
 import { remotePlatform } from "@codeshell/web/lib/platform";
 import { remoteDeviceCredential } from "@codeshell/web/lib/accountRelaySession";
@@ -43,7 +47,7 @@ export function workbenchApi(origin: string) {
     cwd?: string,
     signal?: AbortSignal,
     method?: "PUT" | "POST",
-    image = false,
+    responseType: "json" | "image" | "attachment" = "json",
   ) => {
     const nativeRelay = !!platform.nativeAccountRelay;
     const relay = nativeRelay || platform.requireAccountRelay;
@@ -55,7 +59,7 @@ export function workbenchApi(origin: string) {
       signal,
       headers: {
         Origin: origin,
-        ...(image ? { Range: "bytes=0-" + (MOBILE_MAX_IMAGE_BYTES - 1) } : {}),
+        ...(responseType === "image" ? { Range: "bytes=0-" + (MOBILE_MAX_IMAGE_BYTES - 1) } : {}),
         ...(nativeRelay && desktopSession ? { "x-codeshell-desktop-session": desktopSession } : {}),
         ...(body ? { "Content-Type": "application/json" } : {}),
         ...(cwd ? { "X-CodeShell-Workspace": encodeURIComponent(cwd) } : {}),
@@ -82,7 +86,22 @@ export function workbenchApi(origin: string) {
         throw new WorkbenchCapabilityMissing("这台电脑尚未提供此能力，请更新桌面端。");
       throw new Error(`电脑请求失败（${response.status}）`);
     }
-    if (image) {
+    if (responseType === "attachment") {
+      const declared = response.headers.get("content-length");
+      const length = Number(declared);
+      const mime = response.headers.get("content-type") ?? "application/octet-stream";
+      if (
+        declared === null ||
+        !Number.isSafeInteger(length) ||
+        length < 0 ||
+        length > MOBILE_MAX_ATTACHMENT_TOTAL_BYTES
+      )
+        throw new Error("附件超过读取上限。");
+      const bytes = await response.arrayBuffer();
+      if (bytes.byteLength !== length) throw new Error("附件读取未完成，请重试。");
+      return { bytes, mime };
+    }
+    if (responseType === "image") {
       const length = Number(response.headers.get("content-length"));
       const range = response.headers.get("content-range");
       const total = range ? Number(range.split("/")[1]) : length;
@@ -122,13 +141,18 @@ export function workbenchApi(origin: string) {
     );
     await auth;
   }
-  async function read(path: string, cwd?: string, signal?: AbortSignal, image = false) {
+  async function read(
+    path: string,
+    cwd?: string,
+    signal?: AbortSignal,
+    responseType: "json" | "image" | "attachment" = "json",
+  ) {
     await ready();
     const retrieve = () =>
       withDeadline(
         20000,
         "读取电脑数据超时，请刷新重试。",
-        (s) => request(path, undefined, cwd, s, undefined, image),
+        (s) => request(path, undefined, cwd, s, undefined, responseType),
         signal,
       );
     try {
@@ -146,7 +170,16 @@ export function workbenchApi(origin: string) {
     },
     readChatImage(path: string, cwd: string, signal: AbortSignal): Promise<string> {
       const query = new URLSearchParams({ path, workspace: cwd, inline: "true" });
-      return read("/api/v1/files/content?" + query, cwd, signal, true);
+      return read("/api/v1/files/content?" + query, cwd, signal, "image");
+    },
+    readSessionAttachment(
+      input: SessionAttachmentParams,
+      signal: AbortSignal,
+      variant?: "thumbnail",
+    ): Promise<{ bytes: ArrayBuffer; mime: string }> {
+      const query = new URLSearchParams(input);
+      if (variant) query.set("variant", variant);
+      return read("/api/v1/session-attachments/content?" + query, undefined, signal, "attachment");
     },
     /** Writes a configuration resource; the Host answers with the new snapshot. */
     async put<T>(path: string, body: object, cwd?: string): Promise<T> {

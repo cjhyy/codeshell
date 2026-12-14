@@ -13,25 +13,25 @@ describe("resolveExternalSessionVisibility", () => {
     expect(
       resolveExternalSessionVisibility(
         "codex",
-        { pet: { showExternalCodexSessions: false } },
-        { capabilityOverrides: { pet: { showExternalCodexSessions: "on" } } },
+        { pet: { externalSessions: { visible: { codex: false } } } },
+        { capabilityOverrides: { pet: { "externalSessions.visible.codex": "on" } } },
       ),
     ).toBe(true);
     expect(
       resolveExternalSessionVisibility(
         "claude",
-        { pet: { showExternalClaudeSessions: true } },
-        { capabilityOverrides: { pet: { showExternalClaudeSessions: "off" } } },
+        { pet: { externalSessions: { visible: { "claude-code": true } } } },
+        { capabilityOverrides: { pet: { "externalSessions.visible.claude-code": "off" } } },
       ),
     ).toBe(false);
   });
 
   test("missing/inherit project values preserve the global value", () => {
-    const user = { pet: { showExternalCodexSessions: true } };
+    const user = { pet: { externalSessions: { visible: { codex: true } } } };
     expect(resolveExternalSessionVisibility("codex", user, {})).toBe(true);
     expect(
       resolveExternalSessionVisibility("codex", user, {
-        capabilityOverrides: { pet: { showExternalCodexSessions: "inherit" } },
+        capabilityOverrides: { pet: { "externalSessions.visible.codex": "inherit" } },
       }),
     ).toBe(true);
   });
@@ -39,12 +39,12 @@ describe("resolveExternalSessionVisibility", () => {
   test("detects only relevant user/project patches", () => {
     expect(
       touchesExternalSessionVisibility("user", {
-        pet: { showExternalCodexSessions: true },
+        pet: { externalSessions: { visible: { codex: true } } },
       }),
     ).toBe(true);
     expect(
       touchesExternalSessionVisibility("project", {
-        capabilityOverrides: { pet: { showExternalClaudeSessions: "off" } },
+        capabilityOverrides: { pet: { "externalSessions.visible.claude-code": "off" } },
       }),
     ).toBe(true);
     expect(
@@ -62,8 +62,8 @@ describe("resolveExternalDiscoveryScopes", () => {
   });
 
   test("project overrides decide their own sessions and the baseline covers the rest", () => {
-    const on = { capabilityOverrides: { pet: { showExternalCodexSessions: "on" } } };
-    const off = { capabilityOverrides: { pet: { showExternalCodexSessions: "off" } } };
+    const on = { capabilityOverrides: { pet: { "externalSessions.visible.codex": "on" } } };
+    const off = { capabilityOverrides: { pet: { "externalSessions.visible.codex": "off" } } };
     const onlyA = resolveExternalDiscoveryScopes(
       {},
       new Map([
@@ -80,7 +80,7 @@ describe("resolveExternalDiscoveryScopes", () => {
     expect(externalSessionCwdEnabled("/elsewhere", onlyA.codex!)).toBe(false);
 
     const allButA = resolveExternalDiscoveryScopes(
-      { pet: { showExternalCodexSessions: true } },
+      { pet: { externalSessions: { visible: { codex: true } } } },
       new Map([
         ["/work/a", off],
         ["/work/b", {}],
@@ -93,7 +93,7 @@ describe("resolveExternalDiscoveryScopes", () => {
 
   test("nested sessions follow the longest registered ancestor", () => {
     const override = (value: string) => ({
-      capabilityOverrides: { pet: { showExternalCodexSessions: value } },
+      capabilityOverrides: { pet: { "externalSessions.visible.codex": value } },
     });
     const scopes = resolveExternalDiscoveryScopes(
       {},
@@ -121,4 +121,24 @@ describe("sending the project list to the external-session readers", () => {
     await sendExternalSessionProjects(async () => [], send);
     expect(sent).toEqual([["/work/a", "/work/b"], []]);
   });
+});
+
+test("renamed runtime visibility ignores retired fields and preserves project inheritance", () => {
+  const user = {
+    pet: {
+      showExternalClaudeSessions: true,
+      externalSessions: { visible: { codex: true, "local-fixture": true } },
+    },
+  };
+  expect(resolveExternalSessionVisibility("claude", user)).toBe(false);
+  expect(
+    resolveExternalSessionVisibility("codex", user, {
+      capabilityOverrides: { pet: { showExternalCodexSessions: "off" } },
+    }),
+  ).toBe(true);
+  expect(
+    resolveExternalSessionVisibility("codex", user, {
+      capabilityOverrides: { pet: { "externalSessions.visible.codex": "off" } },
+    }),
+  ).toBe(false);
 });

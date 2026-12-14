@@ -6,7 +6,7 @@ import {
   RoomManager,
   type LinkedSessionTarget,
   type RoomMeta,
-} from "@cjhyy/code-shell-server/mobile-remote";
+} from "@cjhyy/code-shell-host/external-rooms";
 import {
   ROOM_MODE_APPROVAL_PURPOSE,
   ROOM_MODE_APPROVAL_TOOL,
@@ -344,9 +344,19 @@ describe("RoomModeAuthority", () => {
   test("project settings cannot self-grant bypass; only the user-scope Claude allowlist counts", async () => {
     expect(
       trustedClaudeWorkspacesFromUserSettings({
-        externalAgents: { claudeCode: { trustedWorkspaces: ["/a"] } },
+        externalAgents: { "claude-code": { trustedWorkspaces: ["/a"] } },
       }),
     ).toEqual(["/a"]);
+    expect(trustedClaudeWorkspacesFromUserSettings({
+      externalAgents: {
+        claudeCode: { trustedWorkspaces: ["/old"] },
+        "claude-code": { trustedWorkspaces: ["/new"] },
+        orchard: { trustedWorkspaces: ["/dynamic"] },
+      },
+    })).toEqual(["/new"]);
+    expect(trustedClaudeWorkspacesFromUserSettings({
+      externalAgents: { claudeCode: { trustedWorkspaces: ["/old"] } },
+    })).toEqual([]);
     expect(trustedClaudeWorkspacesFromUserSettings(null)).toEqual([]);
     const f = fixture({ trusted: [] });
     await f.open("bypassPermissions");

@@ -10,6 +10,7 @@ interface StartScope {
   cwd: string;
   mainRoot: string;
   owner?: number;
+  localRuntimeOwner?: { runtimeId: string; owner: number };
   port: HostedExternalRuntimePort;
   capabilities: { notify: boolean; report: boolean; readNotice?: boolean; browser: boolean };
   preparing: boolean;
@@ -39,12 +40,17 @@ export class HostedExternalRuntimeScopes {
     try {
       await port.readAuthority();
       const capabilities = await port.capabilities();
+      const localRuntimeOwner =
+        request.runtimeId && request.runtimeId !== request.kind
+          ? await port.localRuntimeOwner()
+          : undefined;
       port.authority(); // Read and capability replies belong to the same trust epoch.
       scope = {
         sessionId: request.sessionId,
         cwd: request.cwd,
         mainRoot,
         owner: request.ownerWebContentsId,
+        localRuntimeOwner,
         port,
         capabilities,
         preparing: true,

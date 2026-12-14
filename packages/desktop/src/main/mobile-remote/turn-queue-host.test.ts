@@ -2,14 +2,12 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { RoomBusyError, RoomManager, type RoomAgent } from "@cjhyy/code-shell-host/external-rooms";
 import {
-  RoomBusyError,
-  RoomManager,
   type MobileServerEvent,
   type MobileTurnQueueTarget,
-  type ResidentAgentEvent,
-  type RoomAgent,
 } from "@cjhyy/code-shell-server/mobile-remote";
+import { type ResidentAgentEvent } from "@cjhyy/code-shell-capability-coding/external-runtimes/legacy-rooms";
 import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
 import type { AgentBridge } from "../agent-bridge.js";
 import { notifyRunStopRequested, onRunStopRequested } from "../run-stop-signals.js";
@@ -20,6 +18,7 @@ import {
 } from "./handle-client-event.js";
 import {
   MobileTurnQueueHost,
+  roomInputAuthority,
   runQueuedDispatch,
   type QueuedSessionAuthority,
 } from "./turn-queue-host.js";
@@ -621,6 +620,16 @@ class CliAgent implements RoomAgent {
     this.turnEnd();
     this.childExit();
   }
+  writerConflict() {
+    this.child = false;
+    const refusal = {
+      type: "error" as const,
+      error: "The original thread is occupied",
+      reason: "thread_occupied",
+      diagnostic: "Synthetic writer diagnostic",
+    };
+    this.emit(refusal);
+  }
   crash() {
     this.running = false;
     this.child = false;
@@ -640,6 +649,7 @@ function fakeUploads(dir: string) {
     { path: string; deviceId: string; state: "ready" | "claimed" | "gone"; claimId?: string }
   >();
   return {
+    onRetain: undefined as (() => Promise<void>) | undefined,
     /** Runs when the handler claims an upload: inside attachment staging, before send. */
     onClaim: undefined as (() => void) | undefined,
     add(uploadId: string, deviceId = "phone") {
@@ -678,10 +688,11 @@ function fakeUploads(dir: string) {
       file.state = "gone";
       rmSync(file.path, { force: true });
     },
-    retain(deviceId: string, uploadId: string) {
+    async retain(deviceId: string, uploadId: string) {
       const file = files.get(uploadId);
       if (!file || file.state !== "ready" || file.deviceId !== deviceId)
         throw new Error("upload is not ready or no longer exists");
+      await this.onRetain?.();
     },
     async discard(deviceId: string, uploadId: string) {
       const file = files.get(uploadId);
@@ -692,7 +703,7 @@ function fakeUploads(dir: string) {
   };
 }
 
-function roomHarness(kind: "claude-code" | "codex") {
+function roomHarness(kind: "claude-code" | "codex", assertAvailable?: () => void, unbound = false) {
   const root = tempDir("turn-queue-rooms-");
   const cwd = tempDir("turn-queue-cwd-");
   const sockets = fakeRemote();
@@ -700,6 +711,7 @@ function roomHarness(kind: "claude-code" | "codex") {
   const hostRef: { current?: MobileTurnQueueHost } = {};
   const manager = new RoomManager({
     rootDir: root,
+    assertExternalSessionAvailable: assertAvailable,
     createAgent: (_room, onEvent) => {
       const agent = new CliAgent(onEvent, kind === "codex");
       agents.push(agent);
@@ -711,7 +723,7 @@ function roomHarness(kind: "claude-code" | "codex") {
     cwd,
     kind,
     permissionMode: "default",
-    claudeSessionId: `external-${kind}`,
+    ...(unbound ? {} : { claudeSessionId: `external-${kind}` }),
   });
   const uploads = fakeUploads(tempDir("turn-queue-uploads-"));
   const ctx = {
@@ -727,19 +739,22 @@ function roomHarness(kind: "claude-code" | "codex") {
     },
   } as unknown as OrchestratorCtx;
   // A fresh host models a Main restart: the queue's in-memory receipts are gone.
-  const createHost = () =>
+  const createHost = (roomReceipts?: RoomManager) =>
     new MobileTurnQueueHost({
       remote: sockets.remote,
       uploads,
+      roomReceipts,
       isSessionBusy: () => false,
       isSessionAuthorized: () => false,
       captureSession: async () => undefined,
       room: (roomId) => {
         const meta = manager.getRoom(roomId);
+        const mode = manager.effectiveMode(roomId);
         return meta
           ? {
               observing: meta.linkedSessionMode === "observe-only",
-              mode: manager.effectiveMode(roomId),
+              mode,
+              authority: roomInputAuthority(meta, mode),
               busy: manager.isExecutionBusy(roomId),
             }
           : undefined;
@@ -765,7 +780,14 @@ function roomHarness(kind: "claude-code" | "codex") {
   });
   const restartQueue = () => {
     host.queue.dispose();
-    host = createHost();
+    const reader = new RoomManager({
+      rootDir: root,
+      createAgent: () => {
+        throw new Error("receipt lookup must not start a CLI");
+      },
+      onMessage() {},
+    });
+    host = createHost(reader);
     hostRef.current = host;
   };
   const deliver = async (event: AuthenticatedMobileClientEvent) => {
@@ -813,6 +835,25 @@ function roomHarness(kind: "claude-code" | "codex") {
     userLines,
   };
 }
+
+test("background wait preserves the queued room input until the real turn boundary", async () => {
+  const h = roomHarness("claude-code");
+  await h.deliver(h.send("first"));
+  await h.deliver(h.send("next"));
+  const before = h.host.queue.snapshot(h.target);
+  expect(before.entries).toHaveLength(1);
+  h.host.observeRoomMessage(h.room.id, { from: "system", type: "status", text: "waiting" });
+  await h.host.queue.pumpAll();
+  await flush();
+  expect(h.host.queue.snapshot(h.target)).toEqual(before);
+  expect(h.sockets.of("room.error")).toHaveLength(0);
+  expect(h.agents[0]!.sent).toEqual(["first"]);
+  h.agents[0]!.finish();
+  await h.host.queue.pumpAll();
+  await flush();
+  expect(h.agents[0]!.sent).toEqual(["first", "next"]);
+  expect(h.host.queue.snapshot(h.target).paused).toBeUndefined();
+});
 
 for (const kind of ["claude-code", "codex"] as const) {
   describe(`Host turn queue over a real ${kind} CLI room`, () => {
@@ -967,9 +1008,18 @@ for (const kind of ["claude-code", "codex"] as const) {
       await flush();
       expect(h.agents[0]?.sent).toEqual(["busy", "once"]);
       expect(h.sockets.of("queue.error").length).toBeGreaterThanOrEqual(2);
+
+      h.restartQueue();
+      await h.deliver(h.send("once"));
+      expect(h.sockets.of("room.error").at(-1)?.event).toMatchObject({
+        clientMessageId: "cm-once",
+        uncertain: true,
+      });
+      expect(h.host.queue.entries(h.target)).toEqual([]);
+      expect(h.agents[0]?.sent).toEqual(["busy", "once"]);
     });
 
-    test("an image turn's receipt answers a lost-ack replay after its upload was consumed", async () => {
+    test("an image turn's receipt answers warm and cold lost-ack replays after its upload was consumed", async () => {
       for (const deferred of [false, true]) {
         const h = roomHarness(kind);
         const image = (uploadId: string) => ({
@@ -1019,6 +1069,39 @@ for (const kind of ["claude-code", "codex"] as const) {
           event: { clientMessageId: "cm-picture" },
         });
         expect(h.sockets.of("room.error")).toEqual([]);
+        expect(
+          h.sockets.of("room.accepted").filter(
+            ({ event }) => "clientMessageId" in event && event.clientMessageId === "cm-picture",
+          ),
+        ).toHaveLength(2);
+
+        h.restartQueue();
+        h.sockets.disconnect("phone-tab");
+        h.sockets.connect("reconnected", "phone");
+        h.host.pauseForStop(h.target);
+        const replay = { ...picture(), viewerId: "reconnected" };
+        const beforeCold = h.sockets.sent.length;
+        await h.deliver(replay);
+        expect(h.sockets.sent.slice(beforeCold)).toEqual([
+          {
+            to: "viewer:reconnected",
+            event: { type: "room.accepted", roomId: h.room.id, clientMessageId: "cm-picture" },
+          },
+        ]);
+        expect(h.host.queue.snapshot(h.target)).toMatchObject({ paused: "stopped", entries: [] });
+
+        const changed = { ...replay, ...image("up-changed") };
+        h.uploads.add("up-changed");
+        for (const event of [changed, { ...replay, text: "changed" }]) {
+          await h.deliver(event);
+          expect(h.sockets.of("room.error").at(-1)?.event).toMatchObject({
+            clientMessageId: "cm-picture",
+            message: expect.stringContaining("内容已改变"),
+          });
+        }
+        expect(h.uploads.state("up-changed")).toBe("ready");
+        expect(h.agents.flatMap((agent) => agent.sent)).toEqual(sentBefore);
+        expect(h.userLines().filter((text) => text?.startsWith("picture"))).toHaveLength(1);
       }
     });
 
@@ -1175,3 +1258,220 @@ for (const kind of ["claude-code", "codex"] as const) {
     });
   });
 }
+
+test("a known writer refuses a direct continuation before touching its staged uploads", async () => {
+  let occupied = false;
+  const h = roomHarness("codex", () => {
+    if (occupied) throw Error("Original thread held by another writer");
+  });
+  await h.deliver(h.send("first"));
+  h.agents[0]!.finish();
+  h.uploads.add("later");
+  let claimed = false;
+  h.uploads.onClaim = () => {
+    claimed = true;
+  };
+  const { queue: _queue, ...packet } = h.send("picture", {
+    attachments: [
+      {
+        transport: "upload",
+        uploadId: "later",
+        clientId: "img-1",
+        name: "a.png",
+        mime: "image/png",
+        size: PNG.length,
+      },
+    ],
+  });
+  occupied = true;
+  await h.deliver(packet);
+  expect(claimed).toBe(false);
+  expect(h.uploads.state("later")).toBe("ready");
+  expect(h.agents[0]!.sent).toEqual(["first"]);
+  expect(h.userLines()).toEqual(["first"]);
+  expect(h.sockets.of("room.error").at(-1)?.event).toMatchObject({
+    clientMessageId: packet.clientMessageId,
+    message: "Original thread held by another writer",
+  });
+  occupied = false;
+  await h.deliver(packet);
+  expect(claimed).toBe(true);
+  expect(h.agents[0]!.sent).toHaveLength(2);
+  expect(h.uploads.state("later")).toBe("gone");
+  await h.deliver(packet);
+  expect(h.userLines()).toEqual(["first", "picture"]);
+});
+
+test("a refusal after handoff keeps the original receipt and stops automatic queue advance", async () => {
+  const h = roomHarness("codex");
+  const submitted = h.send("handed-off");
+  await h.deliver(submitted);
+  await h.deliver(h.send("next"));
+  h.agents[0]!.writerConflict();
+  await h.host.queue.pumpAll();
+  expect(h.agents[0]!.sent).toEqual(["handed-off"]);
+  expect(h.host.queue.snapshot(h.target).paused).toBe("stopped");
+  expect(h.manager.getMessages(h.room.id).filter((row) => row.type === "error")).toEqual([
+    expect.objectContaining({
+      reason: "thread_occupied",
+      summary: expect.stringContaining("cm-handed-off"),
+    }),
+  ]);
+  h.restartQueue();
+  await h.deliver(submitted);
+  expect(h.userLines()).toEqual(["handed-off"]);
+  expect(h.agents[0]!.sent).toEqual(["handed-off"]);
+  expect(
+    h.sockets
+      .of("room.accepted")
+      .filter(
+        ({ event }) =>
+          "clientMessageId" in event && event.clientMessageId === submitted.clientMessageId,
+      ),
+  ).toHaveLength(2);
+});
+
+for (const stop of ["thread_occupied", "room.close"] as const) {
+  test(`a room ${stop} pauses a submission whose upload retention has not returned`, async () => {
+    const h = roomHarness("codex");
+    await h.deliver(h.send("first"));
+    h.uploads.add("later");
+    let release!: () => void;
+    h.uploads.onRetain = () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    const packet = h.send("picture", {
+      attachments: [
+        {
+          transport: "upload",
+          uploadId: "later",
+          clientId: "img-1",
+          name: "a.png",
+          mime: "image/png",
+          size: PNG.length,
+        },
+      ],
+    });
+    const pending = h.deliver(packet);
+    expect(h.host.queue.entries(h.target)).toHaveLength(0);
+    if (stop === "room.close") {
+      await h.deliver({
+        type: "room.close",
+        roomId: h.room.id,
+        deviceId: "phone",
+        viewerId: "phone-tab",
+      });
+    } else {
+      h.agents[0]!.writerConflict();
+    }
+    release();
+    await pending;
+    await h.host.queue.pumpAll();
+    expect(h.userLines()).toEqual(["first"]);
+    expect(h.uploads.state("later")).toBe("ready");
+    expect(h.host.queue.snapshot(h.target)).toMatchObject({
+      paused: "stopped",
+      entries: [{ clientMessageId: packet.clientMessageId, status: "queued" }],
+    });
+    await h.deliver({
+      type: "queue.resume",
+      target: h.target,
+      deviceId: "phone",
+      viewerId: "phone-tab",
+    });
+    await h.sockets.until(
+      ({ event }) =>
+        event.type === "room.accepted" && event.clientMessageId === packet.clientMessageId,
+    );
+    expect(h.userLines()).toEqual(["first", "picture"]);
+    expect(h.uploads.state("later")).toBe("gone");
+  });
+}
+
+test("a model switch during retain does not adopt the old phone draft", async () => {
+  const h = roomHarness("codex");
+  h.uploads.add("draft");
+  let release!: () => void;
+  h.uploads.onRetain = () =>
+    new Promise<void>((resolve) => {
+      release = resolve;
+    });
+  const pending = h.deliver(
+    h.send("draft", {
+      attachments: [
+        {
+          transport: "upload",
+          uploadId: "draft",
+          clientId: "img-1",
+          name: "a.png",
+          mime: "image/png",
+          size: PNG.length,
+        },
+      ],
+    }),
+  );
+  const plan = h.manager.planSessionOpen({
+    roomId: h.room.id,
+    cwd: h.cwd,
+    kind: "codex",
+    sessionId: "external-codex",
+    modelKey: "codex/new-model",
+  });
+  expect((await h.manager.applySessionOpen(plan)).modelKey).toBe("codex/new-model");
+  release();
+  await pending;
+  expect(h.sockets.of("room.error").at(-1)?.event).toMatchObject({ clientMessageId: "cm-draft" });
+  expect(h.sockets.of("room.accepted")).toHaveLength(0);
+  expect(h.userLines()).toEqual([]);
+  expect(h.uploads.state("draft")).toBe("ready");
+});
+
+test("a queued turn cannot use a replacement thread after waiting", async () => {
+  const h = roomHarness("codex");
+  await h.deliver(h.send("running"));
+  await h.deliver(h.send("after"));
+  h.manager.setRoomSessionId(h.room.id, "replacement");
+  h.agents[0]!.finish();
+  await h.host.queue.pumpAll();
+  await flush();
+  expect(h.host.queue.snapshot(h.target).entries.map((entry) => entry.status)).toEqual(["failed"]);
+  expect(h.userLines()).toEqual(["running"]);
+});
+
+test("a queued turn can follow a new room's first binding", async () => {
+  const h = roomHarness("codex", undefined, true);
+  await h.deliver(h.send("running"));
+  await h.deliver(h.send("after"));
+  h.manager.setRoomSessionId(h.room.id, "first-binding");
+  h.agents[0]!.finish();
+  await h.host.queue.pumpAll();
+  await flush();
+  expect(h.userLines()).toEqual(["running", "after"]);
+});
+
+test("an accepted room turn with an unknown terminal pauses successors without changing its receipt", async () => {
+  const h = roomHarness("codex");
+  const occupied = h.send("accepted");
+  await h.deliver(occupied);
+  await h.deliver(h.send("next"));
+  h.host.observeRoomMessage(h.room.id, {
+    from: "agent",
+    type: "turn_end",
+    reason: "replay_incomplete",
+  });
+  h.agents[0]!.finish();
+  await h.host.queue.pumpAll();
+  expect(h.userLines()).toEqual(["accepted"]);
+  expect(h.host.queue.snapshot(h.target)).toMatchObject({
+    paused: "stopped",
+    entries: [{ text: "next" }],
+  });
+  await h.deliver(occupied);
+  expect(h.sockets.of("room.accepted")).toHaveLength(2);
+  expect(h.userLines()).toEqual(["accepted"]);
+  await h.deliver({
+    type: "queue.resume", target: h.target, viewerId: "phone-tab", deviceId: "phone",
+  });
+  expect(h.userLines()).toEqual(["accepted", "next"]);
+});

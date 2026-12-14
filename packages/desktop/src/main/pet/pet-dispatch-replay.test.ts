@@ -12,6 +12,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createPetLongTask } from "@cjhyy/code-shell-pet";
+import { workspaceIdForPath } from "./pet-dispatch-helpers.js";
+import { petDelegationTaskId } from "./pet-work-delegation-host.js";
 import { PetDispatchService } from "./pet-dispatch-service.js";
 import { PetHostActionReceiptStore } from "./pet-host-action-receipts.js";
 
@@ -171,5 +174,161 @@ describe("pet host action replay", () => {
     await service.dispatch({ type: "chat", message: "x", clientMessageId: "gw:x" } as never);
     await service.dispatch({ type: "chat", message: "x", clientMessageId: "gw:x" } as never);
     expect(calls).toBe(2);
+  });
+});
+
+describe("legacy Mimi delegation replay", () => {
+  const workspaceId = workspaceIdForPath("/work/fixture");
+  const first = { workspaceId, objective: "First original objective" };
+  const second = { workspaceId, objective: "Second original objective" };
+  const stale = { workspaceId, objective: "Stale mirror" };
+
+  function setup(
+    result: Record<string, unknown>,
+    confirmations: readonly string[],
+    replayed = true,
+    workspaceListed = true,
+  ) {
+    const launches: string[] = [];
+    const reads: string[] = [];
+    const tasks = new Map(
+      confirmations.map((id) => {
+        const task = {
+          ...createPetLongTask({
+            id: petDelegationTaskId(id),
+            originClientMessageId: id,
+            ...(id !== "original" && { requestClientMessageId: "original" }),
+            objective: id.endsWith(":1:work") ? second.objective : first.objective,
+            workspacePath: "/work/fixture",
+            sessionId: "session-" + id,
+            at: 1,
+          }),
+          startedAt: 2,
+          runId: "run-" + id,
+        };
+        return [task.id, task] as const;
+      }),
+    );
+    const service = new PetDispatchService({
+      metadata: { ensure: async () => ({ petSessionId: "pet-one" }) },
+      aggregator: {
+        getSnapshot: () => snapshot,
+        resolveNavigation: async () => ({ status: "not-found" }),
+      },
+      worker: {
+        requestWorker: async () => ({
+          ok: true,
+          result: { text: "original", ...result, ...(replayed && { replayed: true }) },
+        }),
+      },
+      hostCwd: "/safe/pet",
+      listWorkspaces: async () =>
+        workspaceListed ? [{ path: "/work/fixture", name: "Fixture" }] : [],
+      longTasks: {
+        context: () => ({}),
+        get: async (id) => {
+          reads.push(id);
+          return tasks.get(id);
+        },
+      },
+      startWorkSession: async (request) => {
+        launches.push(request.clientMessageId);
+        return { sessionId: "unexpected", cwd: "/work/fixture" };
+      },
+    });
+    return {
+      launches,
+      reads,
+      replay: () =>
+        service.dispatch({ type: "chat", message: "original", clientMessageId: "original" }),
+    };
+  }
+
+  test("a replay without an original receipt never calls the launcher", async () => {
+    const fixture = setup({ petWorkDelegation: first }, []);
+    const reply = await fixture.replay();
+    expect(fixture.launches).toEqual([]);
+    expect(fixture.reads).toEqual([petDelegationTaskId("original")]);
+    expect(reply).toMatchObject({
+      ok: true,
+      delegationError: expect.stringContaining("original launch receipt"),
+    });
+  });
+
+  test("plural replay preserves both physical ids and ignores the stale mirrors", async () => {
+    const ids = ["original:0:work", "original:1:work"];
+    const fixture = setup(
+      {
+        extensions: { pet: { workDelegations: [first, second], workDelegation: stale } },
+        petWorkDelegation: stale,
+      },
+      ids,
+    );
+    expect(await fixture.replay()).toMatchObject({
+      ok: true,
+      delegations: ids.map((id) => ({
+        clientMessageId: id,
+        sessionId: "session-" + id,
+        taskId: petDelegationTaskId(id),
+      })),
+    });
+    expect(fixture.launches).toEqual([]);
+    expect(fixture.reads).toEqual(ids.map(petDelegationTaskId));
+  });
+
+  test("a single slot or top-level mirror keeps the old unqualified id", async () => {
+    for (const result of [
+      { extensions: { pet: { workDelegation: first } }, petWorkDelegation: stale },
+      { petWorkDelegation: first },
+    ]) {
+      const fixture = setup(result, ["original"]);
+      expect(await fixture.replay()).toMatchObject({
+        ok: true,
+        delegation: {
+          clientMessageId: "original",
+          sessionId: "session-original",
+          task: first.objective,
+        },
+      });
+      expect(fixture.launches).toEqual([]);
+      expect(fixture.reads).toEqual([petDelegationTaskId("original")]);
+    }
+  });
+
+  test("a missing current workspace does not replace or hide an original receipt", async () => {
+    const fixture = setup({ petWorkDelegation: first }, ["original"], true, false);
+    expect(await fixture.replay()).toMatchObject({
+      ok: true,
+      delegation: {
+        clientMessageId: "original",
+        sessionId: "session-original",
+        workspacePath: "/work/fixture",
+      },
+    });
+    expect(fixture.launches).toEqual([]);
+  });
+
+  test("an explicitly empty list never resurrects either stale mirror", async () => {
+    const fixture = setup(
+      {
+        extensions: { pet: { workDelegations: [], workDelegation: stale } },
+        petWorkDelegation: stale,
+      },
+      ["original"],
+    );
+    const reply = await fixture.replay();
+    expect(reply).toMatchObject({ ok: true });
+    expect(reply).not.toHaveProperty("delegation");
+    expect(fixture.launches).toEqual([]);
+    expect(fixture.reads).toEqual([]);
+  });
+
+  test("a fresh deferred result keeps using the original launch id and path", async () => {
+    const fixture = setup({ petWorkDelegation: first }, [], false);
+    expect(await fixture.replay()).toMatchObject({
+      ok: true,
+      delegation: { clientMessageId: "original", workspacePath: "/work/fixture" },
+    });
+    expect(fixture.launches).toEqual(["original"]);
   });
 });

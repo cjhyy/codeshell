@@ -27,13 +27,7 @@ import type { Duplex } from "node:stream";
 import { randomBytes, randomUUID } from "node:crypto";
 import { WebSocketServer, type WebSocket } from "ws";
 import { CONTRACTS, SessionManager, SettingsManager } from "@cjhyy/code-shell-core";
-import {
-  SessionOutputCoverageStore,
-  readOutputJournal,
-  readOutputJournalLegacyBase,
-  withoutContextEvents,
-  withoutLocalContextState,
-} from "@cjhyy/code-shell-core/internal";
+import { SessionOutputCoverageStore, readOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { AccessPasscode } from "../mobile-remote/access-passcode.js";
 import { resolveSafe } from "../mobile-remote/mobile-static.js";
 import { streamStaticFile } from "../static-files.js";
@@ -41,7 +35,7 @@ import { createHubAuth } from "../hub/auth-http.js";
 import { ApprovalLeases, type HubApproval } from "../hub/approval-lease.js";
 import { HubUploads, hubJson, type PreparedHubUploads } from "../hub/uploads.js";
 import { createHubConfiguration, HubConfigurationError } from "../hub/configuration.js";
-import { HubRunReplay } from "../hub/run-replay.js";
+import { HubStreamCoverage } from "../hub/stream-coverage.js";
 import { HubOutboundTransport } from "../hub/outbound-transport.js";
 import { createHubSkills } from "../hub/skills-management.js";
 import { createHubMcpConfiguration } from "../hub/mcp-configuration.js";
@@ -51,7 +45,6 @@ import { createHubPanelBinding } from "../panels/hub-binding.js";
 import { capturePanelProjectScope } from "../panels/project-scope.js";
 import {
   createHubSessions,
-  hubSessionPreview,
   readHubSessionState,
   readHubTranscript,
 } from "../hub/session-management.js";
@@ -62,6 +55,23 @@ import { WorkerBridgeCore, previewLine, type WorkerBridgeLog } from "../worker-b
 import { headlessWorkerEnv } from "../headless-worker-env.js";
 import { HostRuntime, interceptHostRequest } from "@cjhyy/code-shell-host";
 import { createModelTraceHttp } from "../model-trace-http.js";
+
+import { createHubSessionInput, isHubSessionMethod } from "./hub-session-input.js";
+import { authorizeServeRequest, hostQueryError, readOptionalHubSessionState } from "./worker-request-policy.js";
+import { hostSessionStorage, replyToHostSessionQuery } from "./host-session-query.js";
+
+type BrowserRequest = {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method?: string;
+  params?: Record<string, unknown>;
+};
+
+type InputDispatch = {
+  workerParams: Record<string, unknown>;
+  dispatched: boolean;
+  rejection?: string;
+};
 
 export interface HeadlessServeOptions {
   /** Bind host. Default 127.0.0.1 — expose beyond loopback deliberately. */
@@ -160,6 +170,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     );
   }
   const sessionManager = new SessionManager(sessionRootDir);
+  const sessionStorage = hostSessionStorage(sessionManager);
   const pendingResponseTtlMs = opts.pendingWorkerResponseTtlMs ?? 60_000;
   const pendingResponseReaperMs = opts.pendingWorkerResponseReaperMs ?? 5_000;
   if (
@@ -212,6 +223,16 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           },
         })
       : undefined;
+  const hubInputs = environment
+    ? createHubSessionInput(opts.dataDir, workspaceCwd, environment.id, sessionManager)
+    : undefined;
+  const observeFirstInput = (sessionId: string) => {
+    try {
+      hubInputs?.observeFirstInput(sessionId);
+    } catch {
+      log("session-input.confirmation_failed");
+    }
+  };
   const uploads = hubAuth ? new HubUploads(join(opts.dataDir, "uploads"), workspaceCwd) : undefined;
   await uploads?.ready();
   const pendingWorkerResponses = new Map<
@@ -232,8 +253,9 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
   const compactingSessions = new Map<string, string>();
   const isCompacting = (sessionId: string) => [...compactingSessions.values()].includes(sessionId);
   const runOwners = new Map<string, string>();
-  const runReplay = new HubRunReplay(
-    undefined,
+  // Stream cursor and display-coverage proof only; durable output is the
+  // Session's transcript and output journal, never a Hub-held event copy.
+  const streamCoverage = new HubStreamCoverage(
     new SessionOutputCoverageStore(() => sessionRootDir),
   );
   const runInputs = new Map<
@@ -288,9 +310,12 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     broadcast(JSON.stringify({ jsonrpc: "2.0", method, params }));
   };
   const publishStream = (sessionId: string, event: unknown): boolean => {
-    let cursor: ReturnType<typeof runReplay.append>;
+    const output = event as { outputCursor?: unknown; type?: unknown } | null;
+    if (hubInputs && (typeof output?.outputCursor === "string" || output?.type === "session_user_message"))
+      notify("serve/sessionOutputChanged", { sessionId, outputCursor: output.outputCursor });
+    let cursor: ReturnType<typeof streamCoverage.append>;
     try {
-      cursor = runReplay.append(sessionId, event);
+      cursor = streamCoverage.append(sessionId, event);
     } catch {
       log("stream.coverage_unavailable", { sessionId });
       return false;
@@ -347,7 +372,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     compactingSessions.clear();
     streamRuns.clear();
     runOwners.clear();
-    runReplay.clear();
+    streamCoverage.clear();
     runInputs.clear();
     for (const receipt of runUploads.values()) receipt.release();
     runUploads.clear();
@@ -442,6 +467,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           const value = event as Record<string, unknown> | null;
           observeRunBoundary(params.sessionId, value);
           if (value?.type === "session_user_message" && typeof value.clientMessageId === "string") {
+            if (!value.injected && value.agentId === undefined) observeFirstInput(params.sessionId);
             const input = [...runInputs.values()].find(
               (candidate) =>
                 candidate.sessionId === params.sessionId &&
@@ -597,10 +623,11 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     const runSessionId = runningSessions.get(String(message.id));
     runInputs.delete(String(message.id));
     if (runSessionId) {
+      observeFirstInput(runSessionId);
       const finishedSession = runningSessions.get(String(message.id));
       runningSessions.delete(String(message.id));
       if (finishedSession && !isRunning(finishedSession)) runOwners.delete(finishedSession);
-      runReplay.finish(runSessionId, String(message.id));
+      streamCoverage.finish(runSessionId, String(message.id));
       if (hubAuth)
         notify("serve/sessionStatus", {
           sessionId: runSessionId,
@@ -797,7 +824,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         onChanged: (sessionId) => {
           void sessionIndex?.changed(sessionId).catch(() => {});
           if (!existsSync(join(sessionRootDir, sessionId, "state.json")))
-            runReplay.forget(sessionId);
+            streamCoverage.forget(sessionId);
           notify("serve/sessionsChanged", { sessionId });
         },
       })
@@ -998,7 +1025,8 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       log("tab.connected", { tabs: tabs.size });
       const handleMessage = async (data: unknown): Promise<void> => {
         if (ws.readyState !== ws.OPEN) return;
-        if (hubAuth && !(await hubAuth.authenticate(req))) {
+        const identity = await hubAuth?.authenticate(req);
+        if (hubAuth && !identity) {
           ws.close(4401, "session expired");
           return;
         }
@@ -1014,14 +1042,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         const line = String(data);
         // Validate framing before touching the worker: a malformed frame from
         // one tab must never kill the shared pipe.
-        let parsed:
-          | {
-              jsonrpc?: string;
-              id?: string | number | null;
-              method?: string;
-              params?: Record<string, unknown>;
-            }
-          | undefined;
+        let parsed: BrowserRequest | undefined;
         try {
           parsed = JSON.parse(line) as { jsonrpc?: string };
         } catch {
@@ -1032,6 +1053,43 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           log("tab.frame_dropped", { reason: "not jsonrpc", raw: previewLine(line) });
           return;
         }
+        if (!identity || !hubInputs || !isHubSessionMethod(parsed.method)) return routeMessage(parsed);
+        const { id } = parsed;
+        if (typeof id !== "string" && typeof id !== "number") {
+          sendToTab(ws, hostQueryError(null, -32600, "request id required"), "session-input");
+          return;
+        }
+        try {
+          const action = hubInputs.handle(parsed.method, parsed.params, identity.username);
+          if (!action) return;
+          if (!("run" in action) || !action.run) {
+            sendToTab(ws, JSON.stringify({ jsonrpc: "2.0", id, ...action }), "session-input");
+            return;
+          }
+          const input: InputDispatch = { workerParams: action.run.workerParams, dispatched: false };
+          try {
+            await routeMessage({ jsonrpc: "2.0", id, method: "agent/run", params: action.run.params }, input);
+          } catch {
+            log("session-input.route_failed");
+          } finally {
+            if (!closing) {
+              const result = action.run.finish(input.dispatched ? undefined :
+                input.rejection ?? "发送前连接或工作区已改变，请重试。");
+              sendToTab(ws, JSON.stringify({ jsonrpc: "2.0", id, result }), "session-input");
+            }
+          }
+        } catch {
+          sendToTab(ws, hostQueryError(id, -32000, "Hub session request could not be verified"), "session-input");
+        }
+      };
+      const routeMessage = async (parsed: BrowserRequest, input?: InputDispatch): Promise<void> => {
+        const routeReply: typeof sendToTab = (tab, line, context) => {
+          if (input) {
+            input.rejection = (JSON.parse(line).error as { message: string }).message;
+            return false;
+          }
+          return sendToTab(tab, line, context);
+        };
         if (hubAuth && parsed.method === "serve/approval.snapshot") {
           const id = parsed.id;
           if (
@@ -1040,7 +1098,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
               (typeof id === "number" && Number.isSafeInteger(id))
             )
           ) {
-            sendToTab(ws, hostQueryError(null, -32600, "request id required"), "approval-snapshot");
+            routeReply(ws, hostQueryError(null, -32600, "request id required"), "approval-snapshot");
           } else if (
             parsed.params !== undefined &&
             (!parsed.params ||
@@ -1048,7 +1106,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
               Array.isArray(parsed.params) ||
               Object.keys(parsed.params).length !== 0)
           ) {
-            sendToTab(
+            routeReply(
               ws,
               hostQueryError(id, -32602, "snapshot takes no parameters"),
               "approval-snapshot",
@@ -1056,7 +1114,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           } else {
             // Same authenticated workspace scope as the upgrade snapshot. No
             // lease mutation, worker start, approval submission or new authority.
-            sendToTab(
+            routeReply(
               ws,
               JSON.stringify({
                 jsonrpc: "2.0",
@@ -1079,13 +1137,13 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
               parsed.method === "serve/approval.claim"
                 ? leases.claim(requestId, holderId)
                 : (leases.release(requestId, holderId), { released: true });
-            sendToTab(
+            routeReply(
               ws,
               JSON.stringify({ jsonrpc: "2.0", id: parsed.id ?? null, result }),
               "approval-lease",
             );
           } catch (error) {
-            sendToTab(
+            routeReply(
               ws,
               hostQueryError(parsed.id ?? null, -32009, (error as Error).message),
               "approval-lease",
@@ -1093,27 +1151,26 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           }
           return;
         }
-        const hostReply = replyToHostSessionQuery(
-          parsed,
-          sessionManager,
+        const hostReply = replyToHostSessionQuery(parsed, {
+          storage: sessionStorage,
           workspaceCwd,
           isRunning,
-          runReplay,
-          () =>
+          coverage: streamCoverage,
+          list: () =>
             listHubSessionEntries(
               sessionRootDir,
               100,
               { cwd: workspaceCwd, archived: false, rootsOnly: true },
               getSessionIndex(),
             ),
-        );
+        });
         if (hostReply) {
           const reply = typeof hostReply === "string" ? hostReply : await hostReply;
           if (typeof hostReply !== "string" && hubAuth && !(await hubAuth.authenticate(req))) {
             ws.close(4401, "session expired");
             return;
           }
-          if (!closing && ws.readyState === ws.OPEN) sendToTab(ws, reply, "host-session-query");
+          if (!closing && ws.readyState === ws.OPEN) routeReply(ws, reply, "host-session-query");
           return;
         }
         const compact =
@@ -1126,12 +1183,17 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           compact,
         );
         if (policyReply) {
-          sendToTab(ws, policyReply, "request-policy");
+          routeReply(ws, policyReply, "request-policy");
           return;
         }
         const requestedSession = parsed.params?.sessionId;
+        if (parsed.method === "agent/run" && !input && typeof requestedSession === "string" &&
+            hubInputs?.ownsSession(requestedSession)) {
+          routeReply(ws, hostQueryError(parsed.id ?? null, -32601, "Use the session input protocol"), "run-policy");
+          return;
+        }
         if (typeof requestedSession === "string" && sessionDeletion.isDeleting(requestedSession)) {
-          sendToTab(
+          routeReply(
             ws,
             hostQueryError(parsed.id ?? null, -32009, "会话正在删除。"),
             "session-busy",
@@ -1144,11 +1206,11 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             parsed.id === null ||
             (typeof parsed.id !== "string" && typeof parsed.id !== "number"))
         ) {
-          sendToTab(ws, hostQueryError(null, -32600, "request id required"), "request-id");
+          routeReply(ws, hostQueryError(null, -32600, "request id required"), "request-id");
           return;
         }
         if ((pendingResponsesByTab.get(tabId) ?? 0) >= 64) {
-          sendToTab(
+          routeReply(
             ws,
             hostQueryError(
               parsed.id ?? null,
@@ -1162,7 +1224,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         // Retryable admission gates run before an approval lease is submitted:
         // a submitted lease is excluded from snapshots until the worker ACKs.
         if (hubAuth && (configurationChanging || configurationReloadFailed)) {
-          sendToTab(
+          routeReply(
             ws,
             hostQueryError(
               parsed.id ?? null,
@@ -1181,7 +1243,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           const requestId = parsed.params?.requestId;
           const approval = typeof requestId === "string" ? leases.get(requestId) : undefined;
           if (!approval || approval.sessionId !== parsed.params?.sessionId) {
-            sendToTab(
+            routeReply(
               ws,
               hostQueryError(parsed.id ?? null, -32009, "approval is no longer pending"),
               "approval",
@@ -1200,7 +1262,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           const requestId = parsed.params?.requestId;
           const approval = typeof requestId === "string" ? leases.get(requestId) : undefined;
           if (!approval || approval.sessionId !== parsed.params?.sessionId) {
-            sendToTab(
+            routeReply(
               ws,
               hostQueryError(parsed.id ?? null, -32009, "approval is no longer pending"),
               "approval",
@@ -1213,7 +1275,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             typeof decision !== "object" ||
             typeof (decision as { approved?: unknown }).approved !== "boolean"
           ) {
-            sendToTab(
+            routeReply(
               ws,
               hostQueryError(parsed.id ?? null, -32602, "approval decision required"),
               "approval",
@@ -1234,7 +1296,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
               ...(approval.generation !== undefined ? { generation: approval.generation } : {}),
             };
           } catch (error) {
-            sendToTab(
+            routeReply(
               ws,
               hostQueryError(parsed.id ?? null, -32009, (error as Error).message),
               "approval",
@@ -1259,7 +1321,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
               clientMessageId: parsed.params?.clientMessageId ?? randomUUID(),
             };
             if (runningSessions.size >= 64) {
-              sendToTab(
+              routeReply(
                 ws,
                 hostQueryError(parsed.id ?? null, -32000, "too many active runs"),
                 "run-limit",
@@ -1280,7 +1342,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
               const attachments = preparedUploads.attachments;
               parsed.params = { ...params, ...(attachments.length ? { attachments } : {}) };
             } catch (error) {
-              sendToTab(
+              routeReply(
                 ws,
                 hostQueryError(parsed.id ?? null, -32602, (error as Error).message),
                 "attachments",
@@ -1290,11 +1352,18 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             if (closing || ws.readyState !== ws.OPEN) return;
             if (!(await hubAuth.authenticate(req))) return;
           }
-          if (closing || ws.readyState !== ws.OPEN) return;
+          if (closing || ws.readyState !== ws.OPEN || (input && !hubInputs?.current())) return;
+          // Upload staging yielded. A different tab may have admitted this ID
+          // through the durable route while the legacy frame was suspended.
+          if (!input && parsed.method === "agent/run" && typeof parsed.params?.sessionId === "string" &&
+              hubInputs?.ownsSession(parsed.params.sessionId)) {
+            routeReply(ws, hostQueryError(parsed.id ?? null, -32601, "Use the session input protocol"), "run-policy");
+            return;
+          }
           // Recheck after asynchronous staging/authentication; other tabs may
           // have filled the runtime's capacity while this request was suspended.
           if (hubAuth && parsed.method === "agent/run" && runningSessions.size >= 64) {
-            sendToTab(
+            routeReply(
               ws,
               hostQueryError(parsed.id ?? null, -32000, "too many active runs"),
               "run-limit",
@@ -1313,7 +1382,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
               // the turn boundary and also refreshes edited connection credentials.
               defaultModel = new SettingsManager(workspaceCwd, "full").get().defaults.text;
             } catch {
-              sendToTab(
+              routeReply(
                 ws,
                 hostQueryError(parsed.id ?? null, -32602, "模型设置读取失败，请检查服务器配置。"),
                 "configuration-invalid",
@@ -1329,27 +1398,29 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
                     ...(parsed.params ?? {}),
                     ...(defaultModel ? { model: defaultModel } : {}),
                     cwd: workspaceCwd,
+                    ...input?.workerParams,
                   },
                 }
               : parsed;
           if (workerMessage.id === null) {
-            sendToTab(
+            routeReply(
               ws,
               hostQueryError(null, -32600, "JSON-RPC request id must not be null"),
               "request-id",
             );
             return;
           }
-          let baselineEvents = 0;
+          let emptyBaseline = true;
           let creatingSession = false;
           const baselineSessionId = workerMessage.params?.sessionId;
           if (hubAuth && parsed.method === "agent/run" && typeof baselineSessionId === "string") {
             try {
               if (readOptionalHubSessionState(sessionManager, baselineSessionId)) {
-                baselineEvents = readHubTranscript(sessionRootDir, baselineSessionId).length;
+                // Also proves the durable history is readable before dispatch.
+                emptyBaseline = readHubTranscript(sessionRootDir, baselineSessionId).length === 0;
               } else creatingSession = true;
             } catch (cause) {
-              sendToTab(
+              routeReply(
                 ws,
                 hostQueryError(
                   workerMessage.id ?? null,
@@ -1363,7 +1434,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           }
           if (workerMessage.id !== undefined) {
             if ((pendingResponsesByTab.get(tabId) ?? 0) >= 64) {
-              sendToTab(
+              routeReply(
                 ws,
                 hostQueryError(
                   workerMessage.id,
@@ -1381,9 +1452,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
                 typeof runSession === "string" ? runOwners.get(runSession) : undefined;
               if (
                 (activeOwner && activeOwner !== ownerId) ||
+                (input && typeof runSession === "string" && isRunning(runSession)) ||
                 (typeof runSession === "string" && automationWorker?.ownsSession(runSession))
               ) {
-                sendToTab(
+                routeReply(
                   ws,
                   hostQueryError(
                     workerMessage.id,
@@ -1402,7 +1474,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
                 isCompacting(target) ||
                 (compact && (isRunning(target) || leases.hasSession(target)))
               ) {
-                sendToTab(
+                routeReply(
                   ws,
                   hostQueryError(workerMessage.id, -32009, "请等待当前会话操作完成。"),
                   "session-busy",
@@ -1410,7 +1482,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
                 return;
               }
               if (compact && compactingSessions.size >= 64) {
-                sendToTab(
+                routeReply(
                   ws,
                   hostQueryError(workerMessage.id, -32000, "too many pending compactions"),
                   "compact-limit",
@@ -1421,17 +1493,19 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             const workerRequestId = `serve-${tabId}-${nextWorkerRequestId++}`;
             if (compact && typeof target === "string")
               compactingSessions.set(workerRequestId, target);
-            pendingWorkerResponses.set(workerRequestId, {
-              tab: ws,
-              originalId: workerMessage.id,
-              tabId,
-              insertedAt: Date.now(),
-              method: parsed.method,
-              ...(approvalId ? { approvalId } : {}),
-            });
-            // The worker response route now owns the submitted lease.
-            approvalRouted = true;
-            pendingResponsesByTab.set(tabId, (pendingResponsesByTab.get(tabId) ?? 0) + 1);
+            if (!input) {
+              pendingWorkerResponses.set(workerRequestId, {
+                tab: ws,
+                originalId: workerMessage.id,
+                tabId,
+                insertedAt: Date.now(),
+                method: parsed.method,
+                ...(approvalId ? { approvalId } : {}),
+              });
+              // The worker response route now owns the submitted lease.
+              approvalRouted = true;
+              pendingResponsesByTab.set(tabId, (pendingResponsesByTab.get(tabId) ?? 0) + 1);
+            }
             workerMessage.id = workerRequestId;
             if (preparedUploads?.attachments.length) {
               runUploads.set(workerRequestId, preparedUploads);
@@ -1440,9 +1514,9 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             const runSessionId = workerMessage.params?.sessionId;
             if (parsed.method === "agent/run" && typeof runSessionId === "string") {
               if (hubAuth) {
-                runReplay.begin(runSessionId, workerRequestId, baselineEvents);
+                streamCoverage.begin(runSessionId, workerRequestId, emptyBaseline);
                 const params = workerMessage.params ?? {};
-                runInputs.set(workerRequestId, {
+                if (!input) runInputs.set(workerRequestId, {
                   sessionId: runSessionId,
                   echoed: false,
                   // Queue acceptance can arrive during the worker's first state.json
@@ -1475,8 +1549,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           bridge.ensureWorker(opts.cwd);
           if (!bridge.canSend()) {
             workerUnavailable("agent worker is unavailable");
+            if (input) input.rejection = "无法启动会话执行进程，请重试。";
             return;
           }
+          if (input) input.dispatched = true;
           bridge.injectWorkerMessage(workerLine, { origin: "serve", producer: "serve-ws" });
         } finally {
           releasePreparation?.();
@@ -1570,6 +1646,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       await clean(() => panels?.close());
       await clean(() => files?.close());
       await clean(() => sessionIndex?.close());
+      await clean(() => hubInputs?.close());
       await clean(() => bridge.stopAndWait());
       await Promise.all([httpClosed, webSocketsClosed]);
       if (errors.length) throw new AggregateError(errors, "Headless server shutdown failed");
@@ -1596,10 +1673,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             throw Error("The automation Session is busy; this occurrence was not dispatched");
           if (resolve(readHubSessionState(sessionRootDir, sessionId).cwd) !== workspaceCwd)
             throw Error("Automation Session changed workspace");
-          const baseline = readHubTranscript(sessionRootDir, sessionId).length;
+          const emptyHistory = readHubTranscript(sessionRootDir, sessionId).length === 0;
           runningSessions.set(requestId, sessionId);
           runOwners.set(sessionId, requestId);
-          runReplay.begin(sessionId, requestId, baseline);
+          streamCoverage.begin(sessionId, requestId, emptyHistory);
           runInputs.set(requestId, {
             sessionId,
             echoed: false,
@@ -1615,7 +1692,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             runningSessions.delete(requestId);
             runInputs.delete(requestId);
             if (runOwners.get(sessionId) === requestId) runOwners.delete(sessionId);
-            runReplay.finish(sessionId, requestId);
+            streamCoverage.finish(sessionId, requestId);
             notify("serve/sessionStatus", { sessionId, running: isRunning(sessionId) });
           };
         },
@@ -1707,157 +1784,6 @@ function webSocketPayloadBytes(data: unknown): number {
   return Buffer.byteLength(String(data), "utf8");
 }
 
-function replyToHostSessionQuery(
-  message: {
-    id?: string | number | null;
-    method?: string;
-    params?: Record<string, unknown>;
-  },
-  sessionManager: SessionManager,
-  workspaceCwd: string,
-  isRunning: (sessionId: string) => boolean = () => false,
-  runReplay: HubRunReplay | undefined,
-  list: () => ReturnType<typeof listHubSessionEntries>,
-): string | Promise<string> | undefined {
-  if (message.method !== "agent/query" || message.id === undefined) return undefined;
-  const queryType = message.params?.type;
-  if (queryType === "sessions") {
-    return list().then((rows) =>
-      JSON.stringify({
-        jsonrpc: "2.0",
-        id: message.id,
-        result: {
-          type: "sessions",
-          data: rows.map((session) => ({
-            sessionId: session.sessionId,
-            cwd: session.cwd,
-            startedAt: session.startedAt,
-            model: session.model,
-            status: session.status,
-            turnCount: session.turnCount,
-            lastActiveAt: session.lastActiveAt,
-            ...(session.title ? { title: session.title } : {}),
-            ...(session.preview ? { preview: hubSessionPreview(session.preview) } : {}),
-          })),
-        },
-      }),
-    );
-  }
-  if (
-    queryType !== "session_detail" &&
-    queryType !== "output_journal" &&
-    queryType !== "output_coverage"
-  )
-    return undefined;
-
-  const sessionId = message.params?.sessionId;
-  if (typeof sessionId !== "string" || sessionId.length === 0) {
-    return hostQueryError(message.id, -32602, "sessionId required for session_detail");
-  }
-  let missingSession = false;
-  try {
-    const state = readOptionalHubSessionState(sessionManager, sessionId);
-    missingSession = !state;
-    if (!state) throw new Error("Session not found in this workspace");
-    if (resolve(state.cwd) !== workspaceCwd) {
-      return hostQueryError(message.id, -32001, "Session not found in this workspace");
-    }
-    if (queryType === "output_coverage") {
-      // Completed RAM entries can be retired once their proof belongs to disk.
-      // Freeze the real current journal head, so a lost live notification or
-      // run finish during pagination cannot hide a later durable prefix.
-      const head = readOutputJournal(sessionManager.getStorageDir(), sessionId, { maxFrames: 1 });
-      const coverage = runReplay?.outputCoverage(sessionId);
-      return JSON.stringify({
-        jsonrpc: "2.0",
-        id: message.id,
-        result: {
-          type: "output_coverage",
-          data: {
-            ...coverage,
-            unpaired:
-              !!coverage?.unpaired ||
-              (head.status !== "ok" &&
-                (head.status !== "unavailable" || !!coverage?.journalIdentity)),
-            ...(head.through ? { outputCursor: head.through } : {}),
-          },
-        },
-      });
-    }
-    if (queryType === "output_journal") {
-      const data = readOutputJournal(sessionManager.getStorageDir(), sessionId, {
-        after: message.params?.after as string | undefined,
-        through: message.params?.through as string | undefined,
-        maxBytes: message.params?.maxBytes as number | undefined,
-        maxFrames: message.params?.maxFrames as number | undefined,
-      });
-      return JSON.stringify({
-        jsonrpc: "2.0",
-        id: message.id,
-        result: { type: "output_journal", data },
-      });
-    }
-    const journal =
-      message.params?.outputRecovery === true
-        ? readOutputJournal(sessionManager.getStorageDir(), sessionId)
-        : undefined;
-    const legacy =
-      journal && journal.status !== "unavailable"
-        ? readOutputJournalLegacyBase(
-            sessionManager.getStorageDir(),
-            sessionId,
-            journal.legacyBaseThroughEventId,
-          )
-        : undefined;
-    const transcript = legacy
-      ? legacy.events
-      : readHubTranscript(sessionManager.getStorageDir(), sessionId);
-    // The replay baseline counts raw events, so engine context is left out
-    // only after the snapshot is cut: it never leaves the machine.
-    const snapshot = runReplay
-      ? runReplay.snapshot(sessionId, transcript, !!legacy)
-      : { transcript };
-    return JSON.stringify({
-      jsonrpc: "2.0",
-      id: message.id,
-      result: {
-        type: "session_detail",
-        data: {
-          state: withoutLocalContextState(state),
-          ...(legacy ? { outputJournal: journal, legacyBaseComplete: legacy.complete } : {}),
-          ...snapshot,
-          transcript: withoutContextEvents<unknown>(snapshot.transcript),
-          running: isRunning(sessionId),
-        },
-      },
-    });
-  } catch (error) {
-    if (
-      runReplay?.hasEmptyBaseline(sessionId) &&
-      isRunning(sessionId) &&
-      (missingSession || (error as { status?: number }).status === 404)
-    ) {
-      return JSON.stringify({
-        jsonrpc: "2.0",
-        id: message.id,
-        result: {
-          type: "session_detail",
-          data: {
-            state: { sessionId, cwd: workspaceCwd, status: "active", turnCount: 0 },
-            ...runReplay.snapshot(sessionId, []),
-            running: true,
-          },
-        },
-      });
-    }
-    return hostQueryError(
-      message.id,
-      -32001,
-      error instanceof Error ? error.message : "Session not found",
-    );
-  }
-}
-
 /** The new Session's user bubble may precede the state lock and the journal itself.
  * Join only the first two durable frames, pinned to the start already received on stdio. */
 function firstJournaledInput(
@@ -1883,90 +1809,6 @@ function firstJournaledInput(
   )
     return;
   return { ...input, ...anchor.event, outputCursor: anchor.cursor };
-}
-
-/** A missing session can be created; malformed or unsafe existing storage must fail closed. */
-function readOptionalHubSessionState(sessionManager: SessionManager, sessionId: string) {
-  try {
-    return readHubSessionState(sessionManager.getStorageDir(), sessionId);
-  } catch (error) {
-    if ((error as { status?: number }).status === 404 && !sessionManager.exists(sessionId)) {
-      return undefined;
-    }
-    throw error;
-  }
-}
-
-const SERVE_ALLOWED_WORKER_METHODS = new Set([
-  "agent/run",
-  "agent/approve",
-  "agent/approvalKeepWaiting",
-  "agent/cancel",
-]);
-
-/**
- * The no-account Web host deliberately exposes only the methods used by its
- * bundled SPA. Passcode possession grants control of this workspace, not raw
- * access to the worker's full local protocol surface.
- */
-function authorizeServeRequest(
-  message: {
-    id?: string | number | null;
-    method?: string;
-    params?: Record<string, unknown>;
-  },
-  sessionManager: SessionManager,
-  workspaceCwd: string,
-  isRunning: (sessionId: string) => boolean = () => false,
-  compact = false,
-): string | undefined {
-  if (
-    compact &&
-    Object.keys(message.params ?? {}).some((key) => key !== "type" && key !== "sessionId")
-  ) {
-    return hostQueryError(message.id ?? null, -32602, "compact takes only a sessionId");
-  }
-  if (!compact && (!message.method || !SERVE_ALLOWED_WORKER_METHODS.has(message.method))) {
-    return hostQueryError(message.id ?? null, -32601, "Method is not available in Web serve mode");
-  }
-
-  if (
-    message.method === "agent/run" &&
-    (Object.hasOwn(message.params ?? {}, "sandboxMode") ||
-      Object.hasOwn(message.params ?? {}, "allowBackgroundShells"))
-  ) {
-    return hostQueryError(message.id ?? null, -32602, "Execution policy is selected by the host");
-  }
-
-  const rawSessionId = message.params?.sessionId;
-  const sessionId =
-    typeof rawSessionId === "string" && rawSessionId.length > 0 ? rawSessionId : null;
-  if (message.method === "agent/run" && sessionId === null) return undefined;
-  if (!sessionId) {
-    return hostQueryError(message.id ?? null, -32602, "sessionId is required");
-  }
-
-  // A tracked run was already authorized for this host's forced workspace.
-  // Stop must work even before Core publishes its first persistent state file.
-  if (message.method === "agent/cancel" && isRunning(sessionId)) return undefined;
-
-  try {
-    const session = readOptionalHubSessionState(sessionManager, sessionId);
-    if (session && resolve(session.cwd) === workspaceCwd) {
-      if (compact && session.archivedAt)
-        return hostQueryError(message.id ?? null, -32009, "Session is archived");
-      return undefined;
-    }
-    if (!session && !sessionManager.exists(sessionId) && message.method === "agent/run")
-      return undefined;
-  } catch {
-    // Invalid ids and unreadable existing records must not become new sessions.
-  }
-  return hostQueryError(message.id ?? null, -32001, "Session not found in this workspace");
-}
-
-function hostQueryError(id: string | number | null, code: number, message: string): string {
-  return JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } });
 }
 
 /** decodeURIComponent that returns null instead of throwing on bad input. */

@@ -40,6 +40,22 @@ export type MobileHistoryItem =
       done: boolean;
       agentId?: string;
       detailRef?: string;
+      /** Room tool results: where the stored body is, with sizes and file line counts. */
+      roomDetail?: {
+        status: "full" | "inline" | "withheld" | "summary_only";
+        id?: string;
+        text?: { bytes: number; originalBytes: number };
+        files?: Array<{
+          path: string;
+          kind: "add" | "delete" | "update";
+          movePath?: string;
+          added: number;
+          removed: number;
+          diffFormat?: "content" | "unified";
+          diff?: { bytes: number; originalBytes: number };
+        }>;
+        omittedFiles?: number;
+      };
       /** Live reducer metadata, omitted from the paged history wire view. */
       sourceRunId?: string;
       executionOutcome?: ToolExecutionOutcome;
@@ -59,7 +75,7 @@ export type MobileHistoryItem =
       error?: string;
     }
   | { kind: "system"; id: string; text: string }
-  | { kind: "system_error"; id: string; text: string };
+  | { kind: "system_error"; id: string; text: string; detail?: string };
 
 /** Full reducer control state is preserved independently of the visible item window. */
 export interface MobileHistoryState {

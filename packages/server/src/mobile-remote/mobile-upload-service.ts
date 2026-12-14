@@ -5,8 +5,14 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform } from "node:stream";
-import type { MobileAttachmentSummary } from "./types.js";
-import { validMobileUpload, mobileUploadLimit } from "./mobile-limits.js";
+import type { SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
+import type { MobileAttachment, MobileAttachmentSummary } from "./types.js";
+import {
+  MAX_MOBILE_ATTACHMENTS,
+  MAX_MOBILE_ATTACHMENT_TOTAL_BYTES,
+  validMobileUpload,
+  mobileUploadLimit,
+} from "./mobile-limits.js";
 export { MAX_MOBILE_IMAGE_BYTES } from "./mobile-limits.js";
 
 export const MOBILE_UPLOAD_TTL_MS = 5 * 60 * 1000;
@@ -17,6 +23,23 @@ export const MAX_MOBILE_UPLOAD_CLAIM_ATTEMPTS = 3;
 
 type UploadStatus = "pending" | "uploading" | "ready" | "claimed";
 
+export type MobileWorkUploadOwner = SessionInputKey & { viewerId: string };
+
+function sameInput(a: MobileWorkUploadOwner, b: MobileWorkUploadOwner): boolean {
+  return (
+    a.viewerId === b.viewerId &&
+    a.hostId === b.hostId &&
+    a.projectId === b.projectId &&
+    a.sessionId === b.sessionId &&
+    a.operationId === b.operationId &&
+    a.inputId === b.inputId
+  );
+}
+
+function sameAttachment(a: MobileAttachmentSummary, b: MobileAttachmentSummary): boolean {
+  return a.clientId === b.clientId && a.name === b.name && a.mime === b.mime && a.size === b.size;
+}
+
 interface UploadRecord extends MobileAttachmentSummary {
   uploadId: string;
   deviceId: string;
@@ -26,6 +49,7 @@ interface UploadRecord extends MobileAttachmentSummary {
   sha256?: string;
   claimId?: string;
   claimAttempts: number;
+  owner?: MobileWorkUploadOwner;
 }
 
 export interface MobileUploadServiceOptions {
@@ -106,24 +130,65 @@ export class MobileUploadService {
     if (this.disposed) throw new Error("upload service is shutting down");
     if (this.revokedDevices.has(deviceId)) throw new Error("upload device was revoked");
     void this.cleanupExpired().catch(() => undefined);
+    const normalized = this.validateMetadata(deviceId, metadata);
+    this.assertCapacity(deviceId, 1);
+    return this.issue(deviceId, normalized);
+  }
+
+  /** Issue the whole batch synchronously, after the caller has authorized the work selection. */
+  beginForInput(
+    deviceId: string,
+    owner: MobileWorkUploadOwner,
+    uploads: MobileAttachmentSummary[],
+  ) {
+    if (this.disposed) throw new Error("upload service is shutting down");
+    if (this.revokedDevices.has(deviceId)) throw new Error("upload device was revoked");
+    void this.cleanupExpired().catch(() => undefined);
+    if (uploads.length === 0 || uploads.length > MAX_MOBILE_ATTACHMENTS)
+      throw new Error("attachment upload batch size is invalid");
+    const metadata = uploads.map((item) => this.validateMetadata(deviceId, item));
+    if (metadata.reduce((total, item) => total + item.size, 0) > MAX_MOBILE_ATTACHMENT_TOTAL_BYTES)
+      throw new Error("Attachments exceed the 20 MiB message limit");
+    if (new Set(metadata.map(({ clientId }) => clientId)).size !== metadata.length)
+      throw new Error("duplicate attachment clientId");
+    for (const record of this.uploads.values()) {
+      if (record.deviceId === deviceId && record.owner && sameInput(record.owner, owner))
+        throw new Error("attachment uploads already exist for this input");
+    }
+    this.assertCapacity(deviceId, metadata.length);
+    const binding = { ...owner };
+    return metadata.map((item) => this.issue(deviceId, item, binding));
+  }
+
+  private validateMetadata(deviceId: string, metadata: MobileAttachmentSummary) {
     const mime = normalizedContentType(metadata.mime);
     if (!deviceId.trim()) throw new Error("authenticated device is required");
     if (!metadata.clientId?.trim()) throw new Error("attachment clientId is required");
     if (!metadata.name?.trim()) throw new Error("attachment name is required");
     if (!validMobileUpload(mime, metadata.size))
       throw new Error("attachment MIME or size is outside the allowed range");
+    return { ...metadata, mime };
+  }
+
+  private assertCapacity(deviceId: string, count: number): void {
     let deviceTickets = 0;
     for (const upload of this.uploads.values()) {
       if (upload.deviceId === deviceId) deviceTickets += 1;
     }
-    if (deviceTickets >= MAX_MOBILE_UPLOAD_TICKETS_PER_DEVICE) {
+    if (deviceTickets + count > MAX_MOBILE_UPLOAD_TICKETS_PER_DEVICE)
       throw new Error("too many pending attachment uploads for this device");
-    }
+  }
+
+  private issue(
+    deviceId: string,
+    metadata: MobileAttachmentSummary,
+    owner?: MobileWorkUploadOwner,
+  ) {
     const uploadId = randomBytes(24).toString("base64url");
     const expiresAt = this.now() + this.uploadTtlMs;
     this.uploads.set(uploadId, {
       ...metadata,
-      mime,
+      owner,
       uploadId,
       deviceId,
       expiresAt,
@@ -307,7 +372,7 @@ export class MobileUploadService {
   }
 
   /** Atomically move a ready upload into a request-owned lease. */
-  claim(deviceId: string, uploadId: string): ClaimedMobileUpload {
+  claim(deviceId: string, uploadId: string, owner?: MobileWorkUploadOwner): ClaimedMobileUpload {
     if (this.revokedDevices.has(deviceId)) throw new Error("upload device was revoked");
     const record = this.uploads.get(uploadId);
     if (!record || record.expiresAt <= this.now()) {
@@ -315,6 +380,8 @@ export class MobileUploadService {
       throw new Error("upload is not ready or no longer exists");
     }
     if (record.deviceId !== deviceId) throw new Error("upload belongs to another device");
+    if (record.owner && (!owner || !sameInput(record.owner, owner)))
+      throw new Error("upload belongs to another work input");
     if (record.status !== "ready") throw new Error("upload is already claimed or not ready");
     if (record.claimAttempts >= MAX_MOBILE_UPLOAD_CLAIM_ATTEMPTS) {
       void this.expire(uploadId, record);
@@ -346,6 +413,7 @@ export class MobileUploadService {
     if (!record || record.expiresAt <= this.now() || record.deviceId !== deviceId)
       throw new Error("upload is not ready or no longer exists");
     if (record.status !== "ready") throw new Error("upload is already claimed or not ready");
+    if (record.owner) throw new Error("upload belongs to a work input");
     const until = this.now() + Math.min(durationMs, MOBILE_UPLOAD_QUEUE_RETENTION_MS);
     if (until > record.expiresAt) record.expiresAt = until;
   }
@@ -353,8 +421,36 @@ export class MobileUploadService {
   /** Drop an unclaimed upload of a cancelled queued turn immediately. */
   async discard(deviceId: string, uploadId: string): Promise<void> {
     const record = this.uploads.get(uploadId);
-    if (!record || record.deviceId !== deviceId || record.status === "claimed") return;
+    if (!record || record.deviceId !== deviceId || record.owner || record.status === "claimed")
+      return;
     await this.expire(uploadId, record);
+  }
+
+  /** Retire only the ready spools referenced by this durably rejected work input. */
+  async retireRejectedInput(
+    deviceId: string,
+    owner: MobileWorkUploadOwner,
+    attachments: MobileAttachment[],
+  ): Promise<void> {
+    const uploaded = attachments.filter((attachment) => attachment.transport === "upload");
+    if (
+      new Set(uploaded.map(({ uploadId }) => uploadId)).size !== uploaded.length ||
+      new Set(attachments.map(({ clientId }) => clientId)).size !== attachments.length
+    )
+      return;
+    const removals: Promise<void>[] = [];
+    for (const descriptor of uploaded) {
+      const record = this.uploads.get(descriptor.uploadId);
+      if (
+        record?.status === "ready" &&
+        record.deviceId === deviceId &&
+        record.owner &&
+        sameInput(record.owner, owner) &&
+        sameAttachment(record, descriptor)
+      )
+        removals.push(this.expire(descriptor.uploadId, record));
+    }
+    await awaitCleanup(removals);
   }
 
   /** Release a failed staging/dispatch attempt for a bounded retry. */

@@ -23,6 +23,12 @@ import {
   readLegacyExternalHistory,
 } from "./legacy-transcript-history.js";
 
+interface OwnedMirrorHeader {
+  seq: number;
+  epoch: string;
+  outputCursor?: string;
+}
+
 interface Binding {
   viewerId: string;
   deviceId: string;
@@ -32,11 +38,8 @@ interface Binding {
   cursorKey: Buffer;
   historyView?: { root: string; ownerFence: string };
   legacyTranscript?: { root: string; identity: string; ownerFence: string };
-  pending?: {
-    seq: number;
-    epoch: string;
-    outputCursor?: string;
-  };
+  pending?: OwnedMirrorHeader;
+  committedMirror?: OwnedMirrorHeader;
   mirroring?: boolean;
 }
 
@@ -214,6 +217,7 @@ export class MobileOutputRecovery {
         epoch: entry.epoch,
         ...(entry.outputCursor !== undefined && { outputCursor: entry.outputCursor }),
       };
+      if (entry.outputCursor !== undefined) binding.committedMirror = binding.pending;
       if (binding.authority && !binding.mirroring) this.pendingMirrors.add(binding);
     }
     this.pumpMirrors();
@@ -265,19 +269,29 @@ export class MobileOutputRecovery {
           seq: frame.seq,
           event: frame.event,
         });
-      } else if (header.outputCursor) {
+      } else {
+        const newer = binding.committedMirror;
+        const committed = header.outputCursor
+          ? header
+          : !snapshot.outputUnpaired && newer?.epoch === header.epoch && newer.seq > header.seq
+            ? newer
+            : undefined;
+        if (!committed?.outputCursor) throw new Error("uncovered stream unavailable");
+        const pending = this.bindings.get(binding.viewerId)?.pending;
+        if (pending?.epoch === committed.epoch && pending.seq <= committed.seq)
+          binding.pending = undefined;
         // No fabricated StreamEvent/cursor pair: the existing snapshot control
-        // advertises the actual committed head and lets bounded pages recover it.
+        // uses a real owned checkpoint when its earlier live delta was evicted.
         this.deps.reply(binding.viewerId, {
           type: "session.snapshot",
           sessionId: binding.sessionId,
-          epoch: header.epoch,
-          nextSeq: header.seq + 1,
+          epoch: committed.epoch,
+          nextSeq: committed.seq + 1,
           entries: [],
-          outputCursor: header.outputCursor,
+          outputCursor: committed.outputCursor,
           ...(snapshot?.historicalGap ? { historicalGap: true as const } : {}),
         });
-      } else throw new Error("uncovered stream unavailable");
+      }
     } catch {
       if (this.bindings.get(binding.viewerId) === binding) {
         this.revoke(binding.viewerId);

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const desktopRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-/** Main and its worker-loaded Link module must ship together in every build mode. */
+/** Main and its worker-loaded capability modules ship together in every build mode. */
 export function desktopMainBuildOptions(root = desktopRoot): BuildOptions {
   return {
     entryPoints: {
@@ -19,6 +19,7 @@ export function desktopMainBuildOptions(root = desktopRoot): BuildOptions {
       "desktop-host": resolve(root, "src/main/desktop-host/utility.ts"),
       "automation-worker": resolve(root, "src/host/composition/automation-worker.ts"),
       "output-lane-worker": resolve(root, "src/main/desktop-host/output-lane-worker.ts"),
+      "coding-capability-module": resolve(root, "src/main/coding-capability-module.ts"),
       "link-provider-module": resolve(root, "src/main/link-provider-module.ts"),
       "cua-activity-proxy": resolve(root, "src/main/computer-use/cua-activity-proxy.ts"),
       "marketplace-worker":resolve(root,"src/host/composition/marketplace-worker.ts"),

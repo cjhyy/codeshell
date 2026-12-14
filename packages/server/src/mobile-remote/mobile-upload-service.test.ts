@@ -94,6 +94,127 @@ function fakePut(
 }
 
 describe("MobileUploadService", () => {
+  test("definite work rejection frees four bound uploads per attempt, preserving other intents", async () => {
+    const service = makeService();
+    await service.ready();
+    const owner = {
+      viewerId: "viewer-a",
+      hostId: "host",
+      projectId: "project",
+      sessionId: "session",
+      inputId: "other",
+      operationId: "other",
+    };
+    const meta = { clientId: "photo", name: "photo.png", mime: "image/png", size: PNG.length };
+    const put = async (uploadId: string) => {
+      const transfer = fakePut(service, uploadId);
+      transfer.request.end(PNG);
+      await transfer.done;
+      expect(transfer.response.status).toBe(201);
+    };
+    const legacy = service.begin("device-a", meta);
+    await put(legacy.uploadId);
+    service.retain("device-a", legacy.uploadId);
+    const [other] = service.beginForInput("device-a", owner, [meta]);
+    await put(other!.uploadId);
+    const [held] = service.beginForInput("device-a", { ...owner, viewerId: "viewer-b" }, [meta]);
+    await put(held!.uploadId);
+    const assertSpools = (count: number) =>
+      expect(readdirSync(roots.at(-1)!).filter((path) => path.endsWith(".upload"))).toHaveLength(
+        count,
+      );
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const scope = { ...owner, inputId: "attempt-" + attempt, operationId: "attempt-" + attempt };
+      const group = Array.from({ length: 4 }, (_, i) => ({ ...meta, clientId: "part-" + i }));
+      const tickets = service.beginForInput("device-a", scope, group);
+      const descriptors = tickets.map(({ uploadId }, i) => ({
+        ...group[i]!,
+        transport: "upload" as const,
+        uploadId,
+      }));
+      for (const ticket of tickets) await put(ticket.uploadId);
+      assertSpools(7);
+      const first = descriptors[0]!;
+      expect(() =>
+        service.claim("device-a", first.uploadId, { ...scope, sessionId: "wrong" }),
+      ).toThrow();
+      expect(() => service.retain("device-a", first.uploadId)).toThrow();
+      await service.discard("device-a", first.uploadId);
+      const leased = service.claim("device-a", first.uploadId, scope);
+      await service.retireRejectedInput("device-a", scope, [first]);
+      assertSpools(7);
+      await service.release("device-a", first.uploadId, leased.claimId);
+      await service.retireRejectedInput("device-a", scope, [first, first]);
+      await service.retireRejectedInput("device-a", scope, [{ ...first, name: "wrong.png" }]);
+      await service.retireRejectedInput("device-b", scope, descriptors);
+      await service.retireRejectedInput("device-a", { ...scope, projectId: "other" }, descriptors);
+      await service.retireRejectedInput(
+        "device-a",
+        scope,
+        [legacy, other!].map(({ uploadId }, index) => ({
+          ...meta,
+          ...(index === 0 ? {} : { clientId: "another-client" }),
+          transport: "upload" as const,
+          uploadId,
+        })),
+      );
+      await service.retireRejectedInput("device-a", scope, [
+        { ...meta, transport: "upload", uploadId: held!.uploadId },
+      ]);
+      await service.retireRejectedInput("device-a", scope, [
+        { ...meta, transport: "upload", uploadId: other!.uploadId },
+      ]);
+      assertSpools(7);
+      await service.retireRejectedInput("device-a", scope, descriptors);
+      assertSpools(3);
+    }
+    const claim = service.claim("device-a", other!.uploadId, owner);
+    expect(claim.size).toBe(PNG.length);
+    await service.finalize("device-a", other!.uploadId, claim.claimId);
+    assertSpools(2);
+  });
+
+  test("a work batch fits the existing 16-ticket cap atomically, including unfinished PUTs", async () => {
+    const service = makeService();
+    await service.ready();
+    const owner = {
+      viewerId: "viewer",
+      hostId: "host",
+      projectId: "project",
+      sessionId: "session",
+      inputId: "input",
+      operationId: "op",
+    };
+    const photo = { clientId: "a", name: "sample.png", mime: "image/png", size: PNG.length };
+    for (let i = 0; i < MAX_MOBILE_UPLOAD_TICKETS_PER_DEVICE - 1; i++)
+      service.begin("device-a", photo);
+    expect(() =>
+      service.beginForInput("device-a", owner, [photo, { ...photo, clientId: "b" }]),
+    ).toThrow("too many pending attachment uploads");
+    expect(() =>
+      service.beginForInput("device-a", owner, [photo, { ...photo, clientId: "b", size: -1 }]),
+    ).toThrow("MIME or size");
+    const [ticket] = service.beginForInput("device-a", owner, [photo]);
+    const descriptor = { ...photo, transport: "upload" as const, uploadId: ticket!.uploadId };
+    const bad = fakePut(service, ticket!.uploadId, photo.mime, PNG.length + 1);
+    bad.request.end(PNG);
+    await bad.done;
+    expect(bad.response.status).toBe(400);
+    await service.retireRejectedInput("device-a", owner, [descriptor]);
+    expect(() => service.begin("device-a", photo)).toThrow("too many pending attachment uploads");
+    const good = fakePut(service, ticket!.uploadId, photo.mime, PNG.length);
+    good.request.end(PNG);
+    await good.done;
+    expect(good.response.status).toBe(201);
+    await service.retireRejectedInput("device-a", owner, [descriptor]);
+    service.begin("device-a", photo);
+    expect(() => service.begin("device-a", photo)).toThrow("too many pending attachment uploads");
+    service.begin("device-b", photo);
+    await service.revokeDevice("device-a");
+    expect(() => service.beginForInput("device-a", owner, [photo])).toThrow("revoked");
+    service.begin("device-b", photo);
+  });
+
   test("revocation fences preparation immediately and waits until no late spool can be created", async () => {
     const service = makeService();
     await service.ready();

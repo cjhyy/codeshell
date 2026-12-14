@@ -14,6 +14,7 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
     expect(Object.keys(entries).sort()).toEqual([
       "activity-history-worker",
       "automation-worker",
+      "coding-capability-module",
       "cua-activity-proxy",
       "desktop-host",
       "dream-worker",
@@ -40,6 +41,8 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
     const entry = [...outputs].find(([path]) => path.endsWith("link-provider-module.mjs"));
     expect(entry).toBeDefined();
     expect(entry![1].exports).toEqual(["createLinkProviderModule"]);
+    const coding = [...outputs].find(([path]) => path.endsWith("coding-capability-module.mjs"));
+    expect(coding?.[1].exports).toEqual(["createCodingModule"]);
     const main = [...outputs.keys()].find((path) => path.endsWith("index.mjs"));
     expect(main).toBeDefined();
 

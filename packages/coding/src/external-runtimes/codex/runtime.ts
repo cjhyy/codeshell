@@ -1,3 +1,4 @@
+import type { RuntimeCapabilities } from "../registry/descriptor.js";
 /**
  * Codex as a CodeShell Agent Runtime.
  *
@@ -16,7 +17,13 @@
  * failing opt in.
  */
 import type { StreamEvent } from "@cjhyy/code-shell-core/extension";
-import { CodexAppServerClient, type AppServerClientOptions } from "./app-server-client.js";
+import {
+  AppServerRequestTimeoutError,
+  AppServerRpcError,
+  CodexAppServerClient,
+  type AppServerClientOptions,
+} from "./app-server-client.js";
+import type { CodexThreadWriter } from "./thread-writer.js";
 import { CodexEventTranslator } from "./event-translator.js";
 import { buildRuntimeSpawnEnv } from "../shared/spawn-env.js";
 import { codexBridgeConfigArgs, type McpBridgeHandle } from "../shared/mcp-bridge.js";
@@ -36,6 +43,11 @@ import {
 const CRITICAL_RPC_TIMEOUT_MS = 60_000;
 /** Interrupt is a fail-safe; an unbounded wait silently defeats it. */
 const INTERRUPT_TIMEOUT_MS = 10_000;
+
+export class UnknownExternalRuntimeDelivery extends Error {}
+
+/** The adapter can prove the running turn never accepted the steer input. */
+export class ExternalRuntimeSteerRejected extends Error {}
 
 export interface CodexRuntimeOptions {
   cwd: string;
@@ -71,6 +83,7 @@ export interface CodexRuntimeOptions {
   /** Mirror the existing initialize capability when querying optional thread observations. */
   experimentalApi?: boolean;
   client?: AppServerClientOptions;
+  threadWriter?: CodexThreadWriter;
   log?: (event: string, data: Record<string, unknown>) => void;
 }
 
@@ -253,6 +266,7 @@ function notificationTurnId(params: unknown): string | undefined {
 }
 
 export class CodexRuntime {
+  negotiatedCapabilities?: RuntimeCapabilities;
   readonly kind = "codex" as const;
   private readonly client: CodexAppServerClient;
   private readonly log: (event: string, data: Record<string, unknown>) => void;
@@ -262,6 +276,10 @@ export class CodexRuntime {
   private reportedSandbox?: unknown;
   private started = false;
   private resumed = false;
+
+  get continuation() {
+    return this.resumed ? ("confirmed" as const) : undefined;
+  }
   private firstTurn = true;
   private readonly hostMcpServers: readonly ExternalHostMcpServer[];
   private activeTurn?: ActiveTurn;
@@ -286,8 +304,13 @@ export class CodexRuntime {
           options.hostMcpServers,
           options.bridgeServerName ?? "codeshell_tools",
         );
+    const writer = options.threadWriter;
     this.client = new CodexAppServerClient({
       ...options.client,
+      ...(writer && {
+        launch: (command, args, spawnOptions) =>
+          writer.launch(command, args, spawnOptions, options.resumeRuntimeSessionId),
+      }),
       cwd: options.cwd,
       // Loopback must bypass any HTTP proxy, or Codex's Rust MCP client routes
       // 127.0.0.1 through it and every tool call dies as UnexpectedContentType.
@@ -336,8 +359,9 @@ export class CodexRuntime {
    * notifications as soon as the transport is up, and registering later drops
    * them (there is no readiness banner — the `initialize` reply is readiness).
    */
-  async start(): Promise<void> {
+  async start(assertLaunchCurrent?: () => void): Promise<void> {
     if (this.started) return;
+    assertLaunchCurrent?.();
     this.started = true;
 
     this.client.onNotification((method, params) => this.onNotification(method, params));
@@ -353,57 +377,81 @@ export class CodexRuntime {
       },
       CRITICAL_RPC_TIMEOUT_MS,
     );
+    const serverCapabilities = objectOf(objectOf(initialized)?.capabilities);
+    // An initialize response without an advertised operation supplies no proof.
+    if (serverCapabilities) {
+      this.negotiatedCapabilities = {
+        steer: typeof serverCapabilities.steer === "boolean" ? serverCapabilities.steer : undefined,
+        toolResultImages:
+          typeof serverCapabilities.toolResultImages === "boolean"
+            ? serverCapabilities.toolResultImages
+            : undefined,
+      };
+    }
     const nativeToolConfig = this.options.disableNativeTools
       ? await this.nativeToolsDisabledConfig(initialized)
       : undefined;
 
-    let thread: { thread?: { id?: string }; model?: unknown; sandbox?: unknown } | undefined;
-    if (this.options.resumeRuntimeSessionId) {
-      try {
-        thread = (await this.client.request(
-          "thread/resume",
+    assertLaunchCurrent?.();
+    const resumeId = this.options.resumeRuntimeSessionId;
+    if (resumeId) this.options.threadWriter?.assertCurrent(resumeId);
+    const method = resumeId ? "thread/resume" : "thread/start";
+    const thread = (await this.client
+      .request(
+        method,
+        {
+          ...(resumeId ? { threadId: resumeId } : {}),
+          cwd: this.options.cwd,
+          ...(this.options.model ? { model: this.options.model } : {}),
+          ...(this.options.sandbox ? { sandbox: this.options.sandbox } : {}),
+          ...(this.options.approvalPolicy ? { approvalPolicy: this.options.approvalPolicy } : {}),
+          ...(nativeToolConfig ? { config: nativeToolConfig } : {}),
+          ...(nativeToolConfig && !resumeId ? { environments: [] } : {}),
+          ...(this.options.developerInstructions
+            ? { developerInstructions: this.options.developerInstructions }
+            : {}),
+        },
+        CRITICAL_RPC_TIMEOUT_MS,
+      )
+      .catch((error) => {
+        if (!resumeId) throw error;
+        const refused = error instanceof AppServerRpcError;
+        throw Object.assign(
+          new Error(
+            refused ? "Codex refused to resume the thread" : "Codex resume result is unknown",
+            {
+              cause: error,
+            },
+          ),
           {
-            threadId: this.options.resumeRuntimeSessionId,
-            cwd: this.options.cwd,
-            ...(this.options.model ? { model: this.options.model } : {}),
-            ...(this.options.sandbox ? { sandbox: this.options.sandbox } : {}),
-            ...(this.options.approvalPolicy ? { approvalPolicy: this.options.approvalPolicy } : {}),
-            ...(nativeToolConfig ? { config: nativeToolConfig } : {}),
-            ...(this.options.developerInstructions
-              ? { developerInstructions: this.options.developerInstructions }
-              : {}),
+            code: refused
+              ? "EXTERNAL_RUNTIME_CONTINUATION_REFUSED"
+              : "EXTERNAL_RUNTIME_CONTINUATION_UNKNOWN",
           },
-          CRITICAL_RPC_TIMEOUT_MS,
-        )) as { thread?: { id?: string }; model?: unknown };
-        this.resumed = true;
-      } catch (error) {
-        this.log("runtime.thread_resume_failed", {
-          businessSessionId: this.options.businessSessionId,
-          error: error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200),
-        });
-      }
-    }
-    thread ??= (await this.client.request(
-      "thread/start",
-      {
-        cwd: this.options.cwd,
-        ...(this.options.model ? { model: this.options.model } : {}),
-        ...(this.options.sandbox ? { sandbox: this.options.sandbox } : {}),
-        ...(this.options.approvalPolicy ? { approvalPolicy: this.options.approvalPolicy } : {}),
-        ...(nativeToolConfig ? { config: nativeToolConfig, environments: [] } : {}),
-        ...(this.options.developerInstructions
-          ? { developerInstructions: this.options.developerInstructions }
-          : {}),
-      },
-      CRITICAL_RPC_TIMEOUT_MS,
-    )) as { thread?: { id?: string }; model?: unknown };
+        );
+      })) as
+      | {
+          thread?: { id?: string };
+          model?: unknown;
+          sandbox?: unknown;
+          supportsVision?: unknown;
+        }
+      | undefined;
 
     const threadId = thread?.thread?.id;
-    if (!threadId) {
-      throw new Error(`${this.resumed ? "thread/resume" : "thread/start"} returned no thread id`);
-    }
+    if (resumeId && threadId !== resumeId)
+      throw Object.assign(new Error("Codex did not confirm the requested thread"), {
+        code: "EXTERNAL_RUNTIME_CONTINUATION_UNKNOWN",
+      });
+    if (typeof threadId !== "string" || !threadId)
+      throw new Error(`${method} returned no thread id`);
+    this.options.threadWriter?.bind(threadId);
+    this.options.threadWriter?.assertCurrent(threadId);
+    this.resumed = !!resumeId;
     this.threadId = threadId;
     this.reportedSandbox = thread?.sandbox;
+    if (thread?.supportsVision === false)
+      this.negotiatedCapabilities = { ...this.negotiatedCapabilities, toolResultImages: false };
     const reportedModel = thread?.model;
     if (typeof reportedModel === "string" && reportedModel.trim()) {
       this.reportedModel = reportedModel.trim();
@@ -503,6 +551,7 @@ export class CodexRuntime {
           `the runtime must be restarted`,
       );
     }
+    this.options.threadWriter?.assertCurrent(this.threadId);
     if (this.activeTurn?.completed) this.publishCompletedTurn(this.activeTurn);
     let resolveDone!: () => void;
     const done = new Promise<void>((resolve) => (resolveDone = resolve));
@@ -553,6 +602,11 @@ export class CodexRuntime {
       turn.pendingInterrupt?.resolve();
       turn.pendingInterrupt = undefined;
       turn.resolve();
+      if (this.client.isClosed || error instanceof AppServerRequestTimeoutError)
+        throw new UnknownExternalRuntimeDelivery(
+          error instanceof Error ? error.message : String(error),
+          { cause: error },
+        );
       throw error;
     }
     turn.starting = false;
@@ -572,16 +626,23 @@ export class CodexRuntime {
 
   async steer(text: string): Promise<void> {
     const turnId = this.activeTurn?.id;
-    if (!this.threadId || !turnId) throw new Error("No active Codex turn");
-    await this.client.request(
-      "turn/steer",
-      {
-        threadId: this.threadId,
-        expectedTurnId: turnId,
-        input: [{ type: "text", text, text_elements: [] }],
-      },
-      CRITICAL_RPC_TIMEOUT_MS,
-    );
+    if (!this.threadId || !turnId) throw new ExternalRuntimeSteerRejected("No active Codex turn");
+    this.options.threadWriter?.assertCurrent(this.threadId);
+    try {
+      await this.client.request(
+        "turn/steer",
+        {
+          threadId: this.threadId,
+          expectedTurnId: turnId,
+          input: [{ type: "text", text, text_elements: [] }],
+        },
+        CRITICAL_RPC_TIMEOUT_MS,
+      );
+    } catch (error) {
+      if (error instanceof AppServerRpcError)
+        throw new ExternalRuntimeSteerRejected(error.message, { cause: error });
+      throw error;
+    }
   }
 
   /**
@@ -639,6 +700,7 @@ export class CodexRuntime {
   private async requestInterrupt(turnId: string): Promise<void> {
     if (!this.threadId) return;
     try {
+      this.options.threadWriter?.assertCurrent(this.threadId);
       await this.client.request(
         "turn/interrupt",
         { threadId: this.threadId, turnId },
@@ -678,7 +740,7 @@ export class CodexRuntime {
   /**
    * The app-server is gone (exited, failed, broken stream). A turn Codex already
    * accepted would otherwise wait forever for a `turn/completed` that can never
-   * arrive, so report it terminal now as a model error. A turn whose
+   * arrive, so record the outcome as unknown. A turn whose
    * `turn/start` is still unanswered is NOT reported here: that RPC rejects, and
    * the rejected `send()` is its caller's terminal signal.
    */
@@ -699,7 +761,7 @@ export class CodexRuntime {
         { type: "error", error: `Codex app-server stopped before the turn finished: ${reason}` },
         sink,
       );
-      this.emitEvent({ type: "turn_complete", reason: "model_error" }, sink);
+      this.emitEvent({ type: "turn_complete", reason: "replay_incomplete" }, sink);
     }
     turn.resolve();
   }
@@ -759,19 +821,38 @@ export class CodexRuntime {
     try {
       // One bounded page. Older servers may reject this experimental read; the
       // original completion remains authoritative even when the request times out.
-      const result = objectOf(await this.client.request("thread/backgroundTerminals/list", { threadId, limit: 16 }, 400));
+      const result = objectOf(
+        await this.client.request("thread/backgroundTerminals/list", { threadId, limit: 16 }, 400),
+      );
       if (this.activeTurn !== turn || !Array.isArray(result?.data)) return;
       const terminals = result.data.slice(0, 16).flatMap((row) => {
         const terminal = objectOf(row);
-        if (typeof terminal?.processId !== "string" || !/^[a-zA-Z0-9._:-]{1,128}$/.test(terminal.processId)) return [];
+        if (
+          typeof terminal?.processId !== "string" ||
+          !/^[a-zA-Z0-9._:-]{1,128}$/.test(terminal.processId)
+        )
+          return [];
         const pid = terminal.osPid;
-        return [{ processId: terminal.processId,
-          ...(typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 ? { pid } : {}) }];
+        return [
+          {
+            processId: terminal.processId,
+            ...(typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 ? { pid } : {}),
+          },
+        ];
       });
-      if (terminals.length) this.emitEvent({ type: "runtime_background_terminals", terminals,
-        hasMore: result.data.length > 16 || typeof result.nextCursor === "string" }, turn.onEvent ?? this.hooks.onEvent);
+      if (terminals.length)
+        this.emitEvent(
+          {
+            type: "runtime_background_terminals",
+            terminals,
+            hasMore: result.data.length > 16 || typeof result.nextCursor === "string",
+          },
+          turn.onEvent ?? this.hooks.onEvent,
+        );
     } catch {
-      this.log("runtime.background_terminals_unavailable", { businessSessionId: this.options.businessSessionId });
+      this.log("runtime.background_terminals_unavailable", {
+        businessSessionId: this.options.businessSessionId,
+      });
     } finally {
       this.publishCompletedTurn(turn);
     }

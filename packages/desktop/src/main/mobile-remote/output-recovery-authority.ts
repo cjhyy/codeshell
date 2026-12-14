@@ -43,8 +43,8 @@ export function mobileNewSessionAuthority(cwd: string, projectId?: string | null
 }
 
 /** Re-resolve mounted project authority for every page; no worker or runtime is started. */
-export async function mobileSessionCommandAuthority(sessionId: string) {
-  return sessionAuthority(sessionId, false);
+export async function mobileSessionCommandAuthority(sessionId: string, requireUnarchived = false) {
+  return sessionAuthority(sessionId, false, requireUnarchived);
 }
 
 /**
@@ -56,8 +56,9 @@ export async function mobileSessionReadAuthority(sessionId: string) {
   return sessionAuthority(sessionId, true);
 }
 
-async function sessionAuthority(sessionId: string, readsMimi: boolean) {
-  const refused = (state: { kind?: string } | undefined) => state?.kind === "pet" && !readsMimi;
+async function sessionAuthority(sessionId: string, readsMimi: boolean, requireUnarchived = false) {
+  const refused = (state: { kind?: string; archivedAt?: number } | undefined) =>
+    (state?.kind === "pet" && !readsMimi) || (requireUnarchived && state?.archivedAt !== undefined);
   assertDesktopSessionId(sessionId);
   const directory = lstatSync(join(sessionsRoot(), sessionId));
   if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error("invalid Session");

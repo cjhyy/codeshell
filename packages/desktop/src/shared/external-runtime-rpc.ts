@@ -4,6 +4,8 @@ export function externalRuntimeRpcRoute(method: string) {
   switch (method) {
     case "ensure":
     case "ensureContinuation":
+    case "lookupSubmission":
+    case "prepareSubmission":
     case "send":
     case "interrupt":
     case "stop":
@@ -46,6 +48,14 @@ export const externalRendererMethods = [
   "external/yieldGoal",
   "external/stop",
 ] as const;
+export const EXTERNAL_RUNTIME_TARGET_CHANGED = "EXTERNAL_RUNTIME_TARGET_CHANGED";
+export const EXTERNAL_RUNTIME_SUBMISSION_STOPPED = "EXTERNAL_RUNTIME_SUBMISSION_STOPPED";
+
+export function externalTargetChanged() {
+  return Object.assign(new Error("External runtime target changed before its queued turn"), {
+    code: EXTERNAL_RUNTIME_TARGET_CHANGED,
+  });
+}
 export type ExternalRendererMethod = (typeof externalRendererMethods)[number];
 export type ExternalWorkbenchMethod =
   | ExternalRendererMethod

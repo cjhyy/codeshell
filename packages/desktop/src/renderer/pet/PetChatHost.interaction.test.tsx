@@ -1,12 +1,32 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import type { PetApi, PetChatEvent, PetCommand } from "../../preload/pet-api";
-import type { MimiChatAddedEntry, MimiChatLine } from "../../shared/mimi-chat";
+import {
+  createPetApi,
+  type PetApi,
+  type PetChatEvent,
+  type PetCommand,
+} from "../../preload/pet-api";
+import { HostedMimiChat } from "../../host/composition/mimi-chat";
+import { HostedMimiDispatch } from "../../host/composition/mimi-dispatch";
+import { hostedMimiSessionDirectory } from "../../host/composition/mimi-session-directory-host";
+import { connectMimiChatBroadcast } from "../../main/pet/mimi-chat-broadcast";
+import { PetDispatchService, type PetDispatchCommand } from "../../main/pet/pet-dispatch-service";
+import { registerPetIpc } from "../../main/pet/pet-ipc";
+import { mimiChatEntryFromAdd, normalizeMimiChatEntryInput } from "../../shared/mimi-chat";
+import { projectDiskSessionState } from "../../../../server/src/disk-session-list";
+import type {
+  MimiChatAddedEntry,
+  MimiChatChange,
+  MimiChatEntry,
+  MimiChatLine,
+} from "../../shared/mimi-chat";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
+import { DialogProvider } from "../ui/DialogProvider";
 import { PetChatHost } from "./PetChatHost";
 import { PetDesktopWindow } from "./PetDesktopWindow";
 import { PetStateProvider, usePetState } from "./PetStateProvider";
+import { PetWorldPane } from "./PetWorldPane";
 
 function elements(node: Node, tagName: string): HTMLElement[] {
   return [
@@ -28,7 +48,9 @@ function renderedText(node: Node): string {
 }
 
 let lineSeq = 0;
-function add(fields: Partial<MimiChatAddedEntry> & Pick<MimiChatAddedEntry, "id">): MimiChatLine {
+function add(
+  fields: Partial<MimiChatAddedEntry> & Pick<MimiChatAddedEntry, "id">,
+): Extract<MimiChatLine, { op: "add" }> {
   lineSeq += 1;
   return {
     seq: lineSeq,
@@ -130,16 +152,30 @@ describe("Mimi chat interactions", () => {
   const push = (...lines: MimiChatLine[]) =>
     chatListener?.({ kind: "chat-lines", petSessionId: "pet-input-test", lines });
 
-  async function mount(surface: "host" | "widget", onOpenSession = (_request: unknown) => {}) {
+  async function mount(
+    surface: "host" | "widget" | "workbench",
+    onOpenSession = (_request: unknown) => {},
+  ) {
     function Consumer() {
       latest = usePetState();
-      return surface === "host" ? (
-        <PetChatHost
-          defaultProjectPath={null}
-          defaultModelKey={null}
-          modelOptions={[]}
-          onOpenSession={onOpenSession}
-        />
+      return surface !== "widget" ? (
+        <>
+          {surface === "workbench" && (
+            <DialogProvider>
+              <PetWorldPane
+                projection={latest.state.projection}
+                status={latest.state.status}
+                now={2}
+              />
+            </DialogProvider>
+          )}
+          <PetChatHost
+            defaultProjectPath={null}
+            defaultModelKey={null}
+            modelOptions={[]}
+            onOpenSession={onOpenSession}
+          />
+        </>
       ) : (
         <PetDesktopWindow />
       );
@@ -160,6 +196,692 @@ describe("Mimi chat interactions", () => {
       await act(async () => propsOf(toggle).onKeyDown(enterEvent()));
     }
   }
+
+  test("workbench Ask Mimi keeps the draft and sends only selected source identities once", async () => {
+    const getSnapshot = api.getSnapshot;
+    let shownChat = "pet-input-test";
+    api.readChat = async () => ({ petSessionId: shownChat, entries: [], hasMore: false });
+    api.getSnapshot = async () => ({
+      ...(await getSnapshot()),
+      sessions: ["same", "extra", "over"].map((agentSessionId) => ({
+        agentSessionId,
+        title: "原生标题",
+        runState: "dormant",
+        queueDepth: 0,
+        pendingDecisionCount: 0,
+        lastActivityAt: 1,
+        freshness: { source: "disk", workerState: "reclaimed", observedAt: 1 },
+      })),
+    });
+    api.getRecentSessions = async () => ({
+      refreshedAt: 2,
+      sinceDays: 1,
+      sources: { claude: { enabled: true }, codex: { enabled: true } },
+      sessions: (["claude", "codex"] as const).map((source) => ({
+        source,
+        sessionId: "same",
+        cwd: "/synthetic/private-cwd",
+        title: "外部标题",
+        lastActiveAt: 1,
+      })),
+    });
+    api.getDismissedWorkItemIds = async () => ({ dismissedIds: [], revision: 0 });
+    api.onDismissedWorkItemIdsChanged = () => () => {};
+    const dispatch = api.dispatch;
+    api.dispatch = async (command) => {
+      if (command.type === "chat" && command.recentSessions) {
+        sent.push(command);
+        return {
+          ok: true,
+          type: "chat",
+          petSessionId: "pet-input-test",
+          result: { reason: "completed" },
+          referenceStatus: { unavailable: 1, partial: 1, truncated: 1 },
+        };
+      }
+      return dispatch(command);
+    };
+    await mount("workbench");
+    const input = elements(container, "TEXTAREA")[0]!;
+    let focused = false;
+    input.focus = () => {
+      focused = true;
+    };
+    const click = async (attr: string, value: string) => {
+      const button = elements(container, "BUTTON").find(
+        (node) => node.getAttribute(attr) === value,
+      );
+      expect(button).toBeDefined();
+      await act(async () => {
+        propsOf(button!).onClick();
+        await flushMicrotasks();
+      });
+    };
+    await act(async () => propsOf(input).onChange({ target: { value: "我的原稿" } }));
+    await click("data-pet-rail-view", "recent");
+    await click("data-pet-recent-ask", "codeshell:same");
+    expect(focused).toBe(true);
+    expect(latest.state.chatReferences).toHaveLength(1);
+    await click("data-pet-recent-ask", "claude:same");
+    await click("data-pet-recent-ask", "claude:same");
+    await click("data-pet-recent-ask", "codex:same");
+    await click("data-pet-recent-ask", "codeshell:extra");
+    await click("data-pet-recent-ask", "codeshell:over");
+    expect(latest.state.chatReferences).toHaveLength(4);
+    expect(renderedText(container)).toContain("每条消息最多引用 4 个会话");
+    expect(propsOf(input).value).toBe("我的原稿");
+    expect(sent).toEqual([]);
+    await click("data-pet-remove-reference", "claude:same");
+    await click("data-pet-remove-reference", "codeshell:extra");
+    await act(async () => {
+      propsOf(input).onKeyDown(enterEvent());
+      await flushMicrotasks();
+    });
+    expect(sent).toEqual([
+      expect.objectContaining({
+        message: "我的原稿",
+        recentSessions: {
+          petSessionId: "pet-input-test",
+          references: [
+            { source: "codeshell", sessionId: "same" },
+            { source: "codex", sessionId: "same" },
+          ],
+        },
+      }),
+    ]);
+    expect(renderedText(container)).toContain("1 个会话无法读取");
+    expect(renderedText(container)).toContain("1 个会话只有部分可读内容");
+    expect(renderedText(container)).toContain("1 个会话的摘录已缩短");
+    await act(async () => {
+      propsOf(input).onChange({ target: { value: "下一轮" } });
+    });
+    await act(async () => {
+      propsOf(input).onKeyDown(enterEvent());
+      await flushMicrotasks();
+    });
+    expect(sent[1]?.message).toBe("下一轮");
+    expect(sent[1]?.recentSessions).toBeUndefined();
+    await click("data-pet-recent-ask", "codeshell:same");
+    await act(async () => {
+      propsOf(input).onChange({ target: { value: "换会话前写的草稿" } });
+      shownChat = "replacement-mimi";
+      chatListener?.({ kind: "chat-lines", petSessionId: shownChat, lines: [] });
+      await flushMicrotasks();
+    });
+    expect(latest.state.chatReferences).toEqual([]);
+    expect(propsOf(input).value).toBe("换会话前写的草稿");
+    expect(renderedText(container)).toContain("已切换 Mimi 会话");
+    expect(sent).toHaveLength(2);
+  });
+
+  async function referenceJourney(
+    mode: string,
+    publication: "empty" | "nonempty" | "broadcast" = "empty",
+  ) {
+    const sessionId = "pet-input-test";
+    const commands: Array<Extract<PetCommand, { type: "chat" }>> = [];
+    const reads: string[] = [];
+    const runs: Record<string, any>[] = [];
+    const rows: MimiChatEntry[] = [];
+    const history = new Map([[sessionId, rows]]);
+    const channels = new Map<string, (event: unknown, value: unknown) => void>();
+    const changes = new Set<(change: MimiChatChange) => void>();
+    const route: string[][] = [];
+    const disconnect = connectMimiChatBroadcast(changes, {
+      windows: () => [
+        {
+          isDestroyed: () => false,
+          webContents: {
+            send: (channel, payload) => {
+              route.push(["broadcast", (payload as MimiChatChange).petSessionId]);
+              channels.get(channel)?.({}, structuredClone(payload));
+            },
+          },
+        },
+      ],
+    });
+    const readEntered = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    const lateReply = Promise.withResolvers<void>();
+    const replyHeld = Promise.withResolvers<void>();
+    let current = sessionId;
+    let attempts = 0;
+    let allowClaude = true;
+    let holdReply = mode === "out-of-order";
+    let holdPage: Promise<void> | undefined;
+    const catalog = ["synthetic.v1", "same"].map((id) =>
+      projectDiskSessionState(id, 1, { origin: "desktop", parentSessionId: null, title: id }),
+    );
+    const list = async ({ sessionId }: { sessionId?: string }) => ({
+      sessions: catalog.filter((row) => !sessionId || row.id === sessionId),
+      nextCursor: null,
+    });
+    const snapshot = await api.getSnapshot();
+    const aggregator = {
+      getSnapshot: () => ({
+        ...snapshot,
+        sessions: catalog.map((row) => ({
+          agentSessionId: row.id,
+          title: row.title ?? row.id,
+          runState: "dormant" as const,
+          queueDepth: 0,
+          pendingDecisionCount: 0,
+          lastActivityAt: 1,
+          freshness: { source: "disk" as const, workerState: "reclaimed" as const, observedAt: 1 },
+        })),
+      }),
+      resolveNavigation: async () => ({ status: "not-found" as const }),
+      subscribe: () => () => {},
+    };
+    api.getSnapshot = async () => aggregator.getSnapshot();
+    const readPage = async () => {
+      const page = {
+        petSessionId: current,
+        entries: [...(history.get(current) ?? [])],
+        hasMore: false,
+      };
+      route.push(["page", current]);
+      const pendingPage = holdPage;
+      holdPage = undefined;
+      await pendingPage;
+      return page;
+    };
+    api.readChat = readPage;
+    api.getRecentSessions = async () => ({
+      refreshedAt: 2,
+      sinceDays: 1,
+      sources: { claude: { enabled: true }, codex: { enabled: true } },
+      sessions: (["claude", "codex"] as const).map((source) => ({
+        source,
+        sessionId: "same",
+        title: source,
+        cwd: "/synthetic/private",
+        lastActiveAt: 1,
+      })),
+    });
+    api.getDismissedWorkItemIds = async () => ({ dismissedIds: [], revision: 0 });
+    api.onDismissedWorkItemIdsChanged = () => () => {};
+    const manager = new PetDispatchService({
+      metadata: { ensure: async () => ({ petSessionId: current }) },
+      aggregator,
+      hostCwd: "/synthetic",
+      sessionsDirectory: hostedMimiSessionDirectory(list, async ({ query }) => {
+        if (query.action !== "describe") throw Error("unexpected discovery");
+        reads.push(query.session_id);
+        const source =
+          query.session_id === "cc:same"
+            ? "claude"
+            : query.session_id === "codex:same"
+              ? "codex"
+              : "codeshell";
+        if (source === "claude" && mode.startsWith("delayed")) {
+          readEntered.resolve();
+          await releaseRead.promise;
+          return { action: "describe", session: null };
+        }
+        if (source === "claude" && (!allowClaude || mode === "out-of-order"))
+          return { action: "describe", session: null };
+        return {
+          action: "describe",
+          session: {
+            source,
+            sessionId: "same",
+            title: source,
+            cwd: "/synthetic/private",
+            updatedAt: 1,
+            availability: "readable",
+            initialRequest:
+              mode === "out-of-order" ? null : { text: "FIRST-" + source, truncated: false },
+            latestRequest: null,
+            latestResult: { text: "SECRET-" + source, truncated: mode === "out-of-order" },
+            openSteps: null,
+          },
+        };
+      }),
+      worker: {
+        requestWorker: async (method, params) => {
+          expect(method).toBe("agent/run");
+          runs.push(params);
+          return mode === "accepted-failure" && runs.length === 1
+            ? { ok: false, message: "synthetic refusal" }
+            : { ok: true, result: { reason: "completed", text: "done" } };
+        },
+      },
+    });
+    // Exercise the admission and failure-row methods with in-memory writes.
+    const hostChat = Object.create(HostedMimiChat.prototype) as HostedMimiChat;
+    Object.assign(hostChat, {
+      deps: { changed: (change: MimiChatChange) => changes.forEach((notify) => notify(change)) },
+    });
+    const publish = (id: string, lines: MimiChatLine[]) => {
+      if (publication === "broadcast") hostChat["publish"](id, { lines });
+      else chatListener?.({ kind: "chat-lines", petSessionId: id, lines });
+    };
+    const remember = (id: string, line: ReturnType<typeof add>) => {
+      const entries = history.get(id) ?? [];
+      entries.push(mimiChatEntryFromAdd(line));
+      history.set(id, entries);
+    };
+    const write = (entry: unknown) => {
+      const line = add(normalizeMimiChatEntryInput(entry)!);
+      remember(current, line);
+      publish(current, [line]);
+    };
+    Object.assign(hostChat, { appendQuietly: async (entries: object[]) => entries.forEach(write) });
+    const host = Object.create(HostedMimiDispatch.prototype) as HostedMimiDispatch;
+    Object.assign(host, {
+      replies: {
+        chat: {
+          owner: hostChat.owner.bind(hostChat),
+          finishTurn: async (end: Parameters<HostedMimiChat["finishTurn"]>[0]) => {
+            if ("ok" in end.result && end.result.ok) return;
+            for (const entry of await hostChat["turnRows"](end)) write(entry);
+          },
+        },
+      },
+    });
+    const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+    const unregister = registerPetIpc({
+      ipcMain: {
+        handle: (channel, handler) => handlers.set(channel, handler),
+        removeHandler: (channel) => handlers.delete(channel),
+      },
+      aggregator,
+      windows: () => [],
+      chat: { read: readPage },
+      dispatcher: {
+        dispatch: (command: PetDispatchCommand) =>
+          command.type === "chat"
+            ? host["desktopTurn"](manager, command)
+            : manager.dispatch(command),
+      },
+    });
+    const wire = createPetApi({
+      invoke: async (channel, payload) => {
+        if (payload?.type === "chat") commands.push(structuredClone(payload));
+        return structuredClone(await handlers.get(channel)!({}, structuredClone(payload)));
+      },
+      on: (channel: string, handler: (event: unknown, value: unknown) => void) =>
+        channels.set(channel, handler),
+      send() {},
+      removeListener: (channel: string) => channels.delete(channel),
+    } as never);
+    if (publication === "broadcast") {
+      api.readChat = wire.readChat;
+      api.onChatEvent = wire.onChatEvent;
+    }
+    const standard = api.dispatch;
+    api.dispatch = async (command) => {
+      if (command.type === "get_global_status") {
+        route.push(["global", current]);
+        return wire.dispatch(command);
+      }
+      if (command.type !== "chat") return standard(command);
+      sent.push(command);
+      const attempt = ++attempts;
+      if (mode === "offline" && attempt === 1) throw Error("not admitted");
+      const answer = await wire.dispatch(command);
+      if (holdReply) {
+        holdReply = false;
+        replyHeld.resolve();
+        await lateReply.promise;
+      }
+      return answer;
+    };
+    await mount("workbench");
+    const input = elements(container, "TEXTAREA")[0]!;
+    input.focus = () => {};
+    const click = async (name: string | null, key: string) => {
+      const button = elements(container, "BUTTON").find((node) =>
+        name ? node.getAttribute(name) === key : renderedText(node) === key,
+      );
+      expect(button).toBeDefined();
+      await act(async () => {
+        propsOf(button!).onClick();
+        await flushMicrotasks();
+      });
+    };
+    await click("data-pet-rail-view", "recent");
+    return {
+      commands,
+      reads,
+      runs,
+      rows,
+      route,
+      manager,
+      dispose: () => {
+        disconnect();
+        unregister();
+      },
+      wire,
+      readEntered,
+      releaseRead,
+      replyHeld,
+      lateReply,
+      revokeClaude: () => {
+        allowClaude = false;
+      },
+      holdNextReply: () => {
+        holdReply = true;
+      },
+      switchTo: (id: string, until?: Promise<void>, oldMessageId?: string) =>
+        act(async () => {
+          current = id;
+          holdPage = until;
+          const lines =
+            publication === "empty" ? [] : [add({ id: "seed", text: "new conversation" })];
+          if (oldMessageId)
+            lines.push(
+              add({
+                id: oldMessageId,
+                who: "you",
+                from: "desktop",
+                text: "old question",
+                hadSessionReferences: true,
+              }),
+              add({
+                id: "error:" + oldMessageId,
+                who: "system",
+                answers: oldMessageId,
+                text: "old failure",
+                error: "worker-error",
+              }),
+            );
+          for (const line of lines) remember(id, line);
+          publish(id, lines);
+          await flushMicrotasks();
+        }),
+      draft: (text: string) =>
+        act(async () => propsOf(input).onChange({ target: { value: text } })),
+      send: () =>
+        act(async () => {
+          propsOf(input).onKeyDown(enterEvent());
+          await flushMicrotasks();
+        }),
+      ask: (key: string) => click("data-pet-recent-ask", key),
+      click: (text: string) => click(null, text),
+      owner: (index: number) =>
+        elements(container, "DIV").find(
+          (node) => node.getAttribute("id") === "pet-chat-origin-" + sent[index]?.clientMessageId,
+        )!,
+    };
+  }
+
+  test("reference journey keeps same-ID origins separate, handles old dotted IDs, and clears the next request", async () => {
+    const h = await referenceJourney("mixed");
+    try {
+      await h.draft("compare");
+      for (const key of ["codeshell:synthetic.v1", "codeshell:same", "claude:same", "codex:same"])
+        await h.ask(key);
+      expect(h.commands).toEqual([]);
+      await h.send();
+      expect(h.commands[0]?.recentSessions?.references).toHaveLength(4);
+      expect(JSON.stringify(h.commands)).not.toContain("title");
+      expect([...h.reads].sort()).toEqual(["cc:same", "codex:same", "cs:same"]);
+      const rows = JSON.parse(h.runs[0]?.profileParams.sessionReferenceContext).sessions;
+      expect(rows.map((row) => [row.id, row.availability])).toEqual([
+        ["cs:synthetic.v1", "unavailable"],
+        ["cs:same", "readable"],
+        ["cc:same", "readable"],
+        ["codex:same", "readable"],
+      ]);
+      expect(h.runs[0]?.task).toBe("compare");
+      expect(renderedText(container)).toContain("1 个会话无法读取");
+      expect(renderedText(container)).not.toContain("SECRET-");
+      expect(JSON.stringify(h.rows)).not.toContain("SECRET-");
+      await h.draft("plain");
+      await h.send();
+      expect(h.runs[1]?.profileParams.sessionReferenceContext).toBeUndefined();
+      expect(h.reads).toHaveLength(3);
+      await h.switchTo("other-mimi");
+      expect(await h.wire.dispatch(h.commands[0]!)).toMatchObject({
+        ok: false,
+        code: "invalid-command",
+      });
+      expect(h.rows).toHaveLength(2);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test.each(["offline", "accepted-failure"])(
+    "%s retry preserves references and leaves the Codex draft alone",
+    async (mode) => {
+      const h = await referenceJourney(mode);
+      try {
+        await h.draft("what changed?");
+        await h.ask("claude:same");
+        await h.send();
+        await h.draft("next draft");
+        await h.ask("codex:same");
+        h.revokeClaude();
+        await h.click(mode === "offline" ? "重新发送" : "再发一次");
+        expect(sent).toHaveLength(2);
+        expect(sent[1]?.message).toBe(sent[0]?.message);
+        expect(latest.state.chatDraft).toBe("next draft");
+        expect(latest.state.chatReferences[0]?.source).toBe("codex");
+        expect(sent[1]?.clientMessageId === sent[0]?.clientMessageId).toBe(mode === "offline");
+        expect(sent[1]?.recentSessions).toEqual(sent[0]?.recentSessions);
+        expect(h.reads).toEqual(mode === "offline" ? ["cc:same"] : ["cc:same", "cc:same"]);
+        expect(JSON.stringify(h.runs.at(-1))).not.toContain("SECRET-claude");
+        expect(h.runs.at(-1)?.profileParams.sessionReferenceContext).toContain("unavailable");
+        expect(JSON.stringify(h.rows)).not.toMatch(/SECRET-|\/synthetic\/private|"references":/);
+      } finally {
+        h.dispose();
+      }
+    },
+  );
+
+  test.each(["offline", "accepted-failure"])(
+    "%s retry uses the newly displayed Mimi chat after a live switch",
+    async (mode) => {
+      const h = await referenceJourney(mode, "broadcast");
+      try {
+        const next = "pet-next-test";
+        await h.switchTo(next);
+        expect(h.route).toEqual([
+          ["page", "pet-input-test"],
+          ["global", "pet-input-test"],
+          ["broadcast", next],
+          ["page", next],
+        ]);
+        expect(latest.petSessionId).toBe("pet-input-test");
+        expect(latest.state.chatReferenceSessionId).toBe(next);
+        expect(await h.manager.getSessionId()).toBe(next);
+        expect(renderedText(container)).toContain("new conversation");
+        await h.draft("inspect");
+        await h.ask("claude:same");
+        await h.send();
+        expect(sent[0]?.recentSessions).toEqual({
+          petSessionId: next,
+          references: [{ source: "claude", sessionId: "same" }],
+        });
+        expect(
+          latest.state.chatReferenceInputs.get(next)?.get(sent[0]!.clientMessageId!)?.selection,
+        ).toEqual(sent[0]?.recentSessions);
+        await h.draft("next pending");
+        await h.ask("codex:same");
+        h.revokeClaude();
+        await h.click(mode === "offline" ? "重新发送" : "再发一次");
+        expect(sent).toHaveLength(2);
+        expect(sent[1]?.message).toBe(sent[0]?.message);
+        expect(sent[1]?.recentSessions).toEqual(sent[0]?.recentSessions);
+        expect(sent[1]?.clientMessageId === sent[0]?.clientMessageId).toBe(mode === "offline");
+        expect(h.commands).toEqual(mode === "offline" ? [sent[1]!] : sent);
+        expect(h.reads).toEqual(mode === "offline" ? ["cc:same"] : ["cc:same", "cc:same"]);
+        expect(h.runs.at(-1)?.profileParams.sessionReferenceContext).toContain("unavailable");
+        expect(JSON.stringify(h.runs.at(-1))).not.toContain("SECRET-claude");
+        expect(renderedText(h.owner(1))).toContain("1 个会话无法读取");
+        expect(latest.state.chatDraft).toBe("next pending");
+        expect(latest.state.chatReferences.map(({ source }) => source)).toEqual(["codex"]);
+      } finally {
+        h.dispose();
+      }
+    },
+  );
+
+  test.each(["offline", "accepted-failure"])(
+    "%s retry waits for the replacement chat and rejects same-ID rows from another chat",
+    async (mode) => {
+      const h = await referenceJourney(mode, "broadcast");
+      const page = Promise.withResolvers<void>();
+      try {
+        await h.switchTo("pet-next-test");
+        await h.draft("question in Y");
+        await h.ask("claude:same");
+        await h.send();
+        const label = mode === "offline" ? "重新发送" : "再发一次";
+        await h.switchTo("pet-third-test", page.promise, sent[0]?.clientMessageId);
+        expect(latest.state.chatReferenceSessionId).toBe("pet-next-test");
+        const originalCommands = h.commands.length;
+        await h.click(label);
+        expect(sent).toHaveLength(1);
+        expect(h.commands).toHaveLength(originalCommands);
+        await act(async () => {
+          page.resolve();
+          await flushMicrotasks();
+        });
+        expect(latest.state.chatReferenceSessionId).toBe("pet-third-test");
+        expect(renderedText(container)).toContain("old question");
+        expect(renderedText(container)).toContain("请重新选择原消息引用的会话");
+        expect(elements(container, "BUTTON").some((button) => renderedText(button) === label)).toBe(
+          false,
+        );
+        await h.switchTo("pet-input-test");
+        expect(elements(container, "BUTTON").some((button) => renderedText(button) === label)).toBe(
+          false,
+        );
+        await h.switchTo("pet-next-test");
+        await h.click(label);
+        expect(sent).toHaveLength(2);
+        expect(sent[1]?.recentSessions).toEqual(sent[0]?.recentSessions);
+      } finally {
+        page.resolve();
+        h.dispose();
+      }
+    },
+  );
+
+  test("late feedback for the switched-to chat stays off a same-ID historical row", async () => {
+    const h = await referenceJourney("accepted-failure", "broadcast");
+    try {
+      await h.switchTo("pet-next-test");
+      h.revokeClaude();
+      h.holdNextReply();
+      await h.draft("question in Y");
+      await h.ask("claude:same");
+      await h.send();
+      await h.replyHeld.promise;
+      await h.switchTo("pet-input-test", undefined, sent[0]?.clientMessageId);
+      await act(async () => {
+        h.lateReply.resolve();
+        await flushMicrotasks();
+      });
+      expect(renderedText(container)).not.toContain("1 个会话无法读取");
+      expect(renderedText(container)).toContain("请重新选择原消息引用的会话");
+      await h.switchTo("pet-next-test");
+      expect(renderedText(h.owner(0))).toContain("1 个会话无法读取");
+      await h.click("再发一次");
+      expect(h.commands.map((command) => command.recentSessions)).toEqual([
+        sent[0]?.recentSessions,
+        sent[0]?.recentSessions,
+      ]);
+    } finally {
+      h.lateReply.resolve();
+      h.dispose();
+    }
+  });
+
+  test.each(["delayed-text", "delayed", "delayed-send"])(
+    "%s keeps the unreadable result on the original question",
+    async (mode) => {
+      const h = await referenceJourney(mode);
+      try {
+        await h.draft("one");
+        await h.ask("claude:same");
+        await h.send();
+        await h.readEntered.promise;
+        await h.draft("two");
+        if (mode === "delayed") await h.ask("codex:same");
+        if (mode === "delayed-send") await h.send();
+        await act(async () => {
+          h.releaseRead.resolve();
+          await flushMicrotasks();
+        });
+        expect(h.reads).toEqual(["cc:same"]);
+        expect(h.runs[0]?.task).toBe("one");
+        expect(h.runs[0]?.profileParams.sessionReferenceContext).toContain("unavailable");
+        expect(latest.state.chatDraft).toBe(mode === "delayed-send" ? "" : "two");
+        if (mode === "delayed") expect(latest.state.chatReferences[0]?.source).toBe("codex");
+        if (mode === "delayed-send")
+          expect(h.runs[1]?.profileParams.sessionReferenceContext).toBeUndefined();
+        expect(renderedText(container)).toContain("1 个会话无法读取");
+      } finally {
+        h.dispose();
+      }
+    },
+  );
+
+  test("out-of-order reference feedback stays with each message across a session switch", async () => {
+    const h = await referenceJourney("out-of-order");
+    try {
+      await h.draft("one");
+      await h.ask("claude:same");
+      await h.send();
+      await h.replyHeld.promise;
+      await h.draft("two");
+      await h.ask("codex:same");
+      await h.send();
+      await h.switchTo("other-mimi");
+      await h.draft("other draft");
+      await act(async () => {
+        h.lateReply.resolve();
+        await flushMicrotasks();
+      });
+      expect(renderedText(container)).not.toContain("1 个会话无法读取");
+      expect(renderedText(container)).not.toContain("1 个会话只有部分可读内容");
+      expect(latest.state.chatDraft).toBe("other draft");
+      await h.switchTo("pet-input-test");
+      expect(renderedText(h.owner(0))).toContain("1 个会话无法读取");
+      expect(renderedText(h.owner(0))).not.toContain("1 个会话只有部分可读内容");
+      expect(renderedText(h.owner(1))).toContain("1 个会话只有部分可读内容");
+      expect(renderedText(h.owner(1))).toContain("1 个会话的摘录已缩短");
+      expect(latest.state.chatDraft).toBe("other draft");
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test.each(["referenced", "plain"])(
+    "reloaded %s failure only retries when it can recover the original selection",
+    async (kind) => {
+      const h = await referenceJourney("accepted-failure");
+      try {
+        await h.draft("original question");
+        if (kind === "referenced") await h.ask("claude:same");
+        await h.send();
+        if (kind === "referenced")
+          expect(h.rows[0]).toMatchObject({
+            hadSessionReferences: true,
+            text: "original question",
+          });
+        await act(async () => root.unmount());
+        root = createRoot(container);
+        await mount("workbench");
+        if (kind === "referenced") {
+          expect(renderedText(container)).toContain("请重新选择原消息引用的会话");
+          expect(sent).toHaveLength(1);
+        } else {
+          await h.click("再发一次");
+          expect(sent).toHaveLength(2);
+          expect(sent[1]?.message).toBe("original question");
+          expect(sent[1]?.recentSessions).toBeUndefined();
+        }
+      } finally {
+        h.dispose();
+      }
+    },
+  );
 
   test("keeps Chinese candidate confirmation in the main draft and submits the confirmed text once", async () => {
     await mount("host");
@@ -333,7 +1055,7 @@ describe("Mimi chat interactions", () => {
     expect(propsOf(input).value).toBe("New context\n\nMy request");
   });
 
-  test("retains dropped files and failed send intents across settings remounts", async () => {
+  test("retains dropped files and referenced send intents across settings remounts", async () => {
     const originalDispatch = api.dispatch;
     let fail = true;
     api.dispatch = async (command) => {
@@ -350,7 +1072,17 @@ describe("Mimi chat interactions", () => {
     };
     await mount("host");
     const input = elements(container, "TEXTAREA")[0]!;
-    await act(async () => propsOf(input).onChange({ target: { value: "Read the attached spec" } }));
+    await act(async () => {
+      propsOf(input).onChange({ target: { value: "Read the attached spec" } });
+      latest.dispatch({
+        type: "add-chat-reference",
+        reference: {
+          source: "claude",
+          sessionId: "during-retry",
+          title: "Original referenced work",
+        },
+      });
+    });
     const section = elements(container, "SECTION").find(
       (node) => node.getAttribute("data-pet-manager-chat") === "true",
     )!;
@@ -362,6 +1094,7 @@ describe("Mimi chat interactions", () => {
     );
     await mount("host");
     expect(renderedText(container)).toContain("spec.pdf");
+    expect(renderedText(container)).toContain("Original referenced work");
     const remountedInput = elements(container, "TEXTAREA")[0]!;
     expect(propsOf(remountedInput).value).toBe("Read the attached spec");
     await act(async () => {
@@ -377,6 +1110,9 @@ describe("Mimi chat interactions", () => {
       await flushMicrotasks();
     });
     expect(sent).toHaveLength(2);
+    expect(sent[0]!.recentSessions?.references).toEqual([
+      { source: "claude", sessionId: "during-retry" },
+    ]);
     expect(sent[1]).toEqual(sent[0]);
     expect(latest.chatPending.map((send) => send.clientMessageId)).toEqual([
       sent[0]!.clientMessageId,

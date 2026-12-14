@@ -108,6 +108,7 @@ export const messagesNs = {
         resume: "回答问题",
         sending: "正在提交…",
         submitFailed: "回答提交失败，请重试。",
+        answerTooLong: "回答最多可用 {limit} 个 UTF-16 代码单元。请缩短后发送。",
       },
       // per-turn token spend line
       turnUsage: {
@@ -332,6 +333,7 @@ export const messagesNs = {
         resume: "Answer question",
         sending: "Sending…",
         submitFailed: "Your answer could not be sent. Please try again.",
+        answerTooLong: "Shorten your answer to {limit} UTF-16 code units or fewer.",
       },
       turnUsage: {
         summary: "Turn usage",

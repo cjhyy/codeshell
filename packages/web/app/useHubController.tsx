@@ -1,4 +1,6 @@
 import React from "react";
+import type { SessionInputKey, SessionInputReceipt } from "@cjhyy/code-shell-core/session-v2";
+import { SessionV2Reader, type FramedOutputPage, type RecoveredHubInput } from "../src/session-v2.js";
 import {
   defaultWsUrl,
   ProtocolClient,
@@ -19,6 +21,7 @@ import {
   chatFromSnapshot,
   chatFromOutputJournal,
   isNewStreamEvent,
+  isIdentitylessLiveFragment,
   sessionIdFromSearch,
   sessionTitle,
 } from "./chat.js";
@@ -38,6 +41,10 @@ import { SessionDrafts, type SubmittedDraft } from "./drafts.js";
 import { readManagedSessions } from "./HubSessions.js";
 import { HubApprovalCard } from "./HubApprovalCard.js";
 import { captureApiScope, type ApiScope } from "./api-context.js";
+import {
+  applyHubOutput, hubHistoryNote, withHubHistoryPrefix, withRecoveredHubInputs,
+  type HubOutputScope, type HubOutputView,
+} from "./hub-output.js";
 import type { WorkbenchController } from "./workbench-types.js";
 function newSessionId(): string {
   return browserId();
@@ -45,6 +52,58 @@ function newSessionId(): string {
 
 const noop = () => {};
 const checkNoop = async () => {};
+const readOutput = "session-v2/sessions/readOutput";
+const framedOutput = "serve/sessionOutputPage";
+const outputGap = "部分运行记录无法验证，已保留当前可见内容。请修复会话记录后重试。";
+// The Hub answers a running Session only from durable records; it keeps no
+// copy of the live stream, so text streamed before this page opened is absent.
+const liveTailNote =
+  "已显示已保存的记录；本页打开前正在生成、尚未保存的内容暂不可见，运行结束后重新打开可查看完整记录。";
+type HubOutputSelection = {
+  sessionId: string;
+  mode: "checking" | "shared" | "legacy";
+  view?: HubOutputView;
+  recovered?: { scope: HubOutputScope; items: RecoveredHubInput[] };
+};
+type InputSubmission = {
+  clientMessageId: string;
+  draft: SubmittedDraft;
+  scope: ApiScope;
+  accepted: boolean;
+  key?: SessionInputKey;
+};
+
+function currentInputScope(scope: ApiScope): boolean {
+  const current = captureApiScope();
+  return current.projectId === scope.projectId && current.workspace === scope.workspace;
+}
+
+function persistedUserInput(
+  transcript: readonly Record<string, unknown>[],
+  clientMessageId: string,
+): boolean {
+  return transcript.filter((row) => {
+    if (row.type !== "message" || typeof row.id !== "string" || !row.id ||
+        !row.data || typeof row.data !== "object") return false;
+    const data = row.data as Record<string, unknown>;
+    return data.role === "user" && data.clientMessageId === clientMessageId && !data.injected &&
+      data.authority !== "agent" && data.authority !== "system" && data.authority !== "policy" &&
+      (typeof data.content === "string" || Array.isArray(data.content));
+  }).length === 1;
+}
+
+function showsInput(chat: ChatState, inputId: string): boolean {
+  return chat.items.some((item) => item.kind === "user" && item.clientMessageId === inputId);
+}
+
+function showSubmission(chat: ChatState, submission: InputSubmission): ChatState {
+  if (showsInput(chat, submission.clientMessageId)) return chat;
+  const { text, files } = submission.draft.draft;
+  return appendUserMessage(
+    chat, text.trim(), files.map(({ name, mimeType, size }) => ({ name, mime: mimeType, size })),
+    submission.clientMessageId,
+  );
+}
 function isDeferredQuestion(payload: ApprovalRequestPayload): boolean {
   return payload.request.toolName === "__ask_user__" && payload.request.args.asynchronous === true;
 }
@@ -64,6 +123,7 @@ export function useHubController({
   // Late display metadata must not look like a new authority and retire Panels.
   const [projectId] = React.useState(() => (hub ? captureApiScope().projectId : null));
   const clientRef = React.useRef<ProtocolClient | null>(null);
+  const [inputReader] = React.useState(() => new SessionV2Reader(true, true));
   const [connection, setConnection] = React.useState<ConnectionState>("connecting");
   const [sessions, setSessions] = React.useState<SessionSummary[]>([]);
   const sessionsRef = React.useRef<SessionSummary[]>([]);
@@ -110,25 +170,14 @@ export function useHubController({
   const activeStreamCursor = React.useRef<HubStreamCursor | null>(null);
   const activeOutputCursor = React.useRef<string | null>(null);
   const outputRecoveryBlocked = React.useRef(false);
-  const submissions = React.useRef(
-    new Map<
-      string,
-      {
-        clientMessageId: string;
-        draft: SubmittedDraft;
-        accepted: boolean;
-      }
-    >(),
-  );
-  const uncertainSubmissions = React.useRef(
-    new Map<
-      string,
-      {
-        clientMessageId: string;
-        draft: SubmittedDraft;
-      }
-    >(),
-  );
+  const sharedOutput = React.useRef<HubOutputSelection | null>(null);
+  const [historyEarlier, setHistoryEarlier] = React.useState(false);
+  const [historyLoading, setHistoryLoading] = React.useState(false);
+  const [historyError, setHistoryError] = React.useState<string>();
+  const submissions = React.useRef(new Map<string, InputSubmission>());
+  const uncertainSubmissions = React.useRef(new Map<string, InputSubmission>());
+  const verifiedInputs = React.useRef(new Map<string, Map<string, InputSubmission>>());
+  const receiptChecks = React.useRef(new Map<InputSubmission, { client: ProtocolClient; generation: number }>());
   const runPending = React.useRef(new Set<string>());
   const cancelPending = React.useRef(new Set<string>());
   const liveRuns = React.useRef(new Set<string>());
@@ -140,12 +189,18 @@ export function useHubController({
   const uploadScopes = React.useRef(new Map<string, ApiScope>());
   const loadingTranscript = React.useRef<{
     sessionId: string;
+    generation: number;
+    background: boolean;
     events: StreamEventPayload[];
     bytes: number;
     overflow?: boolean;
     latestOutputCursor?: string;
     running?: boolean;
+    refreshOutput?: boolean;
+    reloadAfterRun?: boolean;
   } | null>(null);
+  /** Legacy view showing only durable data while its run's live tail is missing. */
+  const liveTailSession = React.useRef<string | null>(null);
 
   const syncDraft = React.useCallback((sessionId: string) => {
     setDraftsRevision((value) => value + 1);
@@ -234,75 +289,223 @@ export function useHubController({
     }
   }, [reportError, hub]);
 
+  const acceptSubmission = React.useCallback((submission: InputSubmission) => {
+    const id = submission.draft.sessionId;
+    const uncertain = uncertainSubmissions.current.delete(id);
+    // A verified input can arrive before the snapshot currently being loaded.
+    // Keep its local row until history actually includes the same input ID.
+    const verified = verifiedInputs.current.get(id) ?? new Map<string, InputSubmission>();
+    verified.set(submission.clientMessageId, submission);
+    verifiedInputs.current.set(id, verified);
+    confirmSession(id);
+    if (uncertain) setError("", id);
+    if (activeIdRef.current === id) setChat((current) => showSubmission(current, submission));
+    setDraftsRevision((value) => value + 1);
+  }, [confirmSession, setError]);
+
+  const settleReceipt = React.useCallback((submission: InputSubmission, receipt: SessionInputReceipt) => {
+    const id = submission.draft.sessionId;
+    if (receipt.status !== "accepted" && receipt.status !== "rejected") {
+      uncertainSubmissions.current.set(id, submission);
+      setDraftsRevision((value) => value + 1);
+      return;
+    }
+    if (receipt.status === "rejected") {
+      uncertainSubmissions.current.delete(id);
+      restoreSubmission(submission, receipt.message === "upload not found or expired"
+        ? "附件已失效，请移除后重新上传。"
+        : receipt.message);
+      return;
+    }
+    acceptSubmission(submission);
+  }, [acceptSubmission, restoreSubmission]);
+
   const recoverUncertainSubmissions = React.useCallback(async () => {
     const client = clientRef.current;
     if (!client) return;
+    const generation = client.connectionGeneration;
     for (const [sessionId, submission] of uncertainSubmissions.current) {
+      const current = () => mounted.current && client === clientRef.current &&
+        client.connectionGeneration === generation && currentInputScope(submission.scope) &&
+        uncertainSubmissions.current.get(sessionId) === submission;
+      if (!current()) continue;
+      const previous = receiptChecks.current.get(submission);
+      if (previous?.client === client && previous.generation === generation) continue;
+      const check = { client, generation };
+      receiptChecks.current.set(submission, check);
       try {
-        const detail = await client.sessionDetail(sessionId);
-        if (
-          !mounted.current ||
-          client !== clientRef.current ||
-          uncertainSubmissions.current.get(sessionId) !== submission
-        )
-          continue;
-        const restored = chatFromSnapshot(detail.data).chat;
-        const consumed = restored.items.some(
-          (item) => item.kind === "user" && item.clientMessageId === submission.clientMessageId,
-        );
-        if (consumed) {
-          uncertainSubmissions.current.delete(sessionId);
-          setDraftsRevision((value) => value + 1);
-        } else if (!detail.data.running) {
-          uncertainSubmissions.current.delete(sessionId);
-          restoreSubmission(submission);
+        if (hub) {
+          if (!submission.key) continue;
+          const receipt = await inputReader.getInputReceipt(submission.key);
+          if (current() && (receipt.status === "accepted" || receipt.status === "rejected"))
+            settleReceipt(submission, receipt);
+        } else {
+          const { data } = await client.sessionDetail(sessionId);
+          if (current() && data.state.sessionId === sessionId &&
+              persistedUserInput(data.transcript, submission.clientMessageId))
+            acceptSubmission(submission);
         }
-      } catch (cause) {
-        if (
-          !mounted.current ||
-          client !== clientRef.current ||
-          uncertainSubmissions.current.get(sessionId) !== submission
-        )
-          continue;
-        if (
-          cause instanceof ProtocolRequestError &&
-          cause.kind === "response" &&
-          cause.code === -32001 &&
-          cause.message === `Session not found: ${sessionId}`
-        ) {
-          uncertainSubmissions.current.delete(sessionId);
-          restoreSubmission(submission);
-        }
+      } catch {
+        // Keep the original intent when its Host or receipt cannot be verified.
+      } finally {
+        if (receiptChecks.current.get(submission) === check) receiptChecks.current.delete(submission);
       }
     }
-  }, [restoreSubmission]);
+  }, [hub, inputReader, acceptSubmission, settleReceipt]);
+
+  const displayOutput = React.useCallback((chat: ChatState, sessionId: string) => {
+    const recovered = sharedOutput.current;
+    if (recovered?.sessionId === sessionId) {
+      if (recovered.recovered) chat = withRecoveredHubInputs(chat, recovered.recovered.items);
+      if (recovered.view?.historyPrefix) chat = withHubHistoryPrefix(chat, recovered.view.historyPrefix);
+    }
+    const verified = verifiedInputs.current.get(sessionId);
+    if (verified) {
+      for (const [id, submission] of verified) {
+        if (!currentInputScope(submission.scope) || showsInput(chat, id)) verified.delete(id);
+        else chat = showSubmission(chat, submission);
+      }
+      if (!verified.size) verifiedInputs.current.delete(sessionId);
+    }
+    const pending = uncertainSubmissions.current.get(sessionId) ?? submissions.current.get(sessionId);
+    if (pending && currentInputScope(pending.scope)) chat = showSubmission(chat, pending);
+    if (liveRuns.current.has(sessionId) || runPending.current.has(sessionId))
+      chat = { ...chat, run: "running" };
+    setChat((current) => ({ ...chat, title: chat.title ?? current.title }));
+  }, []);
 
   const loadTranscript = React.useCallback(
-    async (sessionId: string) => {
+    async (sessionId: string, background = false, followUp = false): Promise<boolean> => {
       const client = clientRef.current;
       if (!client) return false;
+      const generation = client.connectionGeneration;
+      if (background && loadingTranscript.current?.sessionId === sessionId &&
+          loadingTranscript.current.generation === generation) {
+        loadingTranscript.current.refreshOutput = true;
+        return false;
+      }
+      const scope = captureApiScope();
       const load: {
         sessionId: string;
+        generation: number;
+        background: boolean;
         events: StreamEventPayload[];
         bytes: number;
         overflow?: boolean;
         latestOutputCursor?: string;
         running?: boolean;
+        refreshOutput?: boolean;
+        reloadAfterRun?: boolean;
       } = {
         sessionId,
+        generation,
+        background,
         events: [],
         bytes: 0,
       };
       loadingTranscript.current = load;
-      setLoadingSession(sessionId);
+      if (!background) setLoadingSession(sessionId);
+      const current = () => mounted.current && clientRef.current === client &&
+        client.connectionGeneration === generation && currentInputScope(scope) &&
+        loadingTranscript.current === load && activeIdRef.current === sessionId;
       try {
+        if (hub) {
+          let output = sharedOutput.current;
+          if (output?.sessionId !== sessionId)
+            sharedOutput.current = output = { sessionId, mode: "checking" };
+          // Older Hub releases explicitly lack the shared output method.
+          const hello = await inputReader.initialize().catch((cause: unknown) => {
+            if (output.mode !== "shared" && cause instanceof ProtocolRequestError &&
+                (cause.code === -32601 || cause.code === -32602)) return undefined;
+            throw cause;
+          });
+          if (!current()) return false;
+          const retained = output.view?.scope ?? output.recovered?.scope;
+          if (hello && retained && retained.hostId !== hello.hostId) {
+            output.view = undefined;
+            output.recovered = undefined;
+            setChat(initialChatState());
+            setHistoryEarlier(false);
+          }
+          if (hello?.capabilities.methods.includes(readOutput)) {
+            const target = await (async () => {
+              const result = await inputReader.resolveSession(hello.hostId, sessionId);
+              return result.kind === "legacy" && current()
+                ? inputReader.resolveSession(hello.hostId, sessionId, true)
+                : result;
+            })().catch((cause: unknown) => {
+              if (cause instanceof ProtocolRequestError && cause.code === -32009) return undefined;
+              throw cause;
+            });
+            if (!current()) return false;
+            if (target?.kind !== "legacy") {
+              output.mode = "shared";
+              if (target?.kind !== "v2") {
+                if (!target) setReplayNote("首次消息的送达仍待核对。");
+                return false;
+              }
+              const targetScope = { hostId: hello.hostId, projectId: target.projectId, sessionId };
+              if (retained && (retained.hostId !== hello.hostId || retained.projectId !== target.projectId)) {
+                output.view = undefined;
+                output.recovered = undefined;
+                setChat(initialChatState());
+                setHistoryEarlier(false);
+              }
+              for (let pages = 0; pages < 32; pages++) {
+                const requested = output.view?.progress;
+                const position = requested
+                  ? { after: requested.cursor, through: requested.through }
+                  : { history: {} };
+                const result = await inputReader.readFramedOutput({ ...targetScope, ...position },
+                  (params) => client.request<FramedOutputPage>(framedOutput, params));
+                if (!current() || sharedOutput.current !== output) return false;
+                // An earlier page can extend the same view while this request is in
+                // flight. Keep its committed prefix if the forward boundary still fits.
+                const view = output.view;
+                if (view?.progress.cursor !== requested?.cursor ||
+                    view?.progress.through !== requested?.through) {
+                  load.refreshOutput = true;
+                  return false;
+                }
+                const journal = result.projection.journal;
+                if (journal.status !== "ok") {
+                  const recovery = result.inputRecovery;
+                  if (!view && journal.status === "unavailable" && recovery?.kind === "inputs") {
+                    output.recovered = { scope: targetScope, items: recovery.items };
+                    const chat = { ...initialChatState(), sessionId };
+                    displayOutput(chat, sessionId);
+                  }
+                  const known = !view && journal.status === "unavailable" && recovery?.kind;
+                  setReplayNote(known === "empty" ? null : known === "inputs"
+                    ? recovery?.kind === "inputs" && recovery.partial
+                      ? "部分较早的记录无法核验。已显示可验证的用户消息，暂无可读的运行输出。"
+                      : "已显示已保存的用户消息，暂无可读的运行输出。"
+                    : known === "pending" ? "消息送达仍待核对。"
+                    : known === "rejected" ? "消息未被接纳，暂无运行记录。"
+                    : view ? outputGap : "暂时无法读取已核验的会话记录。");
+                  confirmSession(sessionId);
+                  return known === "inputs" || known === "empty";
+                }
+                output.view = applyHubOutput(view, result);
+                setHistoryEarlier(!!output.view.earlier);
+                setReplayNote(hubHistoryNote(output.view));
+                displayOutput(output.view.chat, sessionId);
+                confirmSession(sessionId);
+                if (journal.complete) return true;
+              }
+              load.refreshOutput = true;
+              return true;
+            }
+          }
+          if (output.mode === "shared") {
+            setReplayNote(outputGap);
+            return false;
+          }
+          output.mode = "legacy";
+        }
         const detail = await client.sessionDetail(sessionId, true);
-        if (
-          !mounted.current ||
-          loadingTranscript.current !== load ||
-          activeIdRef.current !== sessionId
-        )
-          return false;
+        const responseId = detail.data.state.sessionId;
+        if (!current() || (typeof responseId === "string" && responseId !== sessionId)) return false;
         let latestRunning = load.running ?? detail.data.running;
         if (latestRunning) liveRuns.current.add(sessionId);
         else if (latestRunning === false) liveRuns.current.delete(sessionId);
@@ -319,10 +522,7 @@ export function useHubController({
             detail.data.outputCoverage
               ? async () => (await client.outputCoverage(sessionId)).data
               : undefined,
-            () =>
-              mounted.current &&
-              loadingTranscript.current === load &&
-              activeIdRef.current === sessionId,
+            current,
           );
           if (durable) {
             durableChat = durable.chat;
@@ -340,12 +540,7 @@ export function useHubController({
             cause.message === "Unknown query type: output_journal"
           );
         }
-        if (
-          !mounted.current ||
-          loadingTranscript.current !== load ||
-          activeIdRef.current !== sessionId
-        )
-          return false;
+        if (!current()) return false;
         // Live notifications keep arriving while the durable query is pending.
         // Fold the final buffer only after that asynchronous recovery completes.
         const snapshot = chatFromSnapshot(detail.data, load.events);
@@ -356,39 +551,114 @@ export function useHubController({
         if (!durableFailed) activeStreamCursor.current = snapshot.cursor ?? null;
         setReplayNote(
           durableFailed
-            ? "部分运行记录无法验证，已保留当前可见内容。请修复会话记录后重试。"
-            : !durableRecovered && (snapshot.truncated || load.overflow)
-              ? "这次运行的实时记录较长，已恢复已保存的内容；结束后重新打开可查看完整记录。"
-              : null,
+            ? outputGap
+            : !durableRecovered && snapshot.truncated
+              ? liveTailNote
+              : !durableRecovered && load.overflow
+                ? "这次运行的实时记录较长，已恢复已保存的内容；结束后重新打开可查看完整记录。"
+                : null,
         );
+        // Only durable data is shown while the run's live tail is missing. Once
+        // the run ends that tail is durable: read it back (at most one follow-up
+        // per load chain unless a new status event asks again).
+        const tailMissing = !durableFailed && !durableRecovered && snapshot.truncated;
+        liveTailSession.current = tailMissing ? sessionId : null;
+        if (!tailMissing) load.reloadAfterRun = false;
+        else if (latestRunning === false && !followUp) load.reloadAfterRun = true;
         if (latestRunning || runPending.current.has(sessionId)) restored.run = "running";
         else if (
           latestRunning === false &&
           (restored.run === "running" || restored.run === "waiting")
         )
           restored.run = "idle";
-        setChat((current) => (durableFailed ? current : restored));
+        if (!durableFailed) {
+          displayOutput(restored, sessionId);
+        }
         if (!durableFailed) confirmSession(sessionId);
         return !durableFailed;
       } catch (cause) {
-        if (loadingTranscript.current === load && activeIdRef.current === sessionId)
+        if (current() && sharedOutput.current?.mode === "shared") {
+          if (cause instanceof ProtocolRequestError && cause.code === -32010) {
+            sharedOutput.current.view = undefined;
+            sharedOutput.current.recovered = undefined;
+            setHistoryEarlier(false);
+            setChat(initialChatState());
+          }
+          setReplayNote(outputGap);
+          return false;
+        }
+        const pendingInput = uncertainSubmissions.current.has(sessionId) || submissions.current.has(sessionId);
+        if (current() &&
+            !(pendingInput && cause instanceof ProtocolRequestError && cause.code === -32001))
           reportError(cause);
         return false;
       } finally {
         if (loadingTranscript.current === load) {
+          const refresh = current() && load.refreshOutput && sharedOutput.current?.mode === "shared";
+          const afterRun = current() && load.reloadAfterRun && sharedOutput.current?.mode !== "shared";
           loadingTranscript.current = null;
           if (mounted.current) setLoadingSession(null);
+          if (refresh || afterRun) queueMicrotask(() => {
+            if (mounted.current && activeIdRef.current === sessionId && currentInputScope(scope) &&
+                client === clientRef.current && client.connectionGeneration === generation)
+              void loadTranscript(sessionId, true, !refresh);
+          });
         }
       }
     },
-    [reportError, confirmSession],
+    [hub, inputReader, displayOutput, reportError, confirmSession],
   );
+
+  const loadEarlierHistory = React.useCallback(async () => {
+    const selected = sharedOutput.current;
+    const view = selected?.view;
+    const client = clientRef.current;
+    if (!selected || !view?.earlier || !client || historyLoading) return;
+    const before = view.earlier;
+    const generation = client.connectionGeneration;
+    const scope = captureApiScope();
+    const current = () => mounted.current && sharedOutput.current === selected &&
+      activeIdRef.current === selected.sessionId && currentInputScope(scope) &&
+      clientRef.current === client && client.connectionGeneration === generation;
+    setHistoryLoading(true);
+    setHistoryError(undefined);
+    try {
+      const result = await inputReader.readFramedOutput({ ...view.scope, history: { before } },
+        (params) => client.request<FramedOutputPage>(framedOutput, params));
+      if (!current() || selected.view?.earlier !== before) throw new Error("会话已切换。");
+      selected.view = applyHubOutput(selected.view, result, true);
+      setHistoryEarlier(!!selected.view.earlier);
+      setReplayNote(hubHistoryNote(selected.view));
+      displayOutput(selected.view.chat, selected.sessionId);
+    } catch (cause) {
+      if (current()) {
+        if (cause instanceof ProtocolRequestError && cause.code === -32010) {
+          selected.view = undefined;
+          selected.recovered = undefined;
+          setHistoryEarlier(false);
+          setChat(initialChatState());
+        }
+        setHistoryError("无法加载较早的运行记录。");
+      }
+      throw cause;
+    } finally {
+      if (sharedOutput.current === selected) setHistoryLoading(false);
+    }
+  }, [displayOutput, historyLoading, inputReader]);
 
   React.useEffect(() => {
     mounted.current = true;
     const client = new ProtocolClient(defaultWsUrl());
     clientRef.current = client;
-    const offAuth = client.onAuthLost(onAuthLost);
+    const offAuth = client.onAuthLost(() => {
+      inputReader.revoke();
+      sharedOutput.current = null;
+      setHistoryEarlier(false);
+      setHistoryLoading(false);
+      setHistoryError(undefined);
+      setChat(initialChatState());
+      onAuthLost();
+    });
     let approvalRefresh: Promise<void> | undefined;
     const refreshApprovals = () => {
       if (!hub || approvalRefresh) return;
@@ -447,9 +717,11 @@ export function useHubController({
           (sessionsRef.current.some((item) => item.sessionId === id) ||
             liveRuns.current.has(id) ||
             runPending.current.has(id) ||
-            uncertainSubmissions.current.has(id))
+            uncertainSubmissions.current.has(id) ||
+            (sharedOutput.current?.sessionId === id && sharedOutput.current.mode === "shared"))
         )
-          void loadTranscript(id);
+          void loadTranscript(id, loadingTranscript.current?.sessionId === id ||
+            sharedOutput.current?.view?.scope.sessionId === id);
       });
       void refreshConfiguration();
       void recoverUncertainSubmissions();
@@ -460,6 +732,7 @@ export function useHubController({
     });
     const offState = client.onStateChange((state) => {
       setConnection(state);
+      if (hub) inputReader.attach(state === "open" ? (method, params) => client.request(method, params) : undefined);
       if (state === "open") recoverConnection();
       else if (state === "closed") {
         if (hub) void onCheckAuth();
@@ -470,9 +743,12 @@ export function useHubController({
       if (method === "serve/sessionsChanged") {
         void refreshSessions();
         setSessionsVersion((value) => value + 1);
+        if (sharedOutput.current?.mode === "shared")
+          void loadTranscript(activeIdRef.current, true);
         return;
       }
       if (method === "agent/runAccepted" && typeof params.sessionId === "string") {
+        if (hub) return;
         const submission = submissions.current.get(params.sessionId);
         if (submission) submission.accepted = true;
         confirmSession(params.sessionId);
@@ -481,6 +757,14 @@ export function useHubController({
       if (method === "serve/configurationChanged") {
         void refreshConfiguration();
         setConfigurationVersion((value) => value + 1);
+        return;
+      }
+      if (method === "serve/sessionOutputChanged" && params.sessionId === activeIdRef.current &&
+          sharedOutput.current?.sessionId === params.sessionId && sharedOutput.current.mode === "shared") {
+        const cursor = sharedOutput.current.view?.progress.cursor;
+        if (typeof params.outputCursor !== "string" || !cursor ||
+            (compareOutputCursors(params.outputCursor, cursor) ?? 1) > 0)
+          void loadTranscript(params.sessionId, true);
         return;
       }
       if (method === "agent/streamEvent") {
@@ -494,6 +778,7 @@ export function useHubController({
         }
         const submission = submissions.current.get(sessionId);
         if (
+          !hub &&
           submission &&
           ["stream_request_start", "text_delta", "thinking_delta", "tool_use_start"].includes(
             String(event.type),
@@ -503,6 +788,12 @@ export function useHubController({
           confirmSession(sessionId);
         }
         if (sessionId === activeIdRef.current) {
+          if (sharedOutput.current?.sessionId === sessionId && sharedOutput.current.mode === "shared") {
+            if (event.type === "session_title") setChat((prev) => reduceStream(prev, event));
+            if (event.type === "stream_request_start") setWorkerNote(null);
+            if (event.type === "turn_complete") void refreshSessions();
+            return;
+          }
           if (loadingTranscript.current?.sessionId === sessionId) {
             const load = loadingTranscript.current;
             if (typeof event.outputCursor === "string")
@@ -529,6 +820,14 @@ export function useHubController({
           if (!isNewStreamEvent(payload, activeStreamCursor.current)) return;
           if (payload.hubEpoch && payload.hubSequence !== undefined)
             activeStreamCursor.current = { epoch: payload.hubEpoch, sequence: payload.hubSequence };
+          if (liveTailSession.current === sessionId) {
+            // Only durable data is shown: an identity-less fragment may repeat a
+            // step already in that record. Hold it, and re-read authority when a
+            // step or turn is persisted instead of guessing by text.
+            if (isIdentitylessLiveFragment(event)) return;
+            if (event.type === "assistant_message" || event.type === "turn_complete")
+              void loadTranscript(sessionId, true);
+          }
           setChat((prev) => reduceStream(prev, event));
         }
         if (event.type === "stream_request_start") setWorkerNote(null);
@@ -553,6 +852,13 @@ export function useHubController({
                 ? { ...prev, run: "idle" }
                 : prev,
           );
+          if (sharedOutput.current?.sessionId === sessionId && sharedOutput.current.mode === "shared")
+            void loadTranscript(sessionId, true);
+          else if (!running && liveTailSession.current === sessionId) {
+            const load = loadingTranscript.current;
+            if (load?.sessionId === sessionId) load.reloadAfterRun = true;
+            else void loadTranscript(sessionId, true);
+          }
         }
         void refreshSessions();
         return;
@@ -584,6 +890,7 @@ export function useHubController({
       offResync();
       offNotify();
       offAuth();
+      inputReader.attach(undefined);
       client.close();
       clientRef.current = null;
     };
@@ -596,8 +903,16 @@ export function useHubController({
     onAuthLost,
     onCheckAuth,
     hub,
+    inputReader,
     reportError,
   ]);
+
+  const hasUncertain = uncertainSubmissions.current.size > 0;
+  React.useEffect(() => {
+    if (!hub || connection !== "open" || !hasUncertain) return;
+    const timer = setInterval(() => void recoverUncertainSubmissions(), 2500);
+    return () => clearInterval(timer);
+  }, [hub, connection, hasUncertain, recoverUncertainSubmissions]);
 
   const hasLease = Object.values(approvalState).some(
     (a) => a.lease?.holderId && (a.lease.expiresAt ?? 0) > now,
@@ -610,21 +925,32 @@ export function useHubController({
   }, [hasLease]);
 
   const loadSelectedSession = async (sessionId: string): Promise<boolean> => {
+    const previousId = activeIdRef.current;
     activeIdRef.current = sessionId;
     activeStreamCursor.current = null;
     activeOutputCursor.current = null;
     outputRecoveryBlocked.current = false;
+    liveTailSession.current = null;
     setActiveId(sessionId);
     syncDraft(sessionId);
-    setChat(initialChatState());
+    const pending = uncertainSubmissions.current.get(sessionId);
+    if (previousId !== sessionId) {
+      sharedOutput.current = null;
+      setHistoryEarlier(false);
+      setHistoryLoading(false);
+      setHistoryError(undefined);
+      setChat(pending && currentInputScope(pending.scope)
+        ? showSubmission(initialChatState(), pending)
+        : initialChatState());
+    }
     setReplayNote(null);
     if (
       !sessions.some((item) => item.sessionId === sessionId) &&
       !liveRuns.current.has(sessionId) &&
-      draftStore.current.unsent().some((item) => item.sessionId === sessionId)
+      (pending || draftStore.current.unsent().some((item) => item.sessionId === sessionId))
     )
       return false;
-    return loadTranscript(sessionId);
+    return loadTranscript(sessionId, !!sharedOutput.current?.view);
   };
 
   const createNewSession = (): void => {
@@ -633,6 +959,11 @@ export function useHubController({
     activeStreamCursor.current = null;
     activeOutputCursor.current = null;
     outputRecoveryBlocked.current = false;
+    liveTailSession.current = null;
+    sharedOutput.current = null;
+    setHistoryEarlier(false);
+    setHistoryLoading(false);
+    setHistoryError(undefined);
     loadingTranscript.current = null;
     setLoadingSession(null);
     setActiveId(id);
@@ -651,7 +982,9 @@ export function useHubController({
     const sessionId = activeIdRef.current;
     // A newly selected/reconnected session may still be running on the Host.
     // Its pending snapshot would also replace any optimistic user message.
-    if (compaction.pending.has(sessionId) || loadingTranscript.current?.sessionId === sessionId)
+    const loadingTarget = loadingTranscript.current;
+    if (compaction.pending.has(sessionId) ||
+        (loadingTarget?.sessionId === sessionId && !loadingTarget.background))
       return false;
     if (
       runPending.current.has(sessionId) ||
@@ -670,49 +1003,67 @@ export function useHubController({
     setActiveId(sessionId);
     compaction.clear(sessionId);
     runPending.current.add(sessionId);
-    const submission = {
+    const submission: InputSubmission = {
       clientMessageId: browserId(),
       draft: draftStore.current.take(sessionId),
+      scope: captureApiScope(),
       accepted: false,
     };
     submissions.current.set(sessionId, submission);
     const attachments = submission.draft.draft.files;
     syncDraft(sessionId);
     setError("");
-    setChat((prev) => ({
-      ...appendUserMessage(
-        prev,
-        text,
-        attachments.map((file) => ({
-          name: file.name,
-          mime: file.mimeType,
-          size: file.size,
-        })),
-        submission.clientMessageId,
-      ),
-      run: "running",
-    }));
-    void client
-      .run({
+    setChat((prev) => ({ ...showSubmission(prev, submission), run: "running" }));
+    const intent = {
+      task: text,
+      displayText: text,
+      ...(options?.modelTraceSource ? { modelTraceSource: options.modelTraceSource } : {}),
+      ...(attachments.length ? { uploadIds: attachments.map((file) => file.id) } : {}),
+    };
+    const isCurrent = () => mounted.current && clientRef.current === client &&
+      currentInputScope(submission.scope);
+    const sendInput = async () => {
+      if (!hub) {
+        await client.run({ sessionId, clientMessageId: submission.clientMessageId, ...intent });
+        if (isCurrent()) confirmSession(sessionId);
+        return;
+      }
+      const generation = client.connectionGeneration;
+      const hello = await inputReader.initialize().catch(() => undefined);
+      if (!hello?.capabilities.ordinaryInput || !hello.capabilities.inputReceipts)
+        throw new Error("当前 Hub 仅供查看，请升级后再发送。");
+      const target = await inputReader.resolveSession(hello.hostId, sessionId, true);
+      if (target.kind === "legacy")
+        throw new Error("此旧会话仅供查看。请新建会话继续发送。");
+      if (!isCurrent() || client.connectionGeneration !== generation || activeIdRef.current !== sessionId)
+        throw new Error("发送前会话、工作区或连接已改变，请核对后重试。");
+      if (hello.capabilities.methods.includes(readOutput) &&
+          (sharedOutput.current?.sessionId !== sessionId || sharedOutput.current.mode !== "shared"))
+        sharedOutput.current = { sessionId, mode: "shared" };
+      submission.key = {
+        hostId: hello.hostId,
+        projectId: target.projectId,
         sessionId,
-        task: text,
-        ...(options?.modelTraceSource ? { modelTraceSource: options.modelTraceSource } : {}),
-        clientMessageId: submission.clientMessageId,
-        displayText: text,
-        ...(attachments.length ? { uploadIds: attachments.map((file) => file.id) } : {}),
-      })
-      .then(() => {
-        if (mounted.current && clientRef.current === client) confirmSession(sessionId);
-      })
+        inputId: submission.clientMessageId,
+        operationId: browserId(),
+      };
+      const { receipt } = await inputReader.submitInput({
+        ...submission.key, channel: "native", input: intent,
+      });
+      if (isCurrent()) settleReceipt(submission, receipt);
+    };
+    void sendInput()
       .catch((cause) => {
-        if (!mounted.current) return;
-        reportError(cause, sessionId);
+        if (!isCurrent()) return;
         if (
-          cause instanceof ProtocolRequestError &&
-          (cause.kind === "transport" || cause.kind === "timeout")
+          (submission.key && !(cause instanceof ProtocolRequestError && cause.kind === "not-sent")) ||
+          (!hub && cause instanceof ProtocolRequestError &&
+            (cause.kind === "transport" || cause.kind === "timeout"))
         ) {
           uncertainSubmissions.current.set(sessionId, submission);
-          setError("连接中断，重新连接后会核对这条消息是否已经送达。", sessionId);
+          setDraftsRevision((value) => value + 1);
+          setError("送达结果待核对，已保留这条消息和附件。", sessionId);
+          void recoverUncertainSubmissions();
         } else if (!submission.accepted)
           restoreSubmission(
             submission,
@@ -729,7 +1080,7 @@ export function useHubController({
         if (submissions.current.get(sessionId) === submission)
           submissions.current.delete(sessionId);
         if (
-          mounted.current &&
+          isCurrent() &&
           activeIdRef.current === sessionId &&
           !liveRuns.current.has(sessionId)
         ) {
@@ -831,10 +1182,14 @@ export function useHubController({
     chat.run === "waiting" ||
     approvals.some((a) => !isDeferredQuestion(a.payload));
   const localDrafts = React.useMemo(
-    () =>
-      draftStore.current
-        .unsent()
-        .filter((item) => !sessions.some((session) => session.sessionId === item.sessionId)),
+    () => {
+      const local = new Map(draftStore.current.unsent().map(({ sessionId, draft }) => [sessionId, draft]));
+      for (const [id, submission] of uncertainSubmissions.current)
+        if (!local.has(id)) local.set(id, submission.draft.draft);
+      return [...local].flatMap(([sessionId, draft]) =>
+        sessions.some((session) => session.sessionId === sessionId) ? [] : [{ sessionId, draft }],
+      );
+    },
     [draftsRevision, sessions],
   );
   const workspaceCwd =
@@ -899,6 +1254,10 @@ export function useHubController({
     // Host run acceptance also proves the ID; a local unsent draft never does.
     panelSessionId: established ? activeId : undefined,
     loading,
+    historyHasEarlier: historyEarlier,
+    historyLoadingEarlier: historyLoading,
+    historyEarlierError: historyError,
+    loadEarlierHistory: hub ? loadEarlierHistory : undefined,
     chat,
     sessions,
     workspaceCwd,
@@ -914,7 +1273,7 @@ export function useHubController({
     uploadBusy: uploadingFor !== null,
     // A submission awaiting delivery confirmation (in any session) exists only
     // in this page's memory until the Hub confirms it, like an unsent draft.
-    hasUnsent: draftStore.current.unsent().length > 0 || uncertainSubmissions.current.size > 0,
+    hasUnsent: draftStore.current.unsent().length > 0 || submissions.current.size > 0 || hasUncertain,
     localDrafts: localDrafts.map((item) => ({ ...item, cwd: workspaceCwd })),
     uncertain: uncertainSubmissions.current.has(activeId),
     running,

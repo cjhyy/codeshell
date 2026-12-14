@@ -85,6 +85,7 @@ export function hostedMarketplace(
     };
   }
   const operations = {
+    "plugins/nativeCapability": route("plugins/nativeCapability"),
     "plugins/approve": route("plugins/approve"),
     "plugins/revoke": route("plugins/revoke"),
     "plugins/approveHooks": route("plugins/approveHooks"),

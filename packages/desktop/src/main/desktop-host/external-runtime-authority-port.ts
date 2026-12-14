@@ -19,6 +19,8 @@ export interface ExternalRuntimePortBinding {
   cwd: string;
   mainRoot: string;
   ownerWebContentsId?: number;
+  /** Main's proof for one locally described runtime and window on this private port. */
+  localRuntimeId?: string;
   assertCurrent(): void;
   browserAvailable?(): boolean;
   executeTool: ExternalMainToolDispatch;
@@ -107,6 +109,10 @@ export function serveExternalRuntimeAuthority(
       }
       assertLive(signal);
       if (method === "authority/read") return services.readMainAuthority(binding.mainRoot);
+      if (method === "session/localRuntimeOwner" && input === null) {
+        if (!binding.localRuntimeId || binding.ownerWebContentsId === undefined) return;
+        return { runtimeId: binding.localRuntimeId, owner: binding.ownerWebContentsId };
+      }
       if (method === "session/capabilities" && input === null) {
         const mimi = services.mimiTools?.();
         return {
@@ -190,7 +196,13 @@ export function serveExternalRuntimeAuthority(
       }
       if (method === "approval/cancel") return services.cancelApprovals?.(sessionId);
       if (method === "approval/request" && record(input) && typeof input.toolName === "string") {
-        if (!services.requestApproval) return { approved: false, reason: "Approval unavailable" };
+        if (!services.requestApproval) {
+          return {
+            approved: false,
+            reason: "Approval unavailable",
+            ...(input.reportFailure === true && { failure: "unavailable" }),
+          };
+        }
         const { toolName, args, description, riskLevel } = input;
         const result = await services.requestApproval(
           sessionId,
@@ -200,6 +212,7 @@ export function serveExternalRuntimeAuthority(
             description,
             riskLevel,
             ...(input.onceOnly === true ? { onceOnly: true } : {}),
+            ...(input.reportFailure === true ? { reportFailure: true } : {}),
             ...(record(input.computerUse) ? { computerUse: input.computerUse } : {}),
             ...(typeof input.method === "string"
               ? { method: input.method, params: input.params }
@@ -294,9 +307,9 @@ export function serveExternalRuntimeAuthority(
       }
     },
     (method, input) => {
-      if (method === "input/accepted" && claimed && !retired && typeof input === "string") {
+      if (method === "input/accepted" && claimed && !retired) {
         binding.assertCurrent();
-        callbacks.inputAccepted(input);
+        callbacks.observeInputAccepted(input);
       }
     },
   );

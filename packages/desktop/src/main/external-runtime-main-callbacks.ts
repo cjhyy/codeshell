@@ -1,3 +1,5 @@
+import type { ExternalRuntimeReceipt } from "./external-runtime-receipt.js";
+
 /**
  * Callbacks Main keeps while the external runtime acts on its request.
  *
@@ -13,7 +15,7 @@ export interface ExternalRuntimeMainCallbackPort {
   /** Revalidates a submission inside its queue slot, before any input/Goal mutation. */
   authorizeInput(submission: string): Promise<void>;
   /** Observational ack once the canonical user and journal have committed. */
-  inputAccepted(submission: string): void;
+  inputAccepted(submission: string, receipt?: ExternalRuntimeReceipt): void;
 }
 
 /** Main's side of a submission: checks around the provider input and an ack. */
@@ -23,7 +25,7 @@ export interface ExternalRuntimeSubmissionHooks {
   /** Synchronous final socket/selection fence after the asynchronous checks. */
   assertInputOwner?: () => void;
   /** Observational ack only after the canonical user and journal have committed. */
-  accepted: () => void;
+  accepted: (receipt?: ExternalRuntimeReceipt) => void;
 }
 
 type Check = () => void | Promise<void>;
@@ -70,11 +72,32 @@ export class ExternalRuntimeMainCallbacks implements ExternalRuntimeMainCallback
     entry.authorized = true;
   }
 
-  inputAccepted(submission: string): void {
+  observeInputAccepted(input: unknown): void {
+    if (typeof input === "string") {
+      this.inputAccepted(input);
+      return;
+    }
+    const data = input as { token?: unknown; receipt?: Partial<ExternalRuntimeReceipt> } | null;
+    const receipt = data?.receipt;
+    if (
+      typeof data?.token === "string" &&
+      typeof receipt?.operationId === "string" &&
+      typeof receipt.sessionId === "string" &&
+      typeof receipt.turnId === "string"
+    )
+      this.inputAccepted(data.token, {
+        operationId: receipt.operationId,
+        sessionId: receipt.sessionId,
+        turnId: receipt.turnId,
+        ...(receipt.outputReferenced === true ? { outputReferenced: true } : {}),
+      });
+  }
+
+  inputAccepted(submission: string, receipt?: ExternalRuntimeReceipt): void {
     const entry = this.submissions.get(submission);
     if (!entry?.authorized || entry.accepted) return;
     entry.accepted = true;
-    entry.hooks.accepted();
+    entry.hooks.accepted(receipt);
   }
 
   private async registered<V, T>(
@@ -96,11 +119,11 @@ export class ExternalRuntimeMainCallbacks implements ExternalRuntimeMainCallback
 export function submissionHooks(
   port: ExternalRuntimeMainCallbackPort | undefined,
   submission: string | undefined,
-): { beforeInput(): Promise<void>; accepted(): void } | undefined {
+): ExternalRuntimeSubmissionHooks | undefined {
   if (submission === undefined) return undefined;
   if (!port) throw new Error("external runtime has no Main callbacks for this submission");
   return {
     beforeInput: () => port.authorizeInput(submission),
-    accepted: () => port.inputAccepted(submission),
+    accepted: (receipt) => port.inputAccepted(submission, receipt),
   };
 }

@@ -1,3 +1,4 @@
+import { externalSessionVisibilityPrefix } from "../shared/external-session-visibility.js";
 // Must stay first: wraps ipcMain.handle before any handler registers.
 import { registerPerfDebugIpc } from "./perf-debug/index.js";
 import { createMimiRuntimeShell } from "./shell/mimi-runtime.js";
@@ -11,6 +12,7 @@ import { createPanelCookieAdapter, registerPanelWindowShell } from "./shell/pane
 import { registerPluginLibraryIpc } from "./plugin-library-ipc.js";
 import { registerNativePluginIpc } from "./native-plugins-ipc.js";
 import { registerHostedWechatLogin } from "./desktop-host/wechat-login-client.js";
+import { registerRuntimeSettingsIpc } from "./runtime-settings-ipc.js";
 import { registerConfigurationSettingsIpc } from "./configuration-settings-ipc.js";
 import type { SettingsChange } from "../shared/settings-change.js";
 import { setDesktopCredentialFiles } from "./credential-file-client.js";
@@ -450,7 +452,7 @@ const mobileShell = createMobileGatewayShell({
     gateway: imGatewayService,
     async changed(field) {
       mimiRuntime.notices?.settingsChanged();
-      if (field === "showExternalCodexSessions" || field === "showExternalClaudeSessions")
+      if (field.startsWith(externalSessionVisibilityPrefix))
         await mimiRuntime.reconcileSources();
     },
   }),
@@ -1144,6 +1146,11 @@ registerWorkspaceFilesIpc({
 ipcMain.handle("no-repo:cwd", async () => resolveNoRepoCwd());
 
 registerConfigurationSettingsIpc(ipcMain, desktopHost);
+desktopHost.externalRuntimeCatalogListeners.add(
+  registerRuntimeSettingsIpc(
+    ipcMain, mainWindows, (event) => appRendererNavigation.assertSender(event), desktopHost,
+  ),
+);
 
 async function applyRendererSettingsSideEffects(change: SettingsChange): Promise<void> {
   if (change.panelApps) invalidatePanelAppBindingGuard();

@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encodeCwd } from "@cjhyy/code-shell-capability-coding/orchestration";
-import { RoomManager, type RoomMeta } from "@cjhyy/code-shell-server/mobile-remote";
+import { RoomManager, type RoomMeta } from "@cjhyy/code-shell-host/external-rooms";
 import { desktopRoomModeHostBoundary } from "./room-mode-host-boundary.js";
 import {
   RoomModeAuthority,

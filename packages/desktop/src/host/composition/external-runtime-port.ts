@@ -1,3 +1,4 @@
+import type { ExternalRuntimeReceipt } from "../../main/external-runtime-receipt.js";
 import type {
   NativeRuntimeApprovalCard,
   NativeRuntimeOffer,
@@ -104,6 +105,14 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
     this.authorityTrust.assertCurrent();
     return this.snapshot;
   }
+  localRuntimeOwner() {
+    const trust = this.authorityTrust ?? this.trust.capture();
+    return this.peer.call<{ runtimeId: string; owner: number } | undefined>(
+      "session/localRuntimeOwner",
+      null,
+      trust.signal,
+    );
+  }
   private async authorize(method: "start/authorize" | "input/authorize", token: string) {
     const checkWrite = this.captureWrite();
     const trust = this.authorityTrust ?? this.trust.capture();
@@ -118,8 +127,8 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
   authorizeInput(token: string) {
     return this.authorize("input/authorize", token);
   }
-  inputAccepted(token: string) {
-    this.peer.notify("input/accepted", token);
+  inputAccepted(token: string, receipt?: ExternalRuntimeReceipt) {
+    this.peer.notify("input/accepted", receipt ? { token, receipt } : token);
   }
   capabilities() {
     return this.peer.call<{

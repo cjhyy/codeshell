@@ -30,6 +30,7 @@ import {
 import { signalHotReload } from "./applyUpdates";
 import { useConfirm } from "../ui/DialogProvider";
 import { requestComposerSeed } from "../chat/composerSeed";
+import type { OpenCompanionPanel } from "./NativePluginCompanionPanel";
 import { NativePluginSection } from "./NativePluginSection";
 
 /**
@@ -42,10 +43,16 @@ export function PluginDetailView({
   installKey,
   cwd,
   onBack,
+  projectPath = null,
+  onManageCompanionPanel,
+  onOpenCompanionPanel,
 }: {
   installKey: string;
   cwd: string;
   onBack: () => void;
+  projectPath?: string | null;
+  onManageCompanionPanel?: (appId: string) => void;
+  onOpenCompanionPanel?: OpenCompanionPanel;
 }) {
   const { t } = useT();
   const [detail, setDetail] = useState<PluginDetail | null>(null);
@@ -312,6 +319,10 @@ export function PluginDetailView({
           installKey={installKey}
           name={detail.displayName}
           review={detail.native}
+          cwd={cwd}
+          projectPath={projectPath}
+          onManageCompanionPanel={onManageCompanionPanel}
+          onOpenCompanionPanel={onOpenCompanionPanel}
           onDetail={setDetail}
         />
       )}

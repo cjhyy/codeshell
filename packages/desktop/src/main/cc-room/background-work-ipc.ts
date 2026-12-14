@@ -1,3 +1,4 @@
+import { RoomWriterOccupiedError } from "@cjhyy/code-shell-host/external-rooms";
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent } from "electron";
 import {
   findActiveBackgroundJobForExternalSession,
@@ -113,7 +114,7 @@ export function assertExternalSessionIdle(
     throw new Error("Invalid external session target");
   const owner = find(kind === "claude-code" ? "claude" : "codex", externalSessionId);
   if (!owner) return;
-  throw new Error(
+  throw new RoomWriterOccupiedError(
     owner.unknownReason === "orphaned-process"
       ? "This session's background task lost its controller, but its CLI process is still running. Open the task page and mark it ended once that process has exited."
       : owner.unknownReason === "other-process"

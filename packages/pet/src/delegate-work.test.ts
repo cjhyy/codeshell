@@ -46,6 +46,46 @@ function context() {
 }
 
 describe("DelegateWork", () => {
+  test("reports a successful Host revision of queued work without a new launch", async () => {
+    const { ctx, recorded } = context();
+    const calls: unknown[] = [];
+    Object.assign(ctx, { sessionId: "manager", toolCallId: "revision" });
+    Object.assign(ctx.runScopedServices as object, {
+      immediateDelegationToken: "current-token",
+      immediateDelegationRequest: async (session: string, request: unknown) => {
+        calls.push([session, request]);
+        return { status: "revised", detail: "The queued input was revised before execution." };
+      },
+    });
+    const result = await delegateWorkTool(
+      {
+        operation: "correct",
+        work_selector: "host-selector",
+        workspace_id: "workspace-a",
+        objective: "Updated input",
+      },
+      ctx,
+    );
+    expect(result).toStartWith("{");
+    expect(JSON.parse(result)).toMatchObject({ status: "revised" });
+    expect(calls).toEqual([
+      [
+        "manager",
+        {
+          token: "current-token",
+          callId: "revision",
+          control: {
+            action: "correct",
+            selector: "host-selector",
+            workspaceId: "workspace-a",
+            text: "Updated input",
+          },
+        },
+      ],
+    ]);
+    expect(recorded).toEqual([]);
+  });
+
   test("a supplied duration estimate survives delegation and malformed estimates never launch", async () => {
     for (const [minutes, accepted] of [
       [12, true],
@@ -77,6 +117,8 @@ describe("DelegateWork", () => {
 
     // Workspaces and reusable Sessions come from the trusted runtime context,
     // never from the frozen tool table.
+    expect(properties).not.toHaveProperty("replace_pending_index");
+    expect(properties).not.toHaveProperty("cancel_pending_index");
     expect(properties.workspace_id?.enum).toBeUndefined();
     expect(properties.workspace_id?.description).toContain("workspaces list");
     expect(properties.session_id?.enum).toBeUndefined();
@@ -479,16 +521,40 @@ describe("DelegateWork pending delegations", () => {
     return { call, reported, drafts, pendingYields, nextStep, gatewayReply };
   }
 
+  test("keeps deferred work without exposing mutation handles", async () => {
+    const { call, reported } = turn();
+    const first = await call({ workspace_id: "workspace-a", objective: "Download the video" });
+    expect(first).toMatchObject({ status: "accepted" });
+    expect(first).not.toHaveProperty("index");
+    expect(first).not.toHaveProperty("pendingDelegations");
+    expect(reported.workDelegations).toHaveLength(1);
+  });
+
+  test("retired index parameters cannot change deferred work or add a replacement", async () => {
+    const { call, reported } = turn();
+    await call({ workspace_id: "workspace-a", objective: "Download the video" });
+    const original = reported.workDelegations;
+    expect(
+      (
+        await call({
+          replace_pending_index: 1,
+          workspace_id: "workspace-a",
+          objective: "Replacement",
+        })
+      ).error,
+    ).toContain("Error:");
+    expect((await call({ cancel_pending_index: 1, workspace_id: "workspace-a" })).error).toContain(
+      "Error:",
+    );
+    expect(reported.workDelegations).toBe(original);
+  });
+
   test("adds independent work without any follow-up message and reports the list", async () => {
     const { call, reported } = turn();
     const first = await call({ workspace_id: "workspace-a", objective: "Download the video" });
     const second = await call({ workspace_id: "workspace-b", objective: "Update the README" });
-    expect(first).toMatchObject({ status: "accepted", index: 1 });
-    expect(second).toMatchObject({ status: "accepted", index: 2 });
-    expect(second.pendingDelegations).toEqual([
-      { index: 1, workspace_id: "workspace-a", objective: "Download the video" },
-      { index: 2, workspace_id: "workspace-b", objective: "Update the README" },
-    ]);
+    expect(first).toMatchObject({ status: "accepted", launchStatus: "pending" });
+    expect(second).toMatchObject({ status: "accepted", launchStatus: "pending" });
     expect(reported.workDelegations).toEqual([
       { workspaceId: "workspace-a", objective: "Download the video" },
       { workspaceId: "workspace-b", objective: "Update the README" },
@@ -496,40 +562,27 @@ describe("DelegateWork pending delegations", () => {
     expect(reported.workDelegation).toBeUndefined();
   });
 
-  test("replaces and cancels by stable index without renumbering", async () => {
+  test("a deferred turn cannot control prior work without a Host route", async () => {
     const { call, reported } = turn();
     await call({ workspace_id: "workspace-a", objective: "Download the video" });
-    await call({ workspace_id: "workspace-b", objective: "Update the README" });
-    await call({ workspace_id: "workspace-b", objective: "Write release notes" });
-    const replaced = await call({
-      replace_pending_index: 1,
-      workspace_id: "workspace-a",
-      objective: "Download the video and convert it to mp3",
-    });
-    expect(replaced).toMatchObject({ status: "replaced", index: 1 });
-    const cancelled = await call({
-      cancel_pending_index: 2,
-      workspace_id: "workspace-b",
-      objective: "dropped",
-    });
-    expect(cancelled).toMatchObject({ status: "cancelled", index: 2 });
+    const before = reported.workDelegations;
+    for (const operation of ["correct", "cancel"]) {
+      const denied = await call({
+        operation,
+        work_selector: "old-selector",
+        workspace_id: "workspace-a",
+        objective: "Change",
+      });
+      expect(denied.error).toContain("cannot change deferred work");
+      expect(denied.error).toContain("do not add a replacement");
+    }
+    expect(reported.workDelegations).toBe(before);
     const added = await call({ workspace_id: "workspace-b", objective: "Fix the typo" });
-    expect(added.index).toBe(4);
-    expect(added.pendingDelegations.map((entry: { index: number }) => entry.index)).toEqual([
-      1, 3, 4,
+    expect(added).toMatchObject({ status: "accepted" });
+    expect(reported.workDelegations).toEqual([
+      { workspaceId: "workspace-a", objective: "Download the video" },
+      { workspaceId: "workspace-b", objective: "Fix the typo" },
     ]);
-    expect(
-      (await call({ cancel_pending_index: 2, workspace_id: "workspace-b", objective: "again" }))
-        .error,
-    ).toContain("#2 does not exist");
-    await call({ cancel_pending_index: 3, workspace_id: "workspace-b", objective: "dropped" });
-    await call({ cancel_pending_index: 4, workspace_id: "workspace-b", objective: "dropped" });
-    expect(reported.workDelegation).toEqual({
-      workspaceId: "workspace-a",
-      objective: "Download the video and convert it to mp3",
-    });
-    await call({ cancel_pending_index: 1, workspace_id: "workspace-a", objective: "dropped" });
-    expect(reported.workDelegations).toEqual([]);
     expect(reported.workDelegation).toBeUndefined();
   });
 
@@ -556,7 +609,7 @@ describe("DelegateWork pending delegations", () => {
     const { call } = turn();
     await call({ workspace_id: "workspace-a", objective: "Download the video" });
     const duplicate = await call({ workspace_id: "workspace-a", objective: "Download the video" });
-    expect(duplicate.error).toContain("already pending as #1");
+    expect(duplicate.error).toContain("already recorded for this turn");
     const continuation = {
       workspace_id: "workspace-a",
       session_id: "session-alpha-login",
@@ -564,25 +617,31 @@ describe("DelegateWork pending delegations", () => {
     };
     await call({ ...continuation, objective: "Continue the login fix" });
     const second = await call({ ...continuation, objective: "Also add a test" });
-    expect(second.error).toContain("replace_pending_index=2");
+    expect(second.error).toContain("do not add a replacement");
   });
 
-  test("honours the host cap, still allowing replace and cancel when full", async () => {
+  test("honours the host cap without changing the recorded work", async () => {
     const { call } = turn({ maxPendingDelegations: 1 });
     await call({ workspace_id: "workspace-a", objective: "Download the video" });
     expect((await call({ workspace_id: "workspace-b", objective: "Other" })).error).toContain(
       "only one Work Session",
     );
     expect(
-      await call({
-        replace_pending_index: 1,
-        workspace_id: "workspace-a",
-        objective: "Download it",
-      }),
-    ).toMatchObject({ status: "replaced" });
+      (
+        await call({
+          replace_pending_index: 1,
+          workspace_id: "workspace-a",
+          objective: "Download it",
+        })
+      ).error,
+    ).toStartWith("Error:");
     expect(
-      await call({ cancel_pending_index: 1, workspace_id: "workspace-a", objective: "dropped" }),
-    ).toMatchObject({ status: "cancelled" });
+      (await call({ cancel_pending_index: 1, workspace_id: "workspace-a", objective: "dropped" }))
+        .error,
+    ).toStartWith("Error:");
+    expect((await call({ workspace_id: "workspace-b", objective: "Other" })).error).toContain(
+      "only one Work Session",
+    );
   });
 
   test("calls after a committed reply keep it only when they carry their own reply", async () => {

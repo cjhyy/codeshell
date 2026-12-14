@@ -1,6 +1,6 @@
 import { realpath, stat } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
-import type { LinkedSessionTarget } from "@cjhyy/code-shell-server/mobile-remote";
+import type { LinkedSessionTarget } from "@cjhyy/code-shell-host/external-rooms";
 import type {
   TaskInboxBackgroundEntry,
   TaskInboxSourcesDeps,

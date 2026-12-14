@@ -1,5 +1,6 @@
 import React, { memo, useEffect, useId, useRef, useState } from "react";
 import type { AskUserAnswerHandler, AskUserMessage } from "../types";
+import { questionAnswerTooLong } from "../../shared/structured-question-answer";
 import { Check, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -121,7 +122,12 @@ function AskUserMessageViewImpl({ message, onAnswer, onKeepWaiting, embedded = f
   const hasOptions = !!message.options && message.options.length > 0;
   const submit = (val: string, skip = false): void => {
     const v = val.trim();
-    if ((!v && !skip) || submittingRef.current || expired) return;
+    if (
+      (!skip && (!v || questionAnswerTooLong(v, message.maxAnswerLength))) ||
+      submittingRef.current ||
+      expired
+    )
+      return;
     submittingRef.current = true;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setSubmitting(true);
@@ -146,6 +152,7 @@ function AskUserMessageViewImpl({ message, onAnswer, onKeepWaiting, embedded = f
   const answer = message.multiSelect
     ? [...labels, ...(draft.trim() ? [draft.trim()] : [])].join(", ")
     : draft.trim() || labels[0] || "";
+  const answerTooLong = questionAnswerTooLong(answer.trim(), message.maxAnswerLength);
   const allowFreeText = !hasOptions || !message.optionsOnly;
 
   return (
@@ -289,7 +296,10 @@ function AskUserMessageViewImpl({ message, onAnswer, onKeepWaiting, embedded = f
                 aria-label={
                   hasOptions ? t("msg.ask.otherPlaceholder") : t("msg.ask.answerPlaceholder")
                 }
-                aria-describedby={questionId}
+                aria-describedby={
+                  answerTooLong ? `${questionId} ${questionId}-answer-limit` : questionId
+                }
+                aria-invalid={answerTooLong || undefined}
                 placeholder={
                   hasOptions ? t("msg.ask.otherPlaceholder") : t("msg.ask.answerPlaceholder")
                 }
@@ -394,7 +404,7 @@ function AskUserMessageViewImpl({ message, onAnswer, onKeepWaiting, embedded = f
                 size="sm"
                 className="h-8 shrink-0 rounded-lg px-3"
                 aria-label={t("msg.ask.sendAnswer")}
-                disabled={locked || !answer}
+                disabled={locked || !answer || answerTooLong}
                 onClick={() => submit(answer)}
               >
                 {t("chat.composer.send")}
@@ -416,6 +426,15 @@ function AskUserMessageViewImpl({ message, onAnswer, onKeepWaiting, embedded = f
         {submitFailed && (
           <p role="alert" className="mt-2 text-xs text-status-err">
             {t("msg.ask.submitFailed")}
+          </p>
+        )}
+        {answerTooLong && message.maxAnswerLength !== undefined && (
+          <p
+            id={`${questionId}-answer-limit`}
+            role="alert"
+            className="mt-2 text-xs text-status-err"
+          >
+            {t("msg.ask.answerTooLong", { limit: message.maxAnswerLength })}
           </p>
         )}
       </div>

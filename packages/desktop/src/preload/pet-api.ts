@@ -14,6 +14,7 @@ import type {
   PetLongTaskSnapshot,
 } from "@cjhyy/code-shell-pet";
 import type { PetChatAttachment } from "../shared/pet-chat-attachments";
+import type { MimiReferenceStatus, MimiSessionSelection } from "../shared/mimi-session-references";
 import type { MimiChatChange, MimiChatPage, MimiChatReadInput } from "../shared/mimi-chat";
 import type {
   MimiBubbleOpenRequest,
@@ -81,6 +82,7 @@ export interface PetExternalSessionLocator {
 }
 
 export interface PetSessionProjection {
+  modelLabel?: string;
   agentSessionId: string;
   title?: string;
   workspaceDisplayName?: string;
@@ -203,6 +205,7 @@ export type PetDispatchCommand =
       clientMessageId?: string;
       model?: string;
       preferredProjectPath?: string;
+      recentSessions?: MimiSessionSelection;
     };
 
 export type PetDispatchResult =
@@ -210,6 +213,7 @@ export type PetDispatchResult =
       ok: false;
       code: "unsupported-in-phase-1" | "invalid-command" | "worker-error";
       message?: string;
+      referenceStatus?: MimiReferenceStatus;
     }
   | {
       ok: true;
@@ -241,6 +245,7 @@ export type PetDispatchResult =
       petSessionId: string;
       result: unknown;
       contextCleared?: boolean;
+      referenceStatus?: MimiReferenceStatus;
       delegation?: PetDelegationReceipt;
       delegations?: PetDelegationReceipt[];
       delegationError?: string;

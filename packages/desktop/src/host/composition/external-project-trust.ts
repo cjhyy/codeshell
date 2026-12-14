@@ -43,6 +43,10 @@ export class ExternalProjectTrust {
     };
   }
 
+  isChanging(root: string) {
+    return (this.roots.get(canonicalKey(root))?.writers ?? 0) > 0;
+  }
+
   watch(root: string) {
     const { entry, release } = this.retain(root);
     return {

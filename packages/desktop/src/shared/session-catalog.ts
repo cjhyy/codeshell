@@ -42,6 +42,13 @@ export interface SessionSummary {
   sessionBrief?: string;
   /** Current, switchable digital-human identity for this project Session. */
   workspaceProfile?: string;
+  /**
+   * Core's three-state choice. Absent on older rows, which read as a named
+   * choice when `workspaceProfile` is set and as project inheritance otherwise.
+   */
+  profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
+  /** Where the first run's execution model came from: explicit Session pick, profile preference, or default. */
+  modelSource?: "session" | "profile" | "default";
   /** "automation" when imported from a cron run; absent for manual chats. */
   source?: "automation";
   /** RunStore run id, when source === "automation" — used for unified delete. */

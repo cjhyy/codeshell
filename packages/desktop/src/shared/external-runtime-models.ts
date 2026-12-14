@@ -1,3 +1,10 @@
+import { isSessionModelKey } from "./session-model-default.js";
+import type {
+  BuiltinExternalRuntimeKind,
+  ExternalRuntimeKind,
+  RuntimeProtocol,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes";
+
 /**
  * External Agent Runtimes as model choices.
  *
@@ -23,16 +30,28 @@
  */
 
 /** Runtime kinds that can back a model entry. Mirrors ExternalRuntimeKind. */
-export type ExternalRuntimeModelKind = "codex" | "claude-code";
+export type ExternalRuntimeModelKind = ExternalRuntimeKind;
 
-/** The `provider` value carried on a ModelOption for these entries. */
-export const EXTERNAL_RUNTIME_PROVIDERS: Readonly<Record<ExternalRuntimeModelKind, string>> =
-  Object.freeze({
-    codex: "codex",
-    "claude-code": "claude-code",
-  });
+// Existing saved model keys use these two prefixes. Local entries use an
+// explicit namespace so native model keys containing slashes keep their routing.
+const PREFIXES: readonly BuiltinExternalRuntimeKind[] = ["codex", "claude-code"];
+const LOCAL_PROTOCOLS = {
+  "codex-app-server": "codex",
+  "claude-stream-json": "claude-code",
+  acp: "acp",
+} as const satisfies Record<RuntimeProtocol, ExternalRuntimeKind>;
 
-const PREFIXES: readonly ExternalRuntimeModelKind[] = ["codex", "claude-code"];
+export function isBuiltinRuntimeId(id: unknown): id is BuiltinExternalRuntimeKind {
+  return PREFIXES.some((kind) => kind === id);
+}
+
+export function localExternalRuntimeModelKey(
+  protocol: RuntimeProtocol,
+  id: string,
+  model = "",
+): string {
+  return `external-runtime/${protocol}/${id}/${model}`;
+}
 
 /**
  * Runtime model lists do not always include context-window metadata. Keep
@@ -48,19 +67,60 @@ const LEGACY_CODEX_MODELS: Readonly<Record<string, string>> = Object.freeze({
   "gpt-5.1": "gpt-5.6-sol",
 });
 
-export interface ParsedExternalRuntimeModel {
-  kind: ExternalRuntimeModelKind;
-  /** The runtime-specific model id, or undefined to let the runtime decide. */
-  model?: string;
-}
+export type ParsedExternalRuntimeModel = { model?: string } & (
+  | { kind: BuiltinExternalRuntimeKind; runtimeId?: undefined }
+  | { kind: ExternalRuntimeModelKind; runtimeId: string }
+);
 
 /** Normalize persisted 0.8.0 runtime keys without touching native model keys. */
 export function normalizeExternalRuntimeModelKey(key: string): string {
+  const legacyClaude = "claude-code/claude/";
+  if (key.startsWith(legacyClaude)) return `claude-code/${key.slice(legacyClaude.length)}`;
   const prefix = "codex/";
   if (!key.startsWith(prefix)) return key;
   const model = key.slice(prefix.length).trim();
   const replacement = LEGACY_CODEX_MODELS[model];
   return replacement ? `${prefix}${replacement}` : key;
+}
+
+/** Recover legacy models only when their saved provider establishes the runtime. */
+export function externalRuntimeModelKeyFromProvider(
+  provider: string | undefined,
+  model: string | undefined,
+): string | undefined {
+  const parsed = parseExternalRuntimeModelKey(model);
+  if (provider === "acp" || parsed?.kind === "acp") {
+    return (provider === "acp" || provider === undefined) && parsed?.kind === "acp" && !parsed.model
+      ? model
+      : undefined;
+  }
+  if (model && parsed) return normalizeExternalRuntimeModelKey(model);
+  if (provider === "claude-code" && model?.startsWith("claude/"))
+    return `claude-code/${model.slice("claude/".length)}`;
+  if (isBuiltinRuntimeId(provider))
+    return normalizeExternalRuntimeModelKey(externalRuntimeModelKey(provider, model ?? ""));
+}
+
+function parseLocalRuntimeModelKey(key: string) {
+  const local =
+    /^external-runtime\/(codex-app-server|claude-stream-json|acp)\/([a-z][a-z0-9-]{0,62})\/(.*)$/s.exec(
+      key,
+    );
+  if (!local) return;
+  const [, protocol, runtimeId, model] = local;
+  if (
+    isBuiltinRuntimeId(runtimeId) ||
+    runtimeId === "claude" ||
+    (protocol === "acp" && runtimeId === "acp")
+  ) {
+    return;
+  }
+  return { protocol: protocol as RuntimeProtocol, runtimeId, model };
+}
+
+/** A described print runtime's next child needs a current Host launch admission. */
+export function requiresExternalRuntimeTurnStart(key: string): boolean {
+  return parseLocalRuntimeModelKey(key)?.protocol === "claude-stream-json";
 }
 
 /**
@@ -77,6 +137,15 @@ export function parseExternalRuntimeModelKey(
   key: string | null | undefined,
 ): ParsedExternalRuntimeModel | null {
   if (!key) return null;
+  const local = parseLocalRuntimeModelKey(key);
+  if (local) {
+    const { protocol, runtimeId, model } = local;
+    return {
+      kind: LOCAL_PROTOCOLS[protocol],
+      runtimeId,
+      ...(model ? { model } : {}),
+    };
+  }
   key = normalizeExternalRuntimeModelKey(key);
   for (const kind of PREFIXES) {
     const prefix = `${kind}/`;
@@ -87,8 +156,43 @@ export function parseExternalRuntimeModelKey(
   return null;
 }
 
+type PersistedSessionModel = {
+  provider?: string;
+  model?: string;
+  modelConnectionId?: string;
+};
+
+/** Provider identity outranks the spelling of an arbitrary native model name. */
+export function isPersistedExternalRuntime(state: PersistedSessionModel | undefined): boolean {
+  if (isBuiltinRuntimeId(state?.provider) || state?.provider === "acp") return true;
+  return (
+    !state?.provider && !state?.modelConnectionId && !!parseExternalRuntimeModelKey(state?.model)
+  );
+}
+
+export function persistedExternalRuntimeModelKey(
+  state: PersistedSessionModel | undefined,
+): string | undefined {
+  if (!isPersistedExternalRuntime(state)) return undefined;
+  return externalRuntimeModelKeyFromProvider(state?.provider, state?.model);
+}
+
+/** Exact persisted choice, or null when the user must choose a target again. */
+export function persistedWorkbenchModelKey(meta: PersistedSessionModel): string | null {
+  if (isPersistedExternalRuntime(meta)) {
+    const key = persistedExternalRuntimeModelKey(meta);
+    const model = parseExternalRuntimeModelKey(key);
+    return key !== undefined && (model?.model || model?.runtimeId) ? key : null;
+  }
+  if (isSessionModelKey(meta.modelConnectionId) && !isExternalRuntimeModelKey(meta.modelConnectionId))
+    return meta.modelConnectionId;
+  // A provider with a missing model label is still a prior turn. A label or
+  // provider alone cannot identify the connection that should get its history.
+  return null;
+}
+
 /** Build the model key for a runtime + model id. Inverse of the parser. */
-export function externalRuntimeModelKey(kind: ExternalRuntimeModelKind, model: string): string {
+export function externalRuntimeModelKey(kind: BuiltinExternalRuntimeKind, model: string): string {
   return `${kind}/${model}`;
 }
 
@@ -97,77 +201,27 @@ export function isExternalRuntimeModelKey(key: string | null | undefined): boole
   return parseExternalRuntimeModelKey(key) !== null;
 }
 
-/**
- * Bundled model choices for runtimes without discovery, or when discovery fails.
- *
- * Desktop prefers Codex's `model/list` response, so new models do not require
- * an app release. These entries keep the picker usable with older CLIs or when
- * discovery is unavailable. Claude Code currently uses the bundled aliases.
- */
-export const EXTERNAL_RUNTIME_MODELS: Readonly<
-  Record<
-    ExternalRuntimeModelKind,
-    readonly { model: string; label: string; maxContextTokens?: number }[]
-  >
-> = Object.freeze({
-  codex: Object.freeze([
-    { model: "gpt-6.2-sol", label: "Codex · GPT-6.2 Sol", maxContextTokens: 500_000 },
-    { model: "gpt-6.2-astra", label: "Codex · GPT-6.2 Astra", maxContextTokens: 272_000 },
-    { model: "gpt-6.1-terra", label: "Codex · GPT-6.1 Terra", maxContextTokens: 500_000 },
-    { model: "gpt-6.1-sol", label: "Codex · GPT-6.1 Sol", maxContextTokens: 500_000 },
-    { model: "gpt-6-astra", label: "Codex · GPT-6 Astra", maxContextTokens: 272_000 },
-    { model: "gpt-6-sol", label: "Codex · GPT-6 Sol", maxContextTokens: 272_000 },
-    { model: "gpt-6-luna", label: "Codex · GPT-6 Luna", maxContextTokens: 272_000 },
-    // Legacy saved Codex models migrate to gpt-5.6-sol, so the 5.6 family stays pickable.
-    { model: "gpt-5.6-sol", label: "Codex · GPT-5.6 Sol", maxContextTokens: 272_000 },
-    { model: "gpt-5.6-terra", label: "Codex · GPT-5.6 Terra", maxContextTokens: 272_000 },
-    { model: "gpt-5.6-luna", label: "Codex · GPT-5.6 Luna", maxContextTokens: 272_000 },
-  ]),
-  "claude-code": Object.freeze([
-    { model: "opus", label: "Claude Code · Opus" },
-    { model: "sonnet", label: "Claude Code · Sonnet" },
-    { model: "haiku", label: "Claude Code · Haiku" },
-  ]),
-});
-
 export interface ExternalRuntimeModelEntry {
   key: string;
   label: string;
   provider: string;
+  providerLabel?: string;
   kind: ExternalRuntimeModelKind;
   maxContextTokens: number;
-  /**
-   * Both runtimes accept image attachments (Codex as `localImage`, Claude Code
-   * as image content blocks). The composer blocks images unless this is true.
-   */
   supportsVision: boolean;
+  /** Present on models from the approved local runtime directory. */
+  runtimeId?: string;
+  permissionModes?: readonly ("plan" | "default")[];
+  supportsGoal?: boolean;
+  presentationRevision?: string;
+  /** When the current workspace's verified version needs to be checked again. */
+  workspaceVersionExpiresAt?: number;
 }
 
-/**
- * Flatten the catalog into pickable entries for the runtimes that are actually
- * installed.
- *
- * `available` gates the list because an entry the machine cannot run is worse
- * than no entry: the user picks it, sends a message, and gets a spawn failure.
- * Detection lives in main (it needs PATH resolution); the renderer only renders
- * what it is told is available.
- */
-export function externalRuntimeModelEntries(
-  available: readonly ExternalRuntimeModelKind[],
-): ExternalRuntimeModelEntry[] {
-  const entries: ExternalRuntimeModelEntry[] = [];
-  for (const kind of PREFIXES) {
-    if (!available.includes(kind)) continue;
-    for (const { model, label, maxContextTokens } of EXTERNAL_RUNTIME_MODELS[kind]) {
-      entries.push({
-        key: externalRuntimeModelKey(kind, model),
-        label,
-        provider: EXTERNAL_RUNTIME_PROVIDERS[kind],
-        kind,
-        maxContextTokens: maxContextTokens ?? EXTERNAL_RUNTIME_FALLBACK_CONTEXT_TOKENS,
-        supportsVision: true,
-      });
-    }
-  }
-  return entries;
+
+export function isRuntimeModelPresentationCurrent(
+  entry: Pick<ExternalRuntimeModelEntry, "workspaceVersionExpiresAt">,
+  now = Date.now(),
+): boolean {
+  return entry.workspaceVersionExpiresAt === undefined || entry.workspaceVersionExpiresAt > now;
 }

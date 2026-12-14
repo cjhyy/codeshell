@@ -43,6 +43,9 @@ import {
   type DigitalHumanSkillEntry,
 } from "./types";
 import { DigitalHumanRequirementsEditor } from "./DigitalHumanRequirementsEditor";
+import { ProfileRuntimeField } from "./ProfileRuntimeField";
+import type { RuntimeBase } from "../../shared/profile-runtime-bases";
+import type { ProfileRuntimePreference } from "../../shared/session-execution-model";
 import { parseSourceAccessDraft } from "./sourceAccessEditor";
 import { useDialogFocus } from "../ui/useDialogFocus";
 import {
@@ -70,6 +73,8 @@ function CharacterCount({ value, max }: { value: string; max: number }) {
   );
 }
 
+const NO_RUNTIME_BASES: readonly RuntimeBase[] = [];
+
 interface Props {
   open: boolean;
   opener?: HTMLElement | null;
@@ -86,6 +91,10 @@ interface Props {
     profile: Omit<DigitalHumanProfileEntry, "active">,
     options?: { installRequirements?: boolean },
   ) => void;
+  /** Pre-selected execution base for a new digital human (DK-25 "wrap"). */
+  initialRuntime?: ProfileRuntimePreference;
+  /** Starter bases from the model picker's directory snapshot. */
+  runtimeBases?: readonly RuntimeBase[];
 }
 
 export function DigitalHumanEditorDialog({
@@ -101,6 +110,8 @@ export function DigitalHumanEditorDialog({
   onRequirementsInstalled,
   onOpenChange,
   onSave,
+  initialRuntime,
+  runtimeBases = NO_RUNTIME_BASES,
 }: Props) {
   const { t } = useT();
   const dialogFocus = useDialogFocus(open, opener);
@@ -123,6 +134,7 @@ export function DigitalHumanEditorDialog({
     skills: [],
     tools: [],
   });
+  const [runtime, setRuntime] = React.useState<ProfileRuntimePreference | undefined>(undefined);
   const [section, setSection] = React.useState<EditorSection>("identity");
   const [installingRequirements, setInstallingRequirements] = React.useState(false);
   const editorGeneration = React.useRef(0);
@@ -162,6 +174,7 @@ export function DigitalHumanEditorDialog({
     setSkillFilter("all");
     setSkillInstallRepos(digitalHumanSkillSourcesByName(profile?.requires));
     setRequires(profile?.requires ?? { skills: [], tools: [] });
+    setRuntime(profile ? profile.runtime : initialRuntime);
     setSection("identity");
     setInstallingRequirements(false);
     // A same-profile save may refresh the parent object while this dialog stays
@@ -446,6 +459,8 @@ export function DigitalHumanEditorDialog({
     sourceAccessText !==
       (profile?.sourceAccess === undefined ? "" : JSON.stringify(profile.sourceAccess, null, 2)) ||
     requirementsDirty ||
+    JSON.stringify(runtime ?? null) !==
+      JSON.stringify((profile ? profile.runtime : initialRuntime) ?? null) ||
     selectedSkills.size !== (profile?.skills.length ?? 0) ||
     (profile?.skills ?? []).some((name) => !selectedSkills.has(name));
 
@@ -494,6 +509,11 @@ export function DigitalHumanEditorDialog({
         exclusiveCapabilities,
         ...(sourceAccess !== undefined ? { sourceAccess } : {}),
         ...(profile?.version ? { version: profile.version } : {}),
+        // Execution preference: what the user chose here; an imported hint stays
+        // inert until adopted; the narrow-only ceiling is preserved untouched.
+        ...(runtime ? { runtime } : {}),
+        ...(!runtime && profile?.runtimeHint ? { runtimeHint: profile.runtimeHint } : {}),
+        ...(profile?.permissionCeiling ? { permissionCeiling: profile.permissionCeiling } : {}),
       },
       { installRequirements },
     );
@@ -730,6 +750,13 @@ export function DigitalHumanEditorDialog({
                           : t("digitalHumans.editor.idHint")}
                     </p>
                   </div>
+                  <ProfileRuntimeField
+                    runtime={runtime}
+                    hint={profile?.runtimeHint}
+                    bases={runtimeBases}
+                    disabled={operationBusy}
+                    onChange={setRuntime}
+                  />
                 </section>
               ) : null}
 

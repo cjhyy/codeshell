@@ -8,9 +8,13 @@
  * packages/core/src/session/session-manager.ts / types.ts — kept in sync by
  * convention since this package cannot import core runtime.
  */
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { readSessionFileWindow } from "./jsonl.js";
 import { sessionSelectorId } from "./selector.js";
+
+/** Keep the on-disk limit aligned with the workbench's MAX_HISTORY_STATE_BYTES. */
+const MAX_CATALOG_STATE_BYTES = 2 * 1024 * 1024;
 
 export interface DiskWorkSession {
   sessionId: string;
@@ -33,7 +37,11 @@ interface DiskSessionState {
 
 export async function listWorkSessionsOnDisk(
   sessionsRootDir: string,
-  options: { limit: number },
+  options: {
+    limit: number;
+    allowedIds?: ReadonlySet<string>;
+    include?: (session: DiskWorkSession) => boolean;
+  },
 ): Promise<DiskWorkSession[]> {
   let entries: string[];
   try {
@@ -46,8 +54,9 @@ export async function listWorkSessionsOnDisk(
 
   const sessions: DiskWorkSession[] = [];
   for (const sessionId of entries) {
+    if (options.allowedIds && !options.allowedIds.has(sessionId)) continue;
     const session = await readWorkSessionOnDisk(sessionsRootDir, sessionId);
-    if (session) sessions.push(session);
+    if (session && (options.include?.(session) ?? true)) sessions.push(session);
   }
 
   sessions.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -67,12 +76,18 @@ export async function readWorkSessionOnDisk(
   const sessionDir = join(sessionsRootDir, sessionId);
   let state: DiskSessionState;
   try {
-    const raw = await readFile(join(sessionDir, "state.json"), "utf-8");
-    state = JSON.parse(raw) as DiskSessionState;
+    const stateFile = await readSessionFileWindow(
+      join(sessionDir, "state.json"),
+      MAX_CATALOG_STATE_BYTES,
+      "whole",
+    );
+    if (!stateFile || stateFile.cutEnd) return null;
+    state = JSON.parse(stateFile.text) as DiskSessionState;
   } catch {
     return null;
   }
 
+  if (!state || typeof state !== "object" || Array.isArray(state)) return null;
   if (state.kind === "pet") return null;
   if (state.origin === "subagent") return null;
   if (state.parentSessionId) return null;
@@ -115,6 +130,7 @@ export async function readWorkSessionOnDisk(
 export async function readWorkSessionBySelectorOnDisk(
   sessionsRootDir: string,
   selectorId: string,
+  allowedIds?: ReadonlySet<string>,
 ): Promise<DiskWorkSession | null> {
   if (!/^session-[a-f0-9]{20}$/u.test(selectorId)) return null;
   let entries: string[];
@@ -125,6 +141,9 @@ export async function readWorkSessionBySelectorOnDisk(
   } catch {
     return null;
   }
-  const sessionId = entries.find((candidate) => sessionSelectorId(candidate) === selectorId);
+  const sessionId = entries.find(
+    (candidate) =>
+      (!allowedIds || allowedIds.has(candidate)) && sessionSelectorId(candidate) === selectorId,
+  );
   return sessionId ? readWorkSessionOnDisk(sessionsRootDir, sessionId) : null;
 }

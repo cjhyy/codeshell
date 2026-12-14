@@ -16,37 +16,6 @@ export type HostActionRequestArgs = {
   args: Record<string, unknown>;
 };
 
-/** How `parseHostLoopbackDecision` (protocol/server.ts) classified a host-loopback reply. */
-export type HostLoopbackOutcome<Failure extends string = string> =
-  | { ok: true; value: unknown }
-  | { ok: false; failure: Failure; detail: string };
-
-/**
- * Settle an object-shaped host-loopback reply (workspace + host actions).
- *
- * Throws on a classified failure, on `{ ok: false, error }`, and on any
- * non-object JSON. A workspace or host-action result is always an object:
- * `null` / a bare number / a string would otherwise be handed to the caller as
- * if the action had succeeded (for a workspace switch, rebasing the session
- * onto a non-workspace), so the requirement is stated rather than relying on a
- * TypeError from `"ok" in parsed`.
- */
-export function settleObjectHostReply(
-  outcome: HostLoopbackOutcome,
-  label: string,
-  malformedDetail: string,
-): object {
-  if (!outcome.ok) throw new Error(outcome.detail);
-  const parsed = outcome.value as { ok?: unknown; error?: unknown } | null;
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`${label} ${malformedDetail}`);
-  }
-  if ("ok" in parsed && parsed.ok === false) {
-    throw new Error(typeof parsed.error === "string" ? parsed.error : `${label} failed`);
-  }
-  return parsed;
-}
-
 /** One object-replying internal loopback request (see `requestHostLoopback` in server.ts). */
 export interface HostLoopbackRequest {
   toolName: string;

@@ -15,7 +15,8 @@ export type StreamEventMetadata = {
 export type RuntimeThreadObservation =
   | {
       type: "runtime_thread_status";
-      provider?: "claude-code";
+      provider?: string;
+      runtimeLabel?: string;
       status: "waiting_approval" | "waiting_input" | "active" | "system_error";
     }
   | {

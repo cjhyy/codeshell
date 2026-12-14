@@ -1,12 +1,20 @@
-import { PROVIDER_KINDS } from "@cjhyy/code-shell-core/internal";
+import { historyAttachmentInput } from "@cjhyy/code-shell-core/internal";
+import type { SessionState } from "@cjhyy/code-shell-core";
 import { randomUUID } from "node:crypto";
+import { posix } from "node:path";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import type { ApprovalLogViaSource } from "../../shared/approval-log.js";
 import type { ExternalRuntimeControl, ExternalRuntimeMirror } from "../external-runtime-control.js";
 import type {
   DispatchMobileChatTurnInput,
   MobileClientEvent,
+  MobileServerEvent,
 } from "@cjhyy/code-shell-server/mobile-remote";
+import { goalReplyKey } from "../../shared/goal-questions.js";
+import {
+  goalReplyQuestionDigest,
+  type ExternalGoalAttention,
+} from "../external-runtime-goal-attention.js";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import type {
   ExternalApprovalDecision,
@@ -18,27 +26,10 @@ import type {
  * (kept local so this module stays free of the service's runtime imports). */
 const EXTERNAL_RUNTIME_CONFIGURATION_LOCKED = "EXTERNAL_RUNTIME_CONFIGURATION_LOCKED";
 
-/** Persisted provider identity survives a missing/invalid model key. */
-export function isPersistedExternalRuntime(
-  state: { provider?: string; model?: string } | undefined,
-): boolean {
-  return (
-    state?.provider === "codex" ||
-    state?.provider === "claude-code" ||
-    (!(state?.provider && Object.hasOwn(PROVIDER_KINDS, state.provider)) &&
-      !!parseExternalRuntimeModelKey(state?.model))
-  );
-}
-
-export function persistedExternalRuntimeModelKey(
-  state: { provider?: string; model?: string } | undefined,
-): string | undefined {
-  if (!isPersistedExternalRuntime(state)) return undefined;
-  if (parseExternalRuntimeModelKey(state?.model)) return state?.model;
-  if (state?.provider === "codex" || state?.provider === "claude-code")
-    return `${state.provider}/${state.model ?? ""}`;
-  return undefined;
-}
+export {
+  isPersistedExternalRuntime,
+  persistedExternalRuntimeModelKey,
+} from "../../shared/external-runtime-models.js";
 
 type Authority = {
   stamp: string;
@@ -48,6 +39,26 @@ type Authority = {
   rootId?: string | null;
   assertCurrent: () => void;
 };
+type GoalConsentReply = Extract<MobileClientEvent, { type: "goal.consent.reply" }>;
+type GoalConsentEvent = Extract<
+  MobileServerEvent,
+  { type: "goal.consent.state" | "goal.consent.result" }
+>;
+type PendingConsent = NonNullable<
+  Extract<GoalConsentEvent, { type: "goal.consent.state" }>["consent"]
+>;
+type GoalConsentQuestion = Omit<PendingConsent, "requestId">;
+type ConsentReceipt = NonNullable<
+  Extract<GoalConsentEvent, { type: "goal.consent.result" }>["receipt"]
+>;
+type SelectedConsent = {
+  card: PendingConsent;
+  operationId: string;
+  attempt?: { owner: number; ownerRevision: unknown };
+  receipt?: { answer: "Agree" | "Disagree"; value: ConsentReceipt };
+  inFlight?: { answer: "Agree" | "Disagree"; done: Promise<void> };
+};
+
 type Selection = {
   token: string;
   sessionId: string;
@@ -56,6 +67,11 @@ type Selection = {
   authority?: Authority;
   owner?: number;
   fresh?: boolean;
+  minted?: true;
+  goalConsentId?: string;
+  consent?: SelectedConsent;
+  previousConsent?: SelectedConsent;
+  acceptedConsent?: Map<string, SelectedConsent>;
 };
 export interface MobileRuntimeStart {
   sessionId: string;
@@ -64,6 +80,7 @@ export interface MobileRuntimeStart {
   modelKey: string;
   permissionMode?: "default" | "acceptEdits" | "bypassPermissions";
   owner?: number;
+  createNew?: boolean;
   assertCurrent: () => void;
 }
 export interface MobileExternalRuntimeCommandsDeps {
@@ -73,7 +90,7 @@ export interface MobileExternalRuntimeCommandsDeps {
   ownerRevision?: (sessionId: string) => unknown;
   control: () =>
     | (Pick<ExternalRuntimeControl, "epoch" | "isEnabled" | "send" | "interrupt"> &
-        Partial<Pick<ExternalRuntimeControl, "stop">>)
+        Partial<Pick<ExternalRuntimeControl, "stop" | "answerRunningGoal">>)
     | null;
   mirror: Pick<ExternalRuntimeMirror, "runtimeEpoch" | "getCwd" | "captureActiveRun"> &
     Partial<Pick<ExternalRuntimeMirror, "isSessionRunning">>;
@@ -84,6 +101,16 @@ export interface MobileExternalRuntimeCommandsDeps {
   startRuntime?: (request: MobileRuntimeStart) => Promise<void>;
   approvals?: () => ExternalRuntimeApprovals | null;
   approvalEvent?: (viewer: string, event: ExternalApprovalEvent) => void;
+  isGoalConsentTrusted?: (mainRoot: string) => boolean;
+  readGoalAttention?: (sessionId: string) => ExternalGoalAttention | undefined;
+  readGoalReply?: (
+    sessionId: string,
+    goal: {
+      goalId: string;
+      revision: number;
+    },
+  ) => SessionState["externalGoalReply"];
+  goalConsentEvent?: (viewer: string, event: GoalConsentEvent) => void;
 }
 
 /** Independent command authority from the paired socket, never a recovery/read grant. */
@@ -113,6 +140,7 @@ export class MobileExternalRuntimeCommands {
       deviceId: device,
       external: false,
       fresh: true,
+      minted: true,
       authority,
     });
   }
@@ -200,6 +228,7 @@ export class MobileExternalRuntimeCommands {
           modelKey,
           permissionMode: options?.permissionMode,
           owner: oldOwner,
+          ...(selection.fresh ? { createNew: true } : {}),
           assertCurrent: () => {
             options?.assertSubmissionCurrent?.();
             this.assertSelection(viewer, device, selection);
@@ -293,6 +322,7 @@ export class MobileExternalRuntimeCommands {
       throw new Error("会话运行环境已改变，请重试。");
     persist(selection.authority.cwd, assertCurrent);
     selection.external = false;
+    this.refreshGoalConsent(viewer, selection);
     // Other tabs still hold an external route to this Session; they re-select.
     for (const [other, routed] of this.externalRoutes)
       if (routed === sessionId) this.externalRoutes.delete(other);
@@ -301,6 +331,8 @@ export class MobileExternalRuntimeCommands {
   }
 
   revoke(viewer: string, releaseRoute = false): void {
+    const selected = this.selections.get(viewer);
+    if (selected?.consent) this.publishGoalConsent(viewer, selected, undefined);
     this.selections.delete(viewer);
     if (releaseRoute) this.externalRoutes.delete(viewer);
   }
@@ -335,6 +367,10 @@ export class MobileExternalRuntimeCommands {
     assertCurrent();
     return {
       key: selection.token,
+      fresh: selection.fresh === true,
+      minted: selection.minted === true,
+      projectId: authority.projectId,
+      rootId: authority.rootId,
       stamp: authority.stamp,
       cwd: authority.cwd,
       owner,
@@ -449,6 +485,7 @@ export class MobileExternalRuntimeCommands {
       sessionId: event.sessionId,
       deviceId: device,
       external,
+      goalConsentId: event.goalConsentId,
     };
     this.selections.set(viewer, selection);
     try {
@@ -458,6 +495,7 @@ export class MobileExternalRuntimeCommands {
       if (!external) this.externalRoutes.delete(viewer);
       selection.authority = authority;
       selection.owner = this.deps.owner(event.sessionId);
+      this.refreshGoalConsent(viewer, selection);
     } catch {
       if (this.selections.get(viewer) === selection) this.revoke(viewer);
     }
@@ -467,6 +505,7 @@ export class MobileExternalRuntimeCommands {
     viewer: string | undefined,
     device: string | undefined,
     sessionId: string,
+    options?: { bindFirstOwner?: true },
   ) {
     const selection = viewer ? this.selections.get(viewer) : undefined;
     if (
@@ -474,27 +513,40 @@ export class MobileExternalRuntimeCommands {
       !device ||
       !selection?.authority ||
       selection.sessionId !== sessionId ||
-      selection.deviceId !== device ||
-      !this.deps.authenticated(viewer, device) ||
-      selection.owner === undefined
+      selection.deviceId !== device
     )
       throw new Error("External command selection unavailable");
+    this.assertSelection(viewer, device, selection);
+    const selectedAuthority = selection.authority;
+    const selectedOwner = selection.owner;
+    // A consent card can arrive after a previously unowned Session starts
+    // on Desktop. Only its first owner can be bound without a new selection.
+    const owner =
+      selectedOwner ?? (options?.bindFirstOwner ? this.deps.owner(sessionId) : undefined);
+    if (owner === undefined) throw new Error("External command selection unavailable");
+    const ownerRevision = options?.bindFirstOwner
+      ? this.deps.ownerRevision?.(sessionId)
+      : undefined;
     const control = this.deps.control();
     const runtime = this.deps.mirror.runtimeEpoch(sessionId);
     if (!control || runtime === undefined)
       throw new Error("Start this external runtime in its Desktop owner first");
     const current = await this.deps.authority(sessionId);
+    this.assertSelection(viewer, device, selection);
+    current.assertCurrent();
     if (
-      this.selections.get(viewer) !== selection ||
-      !this.deps.authenticated(viewer, device) ||
-      current.stamp !== selection.authority.stamp ||
-      this.deps.owner(sessionId) !== selection.owner ||
+      selection.authority !== selectedAuthority ||
+      (selection.owner !== selectedOwner && selection.owner !== owner) ||
+      current.stamp !== selectedAuthority.stamp ||
+      this.deps.owner(sessionId) !== owner ||
+      (options?.bindFirstOwner && this.deps.ownerRevision?.(sessionId) !== ownerRevision) ||
       this.deps.control()?.epoch !== control.epoch ||
       this.deps.mirror.runtimeEpoch(sessionId) !== runtime ||
-      this.deps.mirror.getCwd(sessionId, selection.owner) !== current.cwd
+      this.deps.mirror.getCwd(sessionId, owner) !== current.cwd
     )
       throw new Error("External command authority changed");
-    return { selection, control, runtime, owner: selection.owner, authority: current };
+    if (options?.bindFirstOwner) selection.owner = owner;
+    return { selection, control, runtime, owner, ownerRevision, authority: current };
   }
 
   async prepare(
@@ -519,12 +571,34 @@ export class MobileExternalRuntimeCommands {
     const submit: NonNullable<DispatchMobileChatTurnInput["submit"]> = async (request) => {
       // Server staging supplies trusted metadata, never client-specified absolute paths.
       const metas = (request.params.attachments ?? []) as InputAttachmentMeta[];
+      const text = String(request.params.task ?? "");
+      const sessionInputToken =
+        typeof request.params.sessionInputToken === "string"
+          ? request.params.sessionInputToken
+          : undefined;
+      const historyAttachments = sessionInputToken
+        ? historyAttachmentInput(
+            metas.map((meta) => ({
+              ...meta,
+              originalName: meta.originalName
+                ? posix.basename(meta.originalName.replace(/\\/g, "/")).replace(/[\x00-\x1f\x7f]/g, "")
+                : undefined,
+            })),
+            sessionId,
+            text,
+          )
+        : undefined;
+      if (
+        sessionInputToken && metas.length && (!historyAttachments || historyAttachments.unavailable)
+      )
+        throw new Error("External input attachment has no canonical Session ownership");
       const attachments = await Promise.all(
-        metas.map(async (meta) => ({
-          path: await this.deps.attachmentPath(meta.absPath, captured.authority.cwd),
-          kind: "image" as const,
-          mime: meta.mime,
-        })),
+        metas.map(async (meta) => {
+          const path = await this.deps.attachmentPath(meta.absPath, captured.authority.cwd);
+          if (historyAttachments && path !== meta.absPath)
+            throw new Error("External input attachment changed before staging was recorded");
+          return { path, kind: "image" as const, mime: meta.mime };
+        }),
       );
       let expired = false;
       return new Promise((resolve) => {
@@ -545,20 +619,23 @@ export class MobileExternalRuntimeCommands {
         const task = captured.control.send(
           sessionId,
           {
-            text: String(request.params.task ?? ""),
+            text,
             ...(typeof request.params.modelTraceSource === "string" &&
             /^panel:[a-z][a-z0-9-]{0,63}$/.test(request.params.modelTraceSource)
               ? { modelTraceSource: request.params.modelTraceSource }
               : {}),
             // The actual canonical input is published with its journal cursor, including attachments-only.
-            displayText: String(request.params.task ?? "") || "图片",
+            displayText: text || "图片",
             clientMessageId: String(request.params.clientMessageId),
+            ...(sessionInputToken ? { sessionInputToken } : {}),
             attachments,
-            ...(attachments.length
-              ? {
-                  transcriptContent: `${String(request.params.task ?? "")}\n\n<attached-image-paths>\n${attachments.map((item) => item.path).join("\n")}\n</attached-image-paths>`,
-                }
-              : {}),
+            ...(historyAttachments
+              ? { historyAttachments, transcriptContent: text }
+              : attachments.length
+                ? {
+                    transcriptContent: `${text}\n\n<attached-image-paths>\n${attachments.map((item) => item.path).join("\n")}\n</attached-image-paths>`,
+                  }
+                : {}),
           },
           captured.owner,
           undefined,
@@ -617,6 +694,306 @@ export class MobileExternalRuntimeCommands {
       });
     };
     return { ...captured.authority, submit, modelKey: this.deps.modelKey?.(sessionId) };
+  }
+
+  /** Runtime views and cold control output are invalidation signals. Read the
+   * persisted question so replay and live updates use the same authority. */
+  goalConsentChanged(sessionId: string, viewers?: ReadonlySet<string>): void {
+    for (const [viewer, selection] of this.selections) {
+      if (selection.sessionId === sessionId && (!viewers || viewers.has(viewer)))
+        this.refreshGoalConsent(viewer, selection);
+    }
+  }
+
+  private assertGoalConsentAuthority(viewer: string, selection: Selection): Authority {
+    this.assertSelection(viewer, selection.deviceId, selection);
+    const authority = selection.authority;
+    if (
+      !selection.external ||
+      !authority ||
+      !this.deps.isGoalConsentTrusted?.(authority.mainRoot ?? authority.cwd)
+    )
+      throw new Error("External Goal project authority unavailable");
+    return authority;
+  }
+
+  private readGoalConsent(viewer: string, selection: Selection) {
+    if (!selection.authority || !selection.external || !this.deps.control()?.isEnabled()) return;
+    this.assertGoalConsentAuthority(viewer, selection);
+    const attention = this.deps.readGoalAttention?.(selection.sessionId);
+    if (attention?.kind === "question" && attention.question.level === "consent") {
+      return {
+        text: attention.question.text,
+        goalId: attention.goalId,
+        revision: attention.revision,
+      };
+    }
+  }
+
+  private publishGoalConsent(
+    viewer: string,
+    selection: Selection,
+    consent: SelectedConsent | undefined,
+  ) {
+    if (!consent && selection.consent) selection.previousConsent = selection.consent;
+    if (consent) selection.previousConsent = undefined;
+    selection.consent = consent;
+    if (selection.goalConsentId && this.deps.authenticated(viewer, selection.deviceId))
+      this.deps.goalConsentEvent?.(viewer, {
+        type: "goal.consent.state",
+        sessionId: selection.sessionId,
+        selectionId: selection.goalConsentId,
+        consent: consent?.card ?? null,
+      });
+  }
+
+  private readGoalReply(selection: Selection, question: GoalConsentQuestion) {
+    const claim = this.deps.readGoalReply?.(selection.sessionId, question);
+    const key = goalReplyKey(question, question.text)!;
+    if (
+      claim?.deviceId === selection.deviceId &&
+      claim.questionDigest === goalReplyQuestionDigest(key)
+    )
+      return claim;
+  }
+
+  private refreshGoalConsent(viewer: string, selection: Selection): void {
+    if (
+      this.selections.get(viewer) !== selection ||
+      !selection.goalConsentId ||
+      !selection.authority
+    )
+      return;
+    let next: SelectedConsent | undefined;
+    try {
+      const question = this.readGoalConsent(viewer, selection);
+      const previous = selection.consent?.card;
+      if (question) {
+        if (
+          question.goalId === previous?.goalId &&
+          question.revision === previous.revision &&
+          question.text === previous.text
+        )
+          return;
+        const requestId = randomUUID();
+        // A new card issued while the question is open can resume a staged
+        // reply from this device. Existing cards retain their own operation.
+        const claim = this.readGoalReply(selection, question);
+        const recoverable =
+          claim?.phase === "recording" &&
+          ![...this.selections.values()].some(
+            (other) =>
+              other !== selection &&
+              other.deviceId === selection.deviceId &&
+              other.sessionId === selection.sessionId &&
+              (other.consent ?? other.previousConsent)?.operationId === claim.operationId,
+          );
+        next = {
+          card: { ...question, requestId },
+          operationId: recoverable ? claim.operationId : requestId,
+        };
+      }
+    } catch {
+      // A revoked workspace must retire an already visible request.
+    }
+    if (next || selection.consent) this.publishGoalConsent(viewer, selection, next);
+  }
+
+  async replyGoalConsent(event: GoalConsentReply, viewer: string, device: string): Promise<void> {
+    const { sessionId, selectionId, requestId, goalId, revision } = event;
+    const selection = this.selections.get(viewer);
+    const result = (
+      ok: boolean,
+      receipt?: Extract<GoalConsentEvent, { type: "goal.consent.result" }>["receipt"],
+    ) => {
+      if (this.deps.authenticated(viewer, device))
+        this.deps.goalConsentEvent?.(viewer, {
+          type: "goal.consent.result",
+          sessionId,
+          selectionId,
+          requestId,
+          ok,
+          ...(receipt ? { receipt } : {}),
+        });
+    };
+    const consent =
+      (selection?.consent?.card.requestId === requestId ? selection.consent : undefined) ??
+      (selection?.previousConsent?.card.requestId === requestId
+        ? selection.previousConsent
+        : undefined) ??
+      selection?.acceptedConsent?.get(requestId);
+    if (
+      !selection ||
+      selection.sessionId !== sessionId ||
+      selection.deviceId !== device ||
+      selection.goalConsentId !== selectionId ||
+      consent?.card.requestId !== requestId ||
+      consent.card.goalId !== goalId ||
+      consent.card.revision !== revision
+    ) {
+      result(false);
+      return;
+    }
+    const { card, operationId } = consent;
+    const key = goalReplyKey(card, card.text)!;
+    const answer = event.decision === "agree" ? "Agree" : "Disagree";
+    let acceptedReceipt: ConsentReceipt | undefined;
+    const assertReceiptAuthority = () => {
+      const authority = this.assertGoalConsentAuthority(viewer, selection);
+      if (
+        !consent.attempt ||
+        selection.owner !== consent.attempt.owner ||
+        this.deps.owner(sessionId) !== consent.attempt.owner ||
+        this.deps.ownerRevision?.(sessionId) !== consent.attempt.ownerRevision ||
+        !this.deps.isExternal(sessionId)
+      )
+        throw new Error("External Goal receipt authority changed");
+      return authority;
+    };
+    const replyWithReceipt = async () => {
+      let receipt: ConsentReceipt | undefined;
+      try {
+        // A receipt can outlive the provider. The selected device, owner and
+        // trusted project must still authorize it when it leaves Main.
+        const selectedAuthority = assertReceiptAuthority();
+        const current = await this.deps.authority(sessionId);
+        current.assertCurrent();
+        if (
+          assertReceiptAuthority() !== selectedAuthority ||
+          current.stamp !== selectedAuthority.stamp
+        )
+          throw new Error("External Goal receipt project changed");
+
+        const claim = this.readGoalReply(selection, card);
+        if (
+          claim?.operationId === operationId &&
+          claim.phase !== "recording" &&
+          claim.decision === answer
+        ) {
+          receipt = {
+            operationId: claim.operationId,
+            turnId: claim.runId,
+            delivery: claim.phase === "delivered" ? "delivered" : "unknown",
+          };
+        } else {
+          receipt =
+            (consent.receipt?.answer === answer ? consent.receipt.value : undefined) ??
+            acceptedReceipt;
+        }
+      } catch {
+        /* Disclose no receipt when the original selection loses its authority. */
+      }
+      if (receipt) {
+        consent.receipt = { answer, value: receipt };
+        (selection.acceptedConsent ??= new Map()).set(requestId, consent);
+      }
+      result(!!receipt, receipt);
+    };
+    const assertConsent = () => {
+      const current = this.readGoalConsent(viewer, selection);
+      if (
+        selection.consent !== consent ||
+        !current ||
+        current.goalId !== goalId ||
+        current.revision !== revision ||
+        current.text !== card.text
+      )
+        throw new Error("This Goal question is no longer open.");
+    };
+    const flight = consent.inFlight;
+    if (flight) {
+      if (flight.answer !== answer) {
+        result(false);
+        return;
+      }
+      await flight.done;
+      await replyWithReceipt();
+      return;
+    }
+    const completion = Promise.withResolvers<void>();
+    consent.inFlight = { answer, done: completion.promise };
+    try {
+      this.refreshGoalConsent(viewer, selection);
+      if (selection.consent !== consent) return;
+      assertConsent();
+      if (this.deps.mirror.runtimeEpoch(sessionId) === undefined) {
+        await this.ensureRuntime(viewer, device, sessionId, {
+          assertSubmissionCurrent: assertConsent,
+        });
+      }
+      const captured = await this.authorize(viewer, device, sessionId, { bindFirstOwner: true });
+      const assertOwner = () => {
+        assertConsent();
+        captured.authority.assertCurrent();
+        if (
+          this.deps.control()?.epoch !== captured.control.epoch ||
+          this.deps.mirror.runtimeEpoch(sessionId) !== captured.runtime ||
+          this.deps.owner(sessionId) !== captured.owner ||
+          this.deps.ownerRevision?.(sessionId) !== captured.ownerRevision
+        )
+          throw new Error("External Goal owner changed");
+      };
+      const hooks = {
+        beforeInput: async () => {
+          assertOwner();
+        },
+        assertInputOwner: assertOwner,
+        accepted: (receipt?: { operationId: string; sessionId: string; turnId: string }) => {
+          if (receipt?.operationId === operationId && receipt.sessionId === sessionId)
+            acceptedReceipt = { operationId, turnId: receipt.turnId, delivery: "unknown" };
+        },
+      };
+      assertOwner();
+      if (!captured.control.answerRunningGoal)
+        throw new Error("External Goal consent is unavailable");
+      consent.attempt ??= { owner: captured.owner, ownerRevision: captured.ownerRevision };
+      assertReceiptAuthority();
+      const answered = await captured.control.answerRunningGoal(
+        sessionId,
+        key,
+        answer,
+        captured.owner,
+        operationId,
+        { hooks, runtimeEpoch: captured.runtime, deviceId: device },
+      );
+      if (answered) return;
+      // Same fallback as the desktop reply card: the provider has reached a
+      // turn boundary or parked. The serialized send rechecks the question.
+      assertOwner();
+      const { promise: accepted, resolve } = Promise.withResolvers<void>();
+      const turn = captured.control.send(
+        sessionId,
+        {
+          text: answer,
+          displayText: answer,
+          goalReplyKey: key,
+          clientMessageId: operationId,
+          goalConsentDeviceId: device,
+        },
+        captured.owner,
+        { goalId, revision },
+        {
+          ...hooks,
+          accepted: (receipt) => {
+            hooks.accepted(receipt);
+            resolve();
+          },
+        },
+      );
+      const settled = () => resolve();
+      void turn.then(settled, settled);
+      await accepted;
+    } catch {
+      /* A failed response can still have a durable acceptance receipt. */
+    } finally {
+      try {
+        await replyWithReceipt();
+      } finally {
+        consent.inFlight = undefined;
+        completion.resolve();
+        this.refreshGoalConsent(viewer, selection);
+      }
+    }
   }
 
   async replayApprovals(

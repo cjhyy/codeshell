@@ -1,27 +1,38 @@
 import { describe, expect, test } from "bun:test";
-import { resolveExternalAgentConfig } from "./config.js";
-import type { ExternalAgentsSettings } from "./types.js";
+import { resolveExternalAgentConfig } from "../index.orchestration.js";
 
-const cwd = "/Users/admin/Documents/个人学习/代码学习/codeshell";
+const legacy = { command: "/fixture/legacy", trustedWorkspaces: ["/legacy"] };
+const claude = {
+  command: "/fixture/claude",
+  defaultMode: "dangerous" as const,
+  dangerousArgs: ["--fixture"],
+  trustedWorkspaces: ["/current"],
+  autoStartInTrustedWorkspaces: true,
+};
+const orchard = { command: "fixture-orchard", args: ["app-server"] };
 
 describe("coding external agent config", () => {
-  test("defaults Claude Code to safe mode with no dangerous args", () => {
-    const cfg = resolveExternalAgentConfig(undefined);
-    expect(cfg.claudeCode.command).toBe("claude");
-    expect(cfg.claudeCode.defaultMode).toBe("safe");
-    expect(cfg.claudeCode.dangerousArgs).toEqual([]);
-    expect(cfg.claudeCode.trustedWorkspaces).toEqual([]);
-    expect(cfg.claudeCode.autoStartInTrustedWorkspaces).toBe(false);
+  test("supplies safe CLI defaults and ignores the old settings spelling", () => {
+    for (const settings of [undefined, { claudeCode: legacy }]) {
+      const cfg = resolveExternalAgentConfig(settings);
+      expect(cfg).toEqual({
+        "claude-code": {
+          command: "claude",
+          defaultMode: "safe",
+          dangerousArgs: [],
+          trustedWorkspaces: [],
+          autoStartInTrustedWorkspaces: false,
+        },
+        codex: { command: "codex", args: [] },
+      });
+    }
   });
 
-  test("passes through configured trusted workspaces (Rooms permission source)", () => {
-    const settings: ExternalAgentsSettings = {
-      claudeCode: {
-        command: "claude",
-        trustedWorkspaces: [cwd],
-      },
-    };
-    const cfg = resolveExternalAgentConfig(settings);
-    expect(cfg.claudeCode.trustedWorkspaces).toEqual([cwd]);
+  test("uses the current key alone when both spellings are present", () => {
+    const codex = { command: "codex", args: ["--fixture"] };
+    for (const retired of [{}, { claudeCode: legacy, claude: legacy }]) {
+      const config = resolveExternalAgentConfig({ ...retired, "claude-code": claude, codex, orchard });
+      expect(config).toEqual({ "claude-code": claude, codex, orchard });
+    }
   });
 });

@@ -1,3 +1,4 @@
+import { hasLegacyExternalToolHistory } from "./legacy-external-history.js";
 import type { Dirent } from "node:fs";
 /**
  * Session fork snapshot rules and target construction.
@@ -62,6 +63,7 @@ const FORK_EVENT_POLICY = {
   // Idempotency receipts belong to the source session and never contribute to
   // model context. Copying them could replay a source response in the child.
   run_result: "skip",
+  external_run_result: "skip",
   run_input_admitted: "copy",
   goal_progress: "copy",
   turn_stopped: "copy",
@@ -95,8 +97,11 @@ export function cleanupStaleForkStaging(sessionsDir: string): void {
   }
 }
 
-function hasExternalToolHistory(provider: string): boolean {
-  return provider === "codex" || provider === "claude-code";
+function hasExternalToolHistory(provider: string, events: readonly TranscriptEvent[]): boolean {
+  return (
+    events.some(({ type, data }) => type === "message" && !!data.externalRuntimeSubmission) ||
+    hasLegacyExternalToolHistory(provider)
+  );
 }
 
 export function freezeForkSnapshot(
@@ -154,7 +159,10 @@ export function freezeForkSnapshot(
   try {
     validateForkToolPairs(copiedEvents);
   } catch (error) {
-    if (!(error instanceof SessionError) || !hasExternalToolHistory(sourceState.provider)) {
+    if (
+      !(error instanceof SessionError) ||
+      !hasExternalToolHistory(sourceState.provider, copiedEvents)
+    ) {
       throw error;
     }
     replayEvents = normalizeExternalToolRounds(copiedEvents);
@@ -190,7 +198,7 @@ export function selectForkRanges(
     const { events: kept } = Transcript.selectContextRange(events, range, {
       includeTurnBoundaries: true,
       includeToolHistory,
-      normalizeExternalToolOrder: hasExternalToolHistory(provider),
+      normalizeExternalToolOrder: hasExternalToolHistory(provider, events),
     });
     const from = events.findIndex((event) => event.id === range.fromEventId);
     const to = events.findIndex((event) => event.id === range.toEventId);

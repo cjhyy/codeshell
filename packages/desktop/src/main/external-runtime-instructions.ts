@@ -1,4 +1,6 @@
 import { loadSection } from "@cjhyy/code-shell-core";
+import type { ExternalRuntimeDescriptor } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import { externalMimiToolInstructions } from "./external-runtime-mimi-tools.js";
 
 /** External runtimes get the bridge's browser tools but not the native browser section. */
 export const CONTROL_SURFACE_GUIDANCE =
@@ -16,40 +18,59 @@ export const EXTERNAL_MEDIA_INSTRUCTIONS =
   "Link only files that exist. Playback requires a browser-supported codec; " +
   "remote media links open normally and are not inline players.";
 
-export function externalSessionInstructions(
-  kind: "claude-code" | "codex",
-  runtimeLabel: string,
-  sameCli: string,
-  otherRuntime: string,
-): string {
-  return (
-    "You are running as an Agent Runtime inside CodeShell. Prefer the " +
-    "mcp__codeshell_tools__* host tools for CodeShell panels, browser state, " +
-    "credentials, memory, skills, and DriveAgent delegation. It is supported " +
-    `and often useful for this ${runtimeLabel} runtime to delegate a bounded independent ` +
-    `coding task through DriveAgent with cli="${sameCli}"; that launches a fresh ` +
-    `${runtimeLabel} worker rather than asking CodeShell's native Agent to redo the work. ` +
-    `From a ${runtimeLabel} runtime, use cli="${sameCli}" by default and choose ` +
-    `${otherRuntime} only ` +
-    "when the user explicitly asks for it. Give every DriveAgent call a short title, " +
-    "and omit permissionMode so the worker inherits this session's permission level " +
-    "(its approval requests then appear here); never request bypassPermissions unless " +
-    "the user explicitly granted that level. " +
-    "Give that worker a self-contained prompt because it does not inherit this " +
-    "runtime's conversation or host bridge. Default to one worker and use more " +
-    "only for truly independent workstreams. Do not use the " +
-    (kind === "codex" ? "Codex desktop in-app-browser plugin" : "a separate browser MCP server") +
-    ": this host provides browser_navigate, " +
-    "browser_observe, and browser_act with the owning CodeShell session. Never " +
-    "claim that a sub-agent was dispatched unless DriveAgent returned success. " +
-    "When DriveAgent returns a background jobId, do not poll it or duplicate its work " +
-    "locally. Unless the user explicitly requested concurrent work, finish the current " +
-    "turn; CodeShell will inject the completion and continue this same task automatically. " +
-    "The same holds for host Bash with run_in_background=true and " +
-    "background_behavior=wait_for_exit: end the turn instead of polling BashOutput. " +
-    "Start other agent CLIs only through DriveAgent: never launch codex exec, claude -p or " +
-    "a similar agent from a shell, because CodeShell cannot track, stop, notify on or " +
-    "account for such a process. Use background=true for anything that may take more " +
-    "than a few minutes; a foreground tool call is cut off by this runtime's tool timeout."
-  );
+function hostToolInstructions(runtime: ExternalRuntimeDescriptor, tools: ReadonlySet<string>) {
+  if (!tools.size) return undefined;
+  const delegation =
+    runtime.delegationCli && tools.has("DriveAgent")
+      ? [
+          `For bounded independent work, use DriveAgent with cli="${runtime.delegationCli}" unless the user asks for another CLI. `,
+          "Give each call a short title and a self-contained prompt. Omit permissionMode to inherit ",
+          "the session policy and show approval requests here. Use one worker by default and request ",
+          "bypassPermissions only if explicitly granted. Do not claim delegation succeeded without ",
+          "a successful tool result. For tasks longer than a few minutes, use background=true to avoid the tool timeout. When DriveAgent returns ",
+          "a background jobId, finish the current turn and let CodeShell deliver its result. ",
+          "Use DriveAgent for other agent CLIs instead of launching them in a shell so CodeShell can track, stop and account for them.",
+        ].join("")
+      : undefined;
+  return [
+    "You are running as an Agent Runtime inside CodeShell. Prefer the mcp__codeshell_tools__* host tools for the capabilities they expose.",
+    delegation,
+    tools.has("Bash") &&
+      "For host Bash with run_in_background=true and background_behavior=wait_for_exit, finish the turn and let CodeShell deliver the result.",
+    tools.has("browser_navigate") &&
+      runtime.browserAlternative &&
+      `Use the CodeShell browser tools for this session. Do not use ${runtime.browserAlternative}.`,
+    tools.has("browser_navigate") && CONTROL_SURFACE_GUIDANCE,
+    tools.has("LinkAction") &&
+      "Use LinkAction to discover connected services under the Host's authorization and approval rules. A missing native connector does not imply the service is unsupported.",
+    tools.has("ListSources") &&
+      tools.has("ReadSource") &&
+      "Use ListSources and ReadSource to discover and read authorized workspace data.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+export function composeExternalRuntimeInstructions(input: {
+  runtime: ExternalRuntimeDescriptor;
+  tools: ReadonlySet<string>;
+  mimiTools: readonly string[];
+  nativeInstructions?: string;
+  profileInstructions?: string;
+  memoryIndex?: string | null;
+  developerInstructions?: string;
+  taskInstructions?: string;
+}): string {
+  return [
+    hostToolInstructions(input.runtime, input.tools),
+    input.tools.size > 0 && EXTERNAL_MEDIA_INSTRUCTIONS,
+    externalMimiToolInstructions(input.mimiTools),
+    input.nativeInstructions,
+    input.profileInstructions,
+    input.memoryIndex,
+    input.developerInstructions,
+    input.taskInstructions,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createServer } from "node:http";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -178,6 +179,13 @@ test("Hub HTTP automation owns a real shared Worker Session across logout, compe
   });
   try {
     mkdirSync(join(cwd, ".code-shell"), { recursive: true });
+    // An isolated test directory can be under a checkout's ignored out/
+    // directory. Give this fixture its own project and binding storage.
+    const git = Bun.which("git");
+    if (!git) throw new Error("Git is required for the isolated Hub project fixture");
+    execFileSync(git, ["-C", cwd, "init", "-q", "--template="], {
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+    });
     mkdirSync(join(source, ".codeshell-panel"), { recursive: true });
     mkdirSync(join(source, "app"));
     writeFileSync(

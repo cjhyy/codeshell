@@ -140,7 +140,7 @@ export function createDesktopFocus(deps: {
  */
 export function focusModels(
   cwd: string,
-  options: Omit<ReplyModelOptions, "modelKey" | "readSettings"> & {
+  options: Omit<ReplyModelOptions, "modelKey" | "malformedModelKey" | "readSettings"> & {
     readSettings: NonNullable<ReplyModelOptions["readSettings"]>;
   },
 ) {
@@ -163,10 +163,15 @@ export function focusModels(
   } catch {
     // Unreadable settings: the chain below reports no model, as it would for Mimi's.
   }
-  const chain: ReplyModelOptions = { ...options, readSettings, ...(modelKey ? { modelKey } : {}) };
+  const chain: ReplyModelOptions = {
+    ...options,
+    readSettings,
+    modelKey,
+    malformedModelKey: modelKey === "",
+  };
   const channel = replyModelChannel(cwd, chain);
   return {
-    channel: channel === "none" && modelKey ? ("unavailable" as const) : channel,
+    channel,
     models: createReplyModels(cwd, chain),
   };
 }

@@ -314,6 +314,132 @@ describe("Hub atomic history and live snapshots", () => {
     expect(restored.chat.items[0]).toMatchObject({ text: "已保存回复", done: true });
   });
 
+  // The Worker persists a step before the Hub relays its notifications, so a
+  // durable-only snapshot can already contain what buffered events repeat.
+  const persistedStep = [
+    { type: "message", data: { role: "user", content: "q", clientMessageId: "c1" } },
+    {
+      type: "message",
+      data: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "answer one" },
+          { type: "tool_use", id: "t1", name: "Read", input: { path: "a" } },
+        ],
+      },
+    },
+    {
+      type: "message",
+      data: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] },
+    },
+  ];
+  const relayedLate = (from: number) =>
+    [
+      { type: "session_user_message", text: "q", clientMessageId: "c1" },
+      { type: "stream_request_start" },
+      { type: "text_delta", text: "answer one" },
+      { type: "tool_use_start", toolCallId: "t1", toolName: "Read", input: { path: "a" } },
+      { type: "assistant_message" },
+      { type: "tool_result", toolCallId: "t1", toolName: "Read", content: "ok" },
+    ].map((event, index) => ({
+      sessionId: "s1",
+      hubEpoch: "boot",
+      hubSequence: from + index,
+      event,
+    }));
+  const shape = (items: readonly { kind: string; id: string; text?: string }[]) =>
+    items.map((item) => [item.kind, item.text ?? ""]);
+
+  test("a durable-only snapshot never repeats a persisted step relayed after its cursor", () => {
+    const restored = chatFromSnapshot(
+      {
+        state: {},
+        transcript: persistedStep,
+        running: true,
+        streamCursor: { epoch: "boot", sequence: 10 },
+        liveStream: { events: [], truncated: true },
+      },
+      relayedLate(11),
+    );
+    expect(restored.truncated).toBe(true);
+    expect(shape(restored.chat.items.filter((item) => item.kind !== "tool"))).toEqual([
+      ["user", "q"],
+      ["assistant", "answer one"],
+    ]);
+    expect(restored.chat.items.filter((item) => item.kind === "tool")).toHaveLength(1);
+    expect(restored.cursor).toEqual({ epoch: "boot", sequence: 16 });
+  });
+
+  test("identity-less text is held, not deduplicated by its wording", () => {
+    const restored = chatFromSnapshot(
+      {
+        state: {},
+        transcript: [{ type: "message", data: { role: "assistant", content: "saved" } }],
+        running: true,
+        streamCursor: { epoch: "boot", sequence: 1 },
+        liveStream: { events: [], truncated: true },
+      },
+      [
+        {
+          sessionId: "s1",
+          hubEpoch: "boot",
+          hubSequence: 2,
+          event: { type: "text_delta", text: "new words" },
+        },
+      ],
+    );
+    // Not shown as a guess; the post-run authoritative read supplies it.
+    expect(shape(restored.chat.items)).toEqual([["assistant", "saved"]]);
+  });
+
+  test("two inputs with the same text but different identities both stay visible", () => {
+    const echo = (sequence: number, id: string) => ({
+      sessionId: "s1",
+      hubEpoch: "boot",
+      hubSequence: sequence,
+      event: { type: "session_user_message", text: "again", clientMessageId: id },
+    });
+    for (const truncated of [true, false]) {
+      const restored = chatFromSnapshot(
+        {
+          state: {},
+          transcript: [
+            { type: "message", data: { role: "user", content: "again", clientMessageId: "u1" } },
+          ],
+          running: true,
+          streamCursor: { epoch: "boot", sequence: 1 },
+          liveStream: { events: [], truncated },
+        },
+        [echo(2, "u1"), echo(3, "u2")],
+      );
+      expect(restored.chat.items.filter((item) => item.kind === "user")).toHaveLength(2);
+    }
+  });
+
+  test("a complete live overlay still streams fragments after its cursor", () => {
+    const restored = chatFromSnapshot(
+      {
+        state: {},
+        transcript: [],
+        running: true,
+        streamCursor: { epoch: "boot", sequence: 1 },
+        liveStream: {
+          events: [{ sequence: 1, event: { type: "stream_request_start" } }],
+          truncated: false,
+        },
+      },
+      [
+        {
+          sessionId: "s1",
+          hubEpoch: "boot",
+          hubSequence: 2,
+          event: { type: "text_delta", text: "live" },
+        },
+      ],
+    );
+    expect(shape(restored.chat.items)).toEqual([["assistant", "live"]]);
+  });
+
   test("attachment-only active overlay restores its user bubble and deduplicates Core echo", () => {
     const event = {
       type: "session_user_message",

@@ -7,6 +7,8 @@ import {
   type PetDispatchCommand,
 } from "./pet-dispatch-service";
 
+import { createPetExternalRuntime } from "./pet-external-runtime";
+
 type RunResponse = Awaited<ReturnType<PetDispatchOptions["worker"]["requestWorker"]>>;
 
 function deferred<T>() {
@@ -90,6 +92,185 @@ function makeHarness(overrides: Partial<PetDispatchOptions> = {}) {
 }
 
 describe("Mimi external manager execution", () => {
+  test.each(["plain", "reference"] as const)(
+    "stop confirmed between describe and adapter: %s",
+    async (input) => {
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      const seen: unknown[] = [];
+      const routed: unknown[] = [];
+      const reads: string[] = [];
+      const gates: string[] = [];
+      const secret = "synthetic excerpt";
+      const runtime = createPetExternalRuntime({
+        cwd: "/synthetic",
+        history: async () => [],
+        manager: {
+          exists: () => true,
+          resume: () => ({
+            transcript: {
+              findRunResultByClientMessageId: () => null,
+              hasClientMessageId: () => false,
+            },
+          }),
+          readSessionState: () => ({ kind: "pet" }),
+        } as never,
+        service: () =>
+          ({
+            stop: async () => {
+              seen.push("stop");
+            },
+            ensure: async () => {
+              seen.push("prepare");
+              return {};
+            },
+            send: async (_id: string, request: { text: string }) => {
+              seen.push(["request-boundary", request.text.includes(secret)]);
+              throw Error("before submit");
+            },
+          }) as never,
+      });
+      const { service, nativeCalls } = makeHarness({
+        externalRuntime: {
+          ...runtime,
+          run: (params) => {
+            routed.push(params.clientMessageId);
+            return runtime.run(params);
+          },
+        },
+        noticeTurns: {
+          isOwnerConversation: () => true,
+          begin: async () => {
+            gates.push("begin");
+            entered.resolve();
+            await release.promise;
+          },
+          end: () => {
+            gates.push("end");
+          },
+        },
+        sessionsDirectory: async (query) => {
+          if (query.action !== "describe") throw Error("unexpected discovery");
+          reads.push(query.session_id);
+          return {
+            action: "describe",
+            session: {
+              source: "claude",
+              sessionId: "same",
+              title: "history",
+              cwd: "/synthetic",
+              updatedAt: 1,
+              availability: "readable",
+              initialRequest: { text: secret, truncated: false },
+              latestRequest: null,
+              latestResult: { text: secret, truncated: false },
+              openSteps: null,
+            },
+          };
+        },
+      });
+      const running = service.dispatch({
+        type: "chat",
+        message: "first",
+        clientMessageId: "first",
+        ...(input === "reference" && {
+          recentSessions: {
+            petSessionId: "pet-external",
+            references: [{ source: "claude", sessionId: "same" }],
+          },
+        }),
+      });
+      await entered.promise;
+      const stop = await service.dispatch({ type: "stop_chat", clientMessageId: "first" });
+      release.resolve();
+      const result = await running;
+      expect(stop.stopped).toBe(true);
+      expect(seen).toEqual(["stop"]);
+      expect(routed).toEqual([]);
+      expect(result).toMatchObject({ ok: true, result: { reason: "aborted_streaming" } });
+      expect(gates).toEqual(["begin", "end"]);
+      expect(reads).toEqual(input === "reference" ? ["cc:same"] : []);
+      expect(nativeCalls).toEqual([]);
+      await service.dispatch({ type: "chat", message: "next", clientMessageId: "second" });
+      expect(seen).toEqual(["stop", "prepare", ["request-boundary", false]]);
+      expect(routed).toEqual(["second"]);
+      expect(await service.dispatch({ type: "stop_chat", clientMessageId: "first" })).toMatchObject(
+        { stopped: false },
+      );
+    },
+  );
+
+  test.each(["external", "native"] as const)(
+    "stop while the routed manager model is resolving: %s",
+    async (executor) => {
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      let lookups = 0;
+      const { service, nativeCalls, externalCalls } = makeHarness({
+        managerModel: async () => {
+          if (++lookups === 2) {
+            entered.resolve();
+            await release.promise;
+          }
+          return executor === "external" ? "codex/local" : null;
+        },
+        worker: {
+          requestWorker: async (method, params) => {
+            nativeCalls.push({ method, params });
+            return { ok: true, result: { reason: "completed", stopped: false } };
+          },
+        },
+      });
+      const running = service.dispatch({
+        type: "chat",
+        message: "first",
+        clientMessageId: "first",
+      });
+      await entered.promise;
+      const stop = await service.dispatch({ type: "stop_chat", clientMessageId: "first" });
+      release.resolve();
+      const result = await running;
+      expect(stop).toMatchObject({ stopped: true });
+      expect(result).toMatchObject({ ok: true, result: { reason: "aborted_streaming" } });
+      expect(nativeCalls).toEqual([]);
+      expect(externalCalls).toEqual([]);
+      await service.dispatch({ type: "chat", message: "next", clientMessageId: "second" });
+      expect(
+        executor === "native" ? nativeCalls.map(({ params }) => params) : externalCalls,
+      ).toEqual([expect.objectContaining({ clientMessageId: "second" })]);
+    },
+  );
+
+  test("forwards a reference only with the selected external manager input", async () => {
+    const calls: string[] = [];
+    const harness = makeHarness({
+      sessionsDirectory: async (query) => {
+        if (query.action !== "describe") throw new Error("unexpected discovery");
+        calls.push(query.session_id);
+        return { action: "describe", session: null };
+      },
+    });
+    const longId = "x".repeat(180);
+    const result = await harness.service.dispatch({
+      type: "chat",
+      message: "question",
+      clientMessageId: "reference-input",
+      recentSessions: {
+        petSessionId: "pet-external",
+        references: [{ source: "claude", sessionId: longId }],
+      },
+    });
+    expect(result).toMatchObject({ referenceStatus: { unavailable: 1 } });
+    expect(calls).toEqual([expect.stringMatching(/^cc:~session-[a-f0-9]{20}$/u)]);
+    expect(harness.externalCalls[0]).toMatchObject({
+      task: "question",
+      profileParams: { sessionReferenceContext: expect.stringContaining(calls[0]!) },
+    });
+    await harness.service.dispatch({ type: "chat", message: "next", clientMessageId: "plain" });
+    expect(harness.externalCalls[1]).not.toHaveProperty("profileParams.sessionReferenceContext");
+    expect(harness.nativeCalls).toEqual([]);
+  });
+
   test("passes the native Pet context, lists merged into one world, and consumes the external host-action envelope", async () => {
     const externalCalls: Record<string, unknown>[] = [];
     const actions: Record<string, unknown>[] = [];
@@ -242,6 +423,25 @@ describe("Mimi external manager execution", () => {
     expect(nativeCalls).toEqual([]);
   });
 
+  test.each(["", "external-runtime/codex-app-server/orchard/spark", "claude-code/sonnet "])(
+    "an unavailable configured manager %s vetoes stale per-turn targets before either transport",
+    async (configured) => {
+      let manager: string | null = configured;
+      const { service, nativeCalls, externalCalls } = makeHarness({ managerModel: async () => manager });
+      for (const model of [undefined, "claude-code/sonnet", "native-model"]) {
+        expect(await service.dispatch({ type: "chat", message: "private", model }))
+          .toMatchObject({ ok: false, message: expect.stringContaining("请重新选择模型") });
+      }
+      expect(nativeCalls).toEqual([]);
+      expect(externalCalls).toEqual([]);
+      manager = null;
+      expect(await service.dispatch({ type: "chat", message: "after clear", model: "claude-code/sonnet" }))
+        .toMatchObject({ ok: true });
+      expect(externalCalls).toHaveLength(1);
+      expect(nativeCalls).toEqual([]);
+    },
+  );
+
   test("queues same-route input with source-scoped dedup and attachments instead of native steering", async () => {
     const firstStarted = deferred<void>();
     const first = deferred<RunResponse>();
@@ -345,6 +545,95 @@ describe("Mimi external manager execution", () => {
     });
     expect(stopped).toEqual(["pet-external"]);
     expect(nativeCalls).toEqual([]);
+  });
+
+  test("keeps the next input behind a session-scoped stop while preparation unwinds", async () => {
+    const preparing = deferred<void>();
+    const finishPreparing = deferred<void>();
+    const stopping = deferred<void>();
+    const finishStopping = deferred<void>();
+    const ended = deferred<void>();
+    const calls: unknown[] = [];
+    const { service } = makeHarness({
+      noticeTurns: {
+        isOwnerConversation: () => true,
+        begin: async () => {
+          preparing.resolve();
+          await finishPreparing.promise;
+        },
+        end: () => ended.resolve(),
+      },
+      externalRuntime: {
+        run: async (params) => {
+          calls.push(params.clientMessageId);
+          return { ok: true, result: { reason: "completed" } };
+        },
+        stop: async () => {
+          stopping.resolve();
+          await finishStopping.promise;
+        },
+      },
+    });
+    const first = service.dispatch({ type: "chat", message: "first", clientMessageId: "first" });
+    await preparing.promise;
+    const stop = service.dispatch({ type: "stop_chat", clientMessageId: "first" });
+    await stopping.promise;
+    const next = service.dispatch({ type: "chat", message: "next", clientMessageId: "next" });
+    finishPreparing.resolve();
+    await ended.promise;
+    await new Promise<void>((done) => setImmediate(done));
+    expect(calls).toEqual([]);
+    finishStopping.resolve();
+    expect(await stop).toMatchObject({ stopped: true });
+    expect(await first).toMatchObject({ ok: true, result: { reason: "aborted_streaming" } });
+    expect(await next).toMatchObject({ ok: true, result: { reason: "completed" } });
+    expect(calls).toEqual(["next"]);
+  });
+
+  test("a completed external reply survives a late stop while its successor waits", async () => {
+    const started = deferred<void>();
+    const finishRun = deferred<RunResponse>();
+    const stopping = deferred<void>();
+    const finishStopping = deferred<void>();
+    const calls: unknown[] = [];
+    const { service } = makeHarness({
+      externalRuntime: {
+        run: async (params) => {
+          calls.push(params.clientMessageId);
+          if (params.clientMessageId === "first") {
+            started.resolve();
+            return finishRun.promise;
+          }
+          return { ok: true, result: { reason: "completed" } };
+        },
+        stop: async () => {
+          stopping.resolve();
+          await finishStopping.promise;
+        },
+      },
+    });
+    let firstResult: unknown;
+    const first = service
+      .dispatch({ type: "chat", message: "first", clientMessageId: "first" })
+      .then((result) => {
+        firstResult = result;
+        return result;
+      });
+    await started.promise;
+    const stop = service.dispatch({ type: "stop_chat", clientMessageId: "first" });
+    await stopping.promise;
+    const next = service.dispatch({ type: "chat", message: "next", clientMessageId: "next" });
+    finishRun.resolve({ ok: true, result: { reason: "completed", text: "finished" } });
+    await new Promise<void>((done) => setImmediate(done));
+    const resultBeforeStop = firstResult;
+    const callsBeforeStop = [...calls];
+    finishStopping.resolve();
+    expect(await stop).toMatchObject({ stopped: true });
+    expect(await first).toMatchObject({ ok: true, result: { reason: "completed", text: "finished" } });
+    expect(resultBeforeStop).toMatchObject({ result: { reason: "completed" } });
+    expect(callsBeforeStop).toEqual(["first"]);
+    expect(await next).toMatchObject({ ok: true, result: { reason: "completed" } });
+    expect(calls).toEqual(["first", "next"]);
   });
 
   test("queues an external override behind an active native turn without steering that worker", async () => {

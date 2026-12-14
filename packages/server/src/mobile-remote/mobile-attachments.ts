@@ -4,7 +4,11 @@ import {
   type InputAttachmentMeta,
 } from "../attachment-service.js";
 import type { MobileAttachmentSummary, MobileAttachment } from "./types.js";
-import type { ClaimedMobileUpload, MobileUploadService } from "./mobile-upload-service.js";
+import type {
+  ClaimedMobileUpload,
+  MobileUploadService,
+  MobileWorkUploadOwner,
+} from "./mobile-upload-service.js";
 import {
   isMobileImage,
   validMobileUpload,
@@ -25,8 +29,13 @@ interface MaterializeInput {
   cwd: string;
   sessionId: string;
   attachments?: MobileAttachment[];
+  uploadOwner?: MobileWorkUploadOwner;
   uploads: Pick<MobileUploadService, "release"> & {
-    claim(deviceId: string, uploadId: string): ClaimedMobileUpload | Promise<ClaimedMobileUpload>;
+    claim(
+      deviceId: string,
+      uploadId: string,
+      owner?: MobileWorkUploadOwner,
+    ): ClaimedMobileUpload | Promise<ClaimedMobileUpload>;
   };
 }
 
@@ -96,7 +105,11 @@ export async function materializeMobileAttachments(input: MaterializeInput): Pro
         prepared.push({ descriptor, bytes });
       } else if (descriptor.transport === "upload") {
         if (!descriptor.uploadId?.trim()) throw new Error("uploadId is required");
-        const upload = await input.uploads.claim(input.deviceId, descriptor.uploadId);
+        const upload = await input.uploads.claim(
+          input.deviceId,
+          descriptor.uploadId,
+          input.uploadOwner,
+        );
         claims.push(upload);
         if (
           upload.clientId !== descriptor.clientId ||

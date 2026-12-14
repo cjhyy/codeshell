@@ -1,3 +1,4 @@
+import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { randomUUID } from "node:crypto";
 import type { OwnedOutputHint } from "../shared/output-audiences.js";
 import type { MobileApprovalAccess } from "../shared/pending-approvals.js";
@@ -16,11 +17,18 @@ import { readMobileSnapshot } from "./mobile-remote/read-snapshot.js";
  * IPC broadcast, and desktop services (settings, workspaces, transcripts).
  */
 
+import { persistedGoalAttention } from "./external-runtime-goal-attention.js";
+import { getPersistedTrustSync, getTrustCachedSync } from "./trust-store.js";
 import { Methods, sessionsRoot } from "@cjhyy/code-shell-core";
+import type { SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
 import { MobilePermissionModes } from "./mobile-remote/permission-modes.js";
 import { isRemoteTerminalEvent } from "./mobile-remote/terminal-port.js";
 import type { RemoteTerminals } from "./mobile-remote/remote-terminals.js";
-import { roomInputReceipt, roomInputEvidence } from "./mobile-remote/room-input-receipts.js";
+import {
+  roomInputReceipt,
+  roomInputEvidence,
+  type RoomManager,
+} from "@cjhyy/code-shell-host/external-rooms";
 import type { ShellBusinessOperations } from "../shared/shell-business-contracts.js";
 import {
   mobileInputContentStamp,
@@ -43,21 +51,25 @@ import type {
   ExternalApprovalEvent,
   ExternalRuntimeApprovals,
 } from "./external-runtime-approvals.js";
-import type { ExternalRuntimeModelEntry } from "../shared/external-runtime-models.js";
+import {
+  parseExternalRuntimeModelKey,
+  type ExternalRuntimeModelEntry,
+} from "../shared/external-runtime-models.js";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { requireRendererProjectEntryPath } from "./renderer-project-path.js";
 import type { OwnedExternalStreamEntry } from "./owned-external-stream.js";
 import {
   type ClaimedMobileUpload,
+  type MobileSessionInputFields,
   type MobileProjectMeta,
   type MobileServerEvent,
   type MobileUploadService,
   type PermissionMode,
   type RemoteHostManager,
-  type RoomManager,
   type RoomPublic,
 } from "@cjhyy/code-shell-server/mobile-remote";
-import { resolveNoRepoCwd, type AgentBridge } from "./agent-bridge.js";
+import type { AgentBridge } from "./agent-bridge.js";
+import { resolveNoRepoCwd } from "./no-repo-cwd.js";
 import type { ApprovalBridge } from "./cc-room/approval-bridge.js";
 import type { TranscriptSubscriptionManager } from "./cc-room/transcript-subscriptions.js";
 import { dlog } from "./desktop-logger.js";
@@ -76,13 +88,18 @@ import type {
 import type { MobileOutputHistoryService } from "./mobile-remote/output-history-commands.js";
 import {
   MobileTurnQueueHost,
+  roomInputAuthority,
   runQueuedDispatch,
   type QueueableMobileSend,
   type QueuedDispatch,
   type QueuedSessionAuthority,
 } from "./mobile-remote/turn-queue-host.js";
 import { onRunStopRequested } from "./run-stop-signals.js";
-import { fenceMobileRunAdmissionsOnStop } from "./mobile-remote/run-admission.js";
+import {
+  captureMobileRunAdmission,
+  fenceMobileRunAdmissionsOnStop,
+} from "./mobile-remote/run-admission.js";
+import { dispatchSessionInput, type SelectedSessionInput } from "./mobile-remote/dispatch-session-input.js";
 import type { TurnQueueDispatchResult } from "@cjhyy/code-shell-server/mobile-remote";
 export { toMobileProjectMeta } from "./mobile-project-meta.js";
 import { getSessionCwdIndex } from "./session-cwd-index.js";
@@ -102,7 +119,7 @@ import {
 export { injectAndAwaitResult } from "./mobile-remote/handle-client-event.js";
 export type { AuthenticatedMobileClientEvent } from "./mobile-remote/handle-client-event.js";
 
-import { isRoomPhoneEvent } from "./mobile-remote/room-route.js";
+import { isRoomPhoneEvent } from "../host/rooms/phone-route.js";
 import type { NativeRooms } from "./desktop-host/rooms-client.js";
 export interface MobileRemoteOrchestratorDeps {
   readColdGoal?: OrchestratorCtx["readColdGoal"];
@@ -113,6 +130,7 @@ export interface MobileRemoteOrchestratorDeps {
   ): Promise<ShellBusinessOperations["transcripts/mobileInput"]["result"]>;
   listDiskSessions?: OrchestratorCtx["listDiskSessions"];
   remote: RemoteHostManager;
+  registeredSessions?: (ids: string[]) => Promise<string[]>;
   uploads: MobileUploadService;
   pendingApprovals: MobileApprovalAccess;
   /** Desktop's local log of the decisions people make on a phone. */
@@ -166,6 +184,27 @@ export class MobileRemoteOrchestrator {
       modelKey: (id) => persistedExternalRuntimeModelKey(new SessionManager().readSessionState(id)),
       startRuntime: deps.startMobileRuntime,
       approvals: deps.getExternalRuntimeApprovals,
+      isGoalConsentTrusted: (mainRoot) => getTrustCachedSync(mainRoot) === "trusted",
+      readGoalAttention: (id) => {
+        const state = new SessionManager().readSessionState(id);
+        if (isPersistedExternalRuntime(state)) return persistedGoalAttention(state);
+      },
+      readGoalReply: (id, goal) => {
+        const state = new SessionManager().readSessionState(id);
+        if (
+          !state ||
+          !isPersistedExternalRuntime(state) ||
+          state.outputRecoveryIncomplete ||
+          state.goalLifecycle?.goalId !== goal.goalId ||
+          state.goalLifecycle.revision !== goal.revision ||
+          !state.runId ||
+          (state.externalGoalReply?.runId !== state.runId &&
+            state.externalGoalReply?.sourceRunId !== state.runId)
+        )
+          return;
+        return state.externalGoalReply;
+      },
+      goalConsentEvent: (viewer, event) => deps.remote.sendToViewer(viewer, event),
       approvalEvent: (viewer, event) => {
         if (event.type === "requested")
           deps.remote.sendRawToViewer(
@@ -190,6 +229,7 @@ export class MobileRemoteOrchestrator {
           });
       },
     });
+    externalMirror.subscribe((sessionId) => this.externalCommands.goalConsentChanged(sessionId));
     this.nativeSubmissions = new MobileNativeSubmissions(this.externalCommands);
     this.outputRecovery = new MobileOutputRecovery({
       root: sessionsRoot,
@@ -243,10 +283,12 @@ export class MobileRemoteOrchestrator {
         const manager = deps.roomManager;
         if (!manager) return undefined;
         const room = manager.getRoom(roomId);
+        const mode = manager.effectiveMode(roomId);
         return room
           ? {
               observing: room.linkedSessionMode === "observe-only",
-              mode: manager.effectiveMode(roomId),
+              mode,
+              authority: roomInputAuthority(room, mode),
               busy: manager.isExecutionBusy(roomId),
             }
           : undefined;
@@ -266,6 +308,7 @@ export class MobileRemoteOrchestrator {
     // This command Host owns the FIFO, so it advertises the client capability.
     deps.remote.advertiseTurnQueue?.();
     deps.remote.advertiseGoalControls?.();
+    deps.remote.advertiseExternalGoalConsent?.();
   }
 
   private selectedSessionAuthorized(viewer: string, device: string, sessionId: string): boolean {
@@ -402,10 +445,15 @@ export class MobileRemoteOrchestrator {
 
   mirrorExternalOutputHint(entry: OwnedOutputHint, viewers: ReadonlySet<string>): void {
     this.outputRecovery.mirrorHint(entry, viewers);
+    // Cold Goal controls still journal their changes without a live runtime view.
+    if (!this.deps.externalRuntimeMirror?.hasSession(entry.sessionId))
+      this.externalCommands.goalConsentChanged(entry.sessionId, viewers);
   }
 
   mirrorOwnedExternalStream(entry: OwnedExternalStreamEntry): void {
     this.outputRecovery.mirrorOwned(entry);
+    if (!this.deps.externalRuntimeMirror?.hasSession(entry.sessionId))
+      this.externalCommands.goalConsentChanged(entry.sessionId);
   }
 
   mirrorExternalApproval(event: ExternalApprovalEvent): void {
@@ -633,6 +681,7 @@ export class MobileRemoteOrchestrator {
   private ctx(): OrchestratorCtx {
     return {
       listDiskSessions: this.deps.listDiskSessions,
+      registeredSessions: this.deps.registeredSessions,
       readColdGoal: this.deps.readColdGoal,
       remote: this.deps.remote,
       outputRecovery: this.outputRecovery,
@@ -736,6 +785,134 @@ export class MobileRemoteOrchestrator {
   broadcastRoomMessage(roomId: string, message: unknown): void {
     this.deps.remote.broadcast({ type: "room.message", roomId, msg: message });
     this.turnQueue.observeRoomMessage(roomId, message);
+  }
+
+  freshSessionProject(viewerId: string, deviceId: string, sessionId: string): string | undefined {
+    try {
+      const selection = this.externalCommands.captureSelectedAuthority(viewerId, deviceId, sessionId);
+      if (!selection.minted || (selection.projectId !== null &&
+          getPersistedTrustSync(selection.cwd) !== "trusted")) return;
+      return selection.projectId === null ? unassignedSessionProject : selection.projectId;
+    } catch {
+      return;
+    }
+  }
+
+  /** Keep the selected viewer, workspace, trust and Stop fence through Host admission. */
+  async captureSessionV2Input(
+    viewerId: string,
+    deviceId: string,
+    { sessionId, projectId }: SessionInputKey,
+    lifetime: AbortSignal,
+  ): Promise<SelectedSessionInput> {
+    lifetime.throwIfAborted();
+    const selection = this.externalCommands.captureSelectedAuthority(
+      viewerId,
+      deviceId,
+      sessionId,
+    );
+    const admission = captureMobileRunAdmission(this.deps.remote, sessionId);
+    try {
+      const fresh = selection.fresh && !new SessionManager().readSessionState(sessionId);
+      const noProject = projectId === unassignedSessionProject;
+      const workspace = fresh
+        ? mobileNewSessionAuthority(selection.cwd, selection.projectId, selection.rootId ?? undefined)
+        : await mobileSessionCommandAuthority(sessionId, true);
+      const rootId = workspace.rootId ?? (noProject ? unassignedSessionProject : undefined);
+      selection.assertCurrent();
+      if ((workspace.projectId ?? unassignedSessionProject) !== projectId || (fresh && !rootId))
+        throw new Error("Session project authority changed");
+      const stat = fresh && lstatSync(workspace.mainRoot, { bigint: true });
+      const draft = stat && rootId ? {
+        rootId, identity: `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`,
+      } : undefined;
+      const assertCurrent: SelectedSessionInput["assertCurrent"] = (options) => {
+        lifetime.throwIfAborted();
+        admission.assertCurrent();
+        workspace.assertCurrent();
+        if (
+          !noProject && (getTrustCachedSync(workspace.mainRoot) !== "trusted" ||
+          getPersistedTrustSync(workspace.mainRoot) !== "trusted")
+        )
+          throw new Error("Session project is no longer trusted");
+        const current = this.externalCommands.captureSelectedAuthority(
+          viewerId,
+          deviceId,
+          sessionId,
+        );
+        if (current.key !== selection.key)
+          throw new Error("Session selection authority changed");
+        if (current.stamp !== selection.stamp &&
+          !(fresh && !current.fresh && current.cwd === selection.cwd &&
+            current.projectId === selection.projectId && current.rootId === selection.rootId))
+          throw new Error("Session workspace authority changed");
+        if (
+          selection.owner !== undefined &&
+          current.owner !== selection.owner &&
+          !(options?.allowUnownedWindow && current.owner === undefined)
+        )
+          throw new Error("Session window authority changed");
+      };
+      assertCurrent();
+      return {
+        cwd: workspace.cwd,
+        projectId,
+        rootId,
+        draft,
+        assertCurrent,
+        release: admission.release,
+      };
+    } catch (error) {
+      admission.release();
+      throw error;
+    }
+  }
+
+  workInputImagesOnly(
+    viewerId: string,
+    sessionId: string,
+    modelKey?: string,
+    nativeConnectionId?: string,
+  ): boolean {
+    if (modelKey) {
+      if (nativeConnectionId || !parseExternalRuntimeModelKey(modelKey))
+        throw new Error("请选择有效的外部运行时模型。");
+      return true;
+    }
+    return !nativeConnectionId && this.externalCommands.isExternal(sessionId, viewerId);
+  }
+
+  async submitSessionInput(
+    {
+      deviceId,
+      viewerId,
+      key,
+      input,
+    }: {
+      deviceId: string;
+      viewerId: string;
+      key: SessionInputKey;
+      input: MobileSessionInputFields;
+    },
+    token: string,
+    authority: SelectedSessionInput,
+  ) {
+    this.turnQueue.observeViewer(viewerId, deviceId);
+    const state = this.mobileDeviceStates.get(deviceId);
+    return dispatchSessionInput(this.ctx(), {
+      deviceId,
+      viewerId,
+      sessionId: key.sessionId,
+      clientMessageId: key.inputId,
+      input,
+      selection: {
+        fallbackCwd: () => authority.cwd,
+        freshNative: !!authority.draft,
+        permissionMode:
+          state?.selectedSessionId === key.sessionId ? state.permissionMode : undefined,
+      },
+      reserved: { authority, token, uploadOwner: { ...key, viewerId } },
+    });
   }
 
   /**

@@ -11,6 +11,10 @@
       "import": "./dist/index.js"
     },
     "./package.json": "./package.json",
+    "./session-v2": {
+      "types": "./dist/session-v2.d.ts",
+      "import": "./dist/session-v2.js"
+    },
     "./account": {
       "types": "./dist/account/index.d.ts",
       "import": "./dist/account/index.js"

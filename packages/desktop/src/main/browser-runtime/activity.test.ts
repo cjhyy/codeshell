@@ -25,19 +25,13 @@ test("stores bounded user-only previews keyed to the same session and tool call"
   } as unknown as WebContents;
   for (let i = 0; i < 9; i++) {
     const activityId = "tool-" + i;
-    recordBrowserActivity(
+    await recordBrowserActivity(
       sessionId,
       { action: "snapshot", activityId },
       contents,
       '{"url":"https://example.test/local","elements":[]}',
       () => true,
     );
-    for (
-      let retry = 0;
-      retry < 300 && !(await readBrowserActivity(sessionId, [activityId]));
-      retry++
-    )
-      await Bun.sleep(10);
     expect(await readBrowserActivity(sessionId, [activityId])).toMatchObject({
       title: "Local fixture",
       url: "https://example.test/local",

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { MoreHorizontal, UserRound } from "lucide-react";
+import { MoreHorizontal, UserRound, UserRoundX } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -14,8 +14,10 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "../components/ui/dropdown-menu";
+import { Button } from "../components/ui/button";
 import { useT } from "../i18n";
 import { IconButton } from "../ui/IconButton";
+import type { SessionProfileChoice } from "../sessionProfileChoice";
 
 export interface SessionDigitalHumanProfile {
   name: string;
@@ -28,24 +30,44 @@ interface Props {
   profile?: string | null;
   profiles: ReadonlyArray<SessionDigitalHumanProfile>;
   disabled?: boolean;
+  /** Legacy name-only callback: a name binds, "" follows the project default. */
   onProfileChange?: (name: string) => void;
+  /**
+   * Three-state Session choice. When present it wins over `profile` for the
+   * badge, and the menu offers "no digital human" as its own outcome.
+   */
+  choice?: SessionProfileChoice;
+  onChoiceChange?: (choice: SessionProfileChoice) => void;
 }
 
 /** The library is an action source; only a Session binding earns an identity badge. */
 export function SessionDigitalHumanControl({
   sessionId,
-  profile,
+  profile: profileProp,
   profiles,
   disabled = false,
-  onProfileChange,
+  onProfileChange: legacyProfileChange,
+  choice,
+  onChoiceChange,
 }: Props) {
   const { t } = useT();
   const [openForSession, setOpenForSession] = useState<string | null>(null);
-  useEffect(() => setOpenForSession(null), [sessionId, profile]);
+  const kind = choice?.kind ?? (profileProp ? "profile" : "inherit");
+  const profile = choice ? (choice.kind === "profile" ? choice.name : null) : profileProp;
+  const none = kind === "none";
+  useEffect(() => setOpenForSession(null), [sessionId, profile, kind]);
   const current = profiles.find((candidate) => candidate.name === profile);
   const label = current?.label ?? profile;
+  const onProfileChange =
+    onChoiceChange || legacyProfileChange
+      ? (name: string) => {
+          if (!onChoiceChange) return legacyProfileChange?.(name);
+          onChoiceChange(name ? { kind: "profile", name } : { kind: "inherit" });
+        }
+      : undefined;
 
-  if (!sessionId || (!profile && (!onProfileChange || profiles.length === 0))) return null;
+  if (!sessionId) return null;
+  if (!profile && !none && (!onProfileChange || profiles.length === 0)) return null;
 
   return (
     <DropdownMenu
@@ -63,6 +85,17 @@ export function SessionDigitalHumanControl({
             <UserRound size={11} className="shrink-0" aria-hidden="true" />
             <span className="truncate">{label}</span>
           </button>
+        ) : none ? (
+          <Button
+            type="button"
+            variant="ghost"
+            data-session-profile-none="true"
+            aria-label={t("digitalHumans.sessionBinding.noneBadge")}
+            className="flex h-auto min-w-0 max-w-40 items-center gap-1 rounded-full border border-border bg-muted px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-muted/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <UserRoundX size={11} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">{t("digitalHumans.sessionBinding.noneBadge")}</span>
+          </Button>
         ) : (
           <IconButton
             label={t("digitalHumans.sessionBinding.actions")}
@@ -74,7 +107,7 @@ export function SessionDigitalHumanControl({
         )}
       </DropdownMenuTrigger>
       <DropdownMenuContent
-        align={profile ? "start" : "end"}
+        align={profile || none ? "start" : "end"}
         className="w-64"
         aria-label={t("digitalHumans.sessionBinding.actions")}
       >
@@ -126,7 +159,7 @@ export function SessionDigitalHumanControl({
             </DropdownMenuPortal>
           </DropdownMenuSub>
         )}
-        {profile && onProfileChange && (
+        {(profile || none) && onProfileChange && (
           <DropdownMenuItem
             disabled={disabled}
             onSelect={() => {
@@ -137,6 +170,22 @@ export function SessionDigitalHumanControl({
               <p>{t("digitalHumans.sessionBinding.followDefault")}</p>
               <p className="text-xs text-muted-foreground">
                 {t("digitalHumans.sessionBinding.clearHint")}
+              </p>
+            </div>
+          </DropdownMenuItem>
+        )}
+        {onChoiceChange && !none && (
+          <DropdownMenuItem
+            data-session-profile-choice="none"
+            disabled={disabled}
+            onSelect={() => {
+              if (!disabled) onChoiceChange({ kind: "none" });
+            }}
+          >
+            <div>
+              <p>{t("digitalHumans.sessionBinding.none")}</p>
+              <p className="text-xs text-muted-foreground">
+                {t("digitalHumans.sessionBinding.noneHint")}
               </p>
             </div>
           </DropdownMenuItem>

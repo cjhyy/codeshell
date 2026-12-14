@@ -1,3 +1,9 @@
+import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
+import { sessionV2Methods } from "./session-v2-methods.js";
+import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
+import { getPersistedTrustSync } from "../trust-store.js";
+import { sessionV2Projects } from "./session-v2-projects.js";
+import { HostRevokedError } from "./authority.js";
 import type { PetDispatchOptions } from "../pet/pet-dispatch-service.js";
 import { DeferredMemoryRecovery } from "../../host/composition/startup-memory-host.js";
 import { externalRuntimeWorkbench } from "../../host/composition/external-runtime-workbench.js";
@@ -22,6 +28,7 @@ import type { MimiRecords } from "../../shared/mimi-records.js";
 import { hostedMimiFollowUps } from "../../host/composition/mimi-follow-ups.js";
 import { gitOperations } from "../../host/composition/git.js";
 import { HostedMimiDispatch } from "../../host/composition/mimi-dispatch.js";
+import { hostedMimiSessionDirectory } from "../../host/composition/mimi-session-directory-host.js";
 import { HostedMimiChat, mimiSegmentDivider } from "../../host/composition/mimi-chat.js";
 import { mimiClosureRowId, mimiCorrectedResult } from "../pet/mimi-chat-turn-rows.js";
 import { randomUUID } from "node:crypto";
@@ -51,6 +58,10 @@ import { workbenchMemoryEdits } from "../../host/composition/workbench-memory-ed
 import { memoryOperations } from "../../host/composition/memory.js";
 import { bindImGateway } from "../../host/im/gateway.js";
 import { bindRemoteServices } from "../../host/remote/service.js";
+import {
+  desktopClaudeRoomLaunch,
+  desktopCodexRoomLaunch,
+} from "../../host/composition/codex-room-launch.js";
 import { bindRemoteTerminals } from "../../host/composition/remote-terminals.js";
 import { hostedTerminals } from "../../host/composition/terminals.js";
 import { mimiRecordsOperations, readMimiList } from "../../host/composition/mimi-records.js";
@@ -62,7 +73,9 @@ import { HostScheduler } from "../../host/automation/host-scheduler.js";
 import { installDefaultLinkProviders } from "@cjhyy/code-shell-server/links";
 import { workspaceReads } from "./workspace-reads.js";
 import { HostAutomationRuns } from "../../host/composition/automation-run.js";
-import { externalRuntimeCatalogOperations } from "../../host/composition/external-runtime-catalog.js";
+import { ExternalRuntimeDirectory } from "../../host/composition/external-runtime-directory.js";
+import { externalRuntimeSettingsOperation } from "../../host/composition/external-runtime-settings.js";
+import { externalRuntimeEnabled, externalRuntimeCatalogOperations } from "../../host/composition/external-runtime-catalog.js";
 import { MessageChannel, Worker } from "node:worker_threads";
 import { SessionTranscriptCache } from "../session-transcript-cache.js";
 import type { BusinessMethods } from "../../host/composition/business-calls.js";
@@ -75,6 +88,8 @@ import { projectRegistryOperations } from "../../host/composition/project-regist
 import { projectTrustOperations } from "../../host/composition/project-trust.js";
 import { catalogOperations } from "../../host/composition/session-catalog.js";
 import { businessRead, noBusinessArguments } from "./business-read.js";
+import { externalRuntimeModelRead } from "./external-runtime-model-read.js";
+import { workspaceRuntimeVersionMethod } from "./workspace-runtime-version.js";
 import { workbenchCatalogEdits } from "../../host/composition/workbench-catalog-edits.js";
 import { workbenchSettings } from "../../host/composition/workbench-settings.js";
 import { settingsOperations } from "../../host/composition/settings.js";
@@ -227,7 +242,10 @@ void backfillUsageIndex(storage).catch((error) =>
   console.warn("[Desktop Host] usage index", error),
 );
 const roomReads = ccRoomReads(historyWorker);
-const runtimeCatalog = externalRuntimeCatalogOperations();
+const runtimeDirectory = new ExternalRuntimeDirectory(codeShellHome(), process.env, undefined, () =>
+  parent.postMessage({ type: "external-runtime-catalog-changed" }),
+);
+const runtimeCatalog = externalRuntimeCatalogOperations(runtimeDirectory);
 const mediaProtocol = hostedMediaProtocol();
 const externalWork: NonNullable<PetDispatchOptions["externalWork"]> = {
   workGeneration: (...args) => runtimeControl?.workGeneration(...args),
@@ -317,6 +335,10 @@ const mimiDispatch = new HostedMimiDispatch(
   (cmd, signal) => mimiBusiness("mimi/records", cmd, signal),
   (cmd, signal) => mimiBusiness("mimi/turnStorage", cmd, signal),
   externalWork,
+  hostedMimiSessionDirectory(
+    (options) => catalog.list(options),
+    (input) => historyWorker.mimiSessionsDirectory(input),
+  ),
 );
 let server: DesktopHostServer | undefined;
 const approvals = new HostApprovalState((id, owner) => server?.allows(id, owner) ?? false);
@@ -350,7 +372,142 @@ const directSettings = workbenchSettings(
   (requestId, effects) => parent.postMessage({ type: "settings-committed", requestId, effects }),
 );
 const memory = memoryOperations(storage, dreams);
+async function sessionReadHostId() {
+  const id = await (await storage).request<string>("session-v2/hostId");
+  if (!id) throw new Error("Session v2 Host identity unavailable");
+  return id;
+}
+
+const readSessionProjects = (projectId?: string, mobile = false) =>
+  sessionV2Projects(projectId, (path) => externalTrust.isChanging(path), mobile ? join(codeShellHome(), "no-repo") : undefined);
+const watchSessionTrust = (path: string) => {
+  const watcher = externalTrust.watch(path);
+  const { signal } = watcher.capture();
+  return {
+    assertCurrent() {
+      if (signal.aborted || externalTrust.isChanging(path)) throw new HostRevokedError();
+    },
+    release: watcher.release,
+  };
+};
+async function captureSessionWorkspace(
+  { projectId, sessionId }: { projectId: string; sessionId: string },
+  requireUnarchived = false,
+) {
+  try {
+    const session = await mobileSessionCommandAuthority(sessionId, requireUnarchived);
+    if ((session.projectId ?? unassignedSessionProject) !== projectId) throw new HostRevokedError();
+    return {
+      cwd: session.cwd,
+      assertCurrent() {
+        try {
+          session.assertCurrent();
+          if (requireUnarchived && projectId !== unassignedSessionProject && getPersistedTrustSync(session.mainRoot) !== "trusted")
+            throw new HostRevokedError();
+        } catch {
+          throw new HostRevokedError();
+        }
+      },
+    };
+  } catch {
+    throw new HostRevokedError();
+  }
+}
+
+function mobileSessionAuthority(deviceId: string, assertCurrent: () => void) {
+  return {
+    key: "mobile:" + deviceId,
+    principal: "mobile:" + deviceId,
+    assertCurrent,
+    projects: (projectId?: string) => readSessionProjects(projectId, true),
+    visible: () => true,
+    capture: (scope: { projectId: string; sessionId: string }) =>
+      captureSessionWorkspace(scope, "operationId" in scope),
+  };
+}
+const historyFence = new OutputHistoryFence();
+const sessionReads = sessionV2Methods(
+  {
+    hostId: sessionReadHostId,
+    async registeredProject(id) {
+      const answer = await (
+        await storage
+      ).request<{ projectId: string | null }>("session-v2/registeredProject", id);
+      if (!answer) throw new Error("Session registration is unavailable");
+      return answer.projectId;
+    },
+    async recoverMobileProject(sessionId) {
+      let session: Awaited<ReturnType<typeof mobileSessionCommandAuthority>>;
+      try {
+        session = await mobileSessionCommandAuthority(sessionId, true);
+      } catch {
+        return null;
+      }
+      if (!session.projectId || getPersistedTrustSync(session.mainRoot) !== "trusted") return null;
+      session.assertCurrent();
+      const db = await storage;
+      session.assertCurrent();
+      return await db.request<boolean>("session-v2/recover", { sessionId, projectId: session.projectId })
+        ? session.projectId
+        : null;
+    },
+    async inputReservation(key, roots, principal, digest, reserve, draft, authorizedRoots) {
+      return (await storage).request("session-v2/inputReservation", [
+        key,
+        roots,
+        principal,
+        digest,
+        reserve,
+        draft,
+        authorizedRoots,
+      ]);
+    },
+    async inputEvidence(key, token) {
+      return (await storage).request("session-v2/inputEvidence", { ...key, token });
+    },
+    async list(input, access) {
+      return (await storage).request("session-v2/list", [input, access]);
+    },
+    async output(input, roots) {
+      return (await storage).request("session-v2/output", [input, roots]);
+    },
+    async attachment(input, roots) {
+      return (await storage).request("session-v2/attachment", [input, roots]);
+    },
+    async item(input, roots) {
+      return (await storage).request("session-v2/item", [input, roots]);
+    },
+  },
+  (_ctx, projectId) => readSessionProjects(projectId),
+  (ctx, id) => server!.allowsSessionV2Read(id, ctx.identity.webContentsId),
+  historyFence,
+  () => server!.sessionV2VisibilityRevision(),
+  watchSessionTrust,
+  (scope) => captureSessionWorkspace(scope, true),
+  (channel, params, ctx) => server!.dispatchSessionInput(channel, params, ctx),
+);
+
 const business = new HostBusinessCalls({
+  "mobile/sessionV2Host": sessionReadHostId,
+  "mobile/sessionV2Registered": async (ids) => {
+    const result = await (await storage).request<string[]>("session-v2/registeredSessions", ids);
+    if (!result) throw new Error("Session registry unavailable");
+    return result;
+  },
+  "mobile/sessionV2Read": ({ deviceId, method, params, draft }, grant) =>
+    sessionReads.mobileRead(method, params, mobileSessionAuthority(deviceId, grant.assertCurrent), draft),
+  "mobile/sessionV2Reserve": ({ deviceId, params, draft }, grant) =>
+    sessionReads.mobileReserve(params, mobileSessionAuthority(deviceId, grant.assertCurrent), draft),
+  "mobile/sessionV2Reject": async (params, grant) => {
+    grant.assertCurrent();
+    await (await storage).request("session-v2/rejectInput", params);
+  },
+  "mobile/sessionAttachment": ({ deviceId, params }, grant) =>
+    sessionReads.mobileAttachment(
+      params,
+      mobileSessionAuthority(deviceId, grant.assertCurrent),
+      grant.signal,
+    ),
   ...startupOperations,
   ...cookieFileOperations(storage),
   "sources/addLinkedFiles": linkedFileSourceOperation(storage),
@@ -442,6 +599,9 @@ const business = new HostBusinessCalls({
   ...attachmentOperations,
   "automation/command": (cmd, grant) => scheduler.command(cmd, grant.permit, grant.signal),
   ...runtimeCatalog,
+  "external-runtime/settings": externalRuntimeSettingsOperation(
+    runtimeDirectory, externalRuntimeEnabled, codeShellHome(), hostRuntimePath.ready,
+  ),
   "external-runtime/session": (input, grant) => callExternalRuntime("external-runtime/session", input, grant.signal),
   "external-runtime/goal": (input, grant) => callExternalRuntime("external-runtime/goal", input, grant.signal),
   ...roomReads.native,
@@ -453,7 +613,7 @@ const business = new HostBusinessCalls({
   ...goalRecoveryOperations(storage),
   ...catalogEdits(storage),
   ...memory,
-  ...projectTrustOperations(storage, externalTrust),
+  ...projectTrustOperations(storage, externalTrust, () => server?.notifySessionV2Revocation()),
   "transcripts/mobileInput": async (input) =>
     (await (await storage).request<"delivered" | "absent" | "unknown">("transcripts/mobileInput", input)) ?? "unknown",
   "transcripts/context": transcriptContextOperation(storage),
@@ -476,8 +636,10 @@ const business = new HostBusinessCalls({
     () => output.drain(),
     catalogChanged,
   ),
-  ...projectRegistryOperations(storage, (requestId, projects) =>
-    parent.postMessage({ type: "project-registry-committed", requestId, projects }),
+  ...projectRegistryOperations(
+    storage,
+    (requestId, projects) => parent.postMessage({ type: "project-registry-committed", requestId, projects }),
+    (sessionId) => server?.sessionV2WorkspaceChanged(sessionId),
   ),
   ...settingsOperations(storage, (requestId, effects) =>
     parent.postMessage({ type: "settings-committed", requestId, effects }),
@@ -514,6 +676,7 @@ const output = new HostOutput(
   (frames) => {
     for (const frame of frames) {
       const { envelope } = frame;
+      worker?.observeSessionCreation(frame);
       server?.notifyOutput(frame);
       mimiDispatch.observe(envelope);
       taskChanges.sessionEvent(
@@ -528,7 +691,6 @@ const output = new HostOutput(
   failSessionOutput,
 );
 
-const historyFence = new OutputHistoryFence();
 const runtimePorts = new HostedExternalRuntimePorts(() => output.drain(), historyFence, externalTrust);
 
 const runtimeScopes = new HostedExternalRuntimeScopes(runtimePorts, () => output.drain(), hostRuntimePath.ready);
@@ -573,7 +735,9 @@ parent.on("message", ({ data, ports }) => {
       createHostedExternalRuntime(runtimeScopes, callbacks, output, failSessionOutput, historyFence,
         () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user").featureFlags ?? {},
         (input) => historyWorker.externalMemoryIndex(input),
-        (id,args) => mimiDispatch.requestImmediateDelegation(id,{...args})),
+        (id,args) => mimiDispatch.requestImmediateDelegation(id,{...args}), runtimeDirectory,
+        join(process.argv[2], "..", "mobile-remote", "room-processes"),
+        (id,args) => mimiDispatch.readSessions(id,args)),
       runtimeScopes, {
         list: async () => listBackgroundWorkForUI("task-inbox", {scope: "all"}).filter(entry => entry.canCancel),
         cancel: cancelBackgroundWorkForUI,
@@ -611,6 +775,8 @@ parent.on("message", ({ data, ports }) => {
       read: roomReads.read,
       models: () =>
         runtimeCatalog["external-runtime/models"]({ searchPath: process.env.PATH ?? "" }),
+      codexRoomLaunch: desktopCodexRoomLaunch(runtimeDirectory),
+      claudeRoomLaunch: desktopClaudeRoomLaunch(runtimeDirectory),
     });
     return;
   }
@@ -638,6 +804,17 @@ parent.on("message", ({ data, ports }) => {
       historyFence,
       runOperations,
       output,
+      sessionRegistration: {
+        async register(receipt) {
+          return (await storage).request<boolean>("session-v2/register", receipt);
+        },
+        async recover(scope) {
+          return (await storage).request<boolean>("session-v2/recover", scope);
+        },
+        failed(error) {
+          console.warn("[Desktop Host] Session v2 registration failed", error);
+        },
+      },
       ...approvals.workerObservers(decisionLog, (error) =>
         console.warn("[Desktop Host] Approval log", error),
       ),
@@ -742,8 +919,12 @@ parent.on("message", ({ data, ports }) => {
         businessRead("external/available", noBusinessArguments, () =>
           runtimeCatalog["external-runtime/available"]({ searchPath: process.env.PATH ?? "" }),
         ),
-        businessRead("external/models", noBusinessArguments, () =>
-          runtimeCatalog["external-runtime/models"]({ searchPath: process.env.PATH ?? "" }),
+        externalRuntimeModelRead(
+          (options) => catalog.list(options),
+          runtimeCatalog["external-runtime/models"],
+        ),
+        workspaceRuntimeVersionMethod(
+          (options) => catalog.list(options), runtimeDirectory, externalRuntimeEnabled, hostRuntimePath.ready,
         ),
         businessRead("mimi/projection", noBusinessArguments, () => projection.snapshot()),
         businessRead("mimi/longTasks", noBusinessArguments, () => mimiTasks.snapshot()),
@@ -823,6 +1004,7 @@ parent.on("message", ({ data, ports }) => {
         operations.authorityChanged();
         runOperations.authorityChanged();
       },
+      sessionReads,
     );
     parent.postMessage({ type: "ready" });
     startupMemory.schedule();

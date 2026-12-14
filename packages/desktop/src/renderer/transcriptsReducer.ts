@@ -95,11 +95,14 @@ export type TranscriptsAction =
       options?: AskUserOption[];
       multiSelect: boolean;
       optionsOnly?: boolean;
+      maxAnswerLength?: number;
       asynchronous?: boolean;
       keepWaitable?: boolean;
       skippable?: boolean;
     }
   | { type: "ask_user_answered"; bucket: string; requestId: string; answer: string }
+  /** Local system line in one bucket; a repeated id is ignored, never duplicated. */
+  | { type: "system_notice"; bucket: string; id: string; text: string }
   | {
       type: "turn_end";
       bucket: string;
@@ -197,6 +200,9 @@ function reduceTranscriptAction(map: TranscriptsMap, action: TranscriptsAction):
         options: action.options,
         multiSelect: action.multiSelect,
         optionsOnly: action.optionsOnly,
+        ...(action.maxAnswerLength !== undefined
+          ? { maxAnswerLength: action.maxAnswerLength }
+          : {}),
         asynchronous: action.asynchronous,
         keepWaitable: action.keepWaitable,
         skippable: action.skippable,
@@ -204,6 +210,13 @@ function reduceTranscriptAction(map: TranscriptsMap, action: TranscriptsAction):
       break;
     case "ask_user_answered":
       next = markAskUserAnswered(current, action.requestId, action.answer);
+      break;
+    case "system_notice":
+      if (current.messages.some((m) => m.kind === "system" && m.id === action.id)) return map;
+      next = {
+        ...current,
+        messages: [...current.messages, { kind: "system", id: action.id, text: action.text }],
+      };
       break;
     case "turn_end":
       next = appendTurnEndMessage(current, action.reason, action.elapsedMs, action.detail);

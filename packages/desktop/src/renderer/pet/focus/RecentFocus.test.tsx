@@ -46,7 +46,7 @@ function setup(
   sessions: MimiRecentSessionsSnapshot = snapshot,
 ) {
   const installed = kit.installFocusFake({
-    getSettings: async () => ({ pet: { showExternalClaudeSessions: true } }),
+    getSettings: async () => ({ pet: { externalSessions: { visible: { "claude-code": true } } } }),
     updateSettings: async () => undefined,
     pet: { getRecentSessions: async () => sessions },
   });

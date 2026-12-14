@@ -54,3 +54,17 @@ test("stable preferences stay in the system prompt with either placement and can
     ).not.toContain("short");
   }
 });
+
+test("a profile's transient section belongs to its run even when it also builds a reminder", () => {
+  const profile = {
+    ...base,
+    buildRunContextReminder: () => "durable status",
+    buildTransientContext: (params: Readonly<Record<string, unknown>>) =>
+      typeof params.excerpt === "string" ? params.excerpt : undefined,
+  };
+  const prompt = (profileParams: Record<string, unknown>) =>
+    composeRunSystemPrompt({ baseSystemPrompt: "BASE", profile, profileParams });
+  expect(prompt({ excerpt: "selected history" })).toContain("selected history");
+  expect(prompt({})).not.toContain("selected history");
+  expect(prompt({})).not.toContain("durable status");
+});

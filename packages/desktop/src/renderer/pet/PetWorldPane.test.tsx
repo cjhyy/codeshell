@@ -166,7 +166,7 @@ describe("PetWorldPane", () => {
     const testWindow = window as unknown as Record<string, any>;
     const originalCodeshell = testWindow.codeshell;
     testWindow.codeshell = {
-      getSettings: async () => ({ pet: { showExternalCodexSessions: true } }),
+      getSettings: async () => ({ pet: { externalSessions: { visible: { codex: true } } } }),
       pet: {
         getDismissedWorkItemIds: async () => ({ revision: 1, dismissedIds: [] }),
         updateDismissedWorkItemIds: async () => ({ revision: 1, dismissedIds: [] }),

@@ -31,6 +31,47 @@
 
 **协议版本**：`initialize` 返回 `CONTRACTS.agentProtocol.preferred`，当前为 `"1"`（`contracts.ts`），S0 阶段不做版本协商，参数被忽略。
 
+### 1.1.1 公开会话 v2 · 1b 读向合同（2026-12-12）
+
+D29 采用桌面工作台连 Host 的接口作为公开会话 v2 的基础。沿用 JSON-RPC 信封和经 Main 授权的 MessagePort 分派。D30 将附件与面板资源放在鉴权 HTTP，把会话操作放在可靠消息通道。D32 将送达确认与重放交给手机和 Host，中继只转发。此批新增读能力，网络承载、写入与资源服务分别验收。
+
+[Core 运行时 schema](../../packages/core/src/protocol/session-v2.ts) 和 [JSON Schema 快照](session-v2.schema.json) 定义请求和结果。JSON-RPC 的 `jsonrpc: "2.0"` 是信封版本。公开会话版本由每条连接的 `initialize({sessionVersions: [2]})` 协商，成功返回 `sessionVersion`、`hostId` 及可用方法和分页上限。双方没有共同版本时返回 `-32020`、升级提示和 `supportedSessionVersions`。桌面既有的 `initialize({protocolVersions: ["2.0"]})` 仍用于原有工作台方法。
+
+| 方法 | 请求和结果 |
+| --- | --- |
+| `session-v2/projects/list` | 用协商得到的 Host ID 枚举当前连接有权查看的项目 ID 和名称 |
+| `session-v2/sessions/list` | 按 Host 和项目列出登记且当前可见的会话，最多检查 64 条候选。用不透明的 `next` 继续，即使本页为空。目录版本或授权变化使旧续页返回 `-32021`，从第一页重新读取 |
+| `session-v2/sessions/readOutput` | 按 Host、项目和会话读最多 64 个 journal frame。首请求固定 `through`，续页传上一页的 `next` 作为 `after`，保留相同 `through` |
+| `session-v2/sessions/readItem` | 校验三层身份后，用明细引用的 `after` 定位单个 frame，并核对 `itemId`。本批提供白名单文本和工具名。大事件给出 `large_output` 和截断标志 |
+
+桌面从可信端口取得窗口身份。项目发现和会话读使用当前项目登记、工作区信任和挂载身份。多根项目按每条会话持久绑定的根过滤。授权在存储 I/O 前后核验，包含会话当前实例；目录续页绑定到调用窗口、项目登记版本和当前可见范围。真正失权返回 `-32010`。同一工作台在历史可读与拥有会话之间移交时，可继续在途读取。桌面端口用 `session-v2/accessRevoked` 通知此前读过的会话失权，项目撤信、移除项目或根，以及变更会话根时，使受影响的快照失效。
+
+目录在 `codeShellHome()/session-v2/directory.sqlite` 开库时为空。SQLite 保存本地 Host UUID、每项目的登记版本，以及由当前存储实例约束的登记行。已获准的桌面工作台创建新的、绑定项目的顶层原生 `work` 会话时，Core 在建立项目归属时持久化创建凭据，首个持久 `session_started` 将凭据送到 Host。Host 按在途工作台请求核对 worker 输出，在返回 Run 结果前等待登记。如果首次写入失败，Host 根据这次请求的会话 ID 在存储线程恢复登记。后续同一会话的获准 Run 可根据同一份持久凭据恢复，无需扫描目录或 journal。已有会话缺少创建凭据时继续维持旧目录行为。
+
+Turn 复用 journal 的持久 run ID。Item ID 来自完整 frame 游标，同一 Host、项目和会话内重放保持身份和顺序。条目保留原生运行时、日志生产者和已有的执行者标识。独立 Host 条目可以没有 Turn。只有顶层的开始和结束帧更新 Turn 证据。未知的顶层状态或完成原因按 `unknown` 返回，保留报告值。大事件只在首个 fragment 生成一个占位条目，分页仍推进每个已验证 frame。
+
+`directoryVersion` 是项目登记序号，`state.stateVersion` 是持久会话状态修订号。`from`、`through`、`next` 是 journal 的不透明游标，`complete` 表示到达该前缀边界。缺页或失败不推进客户端进度。损坏或不可证明的连续性返回 `gap`，保留范围已过去返回 `expired`，游标不属于该有效范围返回 `invalid_cursor`，无 journal 返回 `unavailable`。已确认的历史缺段随可读前缀返回 `historicalGap`。当前状态和历史 Turn 证据独立合并。共享 reader 校验回复后提交进度，最多保留 32 个会话，每个会话保留最近 256 个 Item 和 128 个 Turn。替换连接时隐藏已缓存内容，同一 Host 对该会话返回有效页后才重新展示。已过期后的快照重建留给后续完整重连流程。
+
+测试从临时 SQLite、真实 journal 和桌面 MessagePort 分派采集收件序列，再按 [同一夹具](../../tests/fixtures/session-v2-receive.json) 回放给桌面 preload 和原生手机的共享协议消费者。假承载只负责提供消息和断线时机。临时 Host 使用真实登记、分页及窗口授权代码，以临时项目授权表代替桌面项目登记数据。另用离线模型夹具使真实 Engine 产出创建凭据，经真实 worker 输出投影登记。该测试环境省去 Electron 进程启动与手机网络配对。
+
+后续 1b 工作包括带操作 ID 的持久写入收据、占用和审批/提问回复、资源 HTTP、手机实际连接的 Host 身份绑定、实时送达 ACK、跨进程客户端进度、过期后的快照续接，以及外部运行时/其它入口登记。进程在登记前退出时，同一会话的后续获准运行可补齐该笔登记。旧目录的手工导入、全量迁移、旧入口切换与清理另批验收。
+
+本地回归使用隔离 runner。Windows ACL 专项需要在 Windows 上运行。
+
+```sh
+node scripts/run-bun-test-shard.mjs --timeout 30000 \
+  tests/session-v2-read.test.ts \
+  packages/desktop/src/main/desktop-host/server.test.ts \
+  packages/desktop/src/main/desktop-host/workspace-reads.test.ts \
+  packages/desktop/src/main/desktop-host/host-worker.test.ts \
+  packages/desktop/src/preload/desktop-host-client.test.ts \
+  packages/core/src/engine/engine.output-journal.test.ts \
+  packages/core/src/session/output-journal-storage.test.ts \
+  packages/web/src/lib/outputJournalRecovery.test.ts
+```
+
+Core 和 Host 工作区构建、Desktop 和 Web `typecheck`、Desktop `build:main` 与 `build:preload`、手机协议入口的 Bun browser 打包、针对新增实现的 ESLint 和 `bun run lint:engine-bypass` 均通过。手机打包范围是独立协议模块，验收环境未安装 Expo App 依赖。
+
 ### 1.2 文件清单
 
 | 文件                           | 行数 | 职责                                                                                                                                                                                      |

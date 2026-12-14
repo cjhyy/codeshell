@@ -13,16 +13,12 @@
  * installed" for a `codex` the user can run in their terminal, which is the
  * confusing direction.
  */
+import { builtinExternalRuntimes } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, isAbsolute, resolve } from "node:path";
-import type { ExternalRuntimeModelKind } from "../shared/external-runtime-models.js";
+import { isBuiltinRuntimeId } from "../shared/external-runtime-models.js";
+import type { BuiltinExternalRuntimeKind } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { dlog } from "./desktop-logger.js";
-
-/** The binary each runtime is driven through. */
-const RUNTIME_BINARIES: Readonly<Record<ExternalRuntimeModelKind, string>> = Object.freeze({
-  codex: "codex",
-  "claude-code": "claude",
-});
 
 /** Windows resolves a bare name against these extensions. */
 function windowsCandidates(name: string): string[] {
@@ -70,7 +66,7 @@ export function findOnPath(command: string, pathValue: string | undefined): stri
 }
 
 export interface RuntimeAvailability {
-  kind: ExternalRuntimeModelKind;
+  kind: BuiltinExternalRuntimeKind;
   binary: string;
   path: string | null;
 }
@@ -83,16 +79,18 @@ export interface RuntimeAvailability {
 export function probeExternalRuntimes(
   pathValue: string | undefined = process.env.PATH,
 ): RuntimeAvailability[] {
-  return (Object.keys(RUNTIME_BINARIES) as ExternalRuntimeModelKind[]).map((kind) => {
-    const binary = RUNTIME_BINARIES[kind];
-    return { kind, binary, path: findOnPath(binary, pathValue) };
+  return builtinExternalRuntimes.list().flatMap((descriptor) => {
+    const kind = descriptor.id;
+    if (!isBuiltinRuntimeId(kind)) return [];
+    const binary = descriptor.launch.command;
+    return [{ kind, binary, path: findOnPath(binary, pathValue) }];
   });
 }
 
 /** Just the kinds that are runnable, in the shape the renderer wants. */
 export function availableExternalRuntimes(
   pathValue: string | undefined = process.env.PATH,
-): ExternalRuntimeModelKind[] {
+): BuiltinExternalRuntimeKind[] {
   const probed = probeExternalRuntimes(pathValue);
   const available = probed.filter((entry) => entry.path !== null).map((entry) => entry.kind);
   dlog("external-runtime", "availability.probed", {

@@ -283,9 +283,6 @@ export interface BrowserBridge {
   takeoverStatus?(id: string, waitMs: number, cancel?: boolean): Promise<BrowserResult>;
   /** Explicitly resume automation after the user has finished manual control. */
   resumeControl?(): Promise<BrowserResult>;
-  /** Ask the user to grant the BrowserPanel tab they are looking at. Only the
-   * user's confirmation in the panel grants it; the model cannot. */
-  requestPanelAccess?(): Promise<BrowserResult>;
   /** Separate developer-tool permission applies before this host-scoped call. */
   inspect?(options: BrowserInspectOptions): Promise<BrowserInspectResult>;
   respondToDialog?(ref: string, accept: boolean, text?: string): Promise<BrowserResult>;

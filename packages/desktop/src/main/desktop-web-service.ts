@@ -49,6 +49,8 @@ export function deploymentRemoteLink(
 export function createDesktopWebService(options: {
   mimi?: DesktopWebApiOptions["mimi"];
   usage?: DesktopWebApiOptions["usage"];
+  sessionAttachment?: DesktopWebApiOptions["sessionAttachment"];
+  sessionAttachmentThumbnail?: DesktopWebApiOptions["sessionAttachmentThumbnail"];
   workbench?: (req:IncomingMessage,res:ServerResponse,ctx:DesktopWebRequestContext)=>Promise<boolean>;
   devices: TrustedDeviceStore;
   sharedToolJobs: SharedPanelToolHost;
@@ -92,6 +94,8 @@ export function createDesktopWebService(options: {
     devices: options.devices,
     mimi: options.mimi,
     usage: options.usage,
+    sessionAttachment: options.sessionAttachment,
+    sessionAttachmentThumbnail: options.sessionAttachmentThumbnail,
     dataDir: join(codeShellHome(), "desktop"),
     sessionRootDir: sessionsRoot(),
     resolveWorkspace: options.resolveWorkspace,

@@ -222,6 +222,7 @@ export interface CreateSessionToolHostOptions {
    * Decided here, not through `contextOverrides`.
    */
   modelSupportsVision?: boolean;
+  getModelSupportsVision?: () => boolean;
   /** Extra ToolContext seams the host supplies (panels, browser, askUser, …). */
   contextOverrides?: Partial<ToolContext>;
   /** Capture a concrete output owner once per tool invocation, before awaits. */
@@ -368,7 +369,9 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
     sessionId: options.businessSessionId,
     settingsScope: options.settingsScope ?? "project",
     externalRuntime: true,
-    modelSupportsVision: options.modelSupportsVision,
+    get modelSupportsVision() {
+      return options.getModelSupportsVision?.() ?? options.modelSupportsVision;
+    },
     // This bridge owns tool calls, not a native model loop that can apply a
     // context rollover. Never expose native working-memory controls here.
     contextStrategy: undefined,

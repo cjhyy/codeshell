@@ -90,6 +90,8 @@ export interface MimiChatEntryInput {
   at?: number;
   /** who=you: "desktop", "phone" or an IM channel. */
   from?: string;
+  /** Desktop recovery marker. The selection itself never enters chat storage. */
+  hadSessionReferences?: true;
   attachments?: MimiChatAttachment[];
   /** The owner row this row answers (an id compared, never parsed). */
   answers?: string;
@@ -289,6 +291,11 @@ export function normalizeMimiChatEntryInput(value: unknown): MimiChatEntryInput 
     text,
     ...(at !== undefined && { at }),
     ...(from && { from }),
+    ...(who === "you" &&
+      from === "desktop" &&
+      value.hadSessionReferences === true && {
+        hadSessionReferences: true,
+      }),
     ...(attachments && { attachments }),
     ...(answers && { answers }),
     ...(before && { before }),

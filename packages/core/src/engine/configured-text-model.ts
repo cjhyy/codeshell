@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { SettingsManager } from "../settings/manager.js";
 import { getMergedCatalog } from "../model-catalog/index.js";
 import { resolveInstance } from "../model-catalog/resolve.js";
 import { resolveActiveWorkspaceProfileSelection } from "../profile/resolve.js";
+import { readSessionProfileChoice, type ProfileChoice } from "../session/profile-choice.js";
 import { modelEntriesFromConnections } from "./model-connections-pool.js";
 import { ModelPool, type ModelEntry } from "../llm/model-pool.js";
 import { ConfigError } from "../exceptions.js";
@@ -72,12 +74,14 @@ export function isConfiguredTextModelIntent(value: unknown): value is Configured
     /^[a-f0-9]{64}$/.test(v.expectedFingerprint)
   );
 }
-export function readConfiguredTextModelSource(cwd: string, sessionProfile?: string) {
+export function readConfiguredTextModelSource(cwd: string, selection?: string | ProfileChoice) {
   const manager = new SettingsManager(cwd, "full");
+  const sessionProfile = typeof selection === "string" ? selection : undefined;
+  const profileChoice = typeof selection === "object" ? selection : undefined;
   return {
     settings: manager.get(),
     sessionProfile,
-    profile: resolveActiveWorkspaceProfileSelection({ cwd, sessionProfile, settings: manager }),
+    profile: resolveActiveWorkspaceProfileSelection({ cwd, sessionProfile, profileChoice, settings: manager }),
     catalog: getMergedCatalog(),
   };
 }
@@ -114,8 +118,8 @@ export function configuredTextModelSnapshot(
       .digest("hex"),
   };
 }
-export function resolveConfiguredTextModel(cwd: string, id: string, sessionProfile?: string) {
-  return configuredTextModelSnapshot(id, readConfiguredTextModelSource(cwd, sessionProfile));
+export function resolveConfiguredTextModel(cwd: string, id: string, selection?: string | ProfileChoice) {
+  return configuredTextModelSnapshot(id, readConfiguredTextModelSource(cwd, selection));
 }
 
 /** Per-Engine selection. Queued runs carry their own immutable proof instead of a mutable slot. */
@@ -148,7 +152,7 @@ export class ConfiguredTextModelBinding {
       const fresh = resolveConfiguredTextModel(
         cwd,
         state.modelConnectionId,
-        state.workspaceProfile,
+        readSessionProfileChoice(state),
       );
       this.id = state.modelConnectionId;
       this.restored = true;
@@ -165,7 +169,7 @@ export class ConfiguredTextModelBinding {
   prepare(
     options: import("./run-types.js").EngineRunOptions,
     cwd: string,
-    sessionProfile: string | undefined,
+    profileChoice: ProfileChoice | undefined,
     manager: import("../session/session-manager.js").SessionManager,
   ): {
     replayed?: import("./types.js").EngineResult;
@@ -183,9 +187,10 @@ export class ConfiguredTextModelBinding {
       manager.exists(options.sessionId)
     ) {
       const accepted = manager.resume(options.sessionId);
-      if (accepted.transcript.hasClientMessageId(options.clientMessageId))
+      if (accepted.transcript.hasClientMessageId(options.clientMessageId)) {
+        const saved = accepted.transcript.findRunResultByClientMessageId(options.clientMessageId);
         return {
-          replayed: accepted.transcript.findRunResultByClientMessageId(options.clientMessageId) ?? {
+          replayed: saved ? { ...saved, replayed: true } : {
             reason: "replay_incomplete",
             text: "This input was already accepted; reload its saved result before sending again.",
             sessionId: options.sessionId,
@@ -193,6 +198,7 @@ export class ConfiguredTextModelBinding {
             usage: accepted.state.tokenUsage,
           },
         };
+      }
     }
     const persistedId =
       !this.restored && options.sessionId
@@ -204,9 +210,9 @@ export class ConfiguredTextModelBinding {
       return {};
     }
     const profileAtPreparation = options.sessionId
-      ? manager.readSessionState(options.sessionId)?.workspaceProfile
+      ? manager.readSessionProfileChoice(options.sessionId)
       : undefined;
-    const fresh = resolveConfiguredTextModel(cwd, id, sessionProfile);
+    const fresh = resolveConfiguredTextModel(cwd, id, profileChoice);
     if (configured && fresh.fingerprint !== configured.expectedFingerprint)
       throw new Error("Configured text connection changed before execution");
     this.id = id;
@@ -215,11 +221,11 @@ export class ConfiguredTextModelBinding {
       llm: fresh.llm,
       assertCurrent: () => {
         const persistedProfile = options.sessionId
-          ? manager.readSessionState(options.sessionId)?.workspaceProfile
+          ? manager.readSessionProfileChoice(options.sessionId)
           : undefined;
         if (
-          persistedProfile !== profileAtPreparation ||
-          resolveConfiguredTextModel(cwd, id, sessionProfile).fingerprint !== fresh.fingerprint
+          !isDeepStrictEqual(persistedProfile, profileAtPreparation) ||
+          resolveConfiguredTextModel(cwd, id, profileChoice).fingerprint !== fresh.fingerprint
         )
           throw new Error("Configured text connection changed before execution");
       },

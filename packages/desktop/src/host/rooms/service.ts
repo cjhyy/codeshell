@@ -5,18 +5,22 @@ import { sessionsRoot } from "@cjhyy/code-shell-core";
 import type { ClaimedMobileUpload } from "@cjhyy/code-shell-server/mobile-remote";
 import type { ActivityHistoryWorker } from "../../main/activity-history-worker-client.js";
 import { RoomObservers } from "../../main/desktop-host/room-observers.js";
-import type { AuthenticatedMobileClientEvent } from "../../main/mobile-remote/handle-client-event.js";
+import type { AuthenticatedRoomPhoneEvent } from "./phone-contracts.js";
 import type { ExternalRuntimeModelEntry } from "../../shared/external-runtime-models.js";
 import type { ReadCcRoom } from "../../shared/cc-room-reads.js";
 import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
-import type { RoomHistoryRequest } from "@cjhyy/code-shell-server/mobile-remote";
+import type { RoomHistoryRequest } from "@cjhyy/code-shell-host/external-rooms";
 import type { PrivateHostPeer } from "../native-peer.js";
 import { roomPhoneActions } from "./phone.js";
 import { createOwnedRooms } from "./runtime.js";
+import { desktopCodexThreadWriter } from "../composition/codex-thread-writer.js";
 import { workbenchRoomActions, type WorkbenchRoomCall } from "./workbench.js";
 
 export interface RoomHostSources {
   createAgent?: Parameters<typeof createOwnedRooms>[0]["createAgent"];
+  codexRoomLaunch?: Parameters<typeof createOwnedRooms>[0]["codexRoomLaunch"];
+  claudeRoomLaunch?: Parameters<typeof createOwnedRooms>[0]["claudeRoomLaunch"];
+  launchRoomProcess?: Parameters<typeof createOwnedRooms>[0]["launchRoomProcess"];
   history: Pick<ActivityHistoryWorker, "roomHistory">;
   read: (signal: AbortSignal) => ReadCcRoom;
   models(): Promise<ExternalRuntimeModelEntry[]>;
@@ -34,6 +38,10 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
     directory: join(data, "mobile-remote"),
     sessions: sessionsRoot(),
     createAgent: sources.createAgent,
+    codexRoomLaunch: sources.codexRoomLaunch,
+    claudeRoomLaunch: sources.claudeRoomLaunch,
+    codexThreadWriter: desktopCodexThreadWriter,
+    launchRoomProcess: sources.launchRoomProcess,
     externalRuntimeModels: sources.models,
     confirm(approval, _requester, signal) {
       const view = running.getStore()?.workbench;
@@ -143,7 +151,7 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
       active.throwIfAborted();
       if (method === "rooms/phone")
         return running.run({ signal: active }, () =>
-          phone.handle(raw as AuthenticatedMobileClientEvent, active),
+          phone.handle(raw as AuthenticatedRoomPhoneEvent, active),
         );
       if (method === "rooms/catalog") return owned.manager.listRooms().map(owned.publicRoom);
       if (method === "rooms/root") return owned.manager.rootIdentity;

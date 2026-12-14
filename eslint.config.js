@@ -293,7 +293,8 @@ const codeshellBoundaryImportsRule = {
         if (
           isInsideRoot(filename, packageRoot("packages", "web")) &&
           !isTypeOnly &&
-          matchesPackage(specifier, ["@cjhyy/code-shell-core"])
+          matchesPackage(specifier, ["@cjhyy/code-shell-core"]) &&
+          specifier !== "@cjhyy/code-shell-core/session-v2"
         ) {
           context.report({ node, messageId: "webCoreRuntime" });
         }
@@ -547,7 +548,8 @@ export default [
         {
           patterns: [
             {
-              group: ["@cjhyy/code-shell-core", "@cjhyy/code-shell-core/*"],
+              // Session v2 is an independently exported browser-safe Zod schema.
+              regex: "^@cjhyy/code-shell-core(?:$|/(?!session-v2$).+)",
               allowTypeImports: true,
               message: "web may import core contracts only as types",
             },

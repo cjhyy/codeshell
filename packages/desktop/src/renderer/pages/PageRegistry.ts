@@ -1,3 +1,4 @@
+import type { ExtensionsPageProps } from "../extensions/ExtensionsPage";
 import {
   createElement,
   lazy,
@@ -56,6 +57,7 @@ export interface PageRenderContext {
   /** Active repository, used by project-aware standalone pages. */
   activeProjectPath: string | null;
   activeProjectId?: string | null;
+  onOpenCompanionPanel?: ExtensionsPageProps["onOpenCompanionPanel"];
   /** Start a conversation from a standalone page through the host's normal flow. */
   onNewSession?: () => void;
   /** Open durable history through the host's project-aware session navigation. */
@@ -108,9 +110,7 @@ const SessionsView: LazyExoticComponent<
 > = lazy(() =>
   import("../sessions/SessionsView").then((module) => ({ default: module.SessionsView })),
 );
-const ExtensionsPage: LazyExoticComponent<
-  ComponentType<{ activeProjectPath: string | null; showDiscover?: boolean }>
-> = lazy(() =>
+const ExtensionsPage: LazyExoticComponent<ComponentType<ExtensionsPageProps>> = lazy(() =>
   import("../extensions/ExtensionsPage").then((module) => ({
     default: module.ExtensionsPage,
   })),
@@ -155,8 +155,12 @@ const BUILTIN_PAGE_ENTRIES: PageEntry[] = [
     title: { kind: "i18n", key: "sidebar.extensions" },
     icon: Puzzle,
     nav: { order: -10, target: "extensions", isActive: (mode) => mode === "extensions" },
-    render: ({ activeProjectPath }) =>
-      createElement(ExtensionsPage, { activeProjectPath, showDiscover: false }),
+    render: ({ activeProjectPath, onOpenCompanionPanel }) =>
+      createElement(ExtensionsPage, {
+        activeProjectPath,
+        onOpenCompanionPanel,
+        showDiscover: false,
+      }),
   }),
   builtin({
     key: "digital_humans",

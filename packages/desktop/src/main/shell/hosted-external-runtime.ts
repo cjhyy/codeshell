@@ -53,8 +53,15 @@ export function bindHostedExternalRuntime(
       async (request, signal) => {
         const { sessionId, cwd, ownerWebContentsId } = request;
         const mainRoot = request.mainRoot ?? cwd;
+        const localRuntimeId =
+          request.runtimeId &&
+          request.runtimeId !== request.kind &&
+          ownerWebContentsId !== undefined &&
+          service.ownerAlive?.(ownerWebContentsId) === true
+            ? request.runtimeId
+            : undefined;
         // Every prompt this start raises names its runtime in the approval log.
-        const runtimeApprovals = approvals.forRuntime(request.kind, cwd);
+        const runtimeApprovals = approvals.forRuntime(request.runtimeId ?? request.kind, cwd);
         const admitted = service.readMainAuthority(mainRoot);
         function assertCurrent() {
           signal.throwIfAborted();
@@ -72,6 +79,7 @@ export function bindHostedExternalRuntime(
           )
             throw Error("External runtime project authority changed");
         }
+        assertCurrent();
         const context = () => service.toolContextOverrides?.(sessionId) ?? {};
         const executeTool = createExternalMainToolDispatch(
           request.toolProfile ? [] : [...BUILTIN_TOOLS, ...CODING_TOOLS],
@@ -100,6 +108,7 @@ export function bindHostedExternalRuntime(
             cwd,
             mainRoot,
             ownerWebContentsId,
+            localRuntimeId,
             assertCurrent,
             executeTool,
             browserAvailable: () => browserAvailable(sessionId),

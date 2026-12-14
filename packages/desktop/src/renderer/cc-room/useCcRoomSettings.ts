@@ -32,7 +32,7 @@ export function useCcRoomSettings(input: {
   const [error, setError] = useState<string>();
   const [changeError, setChangeError] = useState<string>();
   const [switching, setSwitching] = useState(false);
-  const [catalogRevision, setCatalogRevision] = useState(0);
+  const catalogRequest = useRef<object | null>(null);
   const requestRef = useRef<object | null>(null);
   const readSequence = useRef(0);
   const supported = !!window.codeshell.ccRoom.settingsState;
@@ -108,27 +108,12 @@ export function useCcRoomSettings(input: {
   }, [input.roomId, input.sessionId, input.cwd, input.kind, input.active, refresh]);
 
   useEffect(() => {
-    // Observation must not probe or start a CLI merely to populate its model menu.
-    let cancelled = false;
     setModels([]);
     setModelsLoading(false);
-    if (!input.active || input.observing || !window.codeshell.externalRuntime?.models) return;
-    setModelsLoading(true);
-    void window.codeshell.externalRuntime
-      .models()
-      .then((entries) => {
-        if (!cancelled) setModels(entries.filter((entry) => entry.kind === input.kind));
-      })
-      .catch(() => {
-        if (!cancelled) setModels([]);
-      })
-      .finally(() => {
-        if (!cancelled) setModelsLoading(false);
-      });
     return () => {
-      cancelled = true;
+      catalogRequest.current = null;
     };
-  }, [input.kind, input.active, input.observing, catalogRevision]);
+  }, [input.roomId, input.sessionId, input.cwd, input.kind, input.active, input.observing]);
 
   const blocked = !input.active
     ? "切回此会话后可调整。"
@@ -146,6 +131,29 @@ export function useCcRoomSettings(input: {
                 : undefined));
   const blockedRef = useRef(blocked);
   blockedRef.current = blocked;
+
+  const loadModels = async (refresh = false) => {
+    const target = current.current;
+    if (blockedRef.current || catalogRequest.current || !window.codeshell.externalRuntime?.models)
+      return;
+    const request = {};
+    catalogRequest.current = request;
+    setModelsLoading(true);
+    try {
+      const entries = (await window.codeshell.externalRuntime.models(refresh)).filter(
+        ({ runtimeId }) => !runtimeId,
+      );
+      if (catalogRequest.current === request && targetMatches(target))
+        setModels(entries.filter((entry) => entry.kind === target.kind));
+    } catch {
+      // Keep the last catalog if discovery is temporarily unavailable.
+    } finally {
+      if (catalogRequest.current === request && targetMatches(target)) {
+        catalogRequest.current = null;
+        setModelsLoading(false);
+      }
+    }
+  };
 
   const change = async (selection: { mode?: MobilePermissionMode; modelKey?: string | null }) => {
     const target = current.current;
@@ -226,6 +234,9 @@ export function useCcRoomSettings(input: {
     change,
     isChanging: () => requestRef.current !== null,
     refresh,
-    refreshModels: () => setCatalogRevision((revision) => revision + 1),
+    onModelMenuOpenChange: (open: boolean) => {
+      if (open) void loadModels();
+    },
+    refreshModels: () => void loadModels(true),
   };
 }

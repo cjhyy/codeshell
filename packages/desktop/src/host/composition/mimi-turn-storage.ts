@@ -61,6 +61,8 @@ export function storedMimiTurns(dir: string) {
           );
         case "loadReceipts":
           return receipts.load();
+        case "findReceipt":
+          return receipts.find(...cmd.args);
         case "claim":
           return usingLedger(cmd.args[1], cmd.args[3], (ledger) => ledger.claim(...cmd.args));
         case "complete":

@@ -893,7 +893,7 @@ test("a filtered parent shows its reason once on replay and leaves the composer 
 test("runtime statuses display pauses and attached terminals never hold the run open", () => {
   const waiting = feed([ev({ type: "runtime_thread_status", status: "waiting_approval" })]);
   expect(waiting.run).toBe("waiting");
-  expect(waiting.items.at(-1)).toMatchObject({ text: "Codex 正在等你审批。" });
+  expect(waiting.items.at(-1)).toMatchObject({ text: "外部运行时正在等你审批。" });
   const s = feed([
     ev({ type: "runtime_thread_status", status: "system_error" }),
     ev({
@@ -905,12 +905,12 @@ test("runtime statuses display pauses and attached terminals never hold the run 
   ]);
   expect(s.run).toBe("completed");
   expect(s.items.filter((item) => item.kind === "system").map((item) => item.text)).toEqual([
-    "Codex 报告了线程错误。",
-    "Codex 后台终端：run-1（PID 12） 等",
+    "外部运行时报告了线程错误。",
+    "后台终端：run-1（PID 12） 等",
   ]);
 });
 
-test("Claude background work keeps the run live and an action hint names the provider", () => {
+test("background work keeps the run live and an action hint uses the supplied label", () => {
   const background = feed([
     ev({ type: "stream_request_start", turnNumber: 1 }),
     ev({
@@ -922,11 +922,15 @@ test("Claude background work keeps the run live and an action hint names the pro
   ]);
   expect(background.run).toBe("running");
   expect(background.items.at(-1)).toMatchObject({
-    text: "Claude Code 正在等待后台任务（1 个子代理）。",
+    text: "外部运行时正在等待后台任务（1 个子代理）。",
   });
   const waiting = feed([
-    ev({ type: "runtime_thread_status", provider: "claude-code", status: "waiting_input" }),
+    ev({
+      type: "runtime_thread_status",
+      runtimeLabel: "Orchard Workshop",
+      status: "waiting_input",
+    }),
   ]);
   expect(waiting.run).toBe("waiting");
-  expect(waiting.items.at(-1)).toMatchObject({ text: "Claude Code 正在等你输入。" });
+  expect(waiting.items.at(-1)).toMatchObject({ text: "Orchard Workshop 正在等你输入。" });
 });

@@ -12,10 +12,10 @@ import { checkPageDialogs } from "./check-page-dialogs.js";
  * a real CDP screenshot.
  */
 
-import { mkdirSync } from "node:fs";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync } from "node:fs";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { chromium } from "playwright-core";
-import { defaultLaunchCandidates } from "../src/main/browser-runtime/legacy-chromium.js";
 import {
   defaultBrowserRuntimeProfilesRoot,
   browserRuntimeProfilePath,
@@ -37,11 +37,16 @@ import {
   type BrowserActionRequest,
 } from "../src/main/browser-driver/automation-host.js";
 
-async function listen(): Promise<{
+async function listen(port = 0): Promise<{
   url: string;
   close: () => Promise<void>;
 }> {
   const server = createServer((request, response) => {
+    if (request.url === "/seed-account") {
+      response.writeHead(200, { "content-type": "text/html" });
+      response.end('<script>localStorage.setItem("legacy-pref", "saved preference");</script>');
+      return;
+    }
     if (request.url === "/dialog-panel") {
       response.writeHead(200, { "content-type": "text/html" });
       response.end(
@@ -90,7 +95,7 @@ async function listen(): Promise<{
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
+    server.listen(port, "127.0.0.1", resolve);
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("smoke server has no TCP address");
@@ -103,13 +108,75 @@ async function listen(): Promise<{
   };
 }
 
+async function checkAutomationPartitions(
+  home: string,
+  url: string,
+  scheduler: AutomationBrowsers,
+  reopening: boolean,
+) {
+  const converted = "converted-job";
+  const legacyOnly = "unconverted-job";
+  const incomplete = "incomplete-job";
+  const imported = (id: string) => partitionForAutomation(id) + "-imported";
+  const marker = "codeshell-automation-storage-v1";
+  const oldSource = join(
+    browserRuntimeProfilePath(defaultBrowserRuntimeProfilesRoot(home), "automation:" + legacyOnly),
+    "Default",
+    "Local Storage",
+  );
+  const canary = join(oldSource, "legacy-only-canary");
+  const importedSession = session.fromPartition(imported(converted));
+  const receipt = join(importedSession.storagePath!, marker);
+  const pending = join(app.getPath("sessionData"), "Partitions", imported(incomplete).slice(8));
+  const unused = join(app.getPath("sessionData"), "Partitions", imported(legacyOnly).slice(8));
+  const run = async (jobId: string, path: string) => {
+    const token = await scheduler.open(jobId);
+    const signal = new AbortController().signal;
+    try {
+      const loaded = await scheduler.act({ token, request: { action: "navigate", url: url + path } }, signal);
+      assert(loaded.ok);
+      return await scheduler.act({ token, request: { action: "readContent" } }, signal);
+    } finally {
+      scheduler.close(token);
+    }
+  };
+  if (!reopening) {
+    await mkdir(oldSource, { recursive: true });
+    await writeFile(canary, "unconverted and untouched");
+    await mkdir(importedSession.storagePath!, { recursive: true });
+    await writeFile(receipt, "complete");
+    await importedSession.cookies.set({
+      url,
+      name: "fixture",
+      value: "previous",
+      expirationDate: Math.floor(Date.now() / 1000) + 3600,
+    });
+    await mkdir(pending, { recursive: true });
+    await writeFile(join(pending, marker), "pending");
+    await run(converted, "seed-account");
+    await importedSession.cookies.flushStore();
+    importedSession.flushStorageData();
+  }
+  const before = await stat(canary);
+  assert.match((await run(converted, "old-account")).text, /signed in saved preference/);
+  assert.match((await run(legacyOnly, "old-account")).text, /guest no preference/);
+  assert(!existsSync(unused), "opening an unconverted job copied the old Chromium profile");
+  assert.equal(await readFile(canary, "utf8"), "unconverted and untouched");
+  assert.equal((await stat(canary)).mtimeMs, before.mtimeMs);
+  assert.equal(await readFile(receipt, "utf8"), "complete");
+  await assert.rejects(() => scheduler.open(incomplete), /unfinished automation profile migration/i);
+  assert.equal(await readFile(join(pending, marker), "utf8"), "pending");
+  const stop = AbortSignal.abort();
+  await assert.rejects(() => scheduler.open(converted, stop), { name: "AbortError" });
+}
+
 async function main(): Promise<void> {
   // Reclamation intentionally closes the only window before this smoke reopens it.
   app.on("window-all-closed", () => undefined);
   const home = process.env.CODESHELL_BROWSER_SMOKE_HOME;
   if (!home) throw new Error("Launch this test using smoke:background-browser");
   const userData = join(home, "electron");
-  mkdirSync(userData);
+  mkdirSync(userData, { recursive: true });
   app.setPath("home", home);
   app.setPath("userData", userData);
   app.setPath("sessionData", userData);
@@ -146,58 +213,28 @@ async function main(): Promise<void> {
     finally { app.quit(); }
     return;
   }
-  const page = await listen();
+  const storageOnly = process.argv.some((arg) => arg === "--automation-storage" || arg === "--automation-storage-reopen");
+  const reopening = process.argv.includes("--automation-storage-reopen");
+  const portFile = join(home, "fixture-port");
+  const page = await listen(reopening ? Number(await readFile(portFile, "utf8")) : 0);
   const scheduler = new AutomationBrowsers();
+  if (storageOnly) {
+    try {
+      if (!reopening) await writeFile(portFile, new URL(page.url).port);
+      await checkAutomationPartitions(home, page.url, scheduler, reopening);
+      console.log(JSON.stringify({ automationPartitions: true, coldReopen: reopening }));
+    } finally {
+      scheduler.disconnect();
+      await page.close();
+      app.quit();
+    }
+    return;
+  }
   const firstJob = randomUUID();
   const secondJob = randomUUID();
   const testSignal = new AbortController().signal;
   try {
-    const oldJob = randomUUID();
-    const profile = browserRuntimeProfilePath(
-      defaultBrowserRuntimeProfilesRoot(home),
-      "automation:" + oldJob,
-    );
-    const [candidate] = defaultLaunchCandidates();
-    if (!candidate) throw new Error("The previous Chromium is required for migration acceptance");
-    const previous = await chromium.launchPersistentContext(profile, {
-      headless: true,
-      ...(candidate.channel
-        ? { channel: candidate.channel }
-        : { executablePath: candidate.executablePath }),
-    });
-    try {
-      const previousPage = await previous.newPage();
-      await previousPage.goto(page.url);
-      await previousPage.evaluate(() => localStorage.setItem("legacy-pref", "saved preference"));
-      await previous.addCookies([
-        {
-          url: page.url,
-          name: "fixture",
-          value: "previous",
-          httpOnly: true,
-          expires: Math.floor(Date.now() / 1000) + 3600,
-        },
-      ]);
-    } finally {
-      await previous.close();
-    }
-    for (const [id, expected] of [
-      [oldJob, "signed in saved preference"],
-      [secondJob, "guest no preference"],
-      [oldJob, "signed in saved preference"],
-    ] as const) {
-      const token = await scheduler.open(id);
-      try {
-        const act = (request: BrowserActionRequest) =>
-          scheduler.act({ token, request }, testSignal);
-        await act({ action: "navigate", url: page.url + "old-account" });
-        const result = await act({ action: "readContent" });
-        if (!result.text?.includes(expected))
-          throw new Error("Previous automation account or web storage did not survive migration");
-      } finally {
-        scheduler.close(token);
-      }
-    }
+    await checkAutomationPartitions(home, page.url, scheduler, false);
     await session.fromPartition(partitionForAutomation(firstJob)).cookies.set({
       url: page.url,
       name: "fixture",
@@ -369,7 +406,7 @@ async function main(): Promise<void> {
         screenshotBytes: Math.floor((screenshot.base64.length * 3) / 4),
         runtime: runtime.stats(),
         automationAccountIsolation: true,
-        previousJobLoginAndWebStorage: true,
+        retainedJobCookieAndWebStorage: true,
         keyboardShortcut: true,
         dialogs,
         targetRecovery: true,

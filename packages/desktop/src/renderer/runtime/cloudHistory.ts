@@ -45,6 +45,12 @@ export interface CloudSessionDetail {
   outputCoverage?: CloudCoverage;
   outputJournal?: OutputJournalPage;
   legacyBaseComplete?: boolean;
+  /**
+   * Hub hint: this running Session's transcript is its whole durable record so
+   * far; only the tracked run's live tail was not retained. Ignored unless the
+   * answer is also truncated, running and free of journal/coverage evidence.
+   */
+  liveTailPending?: boolean;
 }
 
 export function replayCloudTranscript(records: readonly unknown[]): MessagesReducerState {
@@ -123,7 +129,7 @@ export async function hydrateCloudHistory(args: {
   read: (options: OutputJournalOptions) => Promise<OutputJournalPage>;
   coverage: () => Promise<CloudCoverage>;
   canContinue: () => boolean;
-}): Promise<{ state: MessagesReducerState; cursor?: CloudStreamCursor }> {
+}): Promise<{ state: MessagesReducerState; cursor?: CloudStreamCursor; partial?: true }> {
   const { detail, buffered, canContinue } = args;
   let page = detail.outputJournal ?? (await args.read({}));
   if (!canContinue()) throw new Error("Cloud history selection changed");
@@ -132,7 +138,20 @@ export async function hydrateCloudHistory(args: {
     assertOutputCoverage({ unpaired: proof?.unpaired, inputIds: proof?.inputIds }, {}, () => false);
     if (proof?.outputCursor || proof?.journalIdentity || buffered.some((p) => p.event.outputCursor))
       throw new Error("Cloud output journal is unavailable");
-    if (detail.liveStream?.truncated) throw new Error("Cloud history is incomplete");
+    if (detail.liveStream?.truncated) {
+      if (detail.liveTailPending !== true || detail.running !== true)
+        throw new Error("Cloud history is incomplete");
+      for (const payload of buffered)
+        if (payload.hubEpoch && payload.hubEpoch !== detail.streamCursor?.epoch)
+          throw new Error("Cloud history stream changed during recovery");
+      // Saved prefix only. Live notifications are not joined to it: the run's
+      // earlier tail is missing, so the caller reloads authority once it ends.
+      return {
+        state: replayCloudTranscript(detail.transcript),
+        cursor: detail.streamCursor,
+        partial: true,
+      };
+    }
     let state = replayCloudTranscript(detail.transcript);
     for (const { event } of detail.liveStream?.events ?? [])
       state = applyTranscriptStreamEvent(state, event as RendererStreamEvent);

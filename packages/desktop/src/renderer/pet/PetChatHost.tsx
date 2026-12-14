@@ -1,3 +1,4 @@
+import { isPetChatModelKey } from "../../shared/pet-settings";
 import React from "react";
 import {
   AlertCircle,
@@ -27,6 +28,10 @@ import type {
   PetSessionProjection,
 } from "../../preload/types";
 import type { MimiChatDelivery } from "../../shared/mimi-chat";
+import {
+  MAX_MIMI_SESSION_REFERENCES,
+  mimiSessionReferenceKey,
+} from "../../shared/mimi-session-references";
 import { usePetSprite } from "../petSprite";
 import { Markdown } from "../Markdown";
 import { useT, type TFunction } from "../i18n";
@@ -454,6 +459,9 @@ function PetChatRowView({
         >
           {row.text}
         </p>
+        {row.retry?.needsReferences && (
+          <p className="text-xs text-status-warn">{t("pet.chat.references.reselect")}</p>
+        )}
         {row.retry && onSendAgain && (
           <Button
             type="button"
@@ -469,6 +477,10 @@ function PetChatRowView({
     );
   }
   if (row.role === "user") {
+    const feedback = (["unavailable", "partial", "truncated"] as const).flatMap((key) => {
+      const count = row.referenceStatus?.[key];
+      return count ? [t(`pet.chat.references.${key}`, { count })] : [];
+    });
     return (
       <div
         id={"pet-chat-origin-" + row.id}
@@ -488,6 +500,11 @@ function PetChatRowView({
             </div>
           )}
           {row.files && row.files.length > 0 && <PetChatFiles files={row.files} mine />}
+          {feedback.length > 0 && (
+            <p role="status" className="mt-1.5 text-xs leading-4 text-primary-foreground">
+              {feedback.join(" ")}
+            </p>
+          )}
           {row.inputStatus && !row.failure && (
             <div className="mt-1.5 text-[10px] leading-4 text-primary-foreground/70">
               {t(row.inputStatus === "merged" ? "pet.chat.inputMerged" : "pet.chat.inputQueued")}
@@ -574,6 +591,7 @@ export function PetChatHost({
   defaultProjectPath,
   defaultModelKey,
   modelOptions,
+  onModelPickerOpenChange,
   onOpenSession,
   onOpenSettings,
   onOpenMemory,
@@ -581,6 +599,7 @@ export function PetChatHost({
   defaultProjectPath: string | null;
   defaultModelKey: string | null;
   modelOptions: ModelOption[];
+  onModelPickerOpenChange?: (open: boolean) => void;
   onOpenSession?: (request: PetOpenSessionRequest) => void;
   onOpenSettings?: () => void;
   onOpenMemory?: () => void;
@@ -596,12 +615,14 @@ export function PetChatHost({
     chatDraft,
     chatState,
     chatBusy,
+    isCurrentChatReferenceSession,
     submitChat,
     dismissChatSend,
     stopChat,
     chatStopping,
     chatCanStop,
     chatModelKey,
+    chatModelReady,
     setChatModelKey,
     chatLoadingOlder,
     loadOlderChat,
@@ -627,6 +648,7 @@ export function PetChatHost({
   } | null>(null);
   const skipAutoScrollRef = React.useRef(false);
   const effectiveModelKey = chatModelKey ?? defaultModelKey;
+  const unsupportedModel = effectiveModelKey !== null && !isPetChatModelKey(effectiveModelKey);
   const rows = React.useMemo(
     () =>
       selectMimiChatRows({
@@ -634,8 +656,12 @@ export function PetChatHost({
         pending: chatPending,
         draft: chatDraft,
         sourceLabel: (from) => petChatSourceLabel(from, t),
+        referenceSessionId: state.chatReferenceSessionId,
+        referenceInputs: state.chatReferenceSessionId
+          ? state.chatReferenceInputs.get(state.chatReferenceSessionId)
+          : undefined,
       }),
-    [chatView, chatPending, chatDraft, t],
+    [chatView, chatPending, chatDraft, state.chatReferenceInputs, state.chatReferenceSessionId, t],
   );
   const chatActivity = React.useMemo(
     () => describePetChatActivity(chatState.messages, t, { confirming: chatDraft?.confirming }),
@@ -787,19 +813,36 @@ export function PetChatHost({
     setError(null);
   };
 
+  const checkReferenceSession = (sessionId: string | undefined): boolean => {
+    if (sessionId === undefined) return true;
+    const current = isCurrentChatReferenceSession(sessionId);
+    setError(current ? null : t("pet.chat.references.reselect"));
+    return current;
+  };
+
   const submitToPet = async (): Promise<void> => {
     const message = buildPetMessageWithPathAttachments(
       state.chatDraft,
       pathAttachments,
       t("pet.chat.localFilePaths"),
     );
-    if (!message || !petSessionId) return;
+    if (!message || !petSessionId || !chatModelReady || unsupportedModel) return;
+    const recentSessions =
+      state.chatReferenceSessionId && state.chatReferences.length
+        ? { petSessionId: state.chatReferenceSessionId, references: state.chatReferences }
+        : undefined;
+    if (!checkReferenceSession(recentSessions?.petSessionId)) return;
+    if (recentSessions && message.trim().toLowerCase() === "/clear") {
+      setError(t("pet.chat.references.clear"));
+      return;
+    }
     const clientMessageId = newPetClientMessageId();
     const submission = {
       clientMessageId,
       message,
       draft: state.chatDraft,
       paths: [...pathAttachments],
+      ...(recentSessions && { recentSessions }),
       ...(effectiveModelKey ? { model: effectiveModelKey } : {}),
       ...(defaultProjectPath ? { preferredProjectPath: defaultProjectPath } : {}),
     };
@@ -809,6 +852,13 @@ export function PetChatHost({
     setShowLatest(false);
     await submitChat(submission);
   };
+  const referenceNotice = state.chatReferenceNotice;
+  const referenceMessage =
+    referenceNotice === "limit"
+      ? t("pet.chat.references.limit", { count: MAX_MIMI_SESSION_REFERENCES })
+      : referenceNotice === "switched"
+        ? t("pet.chat.references.switched")
+        : null;
 
   return (
     <section
@@ -857,16 +907,17 @@ export function PetChatHost({
               )}
             </span>
           </div>
-          <p className="mt-0.5 truncate text-xs text-muted-foreground">
-            {t("pet.chat.companionHint")}
+          <p className="mt-0.5 text-xs text-muted-foreground" role={unsupportedModel ? "status" : undefined}>
+            {t(unsupportedModel ? "pet.settings.reselectModel" : "pet.chat.companionHint")}
           </p>
         </div>
         <div className="mimi-chat-tools flex max-w-full shrink-0 items-center gap-1.5">
           <ModelPill
-            activeKey={effectiveModelKey}
+            activeKey={unsupportedModel ? null : effectiveModelKey}
             options={modelOptions}
+            onOpenChange={onModelPickerOpenChange}
             onSelect={(option) => setChatModelKey(option.key)}
-            disabled={chatBusy || modelOptions.length === 0}
+            disabled={chatBusy || (!onModelPickerOpenChange && modelOptions.length === 0)}
             portal
           />
           {onOpenMemory && (
@@ -987,6 +1038,8 @@ export function PetChatHost({
                 onRetry={
                   row.failure
                     ? () => {
+                        if (!checkReferenceSession(row.failure!.recentSessions?.petSessionId))
+                          return;
                         void submitChat(row.failure!);
                       }
                     : undefined
@@ -998,21 +1051,29 @@ export function PetChatHost({
                           type: "restore-chat-draft",
                           draft: row.failure!.draft,
                           paths: row.failure!.paths,
+                          recentSessions: row.failure!.recentSessions,
                         });
                         dismissChatSend(row.failure!.clientMessageId);
                       }
                     : undefined
                 }
                 onSendAgain={
-                  row.retry && petSessionId
+                  row.retry &&
+                  !row.retry.needsReferences &&
+                  petSessionId &&
+                  chatModelReady &&
+                  !unsupportedModel
                     ? () => {
+                        const { text, selection } = row.retry!;
+                        if (!checkReferenceSession(selection?.petSessionId)) return;
                         followLatestRef.current = true;
                         setShowLatest(false);
                         void submitChat({
                           clientMessageId: newPetClientMessageId(),
-                          message: row.retry!.text,
-                          draft: row.retry!.text,
+                          message: text,
+                          draft: text,
                           paths: [],
+                          ...(selection && { recentSessions: selection }),
                           ...(effectiveModelKey ? { model: effectiveModelKey } : {}),
                           ...(defaultProjectPath
                             ? { preferredProjectPath: defaultProjectPath }
@@ -1082,6 +1143,44 @@ export function PetChatHost({
 
       <div className="mimi-composer-wrap shrink-0 px-3 pb-3 pt-2 @min-[1440px]/pet-page:px-5 @min-[1440px]/pet-page:pb-4">
         <div className="mimi-composer mx-auto max-w-[880px] rounded-2xl border border-input/80 bg-background p-2 shadow-[0_3px_12px_hsl(var(--cs-foreground)/0.035)] transition focus-within:border-primary/45 focus-within:ring-2 focus-within:ring-primary/10">
+          {state.chatReferences.length > 0 && (
+            <ul
+              className="flex flex-wrap gap-1.5 px-1 pb-2"
+              aria-label={t("pet.chat.references.label")}
+            >
+              {state.chatReferences.map((reference) => {
+                const key = mimiSessionReferenceKey(reference);
+                const title = reference.title || t("pet.session.untitled");
+                return (
+                  <li
+                    key={key}
+                    className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border/70 bg-muted/55 px-2 py-1 text-xs"
+                  >
+                    <span className="shrink-0 text-muted-foreground">
+                      {t(`pet.recent.badge.${reference.source}`)}
+                    </span>
+                    <span className="min-w-0 max-w-56 truncate" title={title}>
+                      {title}
+                    </span>
+                    <button
+                      type="button"
+                      className="shrink-0 rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/30"
+                      aria-label={t("pet.chat.references.remove", { title })}
+                      data-pet-remove-reference={key}
+                      onClick={() => dispatch({ type: "remove-chat-reference", key })}
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {referenceMessage && (
+            <p role="status" className="px-1 pb-2 text-xs text-status-warn">
+              {referenceMessage}
+            </p>
+          )}
           {pathAttachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5 px-1 pb-2" data-pet-path-attachments="true">
               {pathAttachments.map((path) => (
@@ -1148,7 +1247,7 @@ export function PetChatHost({
                 type="button"
                 className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-3.5 text-xs font-medium text-primary-foreground shadow-sm transition hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2 disabled:opacity-40"
                 disabled={
-                  (!state.chatDraft.trim() && pathAttachments.length === 0) || !petSessionId
+                  (!state.chatDraft.trim() && pathAttachments.length === 0) || !petSessionId || !chatModelReady || unsupportedModel
                 }
                 onClick={() => void submitToPet()}
               >

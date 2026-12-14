@@ -43,8 +43,9 @@ import { ComputerUseSettings } from "./ComputerUseSettings";
 import { MimiSettingsEntry } from "./MimiSettingsEntry";
 import type { MimiSettingsSection } from "../pet/settings/mimiSettingsSections";
 import { CloudAccountSettings } from "./CloudAccountSettings";
+import { ExternalRuntimeSettings } from "./ExternalRuntimeSettings";
 import { NativePluginSettings } from "./NativePluginSettings";
-import { ExtensionsPage } from "../extensions/ExtensionsPage";
+import { ExtensionsPage, type ExtensionsPageProps } from "../extensions/ExtensionsPage";
 import { ProjectInstructionsSection } from "../project-config/ProjectInstructionsSection";
 import { ProjectOverviewSection } from "./ProjectOverviewSection";
 import { AgentsSection } from "./AgentsSection";
@@ -95,6 +96,7 @@ export type SettingsModuleId =
   | "mcp"
   | "hooks"
   | "connections"
+  | "external-runtimes"
   | "data-sources"
   | "git"
   | "environment"
@@ -337,6 +339,7 @@ function buildModuleGroups(t: TFunction): ModuleGroup[] {
           Icon: Wifi,
           scopes: ["user", "project"],
         },
+        { id: "external-runtimes", label: t("runtimeSettings.label"), Icon: Terminal },
         {
           id: "data-sources",
           label: t("settingsX.page.dataSources"),
@@ -394,6 +397,7 @@ interface Props {
   }) => void;
   /** Open account connections directly on the Link category. */
   onOpenLink?: () => void;
+  onOpenCompanionPanel?: ExtensionsPageProps["onOpenCompanionPanel"];
 }
 
 /**
@@ -418,6 +422,7 @@ export function SettingsPage({
   onOpenDigitalHumans,
   onOpenMimiSettings,
   onOpenLink,
+  onOpenCompanionPanel,
 }: Props) {
   const { t } = useT();
   const MODULE_GROUPS = useMemo(() => buildModuleGroups(t), [t]);
@@ -919,6 +924,7 @@ export function SettingsPage({
                   activeProjectPath={scopeProjectPath ?? activeProjectPath}
                 />
               )}
+              {active === "external-runtimes" && scope === "user" && <ExternalRuntimeSettings />}
               {active === "data-sources" && (
                 <DataSourcesModule
                   projects={projects}
@@ -952,6 +958,11 @@ export function SettingsPage({
                 <ExtensionsPage
                   activeProjectPath={scopeProjectPath ?? activeProjectPath}
                   showDiscover={false}
+                  onOpenCompanionPanel={
+                    scopeProjectPath && scopeProjectPath !== activeProjectPath
+                      ? undefined
+                      : onOpenCompanionPanel
+                  }
                   embedded
                 />
               )}

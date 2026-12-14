@@ -5,9 +5,11 @@ import type { PhoneApp } from "./demo-app";
 import type { MobileMessageDraft } from "./message-draft";
 import { usePhoneLanguage } from "./phone-language";
 import { ChatItemView, transcriptRows, transcriptKey, type TranscriptRow } from "./ChatItemView";
+import { RoomDetailContext } from "./RoomToolDetail";
 import { ApprovalCard } from "./ApprovalCard";
 import { SessionChatControls } from "./SessionChatControls";
 import { PhoneComposer } from "./PhoneComposer";
+import { RoomTurnQueue } from "./RoomTurnQueue";
 import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
 import { colors, ui } from "./theme";
 import { transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
@@ -50,7 +52,6 @@ export function PhoneConversation({
         (!approval.sessionId || !app.activeSessionId || approval.sessionId === app.activeSessionId),
   );
   const queue = app.turnQueue;
-  const queueId = queue?.target.kind === "room" ? queue.target.roomId : queue?.target.sessionId;
 
   useEffect(() => {
     if (composer.reconcile(app, sessionId, kind)) refreshDraft();
@@ -90,6 +91,12 @@ export function PhoneConversation({
     [observedQuestionHint, app.loadHistoryDetail, composer],
   );
 
+  // Room tool cards read their stored bodies through this room's scope only.
+  const roomDetails = useMemo(
+    () => (roomId ? { roomId, reads: app.roomItemDetails } : undefined),
+    [roomId, app.roomItemDetails],
+  );
+
   const send = () => {
     if (!canSend) return;
     list.current?.scrollToOffset({ offset: 0, animated: false });
@@ -116,27 +123,29 @@ export function PhoneConversation({
           <Text style={[ui.muted, { marginLeft: 8 }]}>{t("loadingSession")}</Text>
         </View>
       ) : null}
-      <FlatList
-        {...transcriptPaint(roomId ?? sessionId, loadingHistory)}
-        ref={list}
-        inverted
-        maintainVisibleContentPosition={scroll.maintainVisibleContentPosition}
-        style={{ flex: 1 }}
-        data={rows}
-        contentContainerStyle={{ flexGrow: 1, justifyContent: "flex-end", paddingVertical: 8 }}
-        keyExtractor={transcriptKey}
-        renderItem={renderItem}
-        keyboardShouldPersistTaps="handled"
-        onScroll={scroll.onScroll}
-        scrollEventThrottle={64}
-        {...historyPaging(app, loadingHistory)}
-        ListEmptyComponent={
-          loadingHistory || room?.observing ? undefined : (
-            <Text style={[ui.muted, styles.centerText]}>{t("startWithMessage")}</Text>
-          )
-        }
-        keyboardDismissMode="interactive"
-      />
+      <RoomDetailContext.Provider value={roomDetails}>
+        <FlatList
+          {...transcriptPaint(roomId ?? sessionId, loadingHistory)}
+          ref={list}
+          inverted
+          maintainVisibleContentPosition={scroll.maintainVisibleContentPosition}
+          style={{ flex: 1 }}
+          data={rows}
+          contentContainerStyle={{ flexGrow: 1, justifyContent: "flex-end", paddingVertical: 8 }}
+          keyExtractor={transcriptKey}
+          renderItem={renderItem}
+          keyboardShouldPersistTaps="handled"
+          onScroll={scroll.onScroll}
+          scrollEventThrottle={64}
+          {...historyPaging(app, loadingHistory)}
+          ListEmptyComponent={
+            loadingHistory || room?.observing ? undefined : (
+              <Text style={[ui.muted, styles.centerText]}>{t("startWithMessage")}</Text>
+            )
+          }
+          keyboardDismissMode="interactive"
+        />
+      </RoomDetailContext.Provider>
       {scroll.scrolledUp && (
         <LatestMessageButton
           onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
@@ -172,8 +181,10 @@ export function PhoneConversation({
           }
         />
       ))}
-      {queue?.target.kind === kind &&
-        queueId === sessionId &&
+      {roomId && <RoomTurnQueue app={app} roomId={roomId} />}
+      {!roomId &&
+        queue?.target.kind === "session" &&
+        queue.target.sessionId === sessionId &&
         queue.entries
           .filter(
             (entry) =>

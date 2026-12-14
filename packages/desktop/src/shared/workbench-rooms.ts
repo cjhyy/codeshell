@@ -1,11 +1,13 @@
 import type {
   MobileServerEvent,
+  RoomPublic,
+} from "@cjhyy/code-shell-core";
+import type {
   RoomHistoryPage,
   RoomHistoryRequest,
   RoomKind,
   RoomMessage,
-  RoomPublic,
-} from "@cjhyy/code-shell-server/mobile-remote";
+} from "@cjhyy/code-shell-host/external-rooms";
 import type { DesktopHostIdentity } from "./desktop-host-protocol.js";
 import type {
   CcRoomOpenResult,

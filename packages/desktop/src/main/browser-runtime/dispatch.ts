@@ -330,22 +330,6 @@ async function routeAcrossSessionTabs(
   signal: AbortSignal,
 ): Promise<TabRoute> {
   switch (request.action) {
-    case "requestPanelAccess": {
-      // Kept for callers that still ask: the panel's tabs need no grant, so
-      // this selects the one the user is viewing without prompting anyone.
-      const guestId = panel.focusedGuestId(sessionId);
-      return {
-        done:
-          guestId === undefined
-            ? result(
-                false,
-                "NEEDS_HUMAN",
-                "No tab is open in this conversation's browser panel. Open the page there " +
-                  'with browser_navigate{show:"panel"}, or ask the user to open it.',
-              )
-            : selectPanelTab(sessionId, guestId),
-      };
-    }
     case "listTabs":
       return { done: await listSessionTabs(sessionId, runtime, ownerId, panel) };
     case "switchTab": {
@@ -461,12 +445,7 @@ async function dispatchWithInputControl(
     });
   }
   let leavePanel = false;
-  if (child) {
-    // A child task works in its own tab only.
-    if (request.action === "requestPanelAccess") {
-      return result(false, "FAILED", "a child task cannot request the user's BrowserPanel tab");
-    }
-  } else {
+  if (!child) {
     // Resolve the Session's selected tab, including an ended selection, before
     // every action. Takeover must preserve target continuity like any other.
     const route = await routeAcrossSessionTabs(sessionId, request, runtime, ownerId, panel, signal);

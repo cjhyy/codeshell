@@ -169,7 +169,7 @@ async function connect(server: HeadlessServer, cookie: string) {
 }
 
 for (const stage of ["absent", "directory", "state"]) {
-  test(`refresh replays a tracked run while its ${stage} storage is being materialized`, async () => {
+  test(`refresh answers a tracked run durably while its ${stage} storage is being materialized`, async () => {
     const { server, first, save, control } = await fixture();
     const origin = await connect(server, first.cookie);
     origin.send("run", "agent/run", { sessionId: "new-session", task: stage });
@@ -181,17 +181,20 @@ for (const stage of ["absent", "directory", "state"]) {
     expect(snapshot.result.data.running).toBe(true);
     expect(snapshot.result.data.transcript).toEqual([]);
     const published = origin.received.filter((message) => message.method === "agent/streamEvent");
+    // The Hub holds no copy of the live stream: a tracked run is answered from
+    // durable storage, with its live-only tail explicitly marked as not retained.
+    expect(snapshot.result.data.liveStream).toEqual({ events: [], truncated: true });
     if (stage === "state") {
-      expect(snapshot.result.data.liveStream.events.map((item: any) => item.event.type)).toEqual([
+      expect(published.map((message) => message.params.event.type)).toEqual([
         "session_user_message",
         "text_delta",
       ]);
-      expect(published).toHaveLength(2);
-      expect(snapshot.result.data.liveStream.events.map((item: any) => item.event)).toEqual(
-        published.map((message) => message.params.event),
-      );
+      // The snapshot cursor covers exactly the notifications already published.
+      expect(snapshot.result.data.streamCursor).toEqual({
+        epoch: published[1].params.hubEpoch,
+        sequence: published[1].params.hubSequence,
+      });
     } else {
-      expect(snapshot.result.data.liveStream.events).toEqual([]);
       expect(published).toEqual([]);
       expect(snapshot.result.data.streamCursor.sequence).toBe(0);
       expect(snapshot.result.data.outputCoverage.unpaired).toBe(false);
@@ -271,7 +274,10 @@ test("queue acceptance during the first state transaction publishes the proven u
   expect(snapshot.outputJournal.status).toBe("ok");
   const cursors = [userCursor, ...events.map((event) => event.outputCursor)];
   expect(snapshot.outputJournal.frames.map((frame: any) => frame.cursor)).toEqual(cursors);
-  expect(snapshot.liveStream.events.map(({ event }: any) => event.outputCursor)).toEqual(cursors);
+  // Durable frames carry every cursor; the Hub retains no event copy of its own.
+  expect(snapshot.liveStream).toEqual({ events: [], truncated: true });
+  const live = client.received.filter((message) => message.method === "agent/streamEvent");
+  expect(snapshot.streamCursor.sequence).toBe(live.at(-1).params.hubSequence);
   expect(
     client.received
       .filter((message) => message.method === "agent/streamEvent")
@@ -365,7 +371,7 @@ test("disappearance of an existing conversation transcript does not become an em
   expect((await client.detail("missing-history", "existing")).error).toBeDefined();
 });
 
-test("overlapping same-session requests retain the replay and configuration gate until both settle", async () => {
+test("overlapping same-session requests retain the live marker and configuration gate until both settle", async () => {
   const { server, first, save, control } = await fixture();
   const client = await connect(server, first.cookie);
   client.send("first", "agent/run", { sessionId: "shared", task: "complete:first" });
@@ -376,8 +382,15 @@ test("overlapping same-session requests retain the replay and configuration gate
   await client.wait((message) => message.id === "second");
   const middle = await client.detail("middle", "shared");
   expect(middle.result.data.running).toBe(true);
-  expect(middle.result.data.transcript).toEqual([]);
-  expect(middle.result.data.liveStream.events).toHaveLength(4);
+  // Both runs' durable records, not a cut prefix plus a Hub-held overlay.
+  expect(middle.result.data.transcript.map((record: any) => record.data.role)).toEqual([
+    "user",
+    "assistant",
+  ]);
+  expect(middle.result.data.liveStream).toEqual({ events: [], truncated: true });
+  const live = client.received.filter((message) => message.method === "agent/streamEvent");
+  expect(live).toHaveLength(4);
+  expect(middle.result.data.streamCursor.sequence).toBe(live.at(-1).params.hubSequence);
   expect((await save()).status).toBe(409);
   control("finish", "complete:first");
   await client.wait((message) => message.id === "first");

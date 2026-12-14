@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
+import {
+  resolveExternalAgentConfig,
+  type ExternalAgentsSettings,
+} from "@cjhyy/code-shell-capability-coding/orchestration";
 import type {
   LinkedSessionTarget,
   RoomKind,
@@ -9,7 +13,7 @@ import type {
   RoomPermissionMode,
   RoomSessionOpenPlan,
   RoomSessionOpenResult,
-} from "@cjhyy/code-shell-server/mobile-remote";
+} from "@cjhyy/code-shell-host/external-rooms";
 import type { ApprovalBridge } from "./approval-bridge.js";
 
 /** Tool name of the Host-generated card. CLI tool approvals never use it. */
@@ -577,9 +581,9 @@ export function requestRoomModeCard(
 
 /** Read only the user-scope allowlist (never project settings). */
 export function trustedClaudeWorkspacesFromUserSettings(settings: unknown): readonly unknown[] {
-  type UserSettings = { externalAgents?: { claudeCode?: { trustedWorkspaces?: unknown } } };
-  const list = (settings as UserSettings | null | undefined)?.externalAgents?.claudeCode
-    ?.trustedWorkspaces;
+  const externalAgents = (settings as { externalAgents?: ExternalAgentsSettings } | null)
+    ?.externalAgents;
+  const list = resolveExternalAgentConfig(externalAgents)["claude-code"].trustedWorkspaces;
   return Array.isArray(list) ? list : [];
 }
 

@@ -180,6 +180,17 @@ describe("ClaudeEventTranslator", () => {
     expect(t.translate(result("success"))).toEqual([]);
   });
 
+  test("child and unrelated results cannot claim the root terminal", () => {
+    const t = new ClaudeEventTranslator({ sessionId: "session" });
+    t.beginTurn();
+    t.translate({ type: "system", subtype: "init", session_id: "root" });
+    expect(t.translate({ ...result("success"), parent_tool_use_id: "task" })).toEqual([]);
+    expect(t.translate({ ...result("success"), session_id: "child" })).toEqual([]);
+    const failure = { ...result("error_during_execution", true), session_id: "root" };
+    expect(t.translate(failure)).toEqual([{ type: "turn_complete", reason: "model_error" }]);
+    expect(t.translate(failure)).toEqual([]);
+  });
+
   test("a second turn reports its own terminal event", () => {
     const t = translator();
     expect(t.translate(result("success"))).toHaveLength(1);

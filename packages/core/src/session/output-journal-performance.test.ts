@@ -90,7 +90,19 @@ test("token-heavy history keeps bounded page reads and preserves every frame", (
       // Includes full cold validation plus bounded cursor/page reads, not an
       // unchecked shortcut or a growing prefix rescan for every page.
       expect(dense.readBytes).toBeLessThan(metadata.size * 3.5);
-      console.log(JSON.stringify({ journalBytes: metadata.size, standard, dense }));
+      const backward = [];
+      let before: string | undefined;
+      for (let index = 0; index < 8; index++) {
+        readBytes = 0;
+        const page = readOutputJournal(root, "history", { backward: { before }, maxFrames: 64 });
+        expect(page).toMatchObject({ status: "ok", earlier: true, complete: true });
+        expect(page.frames).toHaveLength(64);
+        if (before) expect(page.through).toBe(before);
+        expect(readBytes).toBeLessThan(metadata.size / 2);
+        before = page.from;
+        backward.push(readBytes);
+      }
+      console.log(JSON.stringify({ journalBytes: metadata.size, standard, dense, backward }));
     } finally {
       spy.mockRestore();
     }

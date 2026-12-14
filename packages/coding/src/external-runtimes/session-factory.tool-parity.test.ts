@@ -36,7 +36,14 @@ function tempDir(prefix: string): string {
 }
 
 /** A Codex app-server stand-in that issues `requests` over the configured bridge. */
-function codexFixture(directory: string, requests: unknown[]) {
+function codexFixture(
+  directory: string,
+  requests: unknown[],
+  protocol?: {
+    capabilities?: { toolResultImages: boolean; steer?: boolean };
+    supportsVision?: boolean;
+  },
+) {
   const responseFile = join(directory, "responses.json");
   const program = join(directory, "codex-fixture.mjs");
   writeFileSync(
@@ -47,8 +54,8 @@ import { writeFileSync } from "node:fs";
 const send = value => process.stdout.write(JSON.stringify(value) + "\\n");
 createInterface({ input: process.stdin }).on("line", line => {
   const message = JSON.parse(line);
-  if (message.method === "initialize") return send({ id: message.id, result: {} });
-  if (message.method === "thread/start") return send({ id: message.id, result: { thread: { id: "t" } } });
+  if (message.method === "initialize") return send({ id: message.id, result: ${JSON.stringify({ capabilities: protocol?.capabilities })} });
+  if (message.method === "thread/start") return send({ id: message.id, result: ${JSON.stringify({ thread: { id: "t" }, supportsVision: protocol?.supportsVision })} });
   if (message.method !== "turn/start") return;
   send({ id: message.id, result: { turn: { id: "u" } } });
   void (async () => {
@@ -84,9 +91,12 @@ async function runBrowserObserve(options: {
   cwd: string;
   projectTrusted: boolean;
   modelSupportsVision?: boolean;
+  protocol?: Parameters<typeof codexFixture>[2];
+  revokeDuringCall?: boolean;
 }): Promise<{ response: any; screenshots: number }> {
   let screenshots = 0;
-  const { program, responseFile } = codexFixture(options.cwd, [observeVision]);
+  let allowImages = true;
+  const { program, responseFile } = codexFixture(options.cwd, [observeVision], options.protocol);
   session = await startExternalRuntimeSession({
     kind: "codex",
     cwd: options.cwd,
@@ -96,12 +106,14 @@ async function runBrowserObserve(options: {
     settingsScope: "full",
     presetRules: [{ tool: "browser_observe", decision: "allow" }],
     projectTrusted: options.projectTrusted,
+    getRuntimeAuthorization: () => ({ toolResultImages: allowImages, steer: true }),
     planMode: false,
     visibility: { cwd: options.cwd, hasGoal: false, host: "desktop", isSubAgent: false },
     contextOverrides: {
       browser: {
         screenshot: async () => {
           screenshots += 1;
+          if (options.revokeDuringCall) allowImages = false;
           return { ok: true, base64: PIXELS, mediaType: "image/png" };
         },
       } as never,
@@ -118,11 +130,65 @@ async function runBrowserObserve(options: {
 }
 
 describe("external runtime tool parity", () => {
+  test("the bridge keeps filename matching, body search and read permissions distinct", async () => {
+    const cwd = tempDir("cs-parity-files-");
+    writeFileSync(join(cwd, "marker-name.txt"), "plain text");
+    writeFileSync(join(cwd, "body.txt"), "body-only-marker");
+    writeFileSync(join(cwd, "blocked.txt"), "private fixture");
+    const call = (name: string, args: Record<string, string>) => ({
+      method: "tools/call",
+      params: { name, arguments: args },
+    });
+    const { program, responseFile } = codexFixture(cwd, [
+      call("Glob", { pattern: "*marker*" }),
+      call("Grep", { pattern: "body-only-marker", glob: "*.txt" }),
+      call("Read", { file_path: "body.txt" }),
+      call("Read", { file_path: "blocked.txt" }),
+    ]);
+    session = await startExternalRuntimeSession({
+      kind: "codex",
+      cwd,
+      businessSessionId: "file-tool-parity",
+      registry: new ToolRegistry({ builtinTools: ["Glob", "Grep", "Read"] }),
+      permissionMode: "default",
+      settingsScope: "full",
+      presetRules: [
+        { tool: "Glob", decision: "allow" },
+        { tool: "Grep", decision: "allow" },
+        { tool: "Read", argsPattern: { file_path: /(?:^|[/\\])blocked\.txt$/ }, decision: "deny" },
+        { tool: "Read", decision: "allow" },
+      ],
+      projectTrusted: true,
+      planMode: false,
+      visibility: { cwd, hasGoal: false, host: "desktop", isSubAgent: false },
+      codexClient: { command: process.execPath, args: [program] },
+    });
+    const turn = await session.send({ text: "Find and read a file." });
+    await turn.done;
+    const [glob, grep, read, denied] = JSON.parse(readFileSync(responseFile, "utf8")).map(
+      ({ result }: { result: { isError: boolean; content: Array<{ text: string }> } }) => result,
+    );
+    expect(glob.isError).toBe(false);
+    expect(glob.content[0].text).toContain("marker-name.txt");
+    expect(glob.content[0].text).not.toContain("body.txt");
+    expect(grep.isError).toBe(false);
+    expect(grep.content[0].text).toContain("body.txt");
+    expect(grep.content[0].text).not.toContain("marker-name.txt");
+    expect(read.isError).toBe(false);
+    expect(read.content[0].text).toContain("body-only-marker");
+    expect(denied.isError).toBe(true);
+    expect(denied.content[0].text).not.toContain("private fixture");
+  });
+
   test("browser_observe(vision) reaches the runtime as MCP image content", async () => {
     restoreHome = setTestHome(tempDir("cs-parity-home-"));
     const cwd = tempDir("cs-parity-vision-");
 
-    const { response, screenshots } = await runBrowserObserve({ cwd, projectTrusted: true });
+    const { response, screenshots } = await runBrowserObserve({
+      cwd,
+      projectTrusted: true,
+      protocol: { capabilities: { toolResultImages: true } },
+    });
 
     expect(screenshots).toBe(1);
     expect(response.result.isError).toBe(false);
@@ -140,11 +206,47 @@ describe("external runtime tool parity", () => {
       cwd,
       projectTrusted: true,
       modelSupportsVision: false,
+      protocol: { capabilities: { toolResultImages: true } },
     });
 
     expect(screenshots).toBe(0);
     expect(response.result.content).toHaveLength(1);
     expect(response.result.content[0].type).toBe("text");
+  });
+
+  test.each([
+    ["missing handshake fields", undefined],
+    ["explicit protocol refusal", { capabilities: { toolResultImages: false, steer: false } }],
+    [
+      "text-only reported model",
+      { capabilities: { toolResultImages: true }, supportsVision: false },
+    ],
+  ] as const)("sends text only for %s", async (_label, protocol) => {
+    restoreHome = setTestHome(tempDir("cs-parity-home-"));
+    const cwd = tempDir("cs-parity-unverified-vision-");
+    const { response, screenshots } = await runBrowserObserve({
+      cwd,
+      projectTrusted: true,
+      protocol,
+    });
+    expect(session?.capabilities?.toolResultImages).toBe(false);
+    expect(session?.steer).toBeUndefined();
+    expect(screenshots).toBe(0);
+    expect(response.result.content.map(({ type }: { type: string }) => type)).toEqual(["text"]);
+  });
+
+  test("an authorization change during a tool call strips its pixels from the actual reply", async () => {
+    restoreHome = setTestHome(tempDir("cs-parity-home-"));
+    const cwd = tempDir("cs-parity-live-vision-");
+    const { response, screenshots } = await runBrowserObserve({
+      cwd,
+      projectTrusted: true,
+      protocol: { capabilities: { toolResultImages: true } },
+      revokeDuringCall: true,
+    });
+    expect(screenshots).toBe(1);
+    expect(session?.capabilities?.toolResultImages).toBe(false);
+    expect(response.result.content.map(({ type }: { type: string }) => type)).toEqual(["text"]);
   });
 
   test.each([
@@ -169,7 +271,11 @@ describe("external runtime tool parity", () => {
         }),
       );
 
-      const { response, screenshots } = await runBrowserObserve({ cwd, projectTrusted });
+      const { response, screenshots } = await runBrowserObserve({
+        cwd,
+        projectTrusted,
+        protocol: { capabilities: { toolResultImages: true } },
+      });
 
       if (projectTrusted) {
         expect(screenshots).toBe(0);

@@ -1,13 +1,38 @@
-import { isSessionModelKey } from "./session-model-default.js";
+import { parseExternalRuntimeModelKey } from "./external-runtime-models.js";
+import {
+  isSessionModelKey,
+  nativeSessionModelKeyFromSettings,
+  sessionModelKeyFromSettings,
+} from "./session-model-default.js";
 
 export const PET_CHAT_MODEL_SETTING = "chatModelKey";
+export const INVALID_PET_MODEL_KEY = "";
+export const PET_MODEL_RESELECT = "当前模型不适用于 Mimi。请重新选择模型。";
 
-/**
- * Mimi's explicit override uses the same model-key contract as ordinary
- * sessions, including external runtimes supported by the desktop host.
- */
+/** An invalid explicit key must survive reads so it cannot become inheritance. */
+export function explicitPetModelKey(value: unknown): string | null {
+  if (value == null) return null;
+  return isSessionModelKey(value) ? value : INVALID_PET_MODEL_KEY;
+}
+
+/** Manager turns and tool-free Focus turns admit native text and built-in CLI models. */
 export function isPetChatModelKey(value: unknown): value is string {
-  return isSessionModelKey(value);
+  if (!isSessionModelKey(value)) return false;
+  const external = parseExternalRuntimeModelKey(value);
+  return !external || (!external.runtimeId && !!external.model);
+}
+
+export function inheritedMimiModelKey(
+  workbenchModel: string | null,
+  nativeModel: string | null,
+): string | null {
+  if (isPetChatModelKey(workbenchModel)) return workbenchModel;
+  return isPetChatModelKey(nativeModel) ? nativeModel : null;
+}
+
+export function effectiveMimiModelKey(settings: unknown): string | null {
+  return petChatModelKeyFromSettings(settings) ??
+    inheritedMimiModelKey(sessionModelKeyFromSettings(settings), nativeSessionModelKeyFromSettings(settings));
 }
 
 export function petChatModelKeyFromSettings(settings: unknown): string | null {
@@ -15,13 +40,13 @@ export function petChatModelKeyFromSettings(settings: unknown): string | null {
   const pet = (settings as Record<string, unknown>).pet;
   if (!pet || typeof pet !== "object" || Array.isArray(pet)) return null;
   const value = (pet as Record<string, unknown>)[PET_CHAT_MODEL_SETTING];
-  return isPetChatModelKey(value) ? value : null;
+  return explicitPetModelKey(value);
 }
 
 export function petChatModelSettingsPatch(modelKey: string | null): Record<string, unknown> {
-  return {
-    pet: { [PET_CHAT_MODEL_SETTING]: isPetChatModelKey(modelKey) ? modelKey : null },
-  };
+  if (modelKey !== null && !isPetChatModelKey(modelKey))
+    throw new Error("Choose a model supported by Mimi.");
+  return { pet: { [PET_CHAT_MODEL_SETTING]: modelKey } };
 }
 
 export const PET_MEMORY_AUTO_EXTRACT_SETTING = "memoryAutoExtract";

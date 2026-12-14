@@ -1,5 +1,6 @@
 import type { PetDispatchResult } from "../../preload/pet-api";
 import type { TFunction } from "../i18n";
+import type { PetDraftSessionReference } from "./petStateReducer";
 
 /** A retained send intent lets a transport retry use the original id. */
 export interface PetChatSubmission {
@@ -9,6 +10,7 @@ export interface PetChatSubmission {
   paths: string[];
   model?: string;
   preferredProjectPath?: string;
+  recentSessions?: { petSessionId: string; references: PetDraftSessionReference[] };
 }
 
 export interface PetChatFailure extends PetChatSubmission {

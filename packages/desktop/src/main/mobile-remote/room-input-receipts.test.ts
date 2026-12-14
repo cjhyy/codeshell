@@ -1,4 +1,4 @@
-import { roomInputEvidence, roomInputReceipt, submitRoomInputOnce } from "./room-input-receipts.js";
+import { roomInputEvidence, roomInputReceipt, submitRoomInputOnce } from "@cjhyy/code-shell-host/external-rooms";
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,8 +10,8 @@ test.each([false, true])(
   async (uploaded) => {
     const guard = installFixtureNetworkGuard();
     const root = mkdtempSync(join(tmpdir(), "room-input-receipts-"));
-    const { RoomManager } = await import("../../../../server/src/mobile-remote/room-manager.js");
-    const { handleRoomEvent } = await import("./handle-room-event.js");
+    const { RoomManager } = await import("@cjhyy/code-shell-host/external-rooms");
+    const { handleRoomEvent } = await import("../../host/rooms/phone-events.js");
     const inputs: string[] = [];
     let starts = 0;
     const open = () =>

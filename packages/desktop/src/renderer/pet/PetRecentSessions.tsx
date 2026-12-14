@@ -1,3 +1,9 @@
+import {
+  externalSessionSources,
+  externalSessionVisibility,
+  externalSessionVisibilityPatch,
+  type ExternalSessionSource,
+} from "../../shared/external-session-visibility";
 import React from "react";
 import { Archive, ExternalLink, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -10,6 +16,7 @@ import type {
   MimiRecentSessionsSnapshot,
 } from "../../shared/mimi-recent-sessions";
 import { MIMI_RECENT_RANGES } from "../../shared/mimi-recent-sessions";
+import { mimiSessionReferenceKey } from "../../shared/mimi-session-references";
 import { RecentFocusMenu, RecentFocusOrganize, RecentFocusResult } from "./focus/RecentFocus";
 import { useFocus } from "./focus/useFocus";
 import { formatPetRelativeTime } from "./SessionStatusSection";
@@ -32,22 +39,6 @@ import {
 export const RECENT_AUTO_REFRESH_MS = 2 * 60_000;
 /** Focus events can arrive in bursts; one read per window is enough. */
 const FOCUS_REFRESH_MIN_MS = 15_000;
-const SETTING_KEYS = {
-  claude: "showExternalClaudeSessions",
-  codex: "showExternalCodexSessions",
-} as const;
-type ExternalSource = keyof typeof SETTING_KEYS;
-
-function petSettingsOf(settings: unknown): Record<string, unknown> {
-  const pet =
-    settings && typeof settings === "object"
-      ? (settings as Record<string, unknown>).pet
-      : undefined;
-  return pet && typeof pet === "object" && !Array.isArray(pet)
-    ? (pet as Record<string, unknown>)
-    : {};
-}
-
 /** Live work keeps its session; only settled sessions can be archived from here. */
 function archivable(item: PetWorkItem): boolean {
   return item.state !== "running" && item.state !== "queued" && item.state !== "needs-action";
@@ -77,7 +68,8 @@ export function PetRecentSessions({
 }) {
   const { t } = useT();
   const api = window.codeshell.pet;
-  const { longTasks } = useOptionalPetState();
+  const { longTasks, state, dispatch, petSessionId } = useOptionalPetState();
+  const selectedReferences = new Set(state.chatReferences.map(mimiSessionReferenceKey));
   const mimiSessionIds = React.useMemo(
     () => new Set(longTasks.tasks.map((task) => task.sessionId)),
     [longTasks.tasks],
@@ -117,7 +109,7 @@ export function PetRecentSessions({
 
   const loadSettings = React.useCallback(async () => {
     try {
-      setPet(petSettingsOf(await window.codeshell.getSettings("user")));
+      setPet(externalSessionVisibility(await window.codeshell.getSettings("user")));
     } catch {
       // Toggles keep their last known state; the list still loads.
     }
@@ -177,12 +169,13 @@ export function PetRecentSessions({
   );
   const groups = groupRecentRows(rows, grouping, now);
 
-  const toggleExternal = async (source: ExternalSource) => {
-    const key = SETTING_KEYS[source];
-    const next = { ...pet, [key]: pet[key] !== true };
+  const toggleExternal = async (source: ExternalSessionSource) => {
+    const key = externalSessionSources[source].runtimeId;
+    const enabled = pet[key] !== true;
+    const next = { ...pet, [key]: enabled };
     setPet(next);
     try {
-      await writeSettings("user", { pet: next });
+      await writeSettings("user", { pet: externalSessionVisibilityPatch(key, enabled) });
     } catch {
       setPet(pet);
     }
@@ -235,7 +228,9 @@ export function PetRecentSessions({
           >
             {RECENT_SOURCES.map((source) => {
               const pressed =
-                source === "codeshell" ? showCodeShell : pet[SETTING_KEYS[source]] === true;
+                source === "codeshell"
+                  ? showCodeShell
+                  : pet[externalSessionSources[source].runtimeId] === true;
               return (
                 <Button
                   key={source}
@@ -368,6 +363,21 @@ export function PetRecentSessions({
                         : undefined
                     }
                     focusMenu={<RecentFocusMenu focus={focus} session={row.id} />}
+                    referenced={selectedReferences.has(row.id)}
+                    onAsk={
+                      petSessionId && state.chatReferenceSessionId
+                        ? () => {
+                            const sessionId =
+                              row.item?.navigation.agentSessionId ?? row.external?.sessionId;
+                            if (!sessionId) return;
+                            dispatch({
+                              type: "add-chat-reference",
+                              reference: { source: row.source, sessionId, title: row.title },
+                            });
+                            window.dispatchEvent(new Event("codeshell:pet-compose"));
+                          }
+                        : undefined
+                    }
                   />
                 ))}
               </ul>
@@ -387,6 +397,8 @@ function RecentRowView({
   onOpen,
   onArchive,
   focusMenu,
+  referenced,
+  onAsk,
 }: {
   row: RecentRow;
   now: number;
@@ -396,24 +408,30 @@ function RecentRowView({
   onArchive?: () => Promise<void>;
   /** The row's Focus menu; its open panel wraps onto a line of its own. */
   focusMenu?: React.ReactNode;
+  referenced: boolean;
+  onAsk?: () => void;
 }) {
   const { t } = useT();
   const toast = useToast();
   const [archiving, setArchiving] = React.useState(false);
   const [archiveError, setArchiveError] = React.useState(false);
   const waiting = row.external?.status === "waiting" || row.item?.group === "pending";
+  const source = t(`pet.recent.badge.${row.source}`);
+  const model = row.source === "codeshell" ? row.item?.modelLabel : undefined;
+  const badge = model ? t("pet.recent.modelBadge", { source, model }) : source;
   return (
     <li data-pet-recent-row={row.id} className="group flex flex-wrap items-start gap-2 py-2">
       <span
-        className="mt-0.5 shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
+        className="mt-0.5 max-w-[42%] shrink-0 truncate rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
         data-pet-recent-badge={row.source}
+        title={model ? badge : undefined}
       >
-        {t(`pet.recent.badge.${row.source}`)}
+        {badge}
       </span>
       <button
         type="button"
         data-pet-recent-open={row.id}
-        className="min-w-0 flex-1 text-left"
+        className="min-w-12 flex-1 text-left"
         onClick={onOpen}
       >
         <span className="flex min-w-0 items-center gap-1.5">
@@ -441,6 +459,20 @@ function RecentRowView({
           </span>
         )}
       </button>
+      {onAsk && (
+        <Button
+          type="button"
+          size="sm"
+          variant={referenced ? "secondary" : "ghost"}
+          className="h-6 shrink-0 px-1.5 text-[11px]"
+          data-pet-recent-ask={row.id}
+          aria-pressed={referenced}
+          aria-label={t("pet.recent.askTitle", { title: row.title || t("pet.session.untitled") })}
+          onClick={onAsk}
+        >
+          {t(referenced ? "pet.recent.referenced" : "pet.recent.ask")}
+        </Button>
+      )}
       {row.source === "codex" && row.external && (
         <Button
           type="button"

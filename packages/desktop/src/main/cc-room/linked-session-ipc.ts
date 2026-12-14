@@ -1,4 +1,4 @@
-import type { RoomKind, RoomManager } from "@cjhyy/code-shell-server/mobile-remote";
+import type { RoomKind, RoomManager } from "@cjhyy/code-shell-host/external-rooms";
 
 export function parseHistoryRequest(value: unknown): NonNullable<Parameters<RoomManager["getHistoryPage"]>[1]> {
   if (

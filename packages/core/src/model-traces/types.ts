@@ -194,6 +194,8 @@ export interface ModelTraceContext {
   storageDir?: string;
   workspacePath?: string;
   ephemeral?: boolean;
+  /** This request has transient context. Keep usage and lifecycle metadata only. */
+  omitContent?: true;
   /** Explicit attribution fields override UsageOwner; explicit undefined clears inheritance. */
   sessionId?: string;
   runId?: string;

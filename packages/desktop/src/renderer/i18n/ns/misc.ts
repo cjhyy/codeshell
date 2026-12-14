@@ -113,6 +113,8 @@ export const misc = {
       },
       app: {
         requestRejected: "本轮请求被拒绝",
+        readingSessionModel: "正在读取此会话的模型，请稍候。",
+        reselectSessionModel: "无法确定此会话的模型。请重新选择模型后发送。",
         notifyDone: "{name} — 完成",
         notifyAgentDone: "agent 已完成",
         automationSeed:
@@ -260,6 +262,9 @@ export const misc = {
       },
       app: {
         requestRejected: "This request was rejected",
+        readingSessionModel: "Reading this session’s model. Please wait.",
+        reselectSessionModel:
+          "This session’s model could not be determined. Select a model again before sending.",
         notifyDone: "{name} — done",
         notifyAgentDone: "Agent finished",
         automationSeed:

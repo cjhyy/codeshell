@@ -1,3 +1,9 @@
+import {
+  createSessionAttachmentHttp,
+  sessionAttachmentPath,
+  type SessionAttachmentLoader,
+  type SessionAttachmentThumbnail,
+} from "./session-attachment.js";
 import { describeEnvironment, environmentIdentity } from "../environment-identity.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -53,6 +59,8 @@ export interface DesktopWebApiOptions {
     history(range: "24h" | "7d" | "30d" | "all", cancelled: () => boolean): Promise<unknown>;
   };
   devices: TrustedDeviceStore;
+  sessionAttachment?: SessionAttachmentLoader;
+  sessionAttachmentThumbnail?: SessionAttachmentThumbnail;
   /** Desktop's existing title store directory: codeShellHome()/desktop. */
   dataDir: string;
   sessionRootDir: string;
@@ -259,6 +267,10 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
     { deviceId: string; workspace: string; expiresAt: number; relayAccess?: () => boolean }
   >();
   const responses = createSessionHttpResponses();
+  const sessionAttachment = createSessionAttachmentHttp(
+    options.sessionAttachment,
+    options.sessionAttachmentThumbnail,
+  );
   const identities = new WeakMap<IncomingMessage, RequestIdentity>();
   const workspaces = new Map<string, ReturnType<typeof createServices>>();
   let generation = 0;
@@ -706,6 +718,20 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
           )
             throw new HubConfigurationError(401, "设备连接已失效，请重新连接桌面。");
           json(response, 200, describeEnvironment(id, "desktop", options.accountComputers?.()));
+          return true;
+        }
+        if (url.pathname === sessionAttachmentPath) {
+          await sessionAttachment(
+            request,
+            response,
+            url,
+            current.device.id,
+            () =>
+              !closed &&
+              generation === requestGeneration &&
+              context.isAccessAuthorized?.() !== false &&
+              principal(token)?.session === current.session,
+          );
           return true;
         }
         const requestedWorkspace = workspaceInput(request, url);

@@ -13,6 +13,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import { codeShellHome } from "@cjhyy/code-shell-core";
 import { mutateJsonFile } from "@cjhyy/code-shell-core/internal";
+import { parseExternalRuntimeProfileChoice } from "./external-runtime-profile-choice.js";
 import type {
   SessionCatalogPatch,
   SessionCatalogSnapshot,
@@ -42,6 +43,8 @@ const SUMMARY_FIELDS = new Set([
   ...BOOLEAN_FIELDS,
   "teamRole",
   "source",
+  "profileChoice",
+  "modelSource",
 ]);
 
 interface CatalogFile extends SessionCatalogSnapshot {
@@ -391,6 +394,12 @@ function checkedFields(value: unknown): Partial<SessionSummary> {
     } else if (key === "source") {
       if (field !== "automation") throw new Error("invalid source");
       result[key] = field;
+    } else if (key === "modelSource") {
+      if (field !== "session" && field !== "profile" && field !== "default")
+        throw new Error("invalid modelSource");
+      result[key] = field;
+    } else if (key === "profileChoice") {
+      result[key] = parseExternalRuntimeProfileChoice(field);
     }
   }
   return result as Partial<SessionSummary>;

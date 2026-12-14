@@ -71,6 +71,8 @@ describe("native CLI settings authority", () => {
       },
     });
     const hook = await renderHook(() => useCcRoomSettings(input));
+    expect(catalogCalls).toBe(0);
+    await act(async () => hook.result.current.onModelMenuOpenChange(true));
     return {
       hook,
       requests,
@@ -897,6 +899,36 @@ describe("CCConversationView asynchronous recovery", () => {
 
   const enter = { key: "Enter", shiftKey: false, preventDefault() {} };
 
+  test("room status renders once after the reply across snapshot, live replay and resume", async () => {
+    const status = { seq: 3, ts: 20, from: "system", type: "status", text: "仍在等待后台任务" };
+    const receive = installRoomApi({
+      subscribeTranscript: async () => ({
+        active: true,
+        messages: [{ role: "assistant", text: "已有回复", ts: 10 }],
+        roomCursor: 3,
+        roomActivity: [status],
+      }),
+    });
+    const container = await mount();
+    const roles = (name: string) =>
+      elements(container, "DIV").filter((node) => reactPropsOf(node).role === name);
+    expect(renderedText(container)).toMatch(/已有回复.*仍在等待后台任务/);
+    expect(roles("status").map(renderedText)).toContain(status.text);
+    expect(roles("alert")).toEqual([]);
+    await act(async () => {
+      receive.message({ roomId: "room", msg: status });
+      receive.resumed("room");
+      await flushMicrotasks();
+      receive.message({ roomId: "other", msg: { ...status, seq: 4, text: "另一个房间" } });
+      receive.message({ roomId: "room", msg: { ...status, seq: 4, text: "又一次等待" } });
+      receive.message({ roomId: "room", msg: { ...status, seq: 5, type: "error" } });
+      await flushMicrotasks();
+    });
+    expect(roles("status").map(renderedText)).toEqual([status.text, "又一次等待"]);
+    expect(roles("alert").map(renderedText)).toEqual([status.text]);
+    expect(renderedText(container)).not.toContain("另一个房间");
+  });
+
   test("a resumed transcript reads persisted messages even when no live event arrived", async () => {
     let persisted = false;
     const reads: number[] = [];
@@ -1321,4 +1353,22 @@ describe("CCConversationView asynchronous recovery", () => {
     const card = findElementByProp(container, "data-cc-room-approval");
     expect(reactPropsOf(card)["data-cc-room-approval"]).toBe("missed");
   });
+});
+
+test("the room row shows an admission outcome and a separate expandable diagnostic", async () => {
+  ensureMiniDom();
+  const container = document.createElement("div");
+  root = createRoot(container);
+  const { MessageRow } = realConversationView;
+  await act(async () => {
+    root?.render(React.createElement(MessageRow, {
+      item: { kind: "system_error", id: "occupied", text: "Check the original window", detail: "thread T-1 / input #7" },
+    }));
+  });
+  const alert = findElementByProp(container, "role");
+  expect(reactPropsOf(alert).role).toBe("alert");
+  const details = alert.childNodes.find((node: { tagName?: string }) => node.tagName === "DETAILS");
+  expect(details).toBeDefined();
+  expect(details.childNodes.map(renderedText)).toEqual(["CLI 诊断", "thread T-1 / input #7"]);
+  expect(reactPropsOf(details).open).toBeUndefined();
 });

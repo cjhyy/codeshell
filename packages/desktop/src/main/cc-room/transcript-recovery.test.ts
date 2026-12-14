@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { RoomManager } from "../../../../server/src/mobile-remote/room-manager.js";
+import { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
 import { TranscriptSubscriptionManager } from "./transcript-subscriptions.js";
 
 const roots: string[] = [];
@@ -60,6 +60,8 @@ function fixture() {
       onStart: (id) => roomManager.beginTranscriptFollow(id),
       onStop: (id) => roomManager.endTranscriptFollow(id),
       roomCursor: (id) => roomManager.latestSeq(id),
+      roomActivity: ({ roomId, sessionId }, through) =>
+        roomManager.getTranscriptActivity(roomId, sessionId, through),
       onMessages: (id, messages) => {
         if (failAfterFirst) {
           roomManager.ingestTranscriptMessages(id, messages.slice(0, 1));
@@ -82,6 +84,42 @@ function fixture() {
     );
   return { root, file, checkpoints, target, failures, open, checkpoint };
 }
+test("cold Claude subscription restores Host status between replies without duplicating mirrored rows", () => {
+  const f = fixture();
+  const { roomId } = f.target;
+  const timed = (text: string, ts: number) =>
+    JSON.stringify({ ...JSON.parse(line(text)), timestamp: new Date(ts).toISOString() }) + "\n";
+  writeFileSync(f.file, timed("reply", 10) + timed("continued", 30));
+  const first = f.open();
+  first.manager.subscribe(f.target);
+  first.manager.closeAll();
+  const status = { seq: 3, ts: 20, from: "system", type: "status", text: "waiting" };
+  const failure = { ...status, seq: 5, ts: 40, type: "error" };
+  const file = join(f.root, "rooms", roomId, "messages.jsonl");
+  const rows = [
+    { seq: 2, ts: 10, from: "agent", type: "text", text: "reply" },
+    { ...status, clientDeviceId: "private" },
+    { ...status, seq: 4, transcriptSource: "mirror" },
+    failure,
+  ];
+  appendFileSync(file, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+  const original = readFileSync(file);
+  for (const subscriberId of ["desktop", "mobile"]) {
+    const { manager, roomManager } = f.open();
+    const snapshot = manager.subscribe({ ...f.target, subscriberId });
+    expect(snapshot.roomCursor).toBe(5);
+    expect(snapshot.roomActivity).toEqual([status, failure]);
+    expect(snapshot.messages.map(({ text, ts }) => [text, ts])).toEqual([
+      ["reply", 10],
+      ["continued", 30],
+    ]);
+    expect(roomManager.getTranscriptActivity(roomId, f.target.sessionId, 3)).toEqual([status]);
+    expect(() => roomManager.getTranscriptActivity(roomId, "wrong", 3)).toThrow(/identity/);
+    manager.closeAll();
+  }
+  expect(readFileSync(file)).toEqual(original);
+});
+
 test("cold Host uses durable newline checkpoint and persists output missed while closed", () => {
   const f = fixture();
   const first = f.open();
@@ -528,4 +566,108 @@ test("live reads reject a rewrite just before the committed offset", () => {
   expect(
     host.roomManager.getHistoryPage(f.target.roomId).messages.filter((m) => m.text === "after"),
   ).toHaveLength(0);
+});
+
+test("cold Codex subscription pairs local occupancy by sequence without replaying the room mirror", () => {
+  const root = mkdtempSync(join(tmpdir(), "transcript-occupied-"));
+  roots.push(root);
+  const file = join(root, "rollout.jsonl");
+  const transcriptLine = (text: string) =>
+    JSON.stringify({
+      timestamp: "2026-12-13T12:00:00Z",
+      type: "response_item",
+      payload: { type: "message", role: "user", content: [{ type: "input_text", text }] },
+    }) + "\n";
+  writeFileSync(file, transcriptLine("original"));
+  const storage = join(root, "rooms");
+  const createRoomManager = () =>
+    new RoomManager({
+      rootDir: storage,
+      createAgent: () => {
+        throw Error("unused");
+      },
+      onMessage() {},
+    });
+  const room = createRoomManager().createRoom({
+    cwd: root,
+    kind: "codex",
+    claudeSessionId: "original-thread",
+  });
+  const target = {
+    roomId: room.id,
+    sessionId: "original-thread",
+    cwd: root,
+    kind: "codex" as const,
+    subscriberId: "desktop",
+    limit: 50,
+  };
+  const attach = (name: string, path: string) => ({ name, path, size: 73, mime: "image/png" });
+  const attachment = attach("photo.png", `.code-shell/attachments/${room.id}/photo.png`);
+  const open = () => {
+    const roomManager = createRoomManager();
+    const manager = new TranscriptSubscriptionManager({
+      checkpointDir: join(root, "checkpoints"),
+      roomCursor: (id) => roomManager.latestSeq(id),
+      roomActivity: ({ roomId, sessionId }, through) =>
+        roomManager.getTranscriptActivity(roomId, sessionId, through),
+      resolveFile: () => file,
+      onStart: (id) => roomManager.beginTranscriptFollow(id),
+      onStop: (id) => roomManager.endTranscriptFollow(id),
+      onMessages: (id, messages) => roomManager.ingestTranscriptMessages(id, messages),
+    });
+    managers.push(manager);
+    return manager;
+  };
+  const first = open();
+  expect(first.subscribe(target).roomActivity).toBeUndefined();
+  first.closeAll();
+  const rows = [
+    { seq: 2, ts: 20, from: "user", type: "text", text: "original" },
+    {
+      seq: 3,
+      ts: 30,
+      from: "user",
+      type: "text",
+      text: "held",
+      clientDeviceId: "private",
+      attachments: [
+        attachment,
+        attach("private.png", "/private/original.png"),
+        attach("other.png", ".code-shell/attachments/room_x_y/other.png"),
+      ],
+    },
+    {
+      seq: 4,
+      ts: 40,
+      from: "system",
+      type: "error",
+      text: "occupied",
+      reason: "thread_occupied",
+      summary:
+        "Codex thread-store conflict: thread original-thread already has an active writer (exit 1)\n输入 #3 · fixture-id",
+    },
+  ];
+  appendFileSync(
+    join(storage, room.id, "messages.jsonl"),
+    rows.map((line) => JSON.stringify(line)).join("\n") + "\n",
+  );
+  appendFileSync(file, transcriptLine("after"));
+  const cold = open();
+  const snapshot = cold.subscribe(target);
+  expect(snapshot.messages.map(({ text }) => text)).toEqual(["original", "after"]);
+  expect(snapshot.roomActivity).toEqual([
+    { seq: 3, ts: 30, from: "user", type: "text", text: "held", attachments: [attachment] },
+    {
+      seq: 4,
+      ts: 40,
+      from: "system",
+      type: "error",
+      text: "occupied",
+      reason: "thread_occupied",
+      summary: rows[2]!.summary,
+    },
+  ]);
+  expect(snapshot.roomCursor).toBe(5);
+  expect(cold.subscribe(target).roomActivity).toEqual(snapshot.roomActivity);
+  expect(() => cold.subscribe({ ...target, sessionId: "other-thread" })).toThrow(/identity/);
 });

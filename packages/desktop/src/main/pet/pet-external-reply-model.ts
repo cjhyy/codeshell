@@ -79,7 +79,8 @@ export function createPetExternalReplyModel(deps: {
   return async (modelKey, { systemPrompt, user, signal }) => {
     signal.throwIfAborted();
     const parsed = parseExternalRuntimeModelKey(modelKey);
-    if (!parsed?.model) throw new ExternalReplyError("invalid-model", messages.invalidModel);
+    if (!parsed?.model || parsed.runtimeId)
+      throw new ExternalReplyError("invalid-model", messages.invalidModel);
     const service = deps.service();
     if (!service) throw new ExternalReplyError("not-ready", messages.notReady);
     const sessionId = `${kind.sessionPrefix}${randomUUID()}`;

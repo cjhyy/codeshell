@@ -11,8 +11,9 @@ import {
 } from "@cjhyy/code-shell-pet";
 import { MAX_RUNTIME_CONTEXT_LENGTH, serializePetWorldJson } from "@cjhyy/code-shell-pet/protocol";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
+import { petDelegationSessionId, petDelegationTaskId } from "./pet-work-delegation-host.js";
 import type { PetContextEventKind } from "./pet-context-links.js";
-import type { PetDispatchOptions, PetHostActionExecution } from "./pet-dispatch-service.js";
+import type { PetAutoDelegation, PetDispatchOptions, PetHostActionExecution } from "./pet-dispatch-service.js";
 
 /**
  * Pure helpers shared by the dispatch service and the manager turns moved
@@ -161,6 +162,42 @@ export function delegationLaunchIds(
 ): { clientMessageId: string; requestClientMessageId?: string } {
   if (count === 1) return { clientMessageId: requestId };
   return { clientMessageId: `${requestId}:${index}:work`, requestClientMessageId: requestId };
+}
+
+export function isPetRunReplay(result: unknown): boolean {
+  return !!result && typeof result === "object" && (result as { replayed?: unknown }).replayed === true;
+}
+
+/** Resolve a historical launch by the same ids used when it was originally admitted. */
+export async function readPetDelegationLaunch(
+  longTasks: PetDispatchOptions["longTasks"],
+  request: Pick<PetAutoDelegation, "clientMessageId" | "requestClientMessageId" | "targetSessionId"> &
+    ({ workspaceId: string } | { workspacePath: string | null }),
+): Promise<{ taskId: string; sessionId: string; cwd: string; reusedSession: boolean }> {
+  const id = petDelegationTaskId(request.clientMessageId);
+  const task = await longTasks?.get?.(id);
+  if (
+    task?.id === id &&
+    task.originClientMessageId === request.clientMessageId &&
+    task.requestClientMessageId === request.requestClientMessageId &&
+    (!request.targetSessionId || task.sessionId === request.targetSessionId) &&
+    ("workspaceId" in request
+      ? request.workspaceId === (task.workspacePath ? workspaceIdForPath(task.workspacePath) : NO_WORKSPACE_ID)
+      : task.workspacePath === request.workspacePath)
+  ) {
+    if (task.startedAt || task.runId) {
+      return {
+        taskId: task.id,
+        sessionId: task.sessionId,
+        cwd: task.workspacePath ?? "",
+        reusedSession: task.sessionId !== petDelegationSessionId(task.originClientMessageId),
+      };
+    }
+    if (task.status === "failed") {
+      throw new Error(task.lastError ?? "The original delegation was not accepted");
+    }
+  }
+  throw new Error("This delegation is awaiting its original launch receipt.");
 }
 
 export function parsePetWorkDelegation(value: unknown): PetWorkDelegation | null {

@@ -16,4 +16,4 @@ export { listIndexedDiskSessions } from "./indexed-disk-sessions.js";
 export { createSessionIndex, type SessionIndex } from "./session-index.js";
 export { serveSessionIndexWorker, serveSessionIndexMaintenance } from "./session-index-host.js";
 export { sessionIndexReads } from "./session-index-reads.js";
-export { RoomHistoryReader } from "./mobile-remote/room-manager.js";
+export { RoomHistoryReader } from "@cjhyy/code-shell-host/external-rooms/history";

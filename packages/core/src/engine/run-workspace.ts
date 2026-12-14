@@ -6,11 +6,19 @@
  * arrives via the args object (run-setup.ts / run-image-input.ts style).
  */
 import type { SessionKind } from "../types.js";
+import { isDeepStrictEqual } from "node:util";
 import type { SessionManager } from "../session/session-manager.js";
+import {
+  parseProfileChoice,
+  type ProfileChoice,
+  type SessionRunProfileBinding,
+} from "../session/profile-choice.js";
 import type { SettingsManager } from "../settings/manager.js";
 import type { EngineConfig, EngineResult } from "./types.js";
 import type { EngineRunOptions, RunBehaviorProfile } from "./run-types.js";
 import { resolveRunProfileState, type RunProfileState } from "./run-setup.js";
+import { assertProfilePermissionCeiling } from "../profile/permission-ceiling.js";
+import type { ChildProfileScope } from "./run-setup.js";
 import { canonicalKey } from "../workspace/canonical-key.js";
 import {
   legacySingleRootWorkspace,
@@ -35,7 +43,7 @@ export function resolveRunCwd(args: {
 
 export interface RunWorkspaceResolution {
   sessionKind: SessionKind;
-  sessionWorkspaceProfile: string | undefined;
+  profileBinding: SessionRunProfileBinding & { choice?: ProfileChoice };
   profile: RunBehaviorProfile | undefined;
   profileParams: Readonly<Record<string, unknown>>;
   runPermissionMode: NonNullable<EngineConfig["permissionMode"]>;
@@ -57,7 +65,7 @@ export async function resolveRunWorkspace(args: {
     SessionManager,
     | "exists"
     | "readSessionKind"
-    | "readSessionWorkspaceProfile"
+    | "readSessionProfileChoice"
     | "resolveSessionWorkspaceForResume"
     | "readSessionMainRoot"
     | "readSessionProjectBinding"
@@ -69,6 +77,7 @@ export async function resolveRunWorkspace(args: {
   configPermissionMode: EngineConfig["permissionMode"];
   configCwd: string | undefined;
   configWorkspaceContext: WorkspaceContext | undefined;
+  childProfileScope?: ChildProfileScope;
   settings: SettingsManager;
   processCwd: string;
 }): Promise<ResolveRunWorkspaceResult> {
@@ -87,12 +96,32 @@ export async function resolveRunWorkspace(args: {
     );
   }
   const sessionKind = persistedSessionKind ?? options?.kind ?? "work";
-  const persistedWorkspaceProfile =
+  const expected =
     options?.sessionId && args.sessionManager.exists(options.sessionId)
-      ? args.sessionManager.readSessionWorkspaceProfile(options.sessionId)
+      ? args.sessionManager.readSessionProfileChoice(options.sessionId)
       : undefined;
-  const sessionWorkspaceProfile = options?.workspaceProfile ?? persistedWorkspaceProfile;
-  if (sessionKind !== "work" && sessionWorkspaceProfile) {
+  const explicit =
+    options?.profileChoice !== undefined
+      ? parseProfileChoice(options.profileChoice)
+      : options?.workspaceProfile
+        ? parseProfileChoice({ kind: "profile", name: options.workspaceProfile })
+        : undefined;
+  const childScope = args.childProfileScope;
+  const scopedChoice = childScope?.choice;
+  if (
+    childScope &&
+    [explicit, expected].some(
+      (value) =>
+        value &&
+        !isDeepStrictEqual(value, scopedChoice) &&
+        !(value.kind === "inherit" && !scopedChoice),
+    )
+  ) {
+    throw new Error("Child Session does not match the parent workspace profile");
+  }
+  const requested = childScope ? (expected ? undefined : childScope.choice) : explicit;
+  const choice = requested ?? expected;
+  if (sessionKind !== "work" && choice) {
     throw new Error(`session kind ${sessionKind} cannot bind a workspace profile`);
   }
   const profile = args.resolveBehaviorProfile(sessionKind, options?.behaviorMode);
@@ -152,6 +181,9 @@ export async function resolveRunWorkspace(args: {
       configCwd: args.configCwd,
       processCwd: args.processCwd,
     });
+  if (childScope && canonicalKey(childScope.cwd) !== canonicalKey(cwd)) {
+    throw new Error("Child workspace cannot honor the parent workspace profile");
+  }
   const rawWorkspaceContext = options?.workspaceContext ?? args.configWorkspaceContext;
   let workspaceContext: WorkspaceContext;
   try {
@@ -201,23 +233,50 @@ export async function resolveRunWorkspace(args: {
       "WorkspaceContext does not match persisted project binding",
     );
   }
-  const profileState = profile?.disableWorkspaceProfile
-    ? {
-        workspaceProfile: undefined,
-        sessionProfileOverrides: undefined,
-        profileMemoryDir: undefined,
-      }
-    : resolveRunProfileState({
-        sessionWorkspaceProfile,
-        cwd,
-        settings: args.settings,
-      });
+  const profileState =
+    profile?.disableWorkspaceProfile && !choice
+      ? {
+          workspaceProfile: undefined,
+          sessionProfileOverrides: undefined,
+          profileMemoryDir: undefined,
+        }
+      : resolveRunProfileState({
+          profileChoice: choice,
+          cwd,
+          settings: args.settings,
+        });
+  if (profile?.disableWorkspaceProfile && profileState.workspaceProfile) {
+    throw new Error("This run behavior cannot use the selected workspace profile");
+  }
+  assertProfilePermissionCeiling(
+    runPermissionMode,
+    profileState.workspaceProfile?.permissionCeiling,
+  );
+  if (childScope) {
+    if (scopedChoice?.kind !== "profile" && profileState.workspaceProfile) {
+      throw new Error("Child workspace cannot honor the parent workspace profile");
+    }
+    profileState.sessionProfileOverrides = childScope.overrides;
+  }
+  const assertAvailable =
+    (childScope || choice) && choice?.kind !== "none"
+      ? () => {
+          const current = resolveRunProfileState({
+            profileChoice: choice,
+            cwd,
+            settings: args.settings,
+          });
+          if (!isDeepStrictEqual(current.workspaceProfile, profileState.workspaceProfile)) {
+            throw new Error("Selected workspace profile changed before the run started");
+          }
+        }
+      : undefined;
 
   return {
     ok: true,
     resolution: {
       sessionKind,
-      sessionWorkspaceProfile,
+      profileBinding: { expected, requested, choice, assertAvailable },
       profile,
       profileParams,
       runPermissionMode,

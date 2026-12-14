@@ -1,0 +1,233 @@
+import type { MobileSessionReads, WorkSessionSnapshot } from "./mobileSessionReads.js";
+import type { RemotePushSettings } from "./useRemotePush.js";
+import type { useRoomApprovalReview } from "./roomApprovalReview.js";
+import type { useRemoteGoalConsent } from "./useRemoteGoalConsent.js";
+import type { CcRoomCreateRequest } from "./useRemoteCcRoomCreate.js";
+import type { RemoteTerminalChannel } from "./remoteTerminalChannel.js";
+import type {
+  MobileServerEvent,
+  MobileSessionMeta,
+  MobileProjectMeta,
+  RoomPublic,
+  MobileRemotePermissionMode as PermissionMode,
+  ApprovalScope,
+  ApprovalPathScope,
+  CcDiscoveredSession,
+  OutputHistoryRecoveryAcceptance,
+  OutputHistoryRecoveryPlan,
+  OutputHistoryRecoveryResult,
+  MobileHistoryDetail,
+  MobileTurnQueueState,
+  CcApprovalDecision,
+} from "@cjhyy/code-shell-core";
+import type { ChatState } from "../lib/streamReducer.js";
+import type { MobileRecoveryProgress } from "../lib/mobileOutputRecovery.js";
+import type { ConnStatus } from "./useRemoteSocket.js";
+import type { RoomAttention } from "./roomAttention.js";
+import type { RemoteSubagents } from "./useRemoteSubagents.js";
+import type { MobileComposerAttachment } from "../lib/mobileAttachments.js";
+
+/** Which external coding-CLI the CC pane drives. Mirrors desktop CCRoomView. */
+export type CcCliKind = "claude-code" | "codex";
+export type MobileRuntimeModel = Extract<
+  MobileServerEvent,
+  { type: "runtime.models.ok" }
+>["models"][number];
+
+import type { PendingApproval } from "./pendingApproval.js";
+
+export interface RemoteApp {
+  workSessionRead?: WorkSessionSnapshot & {
+    readItem: MobileSessionReads["readItem"];
+    restart: MobileSessionReads["restart"];
+    loadEarlier: MobileSessionReads["loadEarlier"];
+    showLatest: MobileSessionReads["showLatest"];
+  };
+  reauthenticate?: () => void;
+  mobilePush?: RemotePushSettings;
+  status: ConnStatus;
+  accessRequired?: boolean;
+  accountAccessRequired?: boolean;
+  accountEntryUrl?: string;
+  logoutError?: string;
+  hostIdentity?: { name: string; environmentId: string };
+  deviceName: string;
+  chat: ChatState;
+  sessions: MobileSessionMeta[];
+  sessionsHasMore?: boolean;
+  loadMoreSessions?: () => void;
+  unreadSessionIds: ReadonlySet<string>;
+  activeSessionId?: string;
+  /** User navigation changes this; asynchronously binding a new session does not. */
+  conversationRevision: number;
+  /** Increments when this browser's pending session creation fails or loses its connection. */
+  sessionCreationFailures?: number;
+  cancelPendingCreation?: () => void;
+  /** A never-submitted draft needs a new Host selection after reconnecting. */
+  emptySessionReplacement?: {
+    fromSessionId: string;
+    toSessionId?: string;
+    status: "pending" | "failed" | "complete";
+  };
+  retryEmptySessionReplacement?: () => void;
+  activeCwd?: string | null;
+  projects: MobileProjectMeta[];
+  /** The bound room — for the user this is always an external CC (Claude Code)
+   *  session. The room is internal transport; there is no user-facing room list. */
+  activeRoom?: RoomPublic;
+  /** Set while a CLI room is bound, even before its metadata has loaded. */
+  activeRoomId?: string;
+  approvals: PendingApproval[];
+  /** CLI rooms not being viewed that have unread output or pending approvals. */
+  roomAttention?: RoomAttention[];
+  roomApprovalReview?: Omit<ReturnType<typeof useRoomApprovalReview>, "observe">;
+  /** Child Sessions and controls for the selected live native child. */
+  subagents?: RemoteSubagents;
+  permissionMode: PermissionMode;
+  runtimeModels?: MobileRuntimeModel[];
+  nativeModelSelection?: boolean;
+  runtimeModelsLoading?: boolean;
+  runtimeModelsError?: string;
+  refreshRuntimeModels?: (sessionId?: string) => void;
+  nativeModelCatalog?: Extract<MobileServerEvent, { type: "runtime.models.ok" }>["nativeCatalog"];
+  loading: {
+    sessions: boolean;
+    sessionHistory: boolean;
+    /** Internal: the room.list fetch that resolves `activeRoom`'s metadata for a
+     *  bound CC session. No user-facing room list consumes this. */
+    rooms: boolean;
+    projects: boolean;
+    roomHistory: boolean;
+    ccSessions: boolean;
+  };
+  notice?: string;
+  sessionHistoryProgress?: MobileRecoveryProgress;
+  historyHasEarlier?: boolean;
+  historyLoadingEarlier?: boolean;
+  historyEarlierError?: string;
+  loadEarlierHistory?: () => Promise<void>;
+  loadBrowserActivity?: (
+    ids: string[],
+  ) => Promise<import("../lib/browser-activity.js").BrowserActivityPage | null>;
+  loadHistoryDetail?: (ref: string) => Promise<MobileHistoryDetail>;
+  reloadHistory?: () => void;
+  outputHistoryFailed?: boolean;
+  outputHistoricalGap?: boolean;
+  outputRecoveryIdentity?: string;
+  getSessionOutputRecoveryPlan?: (sessionId: string) => Promise<OutputHistoryRecoveryPlan>;
+  applySessionOutputRecovery?: (
+    sessionId: string,
+    acceptance: OutputHistoryRecoveryAcceptance,
+  ) => Promise<OutputHistoryRecoveryResult>;
+  logout: () => void | Promise<boolean>;
+  /** Reconnect immediately instead of waiting for the next backoff retry. */
+  reconnectNow: () => void;
+  // actions
+  /** Resolves true once the host accepted the message. */
+  sendChat: (input: {
+    text: string;
+    attachments: MobileComposerAttachment[];
+    modelKey?: string;
+    nativeConnectionId?: string;
+    permissionMode?: PermissionMode;
+    modelTraceSource?: string;
+    /** Retry an earlier intent whose delivery could not be confirmed. The host
+     *  ignores an ID it already recorded, so the task never runs twice. */
+    clientMessageId?: string;
+    /** The conversation displayed by a session-bound composer. */
+    expectedSessionId?: string;
+    expectedDraftKey?: string;
+    expectedRoomId?: string;
+    /** The frame reached the socket but neither acceptance nor rejection
+     *  arrived (lost connection or timeout): the host may have run it. */
+    onUncertain?: (clientMessageId: string) => void;
+    onRetired?: () => void;
+    /** This attempt was not sent or was explicitly rejected by the host.
+     *  Does not settle the delivery of an earlier uncertain attempt. */
+    onRejected?: (reason: string) => void;
+  }) => Promise<boolean>;
+  stopRun: () => void;
+  selectSession: (id: string) => boolean;
+  newSession: (
+    target?: MobileSessionCreateTarget,
+    name?: string,
+    defaultMode?: PermissionMode | "desktop",
+  ) => boolean;
+  /** Omit roots to refresh the current scope; [] selects all projects. */
+  refreshSessions: (cwds?: string[]) => void;
+  respondApproval: (
+    requestId: string,
+    decision: "approve" | "reject",
+    opts?: {
+      reason?: string;
+      answer?: string;
+      scope?: ApprovalScope;
+      pathScope?: ApprovalPathScope;
+    },
+  ) => void;
+  /** Drop a model question's auto-resolve deadline (一直等). Resolves once the
+   *  request is republished without one; rejects when that did not happen. */
+  keepWaitingApproval: (requestId: string) => Promise<void>;
+  setPermissionMode: (mode: PermissionMode) => void;
+  goalControlBusy: boolean;
+  goalConsent?: NonNullable<ReturnType<typeof useRemoteGoalConsent>["consent"]>;
+  replyGoalConsent?: ReturnType<typeof useRemoteGoalConsent>["reply"];
+  extendGoal: (sessionId: string) => void;
+  clearGoal: (sessionId: string) => void;
+  /** Leave the bound CC session (drops the room binding, clears the feed). */
+  leaveRoom: () => void;
+  // cc rooms (external claude CLI sessions, per selected project)
+  activeProjectCwd: string | null;
+  activeProjectId: string | null;
+  selectProject: (projectIdOrCwd: string) => void;
+  ccSessions: CcDiscoveredSession[];
+  ccSessionsTotal?: number;
+  loadAllCcSessions?: () => void;
+  ccProbe: { available: boolean; reason?: string } | null;
+  /** Selected CC CLI (Claude Code / Codex). Switching re-probes + re-lists. */
+  ccCliKind: CcCliKind;
+  setCcCliKind: (kind: CcCliKind) => void;
+  /** Without `mode` the Host keeps the room's mode, else the mode the CLI last ran the session in. */
+  openCcSession: (sessionId: string, cwd: string, mode?: PermissionMode, kind?: CcCliKind) => void;
+  /** Start a new Host-hosted CLI conversation (roomCreate capability), then view it. */
+  createCcRoom?: (cwd: string, kind: CcCliKind, mode?: PermissionMode) => void;
+  ccRoomCreateSupported?: boolean;
+  /** This tab's room.create, until the Host answers. */
+  ccRoomCreating?: CcRoomCreateRequest;
+  /** Restart the viewed CLI room under another mode (Host may require approval). */
+  setCcRoomPermissionMode?: (mode: PermissionMode) => void;
+  /** This tab's in-flight CLI open / mode switch, until the Host answers. */
+  ccModeRequest?: {
+    /** Absent: an open that keeps the Host's mode. */
+    mode?: PermissionMode;
+    switching: boolean;
+    modelKey?: string | null;
+    takeOver?: true;
+  };
+  /** Take over the viewed observe-only CLI session (Desktop's 继续对话 / 接管). */
+  takeOverCcRoom?: () => void;
+  /** Why the Host refused this tab's last take-over of the viewed room. */
+  ccTakeOverError?: string;
+  ccRoomModelSelection?: boolean;
+  /** Changes only this room model, preserving the Host's current permission mode. */
+  setCcRoomModel?: (modelKey: string | null) => void;
+  respondCcApproval: (roomId: string, requestId: string, decision: CcApprovalDecision) => void;
+  /** Shared Desktop terminals ride this socket outside the chat state. */
+  terminal: RemoteTerminalChannel;
+  /** Bounded reads of room tool result bodies (see `lib/roomItemDetail`). */
+  roomItemDetails?: import("../lib/roomItemDetail.js").RoomItemDetailReads;
+  /** The Host owns a pending-turn FIFO (turnQueue capability). */
+  turnQueueSupported?: boolean;
+  /** Host-authoritative pending turns of the active session or CLI room. */
+  turnQueue?: MobileTurnQueueState;
+  cancelQueuedTurn?: (entryId: string) => void;
+  retryQueuedTurn?: (entryId: string) => void;
+  resumeTurnQueue?: () => void;
+  clearTurnQueue?: () => void;
+}
+
+export type MobileSessionCreateTarget =
+  | { projectId: string; rootId?: string }
+  | { projectId: null }
+  | string
+  | null;

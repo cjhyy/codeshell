@@ -27,15 +27,17 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
   // starts. Only this native adapter supplies the search path to the private route.
   const search = () => ({ searchPath: process.env.PATH ?? "" });
   const externalRuntimeModelService = {
-    list: () =>
+    list: (refresh = false, includeLocal = false, modelKey?: string) =>
       deps.externalRuntimeControl()
-        ? deps.callBusiness("external-runtime/models", search())
+        ? deps.callBusiness("external-runtime/models", { ...search(), refresh, includeLocal, ...(modelKey === undefined ? {} : { modelKey }) })
         : Promise.resolve([]),
   };
   ipcMain.handle("externalRuntime:available", () =>
     deps.externalRuntimeControl() ? deps.callBusiness("external-runtime/available", search()) : [],
   );
-  ipcMain.handle("externalRuntime:models", () => externalRuntimeModelService.list());
+  ipcMain.handle("externalRuntime:models", (_event, refresh, modelKey) =>
+    externalRuntimeModelService.list(refresh === true, true, modelKey),
+  );
 
   const run = createExternalRendererCommands(deps);
   const runWorkbench = (

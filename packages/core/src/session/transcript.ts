@@ -17,7 +17,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname } from "node:path";
-import { createHash } from "node:crypto";
+import {
+  checkpointHash,
+  readCheckpoint,
+  type ContextCheckpointSnapshot,
+} from "./transcript-checkpoint.js";
+export {
+  hasCompleteContextToolPairs,
+  validCheckpointContent,
+  type ContextCheckpointSnapshot,
+} from "./transcript-checkpoint.js";
 import { nanoid } from "nanoid";
 import type {
   ArchiveAnchors,
@@ -58,10 +67,41 @@ import {
 
 import { parseTranscriptLines, type TranscriptRunCache } from "./transcript-run-cache.js";
 import { isPendingRunInput, unadmittedRunInputIds } from "./run-input-admission.js";
+import {
+  archiveAuditEntry,
+  includeArchiveAuditEntry,
+  readArchiveAuditPrefix,
+  transcriptAuditStamp,
+  type ArchiveAuditEntry,
+  type ArchiveAuditMatch,
+  type ArchiveAuditQuery,
+} from "./transcript-archive-audit.js";
 
 const openedTranscript = Symbol("opened transcript");
 
 type TranscriptWriter = (filePath: string, data: string, encoding: "utf-8") => void;
+
+interface TranscriptMessageOptions {
+  injected?: boolean;
+  pendingRunInput?: boolean;
+  steerId?: string;
+  clientMessageId?: string;
+  displayText?: string;
+  historyAttachments?: import("./history-attachments.js").HistoryAttachmentInput;
+  externalRuntimeSubmission?: { inputDigest?: string };
+  sessionInputToken?: string;
+  authority?: "user" | "agent" | "system" | "policy";
+  source?: "agent-direction" | "goal-control" | "host-input" | "native-plugin";
+  nativePluginId?: string;
+  envelopeIds?: string[];
+  correlationIds?: string[];
+  /** Context-ledger snapshot/update (see context-messages.ts). Always injected. */
+  contextLedger?: ContextLedgerEventData;
+  /** Lifecycle hook reminder (see context-messages.ts). Always injected. */
+  hookReminder?: HookReminderEventData;
+  /** Host record the live model never saw; replay keeps it out of context. */
+  displayOnly?: boolean;
+}
 
 type ParsedEvents = { events: TranscriptEvent[]; malformedLineCount: number };
 
@@ -86,157 +126,6 @@ export interface SelectedContextRange {
   events: TranscriptEvent[];
   messages: Message[];
   sourceEventCount: number;
-}
-
-/** Host-generated replay state. Models supply the note text, never this snapshot. */
-export interface ContextCheckpointSnapshot {
-  version: 1;
-  noteId: string;
-  coveredThroughEventId: string;
-  messages: Message[];
-  clientMessageIds: Array<[string, number]>;
-}
-
-function checkpointHash(snapshot: ContextCheckpointSnapshot): string {
-  return createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
-}
-
-/** Complete, ordered provider pairs are required before a checkpoint can commit. */
-export function hasCompleteContextToolPairs(messages: readonly Message[]): boolean {
-  const pending = new Set<string>();
-  const used = new Set<string>();
-  for (const message of messages) {
-    if (
-      pending.size > 0 &&
-      (message.role !== "user" ||
-        !Array.isArray(message.content) ||
-        message.content.length === 0 ||
-        message.content.some((block) => block.type !== "tool_result"))
-    )
-      return false;
-    if (!Array.isArray(message.content)) continue;
-    for (const block of message.content) {
-      if (block.type === "tool_use") {
-        if (message.role !== "assistant" || !block.id || used.has(block.id)) return false;
-        used.add(block.id);
-        pending.add(block.id);
-      } else if (block.type === "tool_result") {
-        if (message.role !== "user" || !block.tool_use_id || !pending.delete(block.tool_use_id)) {
-          return false;
-        }
-      }
-    }
-  }
-  return pending.size === 0;
-}
-
-function readCheckpoint(
-  event: TranscriptEvent,
-  precedingEvents: readonly TranscriptEvent[],
-): ContextCheckpointSnapshot | undefined {
-  if (event.type !== "context_checkpoint") return undefined;
-  const data = event.data;
-  if (
-    !data ||
-    typeof data !== "object" ||
-    data.version !== 1 ||
-    typeof data.noteId !== "string" ||
-    typeof data.coveredThroughEventId !== "string" ||
-    !Array.isArray(data.messages) ||
-    data.messages.length === 0 ||
-    !Array.isArray(data.clientMessageIds)
-  )
-    return undefined;
-  const noteIndex = precedingEvents.findIndex((candidate) => candidate.id === data.noteId);
-  const cursorIndex = precedingEvents.findIndex(
-    (candidate) => candidate.id === data.coveredThroughEventId,
-  );
-  const note = precedingEvents[noteIndex];
-  if (
-    cursorIndex < 0 ||
-    noteIndex <= cursorIndex ||
-    note?.type !== "context_note" ||
-    !note.data ||
-    typeof note.data.text !== "string" ||
-    note.data.text.trim().length === 0 ||
-    note.data.coveredThroughEventId !== data.coveredThroughEventId
-  )
-    return undefined;
-  for (const value of data.messages) {
-    if (!value || typeof value !== "object") return undefined;
-    const message = value as Message;
-    if (!["user", "assistant", "system", "tool"].includes(message.role)) return undefined;
-    if (!validCheckpointContent(message.content)) return undefined;
-  }
-  const seen = new Set<string>();
-  for (const pair of data.clientMessageIds) {
-    if (
-      !Array.isArray(pair) ||
-      pair.length !== 2 ||
-      typeof pair[0] !== "string" ||
-      seen.has(pair[0]) ||
-      !Number.isSafeInteger(pair[1]) ||
-      pair[1] < 0 ||
-      pair[1] >= data.messages.length
-    )
-      return undefined;
-    seen.add(pair[0]);
-  }
-  const snapshot: ContextCheckpointSnapshot = {
-    version: 1,
-    noteId: data.noteId,
-    coveredThroughEventId: data.coveredThroughEventId,
-    messages: data.messages,
-    clientMessageIds: data.clientMessageIds,
-  };
-  if (
-    data.checksum !== checkpointHash(snapshot) ||
-    !hasCompleteContextToolPairs(snapshot.messages)
-  ) {
-    return undefined;
-  }
-  return snapshot;
-}
-
-export function validCheckpointContent(content: unknown, depth = 0): boolean {
-  if (typeof content === "string") return true;
-  if (!Array.isArray(content) || depth > 8) return false;
-  return content.every((value) => {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-    const block = value as ContentBlock;
-    switch (block.type) {
-      case "text":
-      case "reasoning":
-        return (
-          (block.text === undefined || typeof block.text === "string") &&
-          (block.reasoningContent === undefined || typeof block.reasoningContent === "string")
-        );
-      case "image":
-        return (
-          block.source?.type === "base64" &&
-          typeof block.source.media_type === "string" &&
-          typeof block.source.data === "string"
-        );
-      case "tool_use":
-        return (
-          depth === 0 &&
-          typeof block.id === "string" &&
-          (block.name === undefined || typeof block.name === "string") &&
-          (block.input === undefined ||
-            (block.input !== null &&
-              typeof block.input === "object" &&
-              !Array.isArray(block.input)))
-        );
-      case "tool_result":
-        return (
-          depth === 0 &&
-          typeof block.tool_use_id === "string" &&
-          (block.content === undefined || validCheckpointContent(block.content, depth + 1))
-        );
-      default:
-        return false;
-    }
-  });
 }
 
 export type SummaryAppendMetadata =
@@ -337,6 +226,12 @@ function preferredToolResults(events: readonly TranscriptEvent[]): Map<string, T
 
 export class Transcript {
   private events: TranscriptEvent[] = [];
+  private clientMessages?: Map<string, TranscriptEvent>;
+  private archiveOmission?: {
+    prefixBytes: number;
+    stamp: string;
+    discardedTail: ArchiveAuditEntry[];
+  };
   private filePath: string;
   private currentTurn = 0;
   private readonly writer: TranscriptWriter;
@@ -433,6 +328,7 @@ export class Transcript {
       data,
     };
     this.events.push(event);
+    if (this.clientMessages) this.indexClientMessage(this.clientMessages, event);
     this.flush(event);
     return event;
   }
@@ -523,6 +419,7 @@ export class Transcript {
       }
     }
     this.events.push(event);
+    if (this.clientMessages) this.indexClientMessage(this.clientMessages, event);
     return event;
   }
 
@@ -539,7 +436,12 @@ export class Transcript {
   }
 
   private appendDurableContextEvent(
-    type: "context_note" | "context_checkpoint" | "range_archive" | "message" | "run_input_admitted",
+    type:
+      | "context_note"
+      | "context_checkpoint"
+      | "range_archive"
+      | "message"
+      | "run_input_admitted",
     data: Record<string, unknown>,
   ): TranscriptEvent | undefined {
     // A missing earlier event makes a durable cursor unreliable, even when
@@ -554,6 +456,7 @@ export class Transcript {
     };
     if (!this.flush(event)) return undefined;
     this.events.push(event);
+    if (this.clientMessages) this.indexClientMessage(this.clientMessages, event);
     return event;
   }
 
@@ -576,24 +479,7 @@ export class Transcript {
   appendMessage(
     role: string,
     content: string | ContentBlock[],
-    opts?: {
-      injected?: boolean;
-      pendingRunInput?: boolean;
-      steerId?: string;
-      clientMessageId?: string;
-      displayText?: string;
-      authority?: "user" | "agent" | "system" | "policy";
-      source?: "agent-direction" | "goal-control" | "host-input" | "native-plugin";
-      nativePluginId?: string;
-      envelopeIds?: string[];
-      correlationIds?: string[];
-      /** Context-ledger snapshot/update (see context-messages.ts). Always injected. */
-      contextLedger?: ContextLedgerEventData;
-      /** Lifecycle hook reminder (see context-messages.ts). Always injected. */
-      hookReminder?: HookReminderEventData;
-      /** Host record the live model never saw; replay keeps it out of context. */
-      displayOnly?: boolean;
-    },
+    opts?: TranscriptMessageOptions,
   ): TranscriptEvent {
     if (opts?.clientMessageId) {
       const existing = this.findMessageByClientId(opts.clientMessageId);
@@ -606,23 +492,53 @@ export class Transcript {
         return existing;
       }
     }
-    return this.append("message", {
-      role,
-      content,
-      ...(opts?.injected || opts?.contextLedger || opts?.hookReminder ? { injected: true } : {}),
-      ...(opts?.pendingRunInput ? { pendingRunInput: true } : {}),
-      ...(opts?.steerId ? { steerId: opts.steerId } : {}),
-      ...(opts?.clientMessageId ? { clientMessageId: opts.clientMessageId } : {}),
-      ...(opts?.displayText ? { displayText: opts.displayText } : {}),
-      ...(opts?.authority ? { authority: opts.authority } : {}),
-      ...(opts?.source ? { source: opts.source } : {}),
-      ...(opts?.nativePluginId ? { nativePluginId: opts.nativePluginId } : {}),
-      ...(opts?.envelopeIds ? { envelopeIds: opts.envelopeIds } : {}),
-      ...(opts?.correlationIds ? { correlationIds: opts.correlationIds } : {}),
-      ...(opts?.contextLedger ? { contextLedger: opts.contextLedger } : {}),
-      ...(opts?.hookReminder ? { hookReminder: opts.hookReminder } : {}),
-      ...(opts?.displayOnly ? { displayOnly: true } : {}),
-    });
+    const event = this.prepareMessage(role, content, opts);
+    this.events.push(event);
+    if (this.clientMessages) this.indexClientMessage(this.clientMessages, event);
+    this.flush(event);
+    return event;
+  }
+
+  prepareMessage(
+    role: string,
+    content: string | ContentBlock[],
+    opts?: TranscriptMessageOptions,
+  ): TranscriptEvent {
+    return {
+      id: nanoid(12),
+      type: "message",
+      timestamp: Date.now(),
+      turnNumber: this.currentTurn,
+      data: {
+        role,
+        content,
+        ...(opts?.injected || opts?.contextLedger || opts?.hookReminder ? { injected: true } : {}),
+        ...(opts?.pendingRunInput ? { pendingRunInput: true } : {}),
+        ...(opts?.steerId ? { steerId: opts.steerId } : {}),
+        ...(opts?.clientMessageId ? { clientMessageId: opts.clientMessageId } : {}),
+        ...(opts?.displayText ? { displayText: opts.displayText } : {}),
+        ...(opts?.sessionInputToken ? { sessionInputToken: opts.sessionInputToken } : {}),
+        ...(opts?.historyAttachments ? { historyAttachments: opts.historyAttachments } : {}),
+        ...(opts?.externalRuntimeSubmission
+          ? { externalRuntimeSubmission: opts.externalRuntimeSubmission }
+          : {}),
+        ...(opts?.authority ? { authority: opts.authority } : {}),
+        ...(opts?.source ? { source: opts.source } : {}),
+        ...(opts?.nativePluginId ? { nativePluginId: opts.nativePluginId } : {}),
+        ...(opts?.envelopeIds ? { envelopeIds: opts.envelopeIds } : {}),
+        ...(opts?.correlationIds ? { correlationIds: opts.correlationIds } : {}),
+        ...(opts?.contextLedger ? { contextLedger: opts.contextLedger } : {}),
+        ...(opts?.hookReminder ? { hookReminder: opts.hookReminder } : {}),
+        ...(opts?.displayOnly ? { displayOnly: true } : {}),
+      },
+    };
+  }
+
+  /** Publish a claimed input before exposing it in the live transcript. */
+  appendClaimedInput(event: TranscriptEvent): void {
+    if (!this.flush(event)) throw new Error("Could not persist claimed run input");
+    this.events.push(event);
+    if (this.clientMessages) this.indexClientMessage(this.clientMessages, event);
   }
 
   hasClientMessageId(clientMessageId: string): boolean {
@@ -648,6 +564,33 @@ export class Transcript {
       return result;
     }
     return undefined;
+  }
+
+  /** Check the durable input ledger without expanding the model replay. */
+  inspectArchiveAudit(
+    query: ArchiveAuditQuery,
+  ): (Omit<ArchiveAuditMatch, "receipt"> & { result?: EngineResult }) | undefined {
+    const window = this.archiveOmission;
+    if (!window) return undefined;
+    const recent: ArchiveAuditMatch = { accepted: false, containsBoundary: false };
+    for (const entry of window.discardedTail) includeArchiveAuditEntry(recent, query, entry);
+    if (query.inputKey) {
+      recent.accepted ||= this.hasClientMessageId(query.inputKey);
+      const receipt = this.findLastEvent(
+        (event) => event.type === "run_result" && event.data.clientMessageId === query.inputKey,
+      );
+      if (receipt?.type === "run_result") recent.receipt = { value: receipt.data.result };
+    }
+    const prefix = readArchiveAuditPrefix(this.filePath, window.prefixBytes, window.stamp, {
+      inputKey: recent.accepted && recent.receipt ? undefined : query.inputKey,
+      boundary: recent.containsBoundary ? undefined : query.boundary,
+    });
+    const result = (recent.receipt ?? prefix.receipt)?.value;
+    return {
+      accepted: recent.accepted || prefix.accepted,
+      containsBoundary: recent.containsBoundary || prefix.containsBoundary,
+      result: isEngineResultReceipt(result) ? structuredClone(result) : undefined,
+    };
   }
 
   appendToolUse(
@@ -1072,12 +1015,29 @@ export class Transcript {
     return this.lastFlushFailure ? { ...this.lastFlushFailure } : undefined;
   }
 
-  private findMessageByClientId(clientMessageId: string): TranscriptEvent | undefined {
-    return this.events.find(
-      (event) =>
-        event.type === "message" &&
-        (event.data as { clientMessageId?: unknown }).clientMessageId === clientMessageId,
-    );
+  findMessageByClientId(clientMessageId: string): TranscriptEvent | undefined {
+    if (!this.clientMessages) {
+      this.clientMessages = new Map();
+      for (const event of this.events) this.indexClientMessage(this.clientMessages, event);
+    }
+    return this.clientMessages.get(clientMessageId);
+  }
+
+  private indexClientMessage(index: Map<string, TranscriptEvent>, event: TranscriptEvent): void {
+    const id = event.type === "message" && event.data.clientMessageId;
+    if (typeof id === "string" && !index.has(id)) index.set(id, event);
+  }
+
+  findLastEvent(predicate: (event: TranscriptEvent) => boolean): TranscriptEvent | undefined {
+    for (let index = this.events.length - 1; index >= 0; index--) {
+      const event = this.events[index]!;
+      if (predicate(event)) return event;
+    }
+    return undefined;
+  }
+
+  get lastEvent(): TranscriptEvent | undefined {
+    return this.events.at(-1);
   }
 
   private flush(event: TranscriptEvent): boolean {
@@ -1382,17 +1342,22 @@ export class Transcript {
   ): Transcript {
     if (!existsSync(filePath)) return new Transcript(filePath);
     let tail: string;
+    let prefixBytes: number;
+    let stamp: string;
     try {
       const fd = openSync(filePath, "r");
       try {
-        const fileSize = fstatSync(fd).size;
+        const stat = fstatSync(fd, { bigint: true });
+        stamp = transcriptAuditStamp(stat);
+        const fileSize = Number(stat.size);
         if (fileSize <= maxTailBytes) return Transcript.loadFromFile(filePath);
         const length = Math.min(fileSize, Math.max(1, maxTailBytes));
         const buffer = Buffer.allocUnsafe(length);
         const bytesRead = readSync(fd, buffer, 0, length, fileSize - length);
         let window = buffer.subarray(0, bytesRead);
         const newline = window.indexOf(0x0a);
-        if (newline < 0) return Transcript.loadFromFile(filePath);
+        if (newline < 0 || bytesRead !== length) return Transcript.loadFromFile(filePath);
+        prefixBytes = fileSize - length + newline + 1;
         window = window.subarray(newline + 1);
         tail = window.toString("utf8");
       } finally {
@@ -1453,12 +1418,18 @@ export class Transcript {
     }
     const transcript = new Transcript(filePath);
     transcript.loadEvents(events.slice(startIndex));
+    transcript.archiveOmission = {
+      prefixBytes,
+      stamp,
+      discardedTail: events.slice(0, startIndex).map(archiveAuditEntry),
+    };
     transcript.repairToolResultPairs();
     return transcript;
   }
 
   private loadEvents(events: readonly TranscriptEvent[]): void {
     this.events = structuredClone([...events]);
+    this.clientMessages = undefined;
     this.currentTurn = 0;
     for (const event of this.events) {
       if (event.type === "turn_boundary") {

@@ -1,4 +1,4 @@
-import type { RoomManager } from "@cjhyy/code-shell-server/mobile-remote";
+import type { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
 import type { ApprovalBridge } from "../../main/cc-room/approval-bridge.js";
 import {
   RoomModeAuthority,

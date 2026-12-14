@@ -22,6 +22,7 @@
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface, type Interface } from "node:readline";
+import type { CodexThreadWriter } from "./thread-writer.js";
 
 /** Cap per NDJSON line. Generous for reasoning text; guards parse latency. */
 const MAX_LINE_BYTES = 16 * 1024 * 1024;
@@ -46,6 +47,7 @@ export interface AppServerClientOptions {
   env?: NodeJS.ProcessEnv;
   /** Structured log sink. Never receives tokens or full tool arguments. */
   log?: (event: string, data: Record<string, unknown>) => void;
+  launch?: CodexThreadWriter["launch"];
 }
 
 export type NotificationHandler = (method: string, params: unknown) => void;
@@ -71,6 +73,9 @@ interface Pending {
   reject: (error: Error) => void;
   timer?: ReturnType<typeof setTimeout>;
 }
+
+export class AppServerRequestTimeoutError extends Error {}
+export class AppServerRpcError extends Error {}
 
 export class CodexAppServerClient {
   private child?: ChildProcessWithoutNullStreams;
@@ -116,7 +121,8 @@ export class CodexAppServerClient {
     const args = [...(this.options.args ?? ["app-server"])];
     // `shell: false` deliberately: a shell would reintroduce env-injection risk
     // and make stdio piping unpredictable.
-    this.child = spawn(command, args, {
+    const launch = this.options.launch ?? spawn;
+    this.child = launch(command, args, {
       cwd: this.options.cwd,
       env: this.options.env,
       stdio: ["pipe", "pipe", "pipe"],
@@ -146,21 +152,21 @@ export class CodexAppServerClient {
     // the OS cause so a missing executable/cwd is distinguishable from a server
     // that launched and exited. Never copy spawnargs or the environment: both
     // can contain credentials for the runtime's MCP bridge.
-    const launch = {
+    const diagnostic = {
       command: diagnosticText(command),
       cwd: diagnosticText(this.options.cwd ?? process.cwd()),
     };
     this.child.on("exit", (code, signal) => {
       const status = signal ? `signal ${signal}` : `code ${code ?? "unknown"}`;
-      this.failAll(`app-server exited (${status})`, { ...launch, code, signal });
+      this.failAll(`app-server exited (${status})`, { ...diagnostic, code, signal });
     });
     this.child.on("error", (error: NodeJS.ErrnoException) => {
       const code = error.code ? diagnosticText(error.code) : undefined;
       const message = diagnosticText(error.message);
       this.failAll(
         `app-server failed to start${code ? ` (${code})` : ""}: ${message}; ` +
-          `command=${JSON.stringify(launch.command)}, cwd=${JSON.stringify(launch.cwd)}`,
-        { ...launch, code, error: message },
+          `command=${JSON.stringify(diagnostic.command)}, cwd=${JSON.stringify(diagnostic.cwd)}`,
+        { ...diagnostic, code, error: message },
       );
     });
     // Handlers are registered by contract before start(); release the buffer.
@@ -224,7 +230,13 @@ export class CodexAppServerClient {
     this.pending.delete(id);
     if (entry.timer) clearTimeout(entry.timer);
     if (message.error !== undefined) {
-      entry.reject(new Error(`app-server error: ${JSON.stringify(message.error).slice(0, 400)}`));
+      const detail = `app-server error: ${JSON.stringify(message.error).slice(0, 400)}`;
+      const response = message.error as { code?: unknown; message?: unknown } | null;
+      entry.reject(
+        typeof response?.code === "number" && typeof response.message === "string"
+          ? new AppServerRpcError(detail)
+          : new Error(detail),
+      );
       return;
     }
     entry.resolve(message.result);
@@ -267,7 +279,7 @@ export class CodexAppServerClient {
         entry.timer = setTimeout(() => {
           this.pending.delete(id);
           reject(
-            new Error(
+            new AppServerRequestTimeoutError(
               `app-server ${method} did not answer within ${timeoutMs}ms. NOTE: the ` +
                 `request may still have taken effect — a timed-out turn/start does not ` +
                 `mean the turn was not created.`,

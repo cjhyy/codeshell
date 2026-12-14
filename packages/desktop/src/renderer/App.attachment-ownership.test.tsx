@@ -237,7 +237,18 @@ function installBridge() {
       subscribeSession: async () => ({ entries: [], nextSeq: 0 }),
       goalGet: async () => ({ goal: null }),
       listRuns: async () => [],
-      listDiskSessions: async () => ({ sessions: [], nextCursor: null }),
+      listDiskSessions: async ({ sessionId }: { sessionId?: string } = {}) => ({
+        sessions:
+          sessionId === "engine-a" || sessionId === "engine-b"
+            ? [{
+                id: sessionId,
+                engineSessionId: sessionId,
+                provider: "openai",
+                modelConnectionId: sessionId === "engine-a" ? "native-a" : "native-b",
+              }]
+            : [],
+        nextCursor: null,
+      }),
       onStreamEvent: off,
       onAutomationSession: off,
       onMobileSession: off,
@@ -342,7 +353,7 @@ async function dropPdf(path: string) {
   expect(staged).toHaveLength(0);
   expect(propsOf(find((props) => props.title === path)).title).toBe(path);
 }
-async function submitText(text: string) {
+async function submitText(text: string, expectedSends = 1) {
   expect(chatProps?.busy).toBe(false);
   expect(Boolean(chatProps?.composerDisabled)).toBe(false);
   await act(async () => {
@@ -369,7 +380,7 @@ async function submitText(text: string) {
     await settle();
   });
   expect(prevented).toBe(true);
-  expect(sendCalls).toHaveLength(1);
+  expect(sendCalls).toHaveLength(expectedSends);
 }
 async function preparePdfDraft(path: string) {
   const create = sidebarProps?.onNewConversationForProject;
@@ -647,7 +658,10 @@ test("valid draft staging materializes only its own session and preserves its co
     propsOf(find((props) => props.rows === 1)).onChange({
       target: { value: "keep the draft's own text", selectionStart: 25 },
     });
-    chatProps?.onModelChange({ key: "fixture-text", label: "Fixture text", provider: "fixture" });
+    await chatProps!.onModelChange(
+      { key: "fixture-text", label: "Fixture text", provider: "fixture" },
+      new AbortController().signal,
+    );
     chatProps?.onPermissionChange("plan");
     await settle();
   });
@@ -764,6 +778,45 @@ test("B's real Enter submit contains neither A's selected path nor its structure
   }).toEqual({ text: "B own text", displayText: "B own text", attachments: [] });
 });
 
+test.each(["missing", "wrong row", "wrong engine ID"] as const)(
+  "a PDF remains with B while its directory identity requires reselection (%s)",
+  async (fault) => {
+    await dropPdf("/fixture/repo-a/selected-A.pdf");
+    const originalList = window.codeshell.listDiskSessions;
+    window.codeshell.listDiskSessions = async (query) => {
+      if (query?.sessionId !== "engine-b") return originalList(query);
+      const { sessions, nextCursor } = await originalList(query);
+      if (fault === "missing") return { sessions: [], nextCursor };
+      return {
+        sessions: sessions.map((row) => fault === "wrong row"
+          ? { ...row, id: "engine-a", engineSessionId: "engine-a" }
+          : { ...row, engineSessionId: "engine-a" }),
+        nextCursor,
+      };
+    };
+    await selectB();
+    expect(chatProps?.sessionModelError).toMatch(/请重新选择模型|Select a model again/);
+    const path = "/fixture/repo-a/selected-B.pdf";
+    await dropPdf(path);
+    await submitText("B pending PDF", 0);
+    expect(chatProps?.draft).toBe("B pending PDF");
+    expect(propsOf(find((props) => props.title === path)).title).toBe(path);
+    await act(async () => {
+      await chatProps!.onModelChange(
+        { key: "native-b", label: "Native B", provider: "openai" },
+        new AbortController().signal,
+      );
+      await settle();
+    });
+    await submitText("B pending PDF");
+    expect(sendCalls[0]).toMatchObject({
+      configurationTarget: { sessionId: "engine-b" },
+      opts: { attachments: [expect.objectContaining({ absPath: path, sessionId: "engine-b" })] },
+    });
+    expect(sendCalls[0].text).not.toContain("selected-A.pdf");
+  },
+);
+
 test("an already-visible A attachment error is not displayed after selecting B", async () => {
   await pick("already-failed-A.png");
   await act(async () => {
@@ -818,7 +871,10 @@ test("returning to A restores its own selected paths, references, and unsent con
     propsOf(find((props) => props.rows === 1)).onChange({
       target: { value: "A unsent text", selectionStart: 13 },
     });
-    chatProps?.onModelChange({ key: "fixture-text", label: "Fixture text", provider: "fixture" });
+    await chatProps!.onModelChange(
+      { key: "fixture-text", label: "Fixture text", provider: "fixture" },
+      new AbortController().signal,
+    );
     chatProps?.onPermissionChange("plan");
     await settle();
   });
@@ -860,7 +916,10 @@ test("a PDF drop materializes its own draft metadata and a later image keeps tha
     propsOf(find((props) => props.rows === 1)).onChange({
       target: { value: "draft PDF text", selectionStart: 14 },
     });
-    chatProps?.onModelChange({ key: "fixture-text", label: "Fixture text", provider: "fixture" });
+    await chatProps!.onModelChange(
+      { key: "fixture-text", label: "Fixture text", provider: "fixture" },
+      new AbortController().signal,
+    );
     chatProps?.onPermissionChange("plan");
     await settle();
   });

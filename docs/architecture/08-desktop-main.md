@@ -829,14 +829,14 @@ partition（= Cookie jar）
 - 历史上 partition 由带 sessionId 的 bucket 派生，导致每开新会话就丢登录（文件头注释提到 72 个分区目录 1.9 GB），现改为按 profile。
 - `BrowserWorkspaceRegistry`（`shared/browser-workspace.ts`）把「操作哪些页面」与「用哪个登录」分开：默认每会话独立 workspace、共享 project profile。
 - main 侧注册表 `browser-driver/active-guest.ts`：`registerSessionBucket(sessionId, bucket, partition?)`（`:107`）、`rememberAttachedGuest`（`:118`）+ `registerAttachedGuestMetadata`（`:135`）两阶段登记 guest、`partitionForSession`（`:278`）、`bucketForSession`（`:255`）、`sessionIdsForBucket`、`listGuestsForSession`、`focusGuestForSession`、`forgetSession`（`:328`）。`assertExpectedPartition` 保证 bucket 与 partition 一致。
-- 每个独立定时任务使用由任务 ID 的完整 SHA-256 派生的持久 Electron 分区。旧任务迁移成功后继续使用已导入的分区。交互面板使用自己的项目 profile。
+- 每个独立定时任务使用由任务 ID 的完整 SHA-256 派生的持久 Electron 分区。已有完成回执的任务继续使用已导入分区。旧 Chromium 资料留在原处，未完成的导入会停在明确错误。交互面板使用自己的项目 profile。
 
 #### 3.8.2 路由：`dispatchInteractiveBrowserRuntimeAction(sessionId, request, runtime, child?)`（`browser-runtime/dispatch.ts:49`）
 
 普通会话按任务目标选路。
 
 1. 面板标签页由所属会话直接选择。标签列表区分用户正在看的页和任务选中的页。用户切换标签不改变任务目标，关闭目标、显式接手、停止会取消等待中的操作。已送达的输入保留在批量结果中。
-2. 用户自己的 Chrome、Safari 等应用走 macOS 电脑操控。用户先在设置中开启电脑操控，并授予驱动需要的系统权限。首次访问应用时，所属窗口可授予本轮、会话或持久权限。原生、Codex 和 Claude Code 会话共用代理。桌面端负责前台输入让位和停止控制，每次操作送达驱动前都会核对应用签名、会话和停止状态。默认模式下，已授权的应用操作直接执行，全局窗口枚举仍逐次审批。用户可以在设置中按应用撤销授权。Windows 当前支持内置浏览器。
+2. 用户自己的 Chrome、Safari 等应用走 macOS 电脑操控。用户在设置中启用电脑操控，并向 CodeShell Computer Use 助手授予所需的 macOS 系统权限。启用并取得系统许可后，电脑操控可操作禁控名单之外的应用。按应用的三档批准与撤销页已经退出。原生、Codex 和 Claude Code 会话共用主进程的输入闸门。送达驱动前，闸门核对应用身份、当前回合、并发占用和停止状态。终端、密码管理器和安全认证界面属于禁控范围，CodeShell 自身有待处理的审批时也会阻止操作。会话的工具审批策略继续生效，外部会话的电脑操控审批卡只批准当次调用。用户可以用全局停止立即阻断输入，在设置中继续或关闭电脑操控。Windows 当前支持内置浏览器。
 3. 内置浏览器默认使用会话拥有的后台标签。需要人工登录时展示同一页面，待用户恢复后继续。模型根据用户任务决定是否提问，页面上按钮的名字不会触发宿主确认。外部 Claude Code、Codex 和原生会话共用选路说明。
 
 子 agent（`childHost`）有独立 owner `interactive:<sid>:child:<src>:<binding>`，必须先 `activateChildBrowserRuntime`，释放后所有调用返回 `TARGET_CLOSED`。

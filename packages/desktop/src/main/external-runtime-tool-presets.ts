@@ -3,7 +3,13 @@ import { composeRunSystemPrompt } from "@cjhyy/code-shell-core/internal";
 import type { ImmediateDelegationRequest } from "@cjhyy/code-shell-pet/protocol";
 import { GATEWAY_REPLY_TOOL_NAME, PET_BEHAVIOR_PROFILE } from "@cjhyy/code-shell-pet";
 import { PET_MANAGER_TOOL_CATALOG } from "@cjhyy/code-shell-pet/capability";
+import type { SessionDirectoryReply } from "@cjhyy/code-shell-pet/disclosure";
 import type { ExternalRuntimeToolProfile } from "./external-runtime-tool-profile.js";
+
+export type ExternalMimiSessionsRead = (
+  id: string,
+  args: Record<string, unknown>,
+) => Promise<SessionDirectoryReply>;
 
 /**
  * Serializable tool restriction a start request carries. The runtime side
@@ -46,7 +52,10 @@ interface RunState {
 /** Per-session run services for presets; one run spans an `ensure` and its `send`. */
 export class ExternalRuntimeToolPresets {
   private readonly runs = new Map<string, RunState>();
-  constructor(private readonly delegate?: ImmediateDelegationRequest) {}
+  constructor(
+    private readonly delegate?: ImmediateDelegationRequest,
+    private readonly sessionsRead?: ExternalMimiSessionsRead,
+  ) {}
 
   /** Fresh run services for the next turn; earlier results are discarded. */
   beginRun(sessionId: string, preset: ExternalRuntimeToolPreset | undefined): void {
@@ -75,15 +84,28 @@ export class ExternalRuntimeToolPresets {
       };
       state.services.immediateDelegationRequest = request;
     }
+    const token = state.params.sessionsDirectoryToken;
+    if (typeof token === "string") {
+      state.services.petSessionsDirectory = async (query: unknown) => {
+        if (!this.sessionsRead || this.runs.get(sessionId) !== state || !state.reporting)
+          throw Error("External manager Sessions invocation expired");
+        const result = await this.sessionsRead(sessionId, { token, query });
+        if (this.runs.get(sessionId) !== state || !state.reporting)
+          throw Error("External manager Sessions invocation expired");
+        return result;
+      };
+    }
     this.runs.set(sessionId, state);
   }
 
   /** Stops reporting and hands back what the run reported, if anything. */
-  finishRun(sessionId: string): Record<string, unknown> | undefined {
+  captureResult(sessionId: string): (() => Record<string, unknown> | undefined) | undefined {
     const state = this.runs.get(sessionId);
     if (!state) return undefined;
-    state.reporting = false;
-    return Object.keys(state.result).length ? { ...state.result } : undefined;
+    return () => {
+      state.reporting = false;
+      return Object.keys(state.result).length ? { ...state.result } : undefined;
+    };
   }
 
   /** The profile a runtime uses. Services and visibility read the current run. */

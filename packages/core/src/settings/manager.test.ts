@@ -122,6 +122,23 @@ describe("SettingsManager scope", () => {
     rmSync(cwd, { recursive: true, force: true });
   });
 
+  test("a settings edit preserves raw legacy data without exposing it to consumers", () => {
+    const file = join(home, ".code-shell", "settings.json");
+    const externalAgents = {
+      claudeCode: { trustedWorkspaces: ["/fixture/old"] },
+      "claude-code": { trustedWorkspaces: ["/fixture/new"] },
+      orchard: { command: "fixture-orchard" },
+    };
+    writeFileSync(file, JSON.stringify({ externalAgents }));
+    const manager = new SettingsManager(cwd, "full");
+    manager.mutateSettingsForScope("user", cwd, (raw) => { raw.autoUpdates = false; });
+    expect(JSON.parse(readFileSync(file, "utf8")).externalAgents).toEqual(externalAgents);
+    expect(manager.getForScope("user").externalAgents).toEqual({
+      "claude-code": externalAgents["claude-code"],
+      orchard: externalAgents.orchard,
+    });
+  });
+
   test("full reads all four disk layers", () => {
     expect(layersIn(new SettingsManager(cwd, "full"))).toEqual([
       "LOCAL",

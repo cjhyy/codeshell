@@ -322,7 +322,7 @@ describe("which kind of model a question would use", () => {
     expect(channel({ sessionDefaults: { model: "main" } })).toBe("api");
     expect(channel({ sessionDefaults: { model: "codex/gpt-6.1-sol" } }, "main")).toBe("api");
     expect(channel({ sessionDefaults: { model: "main" } }, "claude-code/sonnet")).toBe("external");
-    expect(channel({}, "removed")).toBe("none");
+    expect(channel({}, "removed")).toBe("unavailable");
     expect(channel({ modelConnections: [] })).toBe("none");
     expect(
       replyModelChannel("/unused", {

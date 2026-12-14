@@ -12,7 +12,15 @@ import type { Stats } from "node:fs";
 
 import { channel } from "node:diagnostics_channel";
 import { basename, dirname } from "node:path";
-import { existsSync, lstatSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  openSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { nanoid } from "nanoid";
 import type { SessionState } from "../types.js";
 import { preserveOutputCoverage } from "./output-coverage-state.js";
@@ -41,14 +49,30 @@ function sleepSync(ms: number): void {
   Atomics.wait(syncSleepCell, 0, 0, ms);
 }
 
-export function writeStateAtomically(target: string, state: SessionState, label = "state"): void {
+export function writeStateAtomically(
+  target: string,
+  state: SessionState,
+  label = "state",
+  durable = false,
+  publishInput?: () => void,
+): void {
   const tmp = `${target}.${process.pid}.${nanoid(8)}.${label}.tmp`;
   try {
     writeFileSync(tmp, JSON.stringify(state, null, 2), {
       encoding: "utf-8",
       mode: 0o600,
+      flush: durable,
     });
     replaceFileAtomically(tmp, target);
+    if (durable && process.platform !== "win32") {
+      const directory = openSync(dirname(target), "r");
+      try {
+        fsyncSync(directory);
+      } finally {
+        closeSync(directory);
+      }
+    }
+    publishInput?.();
     if (stateCommitted.hasSubscribers) {
       const directory = dirname(target);
       stateCommitted.publish({ root: dirname(directory), id: basename(directory) });

@@ -841,10 +841,10 @@ jobs:
           bun-version: "1.4.5"
       - name: install
         run: bun install --frozen-lockfile
-      - name: build Link and Core source-test boundaries
-        run: |
-          bun run --filter '@cjhyy/code-shell-link' build
-          bun run --filter '@cjhyy/code-shell-core' build
+      - name: build workspace file RPC dependencies
+        run: bun run build:server
+      - name: Windows workspace file RPC access with a native ACL
+        run: node scripts/run-bun-test-shard.mjs --timeout 30000 -t "Windows ACL" packages/desktop/src/main/desktop-host/workspace-reads.test.ts
       - name: Verify packaging archives and Windows native headers
         run: node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/scripts/build-archive-dependencies.test.ts
       - name: Verify native plugin process recovery with real Windows PIDs

@@ -86,8 +86,10 @@ test("recovery holds pending launch and steer payloads until explicit fresh-ID c
       setGoalOverrides: noop,
       modelOverrides: {},
       setModelOverrides: noop,
-      defaultActiveModelKey: null,
       quickChatDefaultModelKey: null,
+      workbenchModelRoute: (target) =>
+        target === bucket ? { key: "fixture-native" } : { reason: "reselect" },
+      externalHandoffPending: false,
     },
     runtime: {
       setBusyForKey: noop,
@@ -228,4 +230,15 @@ test("recovery holds pending launch and steer payloads until explicit fresh-ID c
     ...(params.runtime.queuedInputs[bucket] ?? []).map((item) => item.text),
   ];
   expect(allPayloads).toEqual(["queued text", "pending text", "late captured send"]);
+  const sentId = runs[0]?.opts.clientMessageId;
+  await act(async () => {
+    hook.result.current.beginOutputHistoryRecovery();
+    hook.result.current.finishOutputHistoryRecovery();
+    hook.result.current.confirmHeldRecoveryInputs();
+    await flushMicrotasks();
+  });
+  expect(hook.result.current.heldRecoveryInputs).toContainEqual(
+    expect.objectContaining({ clientMessageId: sentId, manualReviewOnly: "unconfirmed" }),
+  );
+  expect(runs.filter((run) => run.text === "queued text")).toHaveLength(1);
 });

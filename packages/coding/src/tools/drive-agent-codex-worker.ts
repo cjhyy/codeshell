@@ -42,6 +42,7 @@ import {
   initialAgentProgress,
   recordSandboxBlocked,
 } from "../cc-orchestrator/external-agent-progress.js";
+import type { CodexThreadWriter } from "../external-runtimes/codex/thread-writer.js";
 import type { AppServerClientOptions } from "../external-runtimes/codex/app-server-client.js";
 import { codexNativeApprovalPresentation } from "../external-runtimes/codex/approval-presentation.js";
 import { CodexRuntime } from "../external-runtimes/codex/runtime.js";
@@ -61,6 +62,7 @@ export interface CodexWorkerRunOpts {
   model?: string;
   imagePaths?: string[];
   onSessionId?: (sessionId: string) => void;
+  codexThreadWriter?: CodexThreadWriter;
   onProgress?: (progress: BackgroundJobProgress) => void;
   onProcess?: (pid: number) => void;
   /** Executable and argv of the app-server; a test points this at a fake. */
@@ -295,6 +297,7 @@ export async function runCodexWorkerOnce(
       approvalPolicy: CODEX_WORKER_APPROVAL_POLICY,
       ...(opts.model ? { model: opts.model } : {}),
       ...(opts.resumeSessionId ? { resumeRuntimeSessionId: opts.resumeSessionId } : {}),
+      threadWriter: opts.codexThreadWriter,
       client: {
         command: opts.client?.command ?? "codex",
         ...(opts.client?.args ? { args: opts.client.args } : {}),
@@ -359,10 +362,11 @@ export async function runCodexWorkerOnce(
       imagePaths: opts.imagePaths,
     },
   });
-  if (opts.resumeSessionId) safely(() => opts.onSessionId?.(opts.resumeSessionId!));
+  if (opts.resumeSessionId && !opts.codexThreadWriter)
+    safely(() => opts.onSessionId?.(opts.resumeSessionId!));
   publishProgress();
 
-  let sessionId = opts.resumeSessionId ?? "";
+  let sessionId = opts.codexThreadWriter ? "" : (opts.resumeSessionId ?? "");
   let sandboxNetworkDisabled = false;
   const turn = async (): Promise<void> => {
     const starting = runtime.start();
@@ -404,7 +408,11 @@ export async function runCodexWorkerOnce(
     running.catch(() => {});
     await Promise.race([running, aborted]);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message =
+      opts.resumeSessionId && error instanceof Error &&
+        "code" in error && error.code === "EXTERNAL_RUNTIME_CONTINUATION_REFUSED"
+        ? `Codex session ${opts.resumeSessionId} could not be resumed. Check that it still exists in this Codex home.`
+        : error instanceof Error ? error.message : String(error);
     // The client's own launch diagnostic, which carries the OS error code.
     missingBinary = message.includes("failed to start (ENOENT)");
     if (!failed) observe({ type: "error", message });

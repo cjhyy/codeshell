@@ -356,6 +356,39 @@ describe("external runtime durable state", () => {
     expect(readExternalRuntimeBinding("external-binding-test")).toBeUndefined();
   });
 
+  test("reads legacy Claude bindings and writes the canonical runtime identity", () => {
+    const sessionId = "legacy-claude-binding";
+    new ExternalRuntimeSessionRecorder(
+      sessionId,
+      "/tmp/project",
+      "claude-code/sonnet",
+      "claude-code",
+    );
+    const file = join(sessionsRoot(), sessionId, "external-runtime.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        kind: "claude",
+        model: "claude/sonnet",
+        cwd: "/tmp/project",
+        runtimeSessionId: "claude-fixture",
+        updatedAt: 1,
+      }),
+    );
+    const binding = readExternalRuntimeBinding(sessionId)!;
+    expect(binding).toMatchObject({
+      kind: "claude-code",
+      model: "sonnet",
+      runtimeSessionId: "claude-fixture",
+    });
+    writeExternalRuntimeBinding(sessionId, binding);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+      kind: "claude-code",
+      model: "sonnet",
+    });
+  });
+
   test("drops the model connection a session kept from running on the Engine", () => {
     const sessionId = "external-stale-connection-test";
     const manager = new SessionManager();
@@ -734,7 +767,7 @@ test("background waiting has one durable receipt and a safe completed provider b
   expect(state).toMatchObject({ status: "completed", lastCompletionKind: "background_wait" });
   expect(state.completedSnapshotVersion).toBe(1);
   expect(state.completedThroughEventId).toBe(
-    manager.resume("goal-background-wait").transcript.getEvents().at(-1)?.id,
+    manager.resume("goal-background-wait").transcript.getEvents("turn_boundary").at(-1)?.id,
   );
   const page = readOutputJournal(manager.getStorageDir(), "goal-background-wait");
   expect(page.frames.filter((frame) => frame.event.type === "turn_complete")).toHaveLength(1);
@@ -767,6 +800,55 @@ test("a failed logical run cannot retain a background-wait completion marker", (
   expect(recorder.finishIfMissing()).not.toHaveProperty("completionKind");
   expect(
     new SessionManager().readSessionState("goal-background-failure")!.lastCompletionKind,
+  ).toBeUndefined();
+});
+
+test("diagnostic errors and legacy accepted input without a receipt remain uncertain", () => {
+  const manager = new SessionManager();
+  const id = "legacy-external-operation";
+  const { transcript } = manager.create("/tmp/project", "codex/fixture", "codex", id);
+  const previous = transcript.appendMessage("user", "legacy input", { clientMessageId: "legacy" });
+  transcript.appendTurnBoundary();
+  transcript.sync();
+
+  const recorder = new ExternalRuntimeSessionRecorder(id, "/tmp/project", "codex/fixture", "codex");
+  expect(
+    recorder.submissionReceipt({ text: "legacy input", clientMessageId: "legacy" }, "new-digest"),
+  ).toMatchObject({
+    ok: false,
+    reason: "replay_incomplete",
+    receipt: { sessionId: id, operationId: "legacy", turnId: previous.id },
+  });
+  recorder.beginTurn({ text: "new input" });
+  recorder.onEvent({ type: "error", error: "fixture transport diagnostic" });
+  expect(recorder.finishIfMissing()).toMatchObject({ ok: false, reason: "replay_incomplete" });
+});
+
+test("a restarted Host recorder can replay a terminal whose acceptance is missing", () => {
+  const id = "orphaned-external-operation";
+  const input = { text: "Find the order", clientMessageId: "order-lookup" };
+  const makeRecorder = () =>
+    new ExternalRuntimeSessionRecorder(id, "/tmp/project", "fixture", "codex");
+  const recorder = makeRecorder();
+  recorder.beginTurn(input, false, undefined, "original-digest", () => ({ orderTotal: 47 }));
+  recorder.onEvent({ type: "text_delta", text: "Order total is 47." });
+  recorder.onEvent({ type: "turn_complete", reason: "completed" });
+  const completed = recorder.finishIfMissing();
+  const file = join(testHome, "sessions", id, "transcript.jsonl");
+  const rows = readFileSync(file, "utf8").trimEnd().split("\n");
+  writeFileSync(
+    file,
+    rows.filter((line) => JSON.parse(line).id !== completed.receipt?.turnId).join("\n") + "\n",
+  );
+
+  const restarted = makeRecorder();
+  expect(restarted.submissionReceipt(input, "original-digest")).toEqual(completed);
+  expect(() => restarted.submissionReceipt(input, "changed-digest")).toThrow(
+    /different input or target/,
+  );
+  expect(() => restarted.beginTurn(input)).toThrow(/refusing to repeat/);
+  expect(
+    restarted.submissionReceipt({ ...input, clientMessageId: "fresh" }, "new-digest"),
   ).toBeUndefined();
 });
 
@@ -1117,6 +1199,43 @@ test("trusted mobile attachment projection survives canonical journal recovery w
   ]);
   expect(JSON.stringify(user)).not.toContain("base64");
   expect(user.outputCursor).toBeDefined();
+});
+
+test("reserved mobile external image ownership is recorded with the canonical user turn", () => {
+  const sessionId = "external-mobile-owned-image";
+  const recorder = new ExternalRuntimeSessionRecorder(sessionId, testHome, "codex/test", "codex");
+  const sha256 = "a".repeat(64);
+  const historyAttachments = {
+    text: "description",
+    files: [{
+      attachmentId: "att_aaaaaaaaaaaaaaaa_11111111-1111-1111-1111-111111111111",
+      leaf: "aaaaaaaaaaaaaaaa-image.png",
+      name: "same.png",
+      mime: "image/png",
+      size: 11,
+      sha256,
+    }],
+  };
+  const privatePath = join(testHome, ".code-shell", "attachments", sessionId, historyAttachments.files[0]!.leaf);
+  const user = recorder.beginTurn({
+    text: "description",
+    clientMessageId: "owned-image-operation",
+    transcriptContent: "description",
+    sessionInputToken: "host-reservation",
+    attachments: [{ path: privatePath, kind: "image", mime: "image/png" }],
+    historyAttachments,
+  });
+  recorder.onEvent({ type: "turn_complete", reason: "completed" });
+  const manager = new SessionManager();
+  const rows = manager.resume(sessionId).transcript.getEvents().filter((event) => event.type === "message" && event.data.role === "user");
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.data).toMatchObject({ clientMessageId: "owned-image-operation", historyAttachments });
+  expect(user).toMatchObject({ text: "description", historyAttachments });
+  const page = readOutputJournal(manager.getStorageDir(), sessionId);
+  const durable = page.frames.find((frame) => frame.event?.type === "session_user_message");
+  expect(durable?.runId).toBe(rows[0]!.id);
+  expect(durable?.event).toMatchObject({ historyAttachments });
+  expect(JSON.stringify([user, durable?.event, rows[0]])).not.toContain(privatePath);
 });
 
 describe("external CLI usage receipts", () => {

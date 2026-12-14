@@ -27,6 +27,7 @@ import {
 import type { MCPServerConfig } from "../types.js";
 import type { SessionWorkspaceCapability } from "../capabilities/index.js";
 import { logger } from "../logging/logger.js";
+import type { ChildProfileScope } from "./run-setup.js";
 
 export const NESTED_AGENT_TOOLS = ["Agent", "AgentStatus", "AgentCancel", "AgentSendInput"];
 const WORKSPACE_SWITCH_TOOLS = ["EnterWorktree", "ExitWorktree", "SwitchSessionWorkspace"];
@@ -133,6 +134,7 @@ export interface CreateSubAgentSpawnerDeps {
   getSessionParentId?: (sessionId: string) => string | null | undefined;
   getSessionContinuation?: SubAgentSpawner["getSessionContinuation"];
   childRunner: ChildEngineRunner;
+  getChildProfileScope?: () => ChildProfileScope | undefined;
   parentStream?: StreamCallback;
   subAgentWorktree?: SessionWorkspaceCapability["subAgentWorktree"];
   recordDelivery?: import("../session/session-manager.js").SessionManager["recordSubAgentDelivery"];
@@ -340,6 +342,7 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
         ? (worktree) => worktreeCapability.discardUnused!(deps.cwd, worktree)
         : undefined,
     spawn: async (request) => {
+      const childProfileScope = deps.getChildProfileScope?.();
       const worktree = request.continuation?.worktree;
       if (
         worktree &&
@@ -361,7 +364,7 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
       }
 
       const scope = resolveChildToolScope(
-        request.toolAllowlist,
+        intersectAllowlist(childProfileScope?.toolAllowlist, request.toolAllowlist),
         worktree
           ? [...(deps.parentConfig.disabledBuiltinTools ?? []), ...WORKSPACE_SWITCH_TOOLS]
           : deps.parentConfig.disabledBuiltinTools,
@@ -425,13 +428,22 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
         allowBackgroundShells: deps.parentConfig.allowBackgroundShells,
         approvalBackend: deps.parentConfig.approvalBackend,
         approvalRouter: deps.parentConfig.approvalRouter,
-        skillAllowlist: request.skillAllowlist,
+        skillAllowlist: intersectAllowlist(
+          childProfileScope?.skillAllowlist,
+          request.skillAllowlist,
+        ),
         sandbox: worktreeWritableRoots
           ? { ...sandbox, writableRoots: worktreeWritableRoots }
           : sandbox,
         mcpServers: resolveChildMcpServers(request.mcpAllowlist, deps.parentConfig.mcpServers),
         settingsScope: deps.parentConfig.settingsScope ?? "project",
         isSubAgent: true,
+        childProfileScope:
+          worktree &&
+          childProfileScope &&
+          (!childProfileScope.choice || childProfileScope.choice.kind === "inherit")
+            ? { ...childProfileScope, cwd: worktree.root }
+            : childProfileScope,
         ...(parentSessionId ? { parentSessionId } : {}),
       };
       const destination = request.streamOverride ?? deps.parentStream;
@@ -509,7 +521,8 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
             onStream: wrapChildRuntimeStream(destination, request.agentId, request.onProgressEvent),
             sessionId: childSessionId,
             subAgentContinuation: request.continuation,
-            toolAllowlist: request.toolAllowlist === undefined ? undefined : scope.enabled,
+            toolAllowlist:
+              request.toolAllowlist || childProfileScope?.toolAllowlist ? scope.enabled : undefined,
             onAgentProgress: request.onAgentProgress,
           });
           return await withDelivery(result);
@@ -520,7 +533,8 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
           onStream: wrapChildRuntimeStream(destination, request.agentId, request.onProgressEvent),
           sessionId: childSessionId,
           subAgentContinuation: request.continuation,
-          toolAllowlist: request.toolAllowlist === undefined ? undefined : scope.enabled,
+          toolAllowlist:
+            request.toolAllowlist || childProfileScope?.toolAllowlist ? scope.enabled : undefined,
         });
         return await withDelivery(result);
       } finally {
@@ -532,4 +546,9 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
       }
     },
   };
+}
+
+function intersectAllowlist(parent: readonly string[] | undefined, child: string[] | undefined) {
+  if (!parent) return child;
+  return child ? child.filter((name) => parent.includes(name)) : [...parent];
 }

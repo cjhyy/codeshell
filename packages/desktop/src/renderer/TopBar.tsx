@@ -13,6 +13,7 @@ import {
 import type { LiveActivity } from "./topbar/liveActivity";
 import type { ActiveGoal, TaskListMessage } from "./types";
 import { useT } from "./i18n";
+import { sessionProfileChoiceKey, type SessionProfileChoice } from "./sessionProfileChoice";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { NotificationHistory } from "./ui/NotificationHistory";
@@ -29,6 +30,9 @@ interface Props {
   workspaceProfiles?: ReadonlyArray<SessionDigitalHumanProfile>;
   workspaceProfileSwitchDisabled?: boolean;
   onWorkspaceProfileChange?: (profileName: string) => void;
+  /** Three-state Session choice; `undefined` is project inheritance. */
+  workspaceProfileChoice?: SessionProfileChoice;
+  onWorkspaceProfileChoiceChange?: (choice: SessionProfileChoice) => void;
   busy: boolean;
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
@@ -91,6 +95,8 @@ function TopBarImpl({
   workspaceActiveProfileLabel,
   workspaceProfileSwitchDisabled = false,
   onWorkspaceProfileChange,
+  workspaceProfileChoice,
+  onWorkspaceProfileChoiceChange,
   busy,
   sidebarCollapsed,
   onToggleSidebar,
@@ -213,6 +219,8 @@ function TopBarImpl({
                 profiles={workspaceProfiles}
                 disabled={workspaceProfileSwitchDisabled}
                 onProfileChange={onWorkspaceProfileChange}
+                choice={workspaceProfileChoice}
+                onChoiceChange={onWorkspaceProfileChoiceChange}
               />
             </span>
           </div>
@@ -461,6 +469,9 @@ function topBarPropsEqual(a: Props, b: Props): boolean {
     a.workspaceActiveProfileLabel === b.workspaceActiveProfileLabel &&
     a.workspaceProfileSwitchDisabled === b.workspaceProfileSwitchDisabled &&
     a.onWorkspaceProfileChange === b.onWorkspaceProfileChange &&
+    sessionProfileChoiceKey(a.workspaceProfileChoice) ===
+      sessionProfileChoiceKey(b.workspaceProfileChoice) &&
+    a.onWorkspaceProfileChoiceChange === b.onWorkspaceProfileChoiceChange &&
     a.busy === b.busy &&
     a.sidebarCollapsed === b.sidebarCollapsed &&
     a.isMac === b.isMac &&

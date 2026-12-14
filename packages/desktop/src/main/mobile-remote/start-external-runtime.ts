@@ -10,7 +10,7 @@ import { buildExternalRuntimeHandoffFromEvents } from "../external-runtime-hando
 /** The paired browser never names a window. Main pins a live owner before startup. */
 export async function startMobileExternalRuntime(
   deps: {
-    control: () => Pick<ExternalRuntimeControl, "epoch" | "ensureContinuation"> | null;
+    control: () => Pick<ExternalRuntimeControl, "epoch" | "ensure" | "ensureContinuation"> | null;
     mirror: Pick<ExternalRuntimeMirror, "hasSession">;
     bridge: () => Pick<AgentBridge, "panelOwnerWebContentsId" | "isSessionRunning"> | null;
     windows: () => Iterable<BrowserWindow>;
@@ -23,7 +23,7 @@ export async function startMobileExternalRuntime(
   if (!control || !bridge) throw new Error("桌面运行时尚未就绪。");
   assertDesktopSessionId(request.sessionId);
   const parsed = parseExternalRuntimeModelKey(request.modelKey);
-  if (!parsed) throw new Error("请选择有效的 Claude Code 或 Codex 模型。");
+  if (!parsed || parsed.runtimeId) throw new Error("请选择有效的 Claude Code 或 Codex 模型。");
   const existingOwner = bridge.panelOwnerWebContentsId(request.sessionId);
   if (existingOwner !== request.owner) throw new Error("会话所属桌面窗口已改变，请重新选择会话。");
   const ownerWindow = [...deps.windows()].find(
@@ -51,7 +51,8 @@ export async function startMobileExternalRuntime(
     await (deps.history ?? getSessionEvents)(request.sessionId),
   );
   assertCurrent();
-  await control.ensureContinuation({
+  const start = request.createNew ? "ensure" : "ensureContinuation";
+  await control[start]({
     kind: parsed.kind,
     sessionId: request.sessionId,
     cwd: request.cwd,

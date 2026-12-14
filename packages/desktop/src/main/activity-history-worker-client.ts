@@ -1,5 +1,7 @@
 import type { MimiReplyOperations } from "../shared/mimi-gateway-turn.js";
 import type { MimiChatWorkerOperations } from "../shared/mimi-chat.js";
+import type { SessionDirectoryReply } from "@cjhyy/code-shell-pet/disclosure";
+import type { MimiSessionDirectoryRead } from "../host/composition/mimi-session-directory.js";
 import type { ProfileWorkerReads } from "../shared/profile-library.js";
 import type { AgentDefinitionReads } from "../shared/agent-definitions.js";
 type WorkerViews = ActivityReads & ProfileWorkerReads & AgentDefinitionReads;
@@ -19,6 +21,7 @@ export interface ActivityHistoryWorkerOptions {
   sessionsDir: string;
   roomsDir?: string;
   petDir?: string;
+  mimiHistoryHomes?: { claudeHome: string; codexHome: string };
 }
 export interface ActivityHistoryWorkerRequest {
   id: number;
@@ -36,6 +39,7 @@ export interface ActivityHistoryWorkerRequest {
     | "mimiExternalActivity"
     | "externalSessionPage"
     | "mimiRecentSessions"
+    | "mimiSessionsDirectory"
     | "focusDigests"
     | "flush"
     | keyof WorkerViews
@@ -137,6 +141,9 @@ export class ActivityHistoryWorker {
   }): Promise<import("../shared/mimi-recent-sessions.js").MimiRecentSessionsSnapshot> {
     return this.request("mimiRecentSessions", input);
   }
+  mimiSessionsDirectory(input: MimiSessionDirectoryRead): Promise<SessionDirectoryReply> {
+    return this.request("mimiSessionsDirectory", input);
+  }
   /** On-demand session excerpts for one Focus organize run. */
   focusDigests(
     input: import("../host/composition/mimi-external-activity.js").FocusDigestWork,
@@ -199,6 +206,7 @@ export class ActivityHistoryWorker {
       ({ method }) =>
         method === "mimiExternalActivity" ||
         method === "mimiRecentSessions" ||
+        method === "mimiSessionsDirectory" ||
         method === "focusDigests" ||
         method === "mimi/chat.read" ||
         method === "mimi/chat.turnProgress" ||

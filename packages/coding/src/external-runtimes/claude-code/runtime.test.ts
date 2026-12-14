@@ -214,13 +214,13 @@ setInterval(() => {}, 1_000);
     ]);
   });
 
-  test("a crash that was not requested still reports a model error", async () => {
+  test("a crash that was not requested still records an unknown outcome", async () => {
     const fake = fakeClaude(`setTimeout(() => process.exit(3), 10);`);
     const events: StreamEvent[] = [];
     const claude = runtime(fake.command);
     const turn = await claude.send({ text: "hello" }, (event) => events.push(event));
     await turn.done;
-    expect(events.at(-1)).toEqual({ type: "turn_complete", reason: "model_error" });
+    expect(events.at(-1)).toEqual({ type: "turn_complete", reason: "replay_incomplete" });
     expect(events.some((event) => event.type === "error")).toBe(true);
   });
 
@@ -228,7 +228,7 @@ setInterval(() => {}, 1_000);
     const fake = fakeClaude(`
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 if (process.argv.includes("--resume")) {
-  send({ type: "result", subtype: "success", is_error: false });
+  send({ type: "result", subtype: "success", is_error: false, session_id: "claude-session-1" });
   process.exit(0);
 }
 send({ type: "system", subtype: "init", session_id: "claude-session-1" });
@@ -245,6 +245,31 @@ setInterval(() => {}, 1_000);
     await second.done;
     expect(events.at(-1)).toEqual({ type: "turn_complete", reason: "completed" });
   });
+
+  test.each([true, false])(
+    "a child result cannot substitute for the root result (%s)",
+    async (failRoot) => {
+      const fake = fakeClaude(`
+const send = (event) => console.log(JSON.stringify(event));
+send({ type: "system", subtype: "init", session_id: "root" });
+send({ type: "result", subtype: "success", parent_tool_use_id: "work", session_id: "child" });
+if (${failRoot}) {
+  const failure = { type: "result", subtype: "error_during_execution", is_error: true, session_id: "root", result: "fixture error" };
+  send(failure);
+  send({ type: "assistant", parent_tool_use_id: "work", session_id: "child", message: {} });
+  send(failure);
+}
+`);
+      const events: StreamEvent[] = [];
+      await (
+        await runtime(fake.command).send({ text: "fixture" }, (event) => events.push(event))
+      ).done;
+      expect(events.filter(({ type }) => type === "turn_complete")).toEqual([
+        { type: "turn_complete", reason: failRoot ? "model_error" : "replay_incomplete" },
+      ]);
+      expect(events.filter(({ type }) => type === "error")).toHaveLength(1);
+    },
+  );
 });
 
 // Records argv and the whole stdin, then finishes the turn once stdin ends.
@@ -735,4 +760,36 @@ setTimeout(() => {
     await turn.done;
     expect(events).toContainEqual({ type: "text_delta", text: "second reply" });
   });
+});
+
+test("a proved resume streams an open text block before its assistant envelope", async () => {
+  const fake = fakeClaude(`
+import { existsSync } from "node:fs";
+const send = (record) => console.log(JSON.stringify({ session_id: "root", ...record }));
+const frame = (type, fields) => send({ type: "stream_event", event: { type, ...fields } });
+send({ type: "system", subtype: "init" });
+frame("message_start", { message: { id: "msg-live" } });
+frame("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+frame("content_block_delta", { index: 0, delta: { type: "text_delta", text: "Order " } });
+const timer = setInterval(() => {
+  if (!existsSync(MARKER)) return;
+  clearInterval(timer);
+  send({ type: "assistant", message: { id: "msg-live", content: [{ type: "text", text: "Order total is 47." }] } });
+  frame("content_block_stop", { index: 0 });
+  frame("message_stop");
+  send({ type: "result", subtype: "success" });
+}, 10);
+`);
+  const events: StreamEvent[] = [];
+  const claude = runtime(fake.command, { resumeRuntimeSessionId: "root" });
+  const turn = await claude.send({ text: "resume" }, (event) => {
+    events.push(event);
+    if (event.type === "text_delta" && event.text === "Order ") writeFileSync(fake.marker, "seen");
+  });
+  await turn.done;
+  expect(events.filter((event) => event.type === "text_delta")).toEqual([
+    { type: "text_delta", text: "Order " },
+    { type: "text_delta", text: "total is 47." },
+  ]);
+  expect(events.at(-1)).toEqual({ type: "turn_complete", reason: "completed" });
 });

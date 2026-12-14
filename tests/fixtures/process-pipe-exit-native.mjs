@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { registerNativeCli } from "../helpers/registered-native-cli.ts";
 import { installFixtureNetworkGuard } from "../helpers/network-fixture.ts";
 const guard = installFixtureNetworkGuard();
+const { roomProcessTransport } =
+  await import("../../packages/host/src/services/external-rooms/room-process-owner.ts");
 const { ResidentAgentProcess } =
-  await import("../../packages/server/src/mobile-remote/resident-agent.ts");
+  await import("../../packages/coding/src/external-runtimes/legacy-rooms/resident-agent.ts");
 const { CodexRoomAgent } =
-  await import("../../packages/server/src/mobile-remote/codex-room-agent.ts");
+  await import("../../packages/coding/src/external-runtimes/legacy-rooms/codex-room-agent.ts");
 const { execFileNoThrow } = await import("../../packages/core/src/utils/execFileNoThrow.ts");
 const { runCliLinkCommand } = await import("../../packages/core/src/links/cli.ts");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -23,8 +26,11 @@ const command = join(root, "fake-cli");
 // The CLI backgrounds a grandchild that inherits stdout/stderr, then exits.
 const script = `
 import { spawn } from "node:child_process";
-import { appendFileSync } from "node:fs";
-const holder = spawn("sleep", ["30"], { stdio: "inherit" });
+import { appendFileSync, realpathSync } from "node:fs";
+const sleep = realpathSync("/bin/sleep");
+if (sleep !== "/bin/sleep" && sleep !== "/usr/bin/sleep")
+  throw Error("Unexpected stdio-holder executable");
+const holder = spawn(sleep, ["30"], { stdio: "inherit" });
 appendFileSync("holders", holder.pid + "\\n");
 holder.unref();
 if (process.argv.includes("exec")) {
@@ -33,9 +39,11 @@ if (process.argv.includes("exec")) {
   process.stdout.write(JSON.stringify({type:"assistant",message:{content:[{type:"text",text:"bye"}]}}) + "\\n");
 }
 `;
-writeFileSync(command, "#!" + process.execPath + "\n" + script, { mode: 0o755 });
+const source = "#!" + process.execPath + "\n" + script;
+writeFileSync(command, source, { flag: "wx", mode: 0o755 });
 const big = "x".repeat(8 * 1024 * 1024);
 const exitsWithoutReading = ["-e", "process.stdout.write('ok')"];
+const restoreCli = registerNativeCli(command, source, exitsWithoutReading[1]);
 try {
   // Native Node reports EPIPE here; Bun does not, so only this run guards it.
   assert.deepEqual(
@@ -50,6 +58,7 @@ try {
 
   const residentEvents = [];
   const resident = new ResidentAgentProcess({
+    process: roomProcessTransport(),
     command,
     cwd: root,
     permissionMode: "default",
@@ -62,6 +71,7 @@ try {
 
   const codexEvents = [];
   const codex = new CodexRoomAgent({
+    process: roomProcessTransport(),
     command,
     cwd: root,
     permissionMode: "default",
@@ -84,5 +94,6 @@ try {
       } catch {}
     }
   }
+  restoreCli();
   guard.restore();
 }

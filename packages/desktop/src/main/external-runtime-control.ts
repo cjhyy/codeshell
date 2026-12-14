@@ -160,6 +160,7 @@ import type {
   ExternalRuntimeMainCallbacks,
   ExternalRuntimeSubmissionHooks,
 } from "./external-runtime-main-callbacks.js";
+import type { ExternalRuntimeInputWithHistory } from "./external-runtime-turn.js";
 import type {
   ExternalRuntimeInvoke,
   ExternalRuntimeMethods,
@@ -182,9 +183,16 @@ export type ExternalRuntimeControlStartRequest = Omit<StartRequest, "startAuthor
 export interface ExternalRuntimeStarted {
   kind: Started["kind"];
   runtimeSessionId?: string;
+  continuation?: Started["continuation"];
+  acpCapabilities?: Started["acpCapabilities"];
   runtimeEpoch?: number;
   tools: string[];
+  submissionTarget?: string;
+  /** This start left an older persona thread behind; business history is unchanged. */
+  profileSwitch?: "changed" | "legacy";
 }
+
+type Tail<T extends unknown[]> = T extends [unknown, ...infer R] ? R : never;
 
 type Async<F> = F extends (...args: infer A) => infer R
   ? (...args: A) => Promise<Awaited<R>>
@@ -212,9 +220,18 @@ export interface ExternalRuntimeControl {
   isEnabled(): boolean;
   ensure(request: ExternalRuntimeControlStartRequest): Promise<ExternalRuntimeStarted>;
   ensureContinuation(request: ExternalRuntimeControlStartRequest): Promise<ExternalRuntimeStarted>;
+  prepareSubmission(
+    request: ExternalRuntimeControlStartRequest,
+    ...args: Tail<Parameters<ExternalRuntimeMethods["prepareSubmission"]>>
+  ): ReturnType<ExternalRuntimeMethods["prepareSubmission"]>;
+  lookupSubmission(
+    request: ExternalRuntimeControlStartRequest,
+    input: Parameters<Service["lookupSubmission"]>[1],
+    expectedGoal?: Parameters<Service["lookupSubmission"]>[2],
+  ): ReturnType<Service["lookupSubmission"]>;
   send(
     sessionId: string,
-    input: Parameters<Service["send"]>[1],
+    input: ExternalRuntimeInputWithHistory | string,
     callerWebContentsId?: number,
     expectedGoal?: Parameters<Service["send"]>[3],
     hooks?: ExternalRuntimeSubmissionHooks,
@@ -222,7 +239,14 @@ export interface ExternalRuntimeControl {
   stop: Async<Service["stop"]>;
   interrupt: Async<Service["interrupt"]>;
   releaseIdle: Async<Service["releaseIdle"]>;
-  answerRunningGoal: Async<Service["answerRunningGoal"]>;
+  answerRunningGoal(
+    sessionId: string,
+    key: string,
+    answer: string,
+    ownerId: number,
+    clientMessageId?: string,
+    admission?: { hooks: ExternalRuntimeSubmissionHooks; runtimeEpoch: number; deviceId?: string },
+  ): Promise<boolean>;
   yieldGoal: Async<Service["yieldGoal"]>;
   isCompatible: Async<Service["isCompatible"]>;
   canResumeGoal: Async<Service["canResumeGoal"]>;
@@ -266,6 +290,14 @@ export function createExternalRuntimeControl(
     isEnabled,
     ensure: (request) => start("ensure", request),
     ensureContinuation: (request) => start("ensureContinuation", request),
+    prepareSubmission: ({ authorize, ...request }, ...args) =>
+      callbacks.aroundStart(authorize, (startAuthority) =>
+        invoke("prepareSubmission", { ...request, startAuthority }, ...args),
+      ),
+    lookupSubmission: ({ authorize, ...request }, input, expectedGoal) =>
+      callbacks.aroundStart(authorize, (startAuthority) =>
+        invoke("lookupSubmission", { ...request, startAuthority }, input, expectedGoal),
+      ),
     send: (sessionId, input, caller, expectedGoal, hooks) =>
       callbacks.aroundSubmission(hooks, (token) =>
         invoke("send", sessionId, input, caller, expectedGoal, token),
@@ -273,7 +305,20 @@ export function createExternalRuntimeControl(
     stop: call("stop"),
     interrupt: call("interrupt"),
     releaseIdle: call("releaseIdle"),
-    answerRunningGoal: call("answerRunningGoal"),
+    answerRunningGoal: (id, key, answer, owner, messageId, admission) =>
+      callbacks.aroundSubmission(admission?.hooks, (submission) =>
+        invoke(
+          "answerRunningGoal",
+          id,
+          key,
+          answer,
+          owner,
+          messageId,
+          submission && admission
+            ? { submission, runtimeEpoch: admission.runtimeEpoch, deviceId: admission.deviceId }
+            : undefined,
+        ),
+      ),
     yieldGoal: call("yieldGoal"),
     isCompatible: call("isCompatible"),
     canResumeGoal: call("canResumeGoal"),

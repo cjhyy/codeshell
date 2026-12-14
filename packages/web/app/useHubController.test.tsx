@@ -6,6 +6,28 @@ import { useHubController } from "./useHubController.js";
 
 const projectA = "12345678-1234-1234-1234-1234567890ab";
 const projectB = "12345678-1234-1234-1234-1234567890cd";
+const hubHost = "fixture-hub-host";
+const hubProject = "fixture-hub-project";
+const hubSubmit = "session-v2/sessions/submitInput";
+const hubReceipt = "session-v2/sessions/getInputReceipt";
+type SocketRequest = Parameters<NonNullable<typeof Socket.respond>>[0];
+function hubInputResponse({ id, method, params }: SocketRequest) {
+  if (method === "initialize") return { id, result: {
+    sessionVersion: 2, hostId: hubHost,
+    capabilities: {
+      methods: ["session-v2/projects/list"], maxPageFrames: 64,
+      inputReceipts: true, ordinaryInput: true,
+    },
+  } };
+  if (method === "session-v2/projects/list")
+    return { id, result: { hostId: hubHost, projects: [{ projectId: hubProject, name: "Fixture" }] } };
+  if (method === "session-v2/resolve") {
+    expect(params.allowFresh).toBe(true);
+    return { id, result: { kind: "fresh", projectId: hubProject } };
+  }
+  if (method === "serve/approval.snapshot") return { id, result: { approvals: [], leases: [] } };
+  return { id, result: { type: "sessions", data: [] } };
+}
 const originalFetch = globalThis.fetch;
 const OriginalSocket = globalThis.WebSocket;
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -29,7 +51,12 @@ class Socket {
     this.onclose?.({ code: 1000 });
   }
   send(raw: string) {
-    const response = Socket.respond?.(JSON.parse(raw));
+    const request = JSON.parse(raw) as SocketRequest;
+    let response = Socket.respond?.(request);
+    // Earlier peers in these fixtures only implement the legacy query surface.
+    if (request.method === "initialize" &&
+        (response === undefined || (response as { result?: { type?: string } })?.result?.type === "sessions"))
+      response = { id: request.id, error: { code: -32601, message: "Unknown method: initialize" } };
     if (response !== undefined)
       queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(response) }));
   }
@@ -893,12 +920,7 @@ test("removing a draft attachment discards its upload in the original project", 
 test("a submission awaiting delivery confirmation keeps the page-leave guard", async () => {
   environment();
   globalThis.fetch = (async () => Response.json({ sessions: [] })) as typeof fetch;
-  Socket.respond = ({ id, method }) =>
-    method === "agent/run"
-      ? undefined
-      : method === "serve/approval.snapshot"
-        ? { id, result: { approvals: [], leases: [] } }
-        : { id, result: { type: "sessions", data: [] } };
+  Socket.respond = (request) => request.method === hubSubmit ? undefined : hubInputResponse(request);
   const hook = await renderHook(() => useHubController({ hub: true }));
   cleanups.push(() => hook.unmount());
   const socket = Socket.instances[0];
@@ -924,18 +946,302 @@ test("a submission awaiting delivery confirmation keeps the page-leave guard", a
   expect(hook.result.current.hasUnsent).toBe(true);
 });
 
+test.each(["exact row", "missing row", "same text only", "live echo only", "injected row", "wrong session"])(
+  "legacy reconnect confirms only the corresponding persisted user input (%s)",
+  async (proof) => {
+    environment();
+    const writes: SocketRequest[] = [];
+    const reads: SocketRequest[] = [];
+    globalThis.fetch = (async (input, init) => {
+      if (init?.method === "PUT" && String(input).includes("/uploads/"))
+        return Response.json({ id: "next-file", name: "next.txt", mimeType: "text/plain", size: 4 });
+      return Response.json({ sessions: [] });
+    }) as typeof fetch;
+    Socket.respond = (request) => {
+      if (request.method === "agent/run") {
+        writes.push(request);
+        return;
+      }
+      if (request.params.type === "output_journal")
+        return { id: request.id, error: { code: -32602, message: "Unknown query type: output_journal" } };
+      if (request.params.type !== "session_detail") return hubInputResponse(request);
+      reads.push(request);
+      const { clientMessageId } = writes[0]!.params;
+      const row = { id: "saved-user", type: "message", data: { role: "user", content: "original", clientMessageId } };
+      const transcript = proof === "exact row" || proof === "wrong session" ? [row]
+        : proof === "same text only" ? [{ ...row, data: { ...row.data, clientMessageId: "another-input" } }]
+          : proof === "injected row" ? [{ ...row, data: { ...row.data, injected: true } }] : [];
+      return { id: request.id, result: { type: "session_detail", data: {
+        state: { sessionId: proof === "wrong session" ? "other-session" : request.params.sessionId },
+        transcript, running: false,
+        liveStream: { events: proof === "live echo only"
+          ? [{ sequence: 1, event: { type: "session_user_message", text: "original", clientMessageId } }] : [] },
+      } } };
+    };
+    const hook = await renderHook(() => useHubController({ hub: false }));
+    cleanups.push(() => hook.unmount());
+    const app = () => hook.result.current;
+    const open = (socket: Socket) => {
+      socket.readyState = 1;
+      socket.onopen?.();
+    };
+    await act(async () => { open(Socket.instances[0]!); });
+    await act(async () => app().setDraft("original"));
+    await act(async () => { expect(app().send()).toBe(true); });
+    await act(async () => { Socket.instances[0]!.close(); });
+    expect(app().uncertain).toBe(true);
+    await act(async () => app().setDraft("newer draft"));
+    await act(async () => {
+      await app().addFiles([new File(["data"], "next.txt", { type: "text/plain" })] as unknown as FileList);
+      app().retryConnection();
+      open(Socket.instances[1]!);
+    });
+    expect(reads.every((request) => request.params.sessionId === writes[0]!.params.sessionId)).toBe(true);
+    expect(reads.length).toBeGreaterThan(0);
+    expect(app().running).toBe(false);
+    expect(app().draft).toBe("newer draft");
+    expect(app().files.map(({ id }) => id)).toEqual(["next-file"]);
+    expect(writes).toHaveLength(1);
+    console.log("SV13_REPAIR_LEGACY_MOCK", JSON.stringify({
+      proof, uncertain: app().uncertain, queries: reads.length, original: writes[0]!.params.clientMessageId,
+    }));
+    const accepted = proof === "exact row";
+    expect(app().uncertain).toBe(!accepted);
+    await act(async () => { expect(app().send()).toBe(accepted); });
+    expect(writes).toHaveLength(accepted ? 2 : 1);
+    if (accepted) {
+      expect(writes[1]!.params).toMatchObject({ task: "newer draft", uploadIds: ["next-file"] });
+      expect(writes[1]!.params.clientMessageId).not.toBe(writes[0]!.params.clientMessageId);
+    }
+  },
+);
+
+test("a late passcode detail from the previous scope leaves the new session and attachment in place", async () => {
+  environment();
+  setApiProject(projectA);
+  const writes: SocketRequest[] = [];
+  const held: SocketRequest[] = [];
+  globalThis.fetch = (async (input, init) => {
+    if (init?.method === "PUT" && String(input).includes("/uploads/"))
+      return Response.json({ id: "new-file", name: "new.txt", mimeType: "text/plain", size: 4 });
+    return Response.json({ sessions: [] });
+  }) as typeof fetch;
+  Socket.respond = (request) => {
+    if (request.method === "agent/run") writes.push(request);
+    else if (request.params.type === "session_detail") held.push(request);
+    else return hubInputResponse(request);
+  };
+  const hook = await renderHook(() => useHubController({ hub: false }));
+  cleanups.push(() => hook.unmount());
+  const app = () => hook.result.current;
+  const open = (socket: Socket) => {
+    socket.readyState = 1;
+    socket.onopen?.();
+  };
+  await act(async () => { open(Socket.instances[0]!); });
+  await act(async () => { app().setDraft("original scope"); });
+  await act(async () => { expect(app().send()).toBe(true); });
+  await act(async () => { Socket.instances[0]!.close(); });
+  expect(app().uncertain).toBe(true);
+  await act(async () => { app().retryConnection(); open(Socket.instances[1]!); });
+  const { sessionId, clientMessageId } = writes[0]!.params;
+  expect(held.length).toBeGreaterThan(0);
+  expect(held.every((request) => request.params.sessionId === sessionId)).toBe(true);
+  await act(async () => {
+    setApiProject(projectB);
+    app().newSession();
+    app().setDraft("new scope");
+    await app().addFiles([new File(["data"], "new.txt", { type: "text/plain" })] as unknown as FileList);
+  });
+  await act(async () => {
+    for (const request of held) Socket.instances[1]!.onmessage?.({ data: JSON.stringify({
+      id: request.id, result: { type: "session_detail", data: {
+        state: { sessionId }, running: false,
+        transcript: [{ id: "saved-original", type: "message", data: {
+          role: "user", clientMessageId, content: "original scope",
+        } }],
+      } },
+    }) });
+  });
+  expect(app().draft).toBe("new scope");
+  expect(app().files.map(({ id }) => id)).toEqual(["new-file"]);
+  expect(app().chat.items).toEqual([]);
+  expect(writes).toHaveLength(1);
+});
+
+test.each(["empty", "different row"])(
+  "a delayed Hub snapshot preserves the verified user line until the matching stream (%s)",
+  async (snapshot) => {
+    environment();
+    const submitted: SocketRequest[] = [];
+    const held: SocketRequest[] = [];
+    globalThis.fetch = (async () => Response.json({ sessions: [] })) as typeof fetch;
+    Socket.respond = (request) => {
+      if (request.method === hubSubmit) {
+        submitted.push(request);
+        return;
+      }
+      if (request.method === hubReceipt)
+        return { id: request.id, result: { ...request.params, status: "accepted", turnId: "durable-input" } };
+      if (request.params.type === "session_detail") {
+        held.push(request);
+        return;
+      }
+      if (request.params.type === "output_journal")
+        return { id: request.id, error: { code: -32602, message: "Unknown query type: output_journal" } };
+      return hubInputResponse(request);
+    };
+    const hook = await renderHook(() => useHubController({ hub: true }));
+    cleanups.push(() => hook.unmount());
+    const app = () => hook.result.current;
+    const open = (socket: Socket) => {
+      socket.readyState = 1;
+      socket.onopen?.();
+    };
+    await act(async () => { open(Socket.instances[0]!); });
+    await act(async () => app().setDraft("verified input"));
+    await act(async () => { expect(app().send()).toBe(true); });
+    await act(async () => { Socket.instances[0]!.close(); });
+    await act(async () => app().setDraft("keep this draft"));
+    await act(async () => { app().retryConnection(); open(Socket.instances[1]!); });
+    expect(submitted).toHaveLength(1);
+    expect(held).toHaveLength(1);
+    const { sessionId, inputId } = submitted[0]!.params;
+    const visible = () => app().chat.items.filter((item) =>
+      item.kind === "user" && item.clientMessageId === inputId).length;
+    expect(app().uncertain).toBe(false);
+    expect(visible()).toBe(1);
+    const deliver = (message: unknown) =>
+      Socket.instances[1]!.onmessage?.({ data: JSON.stringify(message) });
+    await act(async () => deliver({ id: held[0]!.id, result: { type: "session_detail", data: {
+      state: { sessionId }, running: false, transcript: snapshot === "empty" ? [] : [{
+        id: "old-input", type: "message", data: { role: "user", content: "verified input", clientMessageId: "old-id" },
+      }],
+    } } }));
+    console.log("SV13_REPAIR_SNAPSHOT", JSON.stringify({ snapshot, sessionId, inputId, after: visible() }));
+    expect(visible()).toBe(1);
+    await act(async () => deliver({ method: "agent/streamEvent", params: {
+      sessionId, event: { type: "session_user_message", text: "verified input", clientMessageId: inputId },
+    } }));
+    expect(visible()).toBe(1);
+    expect(app().draft).toBe("keep this draft");
+    expect(submitted).toHaveLength(1);
+  },
+);
+
+test("the Hub workbench reconnects by exact input receipt and never resends an unresolved draft", async () => {
+  environment();
+  const submitted: SocketRequest[] = [];
+  const checked: SocketRequest[] = [];
+  const legacyRuns: SocketRequest[] = [];
+  let accepted = false;
+  globalThis.fetch = (async (input, init) => {
+    if (init?.method === "PUT" && String(input).includes("/uploads/"))
+      return Response.json({ id: "owned-file", name: "draft.png", mimeType: "image/png", size: 3 });
+    return Response.json({ sessions: [] });
+  }) as typeof fetch;
+  Socket.respond = (request) => {
+    const { id, method, params } = request;
+    if (method === hubSubmit) {
+      submitted.push(request);
+      return;
+    }
+    if (method === hubReceipt) {
+      checked.push(request);
+      return { id, result: accepted
+        ? { ...params, status: "accepted", turnId: "durable-1" }
+        : { ...params, status: "missing" } };
+    }
+    if (method === "agent/run") {
+      legacyRuns.push(request);
+      return;
+    }
+    if (params.type === "session_detail")
+      return { id, result: { type: "session_detail", data: { state: {}, transcript: [], running: false } } };
+    return hubInputResponse(request);
+  };
+  const hook = await renderHook(() => useHubController({ hub: true }));
+  cleanups.push(() => hook.unmount());
+  const first = Socket.instances[0]!;
+  const open = (socket: Socket) => {
+    socket.readyState = 1;
+    socket.onopen?.();
+  };
+  await act(async () => {
+    open(first);
+    await flushMicrotasks();
+  });
+  const sessionId = hook.result.current.activeId;
+  await act(async () => {
+    hook.result.current.setDraft("original input");
+    await hook.result.current.addFiles([new File(["abc"], "draft.png", { type: "image/png" })] as unknown as FileList);
+  });
+  expect(hook.result.current.files.map(({ id }) => id)).toEqual(["owned-file"]);
+  await act(async () => {
+    expect(hook.result.current.send()).toBe(true);
+    await flushMicrotasks();
+  });
+  expect(legacyRuns).toEqual([]);
+  expect(submitted).toHaveLength(1);
+  const { channel, input, ...key } = submitted[0]!.params;
+  expect({ ...key, channel, input }).toMatchObject({
+    hostId: hubHost, projectId: hubProject, sessionId, channel: "native",
+    input: { task: "original input", uploadIds: ["owned-file"] },
+  });
+  expect(key.inputId).toBeString();
+  expect(key.operationId).toBeString();
+  expect(key.inputId).not.toBe(key.operationId);
+  await act(async () => {
+    first.close();
+    await flushMicrotasks();
+    hook.result.current.retryConnection?.();
+    open(Socket.instances[1]!);
+    await flushMicrotasks();
+  });
+  expect(checked.map(({ params }) => params)).toEqual([key]);
+  expect(hook.result.current.uncertain).toBe(true);
+  expect(hook.result.current.hasUnsent).toBe(true);
+  expect(hook.result.current.draft).toBe("");
+  expect(hook.result.current.localDrafts).toMatchObject([
+    { sessionId, draft: { text: "original input", files: [{ id: "owned-file" }] } },
+  ]);
+  await act(async () => {
+    hook.result.current.setDraft("newer input");
+  });
+  expect(hook.result.current.send()).toBe(false);
+  accepted = true;
+  await act(async () => {
+    Socket.instances[1]!.onmessage?.({ data: JSON.stringify({
+      method: "serve/sessionStatus", params: { sessionId, running: false },
+    }) });
+    await flushMicrotasks();
+  });
+  expect(hook.result.current.uncertain).toBe(false);
+  expect(hook.result.current.draft).toBe("newer input");
+  expect(hook.result.current.chat.items.filter(({ kind }) => kind === "user")).toMatchObject([
+    { text: "original input", clientMessageId: key.inputId, attachments: [{ name: "draft.png" }] },
+  ]);
+  expect(submitted).toHaveLength(1);
+  expect(checked.map(({ params }) => params)).toEqual([key, key]);
+  console.log("SV13_WEB_COUNTS", JSON.stringify({
+    controller: import.meta.resolve("./useHubController.js"),
+    sharedClient: import.meta.resolve("../src/session-v2.js"),
+    submit: submitted.map(({ id, params }) => ({ transport: id, inputId: params.inputId, operationId: params.operationId })),
+    receipts: checked.map(({ id, params }) => ({ transport: id, inputId: params.inputId, operationId: params.operationId })),
+    visibleRows: hook.result.current.chat.items.filter(({ kind }) => kind === "user").length,
+  }));
+});
+
 test("a rejected send keeps its task when a follow-up was typed meanwhile", async () => {
   environment();
   globalThis.fetch = (async () => Response.json({ sessions: [] })) as typeof fetch;
-  const runs: Array<{ id: number }> = [];
+  const runs: SocketRequest[] = [];
   Socket.respond = (request) => {
-    if (request.method === "agent/run") {
+    if (request.method === hubSubmit) {
       runs.push(request);
       return undefined;
     }
-    return request.method === "serve/approval.snapshot"
-      ? { id: request.id, result: { approvals: [], leases: [] } }
-      : { id: request.id, result: { type: "sessions", data: [] } };
+    return hubInputResponse(request);
   };
   const hook = await renderHook(() => useHubController({ hub: true }));
   cleanups.push(() => hook.unmount());
@@ -954,15 +1260,613 @@ test("a rejected send keeps its task when a follow-up was typed meanwhile", asyn
     hook.result.current.setDraft("Follow-up question");
   });
   await act(async () => {
+    const { channel: _channel, input: _input, ...key } = runs[0]!.params;
     socket.onmessage?.({
       data: JSON.stringify({
         jsonrpc: "2.0",
         id: runs[0]!.id,
-        error: { code: -32000, message: "Configuration is being updated" },
+        result: { receipt: { ...key, status: "rejected", message: "Configuration is being updated" } },
       }),
     });
     for (let i = 0; i < 4; i++) await flushMicrotasks();
   });
   expect(hook.result.current.draft).toBe("Original long task\n\nFollow-up question");
   expect(hook.result.current.error).toContain("之后输入的内容也已保留");
+  expect(runs).toHaveLength(1);
+  await act(async () => {
+    expect(hook.result.current.send()).toBe(true);
+    await flushMicrotasks();
+  });
+  expect(runs).toHaveLength(2);
+  expect(runs[1]!.params.inputId).not.toBe(runs[0]!.params.inputId);
+  expect(runs[1]!.params.operationId).not.toBe(runs[0]!.params.operationId);
+});
+
+test.each(["read-only protocol", "legacy session"])("Hub preserves editable drafts on %s", async (mode) => {
+  environment();
+  globalThis.fetch = (async () => Response.json({ sessions: [] })) as typeof fetch;
+  const writes: string[] = [];
+  Socket.respond = (request) => {
+    if (request.method === hubSubmit || request.method === "agent/run") writes.push(request.method);
+    if (mode === "read-only protocol" && request.method === "initialize")
+      return { id: request.id, result: {
+        sessionVersion: 2, hostId: hubHost, capabilities: { methods: [], maxPageFrames: 64 },
+      } };
+    if (mode === "legacy session" && request.method === "session-v2/resolve")
+      return { id: request.id, result: { kind: "legacy" } };
+    return hubInputResponse(request);
+  };
+  const hook = await renderHook(() => useHubController({ hub: true }));
+  cleanups.push(() => hook.unmount());
+  await act(async () => {
+    Socket.instances[0]!.readyState = 1;
+    Socket.instances[0]!.onopen?.();
+    await flushMicrotasks();
+    hook.result.current.setDraft("read-only draft");
+  });
+  await act(async () => {
+    expect(hook.result.current.send()).toBe(true);
+    await flushMicrotasks();
+  });
+  expect(writes).toEqual([]);
+  expect(hook.result.current.error).toContain("仅供查看");
+  expect(hook.result.current.draft).toBe("read-only draft");
+  expect(hook.result.current.uncertain).toBe(false);
+});
+
+test("Hub pages preserve the live checkpoint while older details and a terminal frame cross", async () => {
+  environment();
+  setApiProject(projectA);
+  globalThis.fetch = (async () => Response.json({ sessions: [] })) as typeof fetch;
+  const target = "paged-session";
+  const requests: SocketRequest[] = [];
+  const oldQueries: SocketRequest[] = [];
+  const cursor = (sequence: number) => Buffer.from(JSON.stringify({
+    identity: "fixture-output", sequence, offset: sequence * 100,
+  })).toString("base64url");
+  const long = "多页𠮷".repeat(17500);
+  const bytes = Buffer.from(JSON.stringify({ type: "text_delta", text: long }));
+  const fragment = (index: number) => ({
+    id: "long-output", index, total: 3, data: bytes.subarray(index * 60000, (index + 1) * 60000).toString("base64"),
+  });
+  const frames = [
+    { event: { type: "session_user_message", clientMessageId: "input-id", text: "original",
+      attachments: [{ name: "fixture.png", mime: "image/png", size: 8, path: ".code-shell/attachments/paged-session/fixture.png" }] } },
+    { event: { type: "tool_use_start", toolCall: { id: "call", toolName: "Read", args: { detail: "complete args" } } } },
+    { event: { type: "tool_result", result: { id: "call", result: "complete tool result" } } },
+    { event: { type: "text_delta", text: "tail:" } },
+    { fragment: fragment(0) }, { fragment: fragment(1) }, { fragment: fragment(2) },
+    { event: { type: "turn_complete", reason: "completed" } },
+    { event: { type: "session_title", title: "Latest title" } },
+  ].map((frame, i) => ({ ...frame, sequence: i + 1, cursor: cursor(i + 1), runId: "native-run",
+    producer: { kind: "protocol", id: "native-fixture" } }));
+  function reply(request: SocketRequest, from: number, next: number, through: number, earlier?: boolean) {
+    const complete = next === through;
+    const boundary = { from: cursor(from), next: cursor(next), through: cursor(through), complete,
+      ...(earlier === undefined ? {} : { earlier }) };
+    return {
+      id: request.id,
+      result: {
+        projection: {
+          hostId: hubHost, projectId: hubProject, sessionId: target,
+          state: { stateVersion: next >= 8 ? 70 : 60, status: next >= 8
+            ? { kind: "terminal", reason: "completed" } : { kind: "active" } },
+          journal: { status: "ok", historicalGap: false, ...boundary },
+          items: [], turns: [],
+        },
+        page: { version: 1, status: "ok", ...boundary, coverageStart: cursor(0), frames: frames.slice(from, next) },
+      },
+    };
+  }
+  Socket.respond = (request) => {
+    if (request.method === "initialize") {
+      const hello = hubInputResponse(request) as { result: { capabilities: { methods: string[] } } };
+      hello.result.capabilities.methods.push("session-v2/sessions/readOutput", "session-v2/sessions/readItem");
+      return hello;
+    }
+    if (request.method === "session-v2/resolve") return { id: request.id, result: { kind: "v2", projectId: hubProject } };
+    if (request.method === "serve/sessionOutputPage") {
+      requests.push(request);
+      if (requests.length === 1) return reply(request, 2, 4, 4, true);
+      return;
+    }
+    if (["session_detail", "output_journal", "output_coverage"].includes(String(request.params.type)))
+      oldQueries.push(request);
+    return hubInputResponse(request);
+  };
+  const hook = await renderHook(() => useHubController({ hub: true }));
+  cleanups.push(() => hook.unmount());
+  const app = () => hook.result.current;
+  const ws = Socket.instances[0]!;
+  const deliver = (message: unknown) => ws.onmessage?.({ data: JSON.stringify(message) });
+  const hint = (sequence: number) => {
+    deliver({ method: "agent/streamEvent", params: {
+      sessionId: target, event: { type: "text_delta", text: "must not replay the live hint", outputCursor: cursor(sequence) },
+    } });
+    deliver({ method: "serve/sessionOutputChanged", params: { sessionId: target, outputCursor: cursor(sequence) } });
+  };
+  await act(async () => { ws.readyState = 1; ws.onopen?.(); });
+  await act(async () => { await app().selectSession(target); });
+  expect(app().historyHasEarlier).toBe(true);
+  await act(async () => { void app().loadEarlierHistory?.(); });
+  expect(requests[1]?.params).toMatchObject({ history: { before: cursor(2) } });
+  await act(async () => hint(5));
+  expect(requests[2]?.params).toMatchObject({ after: cursor(4) });
+  await act(async () => deliver(reply(requests[2]!, 4, 5, 8)));
+  expect(requests[3]?.params).toMatchObject({ after: cursor(5), through: cursor(8) });
+  await act(async () => hint(9));
+  await act(async () => deliver(reply(requests[3]!, 5, 8, 8)));
+  expect(requests[4]?.params).toMatchObject({ after: cursor(8) });
+  await act(async () => deliver(reply(requests[4]!, 8, 9, 9)));
+  await act(async () => deliver(reply(requests[1]!, 0, 2, 2, false)));
+  expect(app().historyHasEarlier).toBe(false);
+  expect(app().chat.items).toMatchObject([
+    { kind: "user", clientMessageId: "input-id", attachments: [{ name: "fixture.png", mime: "image/png" }] },
+    { kind: "tool", sourceRunId: "native-run", args: { detail: "complete args" }, result: "complete tool result" },
+    { kind: "assistant", text: "tail:" + long, done: true },
+  ]);
+  expect(app().chat.title).toBe("Latest title");
+  await act(async () => hint(10));
+  expect(requests[5]?.params).toMatchObject({ after: cursor(9) });
+  await act(async () => deliver({ id: requests[5]!.id, result: {
+    projection: { hostId: hubHost, projectId: hubProject, sessionId: target,
+      state: { stateVersion: 71, status: { kind: "unknown" } },
+      journal: { status: "expired" }, items: [], turns: [] },
+    page: { version: 1, status: "incomplete", reason: "retention_expired", frames: [], complete: false },
+  } }));
+  expect(app().replayNote).toContain("已保留当前可见内容");
+  expect(app().chat.items).toHaveLength(3);
+  expect(oldQueries).toEqual([]);
+  await act(async () => {
+    ws.close();
+    app().retryConnection();
+    Socket.instances[1]!.readyState = 1;
+    Socket.instances[1]!.onopen?.();
+  });
+  expect(requests[6]?.params).toMatchObject({ after: cursor(9) });
+  const next = Socket.instances[1]!;
+  const replacement = (packet: unknown) => next.onmessage?.({ data: JSON.stringify(packet) });
+  await act(async () => replacement({ id: requests[6]!.id, result: {
+    projection: { hostId: hubHost, projectId: hubProject, sessionId: target,
+      state: { stateVersion: 73, status: { kind: "unknown" } },
+      journal: { status: "invalid_cursor" }, items: [], turns: [] },
+    page: { version: 1, status: "cursor_invalid", frames: [], complete: false },
+  } }));
+  expect(app().chat.items).toHaveLength(3);
+  expect(app().replayNote).toContain("已保留当前可见内容");
+  await act(async () => replacement({ method: "serve/sessionOutputChanged",
+    params: { sessionId: target, outputCursor: cursor(12) },
+  }));
+  expect(requests[7]?.params).toMatchObject({ after: cursor(9) });
+  console.log("SV13_WEB_OUTPUT", JSON.stringify({
+    sessionId: target, inputId: "input-id", receipts: 0,
+    history: requests.map(({ id, params }) => [id, params.after, params.through, params.history]),
+    rows: app().chat.items.map((row) => row.kind),
+  }));
+  await act(async () => {
+    setApiProject(projectB);
+    app().newSession();
+    app().setDraft("draft in second project");
+    replacement(reply(requests[7]!, 9, 9, 9));
+  });
+  expect(app().chat.items).toEqual([]);
+  expect(app().draft).toBe("draft in second project");
+  await act(async () => next.onclose?.({ code: 4401 }));
+  expect(app().chat.items).toEqual([]);
+});
+
+const concurrentHubPages = [
+  ["HF", "HF", false], ["HF", "FH", false], ["FH", "HF", false], ["FH", "FH", false],
+  ["HF", "HF", true], ["HF", "FH", true], ["FH", "HF", true], ["FH", "FH", true],
+] as const;
+
+async function checkConcurrentHubPages(requests: string, replies: string, empty: boolean, withPrefix: boolean) {
+  environment();
+  globalThis.fetch = (async () => Response.json({ sessions: [] })) as typeof fetch;
+  const scope = { hostId: hubHost, projectId: hubProject, sessionId: "concurrent-pages" };
+  const cursor = (sequence: number) => Buffer.from(JSON.stringify({
+    identity: "racing-output", sequence, offset: sequence * 100,
+  })).toString("base64url");
+  const frames = [
+    { type: "session_user_message", clientMessageId: "original-racing-input", text: "Original user" },
+    { type: "text_delta", text: "Verified assistant" },
+    { type: "turn_complete", reason: "completed" },
+    { type: "session_title", title: "Live title" },
+  ].map((event, index) => ({ cursor: cursor(index + 1), sequence: index + 1, event }));
+  const prefix = {
+    anchor: "prefix-turn",
+    complete: !empty,
+    items: [{ inputId: "prefix-input", turnId: "prefix-turn", text: "Original user", attachments: [{
+      name: "first.png", mime: "image/png", size: 68,
+      path: `.code-shell/attachments/${scope.sessionId}/0123456789abcdef-first.png`,
+    }] }],
+  };
+  const response = (request: SocketRequest, from: number, through: number, earlier?: boolean) => {
+    const journal = {
+      from: cursor(from), through: cursor(through), next: cursor(through), complete: true, earlier,
+    };
+    return { id: request.id, result: {
+      projection: { ...scope, state: { stateVersion: through, status: { kind: "terminal", reason: "completed" } },
+        journal: { status: "ok", historicalGap: false, ...journal }, turns: [], items: [] },
+      page: { version: 1, status: "ok", coverageStart: cursor(0), frames: frames.slice(from, through),
+        ...(withPrefix && { legacyBaseThroughEventId: prefix.anchor }), ...journal },
+      ...(withPrefix && !request.params.after && !request.params.history?.before && { historyPrefix: prefix }),
+    } };
+  };
+  const pages: SocketRequest[] = [];
+  Socket.respond = (request) => {
+    if (request.method === "initialize") {
+      const hello = hubInputResponse(request) as { result: { capabilities: { methods: string[] } } };
+      hello.result.capabilities.methods.push("session-v2/sessions/readOutput");
+      return hello;
+    }
+    if (request.method === "session-v2/resolve")
+      return { id: request.id, result: { kind: "v2", projectId: hubProject } };
+    if (request.method === "serve/sessionOutputPage") {
+      pages.push(request);
+      if (pages.length === 1) return response(request, 1, 3, true);
+      return;
+    }
+    expect(request.params.type).not.toBe("session_detail");
+    return hubInputResponse(request);
+  };
+  const hook = await renderHook(() => useHubController({ hub: true }));
+  cleanups.push(() => hook.unmount());
+  const app = () => hook.result.current;
+  const ws = Socket.instances[0]!;
+  await act(async () => { ws.readyState = 1; ws.onopen?.(); });
+  await act(async () => { await app().selectSession(scope.sessionId); });
+  expect(app().historyHasEarlier).toBe(true);
+  if (withPrefix) expect(app().chat.items[0]).toMatchObject({ clientMessageId: "prefix-input" });
+  for (const direction of requests) {
+    await act(async () => {
+      if (direction === "H") void app().loadEarlierHistory!();
+      else void app().selectSession(scope.sessionId);
+    });
+  }
+  expect(pages.slice(1).map(({ params }) => params.history ? "H" : "F").join("")).toBe(requests);
+  const history = pages[1 + requests.indexOf("H")]!;
+  const forward = pages[1 + requests.indexOf("F")]!;
+  expect(history.params).toMatchObject({ history: { before: cursor(1) } });
+  expect(forward.params).toMatchObject({ after: cursor(3) });
+  for (const direction of replies) {
+    const message = direction === "H"
+      ? response(history, 0, 1, false)
+      : response(forward, 3, empty ? 3 : 4);
+    await act(async () => ws.onmessage?.({ data: JSON.stringify(message) }));
+    if (withPrefix) expect(app().chat.items[0]).toMatchObject({ clientMessageId: "prefix-input" });
+  }
+  expect(app().historyHasEarlier).toBe(false);
+  expect(app().chat.items).toMatchObject([
+    ...(withPrefix ? [{ kind: "user", clientMessageId: "prefix-input", attachments: [{ name: "first.png" }] }] : []),
+    { kind: "user", clientMessageId: "original-racing-input" },
+    { kind: "assistant", text: "Verified assistant", done: true },
+  ]);
+  if (!empty) expect(app().chat.title).toBe("Live title");
+  expect(pages).toHaveLength(3);
+  if (withPrefix) {
+    expect(app().replayNote).toBe(empty ? "部分较早的记录无法核验，已显示可验证的内容。" : null);
+    await act(async () => { app().newSession(); });
+    await act(async () => { void app().selectSession(scope.sessionId); });
+    const late = pages[3]!;
+    expect(late.params).toMatchObject({ sessionId: scope.sessionId, history: {} });
+    await act(async () => {
+      app().newSession();
+      ws.onmessage?.({ data: JSON.stringify(response(late, 0, 3)) });
+    });
+    expect(app().chat.items).toEqual([]);
+  }
+}
+
+test.each(concurrentHubPages)("Hub merges concurrent page requests %s, replies %s, empty forward %s", async (requests, replies, empty) => {
+  await checkConcurrentHubPages(requests, replies, empty, false);
+});
+
+test.each(concurrentHubPages)("Hub retains the frozen prefix for requests %s, replies %s, empty forward %s", async (requests, replies, empty) => {
+  await checkConcurrentHubPages(requests, replies, empty, true);
+});
+
+test("a late Hub receipt for a previous workspace cannot restore over a new draft", async () => {
+  environment();
+  setApiProject(projectA);
+  globalThis.fetch = (async () => Response.json({ sessions: [] })) as typeof fetch;
+  const submits: SocketRequest[] = [];
+  Socket.respond = (request) => {
+    if (request.method === hubSubmit) {
+      submits.push(request);
+      return;
+    }
+    return hubInputResponse(request);
+  };
+  const old = await renderHook(() => useHubController({ hub: true }));
+  cleanups.push(() => old.unmount());
+  const oldSocket = Socket.instances[0]!;
+  await act(async () => {
+    oldSocket.readyState = 1;
+    oldSocket.onopen?.();
+    await flushMicrotasks();
+    old.result.current.setDraft("original workspace");
+  });
+  await act(async () => {
+    expect(old.result.current.send()).toBe(true);
+    await flushMicrotasks();
+  });
+  expect(oldSocket.url).toContain(`/p/${projectA}/ws`);
+  const [original] = submits;
+  const { channel: _channel, input: _input, ...key } = original!.params;
+  setApiProject(projectB);
+  const current = await renderHook(() => useHubController({ hub: true }));
+  cleanups.push(() => current.unmount());
+  const newSocket = Socket.instances[1]!;
+  await act(async () => {
+    newSocket.readyState = 1;
+    newSocket.onopen?.();
+    await flushMicrotasks();
+    current.result.current.newSession();
+  });
+  await act(async () => {
+    current.result.current.setDraft("new workspace");
+    oldSocket.onmessage?.({ data: JSON.stringify({
+      id: original!.id, result: { receipt: { ...key, status: "rejected", message: "old reply" } },
+    }) });
+    await flushMicrotasks();
+  });
+  expect(newSocket.url).toContain(`/p/${projectB}/ws`);
+  expect(current.result.current.draft).toBe("new workspace");
+  expect(current.result.current.chat.items).toEqual([]);
+  expect(current.result.current.error).toBe("");
+  expect(submits).toHaveLength(1);
+});
+
+type DetailReply = { running: boolean; truncated: boolean; text: string[] };
+async function runningLegacySession(options: { hold?: (count: number) => boolean } = {}) {
+  environment();
+  const session = {
+    sessionId: "running-legacy",
+    cwd: "/fixture",
+    startedAt: 1,
+    model: "fixture",
+    status: "active",
+    turnCount: 1,
+  };
+  const other = { ...session, sessionId: "other-session" };
+  globalThis.fetch = (async () => Response.json({ sessions: [session, other] })) as typeof fetch;
+  const state = {
+    details: 0,
+    reply: { running: true, truncated: true, text: ["saved step"] } as DetailReply,
+    held: [] as Array<{ id: number; reply: DetailReply }>,
+    fail: false,
+  };
+  const body = (id: number, reply: DetailReply) => ({
+    id,
+    result: {
+      type: "session_detail",
+      data: {
+        state: session,
+        transcript: [
+          { message: { role: "user", content: "question" } },
+          ...reply.text.map((content) => ({ message: { role: "assistant", content } })),
+        ],
+        running: reply.running,
+        streamCursor: { epoch: "hub-epoch", sequence: 5 },
+        ...(reply.running ? { liveStream: { events: [], truncated: reply.truncated } } : {}),
+      },
+    },
+  });
+  Socket.respond = ({ id, method, params }) => {
+    if (method === "serve/approval.snapshot") return { id, result: { approvals: [], leases: [] } };
+    if (params.type === "output_journal")
+      return { id, error: { code: -32602, message: "Unknown query type: output_journal" } };
+    if (params.type === "session_detail") {
+      state.details++;
+      if (state.fail) return { id, error: { code: -32000, message: "storage busy" } };
+      if (options.hold?.(state.details)) {
+        state.held.push({ id, reply: { ...state.reply } });
+        return;
+      }
+      return body(id, state.reply);
+    }
+    return { id, result: { type: "sessions", data: [] } };
+  };
+  const hook = await renderHook(() => useHubController({ hub: true }));
+  cleanups.push(() => hook.unmount());
+  const socket = Socket.instances[0]!;
+  const settle = async () => {
+    for (let index = 0; index < 8; index++) await flushMicrotasks();
+  };
+  await act(async () => {
+    socket.readyState = 1;
+    socket.onopen?.();
+    await settle();
+  });
+  const deliver = (message: unknown) => socket.onmessage?.({ data: JSON.stringify(message) });
+  return {
+    hook,
+    state,
+    settle,
+    app: () => hook.result.current,
+    assistantText: () =>
+      hook.result.current.chat.items
+        .filter((item) => item.kind === "assistant")
+        .map((item) => item.text)
+        .join("|"),
+    release: (index = 0) => {
+      const [held] = state.held.splice(index, 1);
+      deliver(body(held!.id, held!.reply));
+    },
+    live: (hubSequence: number, event: Record<string, unknown>, hubEpoch = "hub-epoch", sessionId = "running-legacy") =>
+      deliver({ method: "agent/streamEvent", params: { sessionId, hubEpoch, hubSequence, event } }),
+    status: (running: boolean, sessionId = "running-legacy") =>
+      deliver({ method: "serve/sessionStatus", params: { sessionId, running } }),
+  };
+}
+
+test("a running Hub Session answered durably shows the not-retained note and holds identity-less live output", async () => {
+  const f = await runningLegacySession();
+  await act(async () => {
+    await f.app().selectSession("running-legacy");
+  });
+  expect(f.state.details).toBeGreaterThan(0);
+  expect(f.app().replayNote).toContain("尚未保存的内容暂不可见");
+  expect(f.app().chat.run).toBe("running");
+  expect(f.assistantText()).toBe("saved step");
+  await act(async () => {
+    // Already covered by the snapshot cursor, from a different Hub epoch, or
+    // newer but without identity: none of them may be guessed into the record.
+    f.live(5, { type: "text_delta", text: "stale" });
+    f.live(6, { type: "text_delta", text: "fresh" });
+    f.live(7, { type: "text_delta", text: "foreign" }, "other-epoch");
+    // Stable identities still render once even when repeated.
+    f.live(8, { type: "session_user_message", text: "question", clientMessageId: "c-2" });
+    f.live(9, { type: "session_user_message", text: "question", clientMessageId: "c-2" });
+  });
+  expect(f.assistantText()).toBe("saved step");
+  expect(f.app().chat.items.filter((item) => item.kind === "user")).toHaveLength(2);
+  expect(f.app().replayNote).toContain("尚未保存的内容暂不可见");
+});
+
+test("a spectator re-reads the authoritative record once the run ends and clears the note", async () => {
+  const f = await runningLegacySession();
+  await act(async () => {
+    await f.app().selectSession("running-legacy");
+  });
+  const before = f.state.details;
+  f.state.reply = { running: false, truncated: false, text: ["saved step", "fresh tail"] };
+  await act(async () => {
+    f.status(false);
+    await f.settle();
+  });
+  expect(f.state.details).toBe(before + 1);
+  expect(f.assistantText()).toBe("saved step|fresh tail");
+  expect(f.app().replayNote).toBeNull();
+  expect(f.app().chat.run).not.toBe("running");
+  // A repeated terminal status after convergence does not reload again.
+  await act(async () => {
+    f.status(false);
+    await f.settle();
+  });
+  expect(f.state.details).toBe(before + 1);
+});
+
+test("a terminal status that crosses an in-flight snapshot triggers exactly one follow-up read", async () => {
+  const f = await runningLegacySession({ hold: (count) => count === 1 });
+  let selected!: Promise<unknown>;
+  await act(async () => {
+    selected = f.app().selectSession("running-legacy");
+    await f.settle();
+  });
+  expect(f.state.held).toHaveLength(1);
+  f.state.reply = { running: false, truncated: false, text: ["saved step", "fresh tail"] };
+  await act(async () => {
+    // The run finished while the (running, truncated) answer was on the wire.
+    f.status(false);
+    f.status(false);
+    await f.settle();
+  });
+  expect(f.state.details).toBe(1);
+  await act(async () => {
+    f.release();
+    await selected;
+    await f.settle();
+  });
+  expect(f.state.details).toBe(2);
+  expect(f.assistantText()).toBe("saved step|fresh tail");
+  expect(f.app().replayNote).toBeNull();
+});
+
+test("another Session's terminal status and a still-running re-read do not loop", async () => {
+  const f = await runningLegacySession();
+  await act(async () => {
+    await f.app().selectSession("running-legacy");
+  });
+  const before = f.state.details;
+  await act(async () => {
+    f.status(false, "other-session");
+    f.live(6, { type: "text_delta", text: "elsewhere" }, "hub-epoch", "other-session");
+    await f.settle();
+  });
+  expect(f.state.details).toBe(before);
+  expect(f.assistantText()).toBe("saved step");
+  // A stale terminal status whose re-read still reports a running follow-up:
+  // one read, the note stays, and no further reads are scheduled on their own.
+  await act(async () => {
+    f.status(false);
+    await f.settle();
+  });
+  expect(f.state.details).toBe(before + 1);
+  expect(f.app().replayNote).toContain("尚未保存的内容暂不可见");
+  await act(async () => {
+    await f.settle();
+  });
+  expect(f.state.details).toBe(before + 1);
+});
+
+test("a failed re-read after the run keeps saved content and retries on the next terminal status", async () => {
+  const f = await runningLegacySession();
+  await act(async () => {
+    await f.app().selectSession("running-legacy");
+  });
+  const before = f.state.details;
+  f.state.fail = true;
+  await act(async () => {
+    f.status(false);
+    await f.settle();
+  });
+  expect(f.state.details).toBe(before + 1);
+  expect(f.assistantText()).toBe("saved step");
+  f.state.fail = false;
+  f.state.reply = { running: false, truncated: false, text: ["saved step", "fresh tail"] };
+  await act(async () => {
+    f.status(false);
+    await f.settle();
+  });
+  expect(f.state.details).toBe(before + 2);
+  expect(f.assistantText()).toBe("saved step|fresh tail");
+  expect(f.app().replayNote).toBeNull();
+});
+
+test("identical Hub text sent twice uses two input IDs, each accepted once and never resubmitted", async () => {
+  environment();
+  globalThis.fetch = (async () => Response.json({ sessions: [] })) as typeof fetch;
+  const submitted: SocketRequest[] = [];
+  Socket.respond = (request) => {
+    const { id, method, params } = request;
+    if (method === hubSubmit) {
+      submitted.push(request);
+      const { input: _input, channel: _channel, ...key } = params;
+      return { id, result: { receipt: { ...key, status: "accepted", turnId: `turn-${submitted.length}` } } };
+    }
+    if (method === "agent/run") throw new Error("Hub input must not use the legacy run frame");
+    return hubInputResponse(request);
+  };
+  const hook = await renderHook(() => useHubController({ hub: true }));
+  cleanups.push(() => hook.unmount());
+  const socket = Socket.instances[0]!;
+  await act(async () => {
+    socket.readyState = 1;
+    socket.onopen?.();
+    await flushMicrotasks();
+  });
+  for (let round = 0; round < 2; round++) {
+    await act(async () => {
+      hook.result.current.setDraft("same words");
+    });
+    await act(async () => {
+      expect(hook.result.current.send()).toBe(true);
+      for (let index = 0; index < 6; index++) await flushMicrotasks();
+    });
+    expect(hook.result.current.uncertain).toBe(false);
+  }
+  expect(submitted).toHaveLength(2);
+  expect(submitted.map(({ params }) => (params.input as { task: string }).task)).toEqual([
+    "same words",
+    "same words",
+  ]);
+  const [a, b] = submitted.map(({ params }) => params);
+  expect(a.inputId).not.toBe(b.inputId);
+  expect(a.operationId).not.toBe(b.operationId);
+  expect(a.sessionId).toBe(b.sessionId);
+  const users = hook.result.current.chat.items.filter((item) => item.kind === "user");
+  expect(users.map((item) => item.clientMessageId)).toEqual([a.inputId, b.inputId]);
+  expect(hook.result.current.draft).toBe("");
 });

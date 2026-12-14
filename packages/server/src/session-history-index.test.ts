@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { createSessionIndex } from "./session-index.js";
 import { openStateStorage, type StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import { reconcileSessionIndex } from "./session-index-reconcile.js";
-import { listSessions } from "./sessions-service.js";
+import { listDiskSessions, listSessions } from "./sessions-service.js";
 
 test("history preserves flat files, directory precedence and private sessions across reconciliation and restart", async () => {
   const root = await mkdtemp(join(tmpdir(), "codeshell-history-index-"));
@@ -113,6 +113,59 @@ test("opening history finds the first SDK session published after its directory 
     expect((await catalog.history()).map((row) => row.title)).toEqual(["External SDK"]);
   } finally {
     await catalog.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("scoped catalog sees legacy state published after the directory was indexed", async () => {
+  const home = await mkdtemp(join(tmpdir(), "codeshell-catalog-late-"));
+  const root = join(home, "sessions");
+  const cwd = join(home, "project");
+  const old = join(root, "old-session");
+  const writeState = (file: string, title: string, at: number, directory = cwd) =>
+    writeFile(
+      file,
+      JSON.stringify({
+        title,
+        cwd: directory,
+        origin: "desktop",
+        parentSessionId: null,
+        startedAt: at,
+        runActivityAt: at,
+        status: "completed",
+      }),
+    );
+
+  try {
+    await mkdir(cwd);
+    await mkdir(old, { recursive: true });
+    await mkdir(join(root, "new-session"));
+    await mkdir(join(root, "other-session"));
+    await writeState(join(root, "new-session", "state.json"), "New work", 30);
+    await writeState(join(root, "other-session", "state.json"), "Outside scope", 40, home);
+    const catalog = createSessionIndex(root);
+    try {
+      const query = { limit: 10, orderBy: "activity", cwds: [cwd] } as const;
+      expect((await catalog.list(query)).sessions.map(({ id }) => id)).toEqual(["new-session"]);
+      // An external SDK publishes inside the existing directory, without a
+      // Desktop commit notification or another change to the watched root.
+      await writeState(join(old, "state.tmp"), "Old work", 20);
+      renameSync(join(old, "state.tmp"), join(old, "state.json"));
+      const page = await catalog.list(query);
+      expect(page).toEqual(await listDiskSessions(query, root));
+      expect(page.sessions.map(({ id, status }) => [id, status])).toEqual([
+        ["new-session", "completed"],
+        ["old-session", "completed"],
+      ]);
+      const first = await catalog.list({ ...query, limit: 1 });
+      expect(first.sessions.map(({ id }) => id)).toEqual(["new-session"]);
+      expect(first.nextCursor).toBeTruthy();
+      const second = await catalog.list({ ...query, limit: 1, cursor: first.nextCursor! });
+      expect(second.sessions.map(({ id }) => id)).toEqual(["old-session"]);
+    } finally {
+      await catalog.close();
+    }
+  } finally {
     await rm(home, { recursive: true, force: true });
   }
 });

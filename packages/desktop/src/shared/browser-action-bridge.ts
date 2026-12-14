@@ -18,7 +18,6 @@ export function browserActionBridge(
       : (takeoverId, timeoutMs, cancelTakeover) =>
           call({ action: "takeoverStatus", takeoverId, timeoutMs, cancelTakeover }),
     resumeControl: () => call({ action: "resumeControl" }),
-    requestPanelAccess: () => call({ action: "requestPanelAccess" }),
     inspect: (inspect) => call({ action: "inspect", inspect }),
     snapshot: () => call({ action: "snapshot" }),
     click: (ref, downloadId) => call({ action: "click", ref, ...(downloadId && { downloadId }) }),

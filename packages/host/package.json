@@ -10,9 +10,25 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./session-v2": {
+      "types": "./dist/index.session-v2.d.ts",
+      "import": "./dist/index.session-v2.js"
+    },
     "./session-files": {
       "types": "./dist/index.session-files.d.ts",
       "import": "./dist/index.session-files.js"
+    },
+    "./workspace-files": {
+      "types": "./dist/index.workspace-files.d.ts",
+      "import": "./dist/index.workspace-files.js"
+    },
+    "./external-rooms": {
+      "types": "./dist/index.external-rooms.d.ts",
+      "import": "./dist/index.external-rooms.js"
+    },
+    "./external-rooms/history": {
+      "types": "./dist/index.external-room-history.d.ts",
+      "import": "./dist/index.external-room-history.js"
     }
   },
   "files": [

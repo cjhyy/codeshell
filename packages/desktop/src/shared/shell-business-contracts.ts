@@ -41,6 +41,32 @@ type Operation<F extends (...args: any[]) => Promise<unknown>> = {
 /** Private calls from authenticated Electron adapters. These methods are never
  * registered on a renderer port or exposed by the window preload. */
 export interface ShellBusinessOperations extends CookieFileOperations, AgentDefinitionChanges, MimiAttentionOperations, GoalRecoveryOperations, ProjectMigrationOperations, MimiReplyOperations, MimiChatOperations, MimiProjectionOperations, MimiFollowUpOperations, MarketplaceOperations, PluginPackageOperations, GitOperations, PendingApprovalOperations, LabFileOperations, ConfiguredMcpProbe, RoomHistoryOperations, SkillOperations, MediaProtocolOperations, AttachmentOperations, WechatLoginOperations, ActivityOperations, NativeCcRoomReads, MemoryOperations, PrivateMemoryReads, ProjectRegistryOperations, CatalogEdits, ProfileLibraryOperations {
+  "mobile/sessionV2Host": { input: undefined; result: string };
+  "mobile/sessionV2Read": {
+    input: {
+      deviceId: string;
+      method: import("@cjhyy/code-shell-core/session-v2").SessionV2Method;
+      params: unknown;
+      draft?: import("../main/desktop-host/session-v2-methods.js").MobileDraftRoot;
+    };
+    result: import("@cjhyy/code-shell-core/session-v2").MobileSessionReadReply;
+  };
+  "mobile/sessionV2Reserve": {
+    input: { deviceId: string; params: unknown; draft?: import("../main/desktop-host/session-v2-methods.js").MobileDraftRoot };
+    result: import("../main/desktop-host/session-v2-methods.js").MobileInputAdmission;
+  };
+  "mobile/sessionV2Reject": {
+    input: [import("@cjhyy/code-shell-core/session-v2").SessionInputKey, string, string];
+    result: void;
+  };
+  "mobile/sessionAttachment": {
+    input: {
+      deviceId: string;
+      params: import("@cjhyy/code-shell-core/session-v2").SessionAttachmentParams;
+    };
+    result: import("@cjhyy/code-shell-host/session-v2").SessionAttachmentRead;
+  };
+  "mobile/sessionV2Registered": { input: string[]; result: string[] };
   "approvalLog/append": ApprovalLogOperations["approvalLog/append"];
   "approvalLog/list": ApprovalLogOperations["approvalLog/list"];
   "approvalLog/importLegacy": ApprovalLogOperations["approvalLog/importLegacy"];
@@ -93,7 +119,22 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
     input: { searchPath: string };
     result: ExternalRuntimeModelKind[];
   };
-  "external-runtime/models": { input: { searchPath: string }; result: ExternalRuntimeModelEntry[] };
+  "external-runtime/settings": {
+    input: import("./runtime-settings.js").RuntimeSettingsRequest;
+    result: import("./runtime-settings.js").RuntimeSettingsSnapshot;
+  };
+  "external-runtime/models": {
+    input: {
+      searchPath: string;
+      refresh?: boolean;
+      includeLocal?: boolean;
+      modelKey?: string;
+      workspaceCwd?: string;
+      discoverInWorkspace?: boolean;
+      presentationOnly?: boolean;
+    };
+    result: ExternalRuntimeModelEntry[];
+  };
   "panels/taskModels": { input: { cwd: string; trustedAtDispatch: boolean }; result: import("@cjhyy/code-shell-server/panels").PanelAgentTaskModelCatalog };
   "transcripts/mobileInput": {
     input: { sessionId: string; clientMessageId: string; sentAt: number; contentStamp: string };

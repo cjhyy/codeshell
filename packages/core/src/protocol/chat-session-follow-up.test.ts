@@ -1,6 +1,35 @@
 import { createFakeEngine } from "../testing/create-fake-engine.js";
 import { expect, test } from "bun:test";
 import { ChatSession, type TurnOpts } from "./chat-session.js";
+import type { EngineRunOptions } from "../engine/run-types.js";
+
+test("forwards an explicit none once and reads the saved choice on the follow-up", async () => {
+  const options: (EngineRunOptions | undefined)[] = [];
+  const engine = createFakeEngine({
+    async run(_task: string, opts?: EngineRunOptions) {
+      options.push(opts);
+      return {
+        text: "done",
+        reason: "completed",
+        sessionId: "choice-follow-up",
+        turnCount: 1,
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      };
+    },
+  });
+  const session = new ChatSession({ id: "choice-follow-up", engine });
+  const running = session.enqueueTurn("first", {
+    workspaceProfile: "legacy-pin",
+    profileChoice: { kind: "none" },
+  });
+  const followUp = session.captureFollowUpOptions();
+  expect(followUp.workspaceProfile).toBeUndefined();
+  expect(followUp.profileChoice).toBeUndefined();
+  await running;
+  await session.enqueueTurn("second", followUp);
+  expect(options.map((opts) => opts?.profileChoice)).toEqual([{ kind: "none" }, undefined]);
+  expect(options[1]?.workspaceProfile).toBeUndefined();
+});
 
 
 test("follow-up options preserve turn authority without replaying one-time input or goal state", async () => {

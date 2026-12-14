@@ -184,9 +184,22 @@ describe("Mimi settings › 记忆 › Focus 与日报", () => {
     expect(parts().model.options.at(-1)).toEqual({
       value: "removed",
       label: "removed（当前不可用）",
+      disabled: true,
     });
     expect(text(find(container, "data-focus-organize-missing")[0])).toContain("整理和周报会失败");
     expect(fake.writes).toEqual([]);
+  });
+
+  test("a malformed key remains unavailable until the owner clears it", async () => {
+    const fake = settingsFake({ modelKey: "claude-code/sonnet ", time: "19:15" });
+    const { container, parts } = await mount(fake);
+    const item = parts().model.options.find(({ value }) => value === parts().model.value);
+    expect(item?.disabled).toBe(true);
+    expect(text(find(container, "data-focus-organize-missing")[0])).toContain("整理和周报会失败");
+    await settle(() => parts().model.onChange(""));
+    expect(fake.writes).toEqual([{ modelKey: null }]);
+    expect(fake.stored()).toEqual({ time: "19:15" });
+    expect(parts().model.value).toBe("");
   });
 
   test("a failed write puts the switch back and says why", async () => {

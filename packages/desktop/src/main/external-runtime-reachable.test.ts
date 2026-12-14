@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { isFeatureEnabled, resolveFeatureFlags } from "@cjhyy/code-shell-core/extension";
 import { availableExternalRuntimes } from "./external-runtime-availability.js";
-import { externalRuntimeModelEntries } from "../shared/external-runtime-models.js";
+import { externalRuntimeModelEntries } from "../main/__fixtures__/external-runtime-models.js";
 
 /** A PATH containing both runtime binaries. */
 function pathWithBoth(): { path: string; cleanup: () => void } {

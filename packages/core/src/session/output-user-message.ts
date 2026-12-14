@@ -1,3 +1,4 @@
+import { parseHistoryAttachmentInput } from "./history-attachments.js";
 import type { StreamEvent, TranscriptEvent } from "../types.js";
 import { byteLengthFromBase64 } from "../utils/base64.js";
 import { attachmentReferenceDisplay, splitAttachmentReferences } from "./attachment-references.js";
@@ -18,6 +19,9 @@ export function outputUserMessage(
     authority === "agent" ||
     authority === "system" ||
     authority === "policy";
+  const historyAttachments = hidden
+    ? undefined
+    : parseHistoryAttachmentInput(message.historyAttachments);
   const content =
     typeof message.content === "string"
       ? message.content
@@ -67,6 +71,7 @@ export function outputUserMessage(
     authority === "policy"
       ? { authority }
       : {}),
+    ...(historyAttachments ? { historyAttachments } : {}),
     ...(references ? { attachments: references.map(attachmentReferenceDisplay) } : {}),
     ...(!hidden && projection
       ? {

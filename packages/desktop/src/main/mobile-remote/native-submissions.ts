@@ -6,13 +6,13 @@ import { StringDecoder } from "node:string_decoder";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 import type {
   DispatchMobileChatTurnResult,
-  MobileClientEvent,
+  MobileSessionInputFields,
   PermissionMode,
 } from "@cjhyy/code-shell-server/mobile-remote";
 import type { MobileExternalRuntimeCommands } from "./external-runtime-commands.js";
 import { assertDesktopSessionId } from "../session-validation.js";
 
-type Send = Extract<MobileClientEvent, { type: "chat.send" }>;
+type Send = MobileSessionInputFields & { clientMessageId?: string };
 type Authority = Awaited<ReturnType<MobileExternalRuntimeCommands["authorizeNative"]>>;
 type Entry = { fingerprint: string; stamp: string; result?: DispatchMobileChatTurnResult };
 

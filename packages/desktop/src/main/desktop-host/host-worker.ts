@@ -1,3 +1,4 @@
+import type { SessionV2Registration } from "@cjhyy/code-shell-host/session-v2";
 import { basename } from "node:path";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import { isRootMigrationReply } from "../../shared/project-migration.js";
@@ -15,7 +16,7 @@ import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { isDesktopAgentMethod } from "../../shared/desktop-agent-methods.js";
 import type { HostOutput } from "./host-output.js";
 import type { OutputPublication } from "./stored-output.js";
-import { WorkerBridgeCore } from "@cjhyy/code-shell-server/worker";
+import { WorkerBridgeCore, type WorkerRpcOutcome } from "@cjhyy/code-shell-server/worker";
 import { parseWorkerLine, type ParsedWorkerLine } from "../worker-line.js";
 import type { WorkerCommand, WorkerNotice, WorkerPort } from "./worker-wire.js";
 
@@ -39,6 +40,11 @@ export function bindHostWorker(
   launch: { execPath: string; entryPath: string },
   observers: {
     output?: HostOutput;
+    sessionRegistration?: {
+      register(receipt: SessionV2Registration): Promise<boolean | null>;
+      recover(scope: Omit<SessionV2Registration, "createdAt">): Promise<boolean | null>;
+      failed(error: unknown): void;
+    };
     historyFence?: OutputHistoryFence;
     observeMobileRun?: DesktopHostServer["observeMobileRun"];
     runOperations?: HostRunOperations;
@@ -59,6 +65,11 @@ export function bindHostWorker(
     number,
     { finish(value: WorkbenchAdmission): void; fail(error: Error): void }
   >();
+  const workbenchRuns = new Map<string | number, {
+    sessionId: string;
+    projectId: string;
+    registration?: Promise<boolean | null>;
+  }>();
   let audiences: OutputAudiences = { windows: [] };
   let allDeltas = false;
   let deltaSessions = new Set<string>();
@@ -429,15 +440,41 @@ export function bindHostWorker(
       beforeDispatch();
       if (!active || generation !== admission.generation || !core.canSend())
         throw new Error("Worker generation changed");
-      const outcome = await core.request(request.method, JSON.parse(normalized.outLine).params, {
-        id: admission.id,
-        timeoutMs: request.method === "agent/run" ? 0 : 30_000,
-        failFast: true,
-        settleOnExit: true,
-        consume: true,
-        meta: { origin: "renderer", producer: "agent:msg" },
-      });
-      await observers.output?.drain();
+      // Main's resolved project also covers confirmed sessions reopened from disk.
+      const { sessionId, resolvedProjectId } = normalized;
+      const registration =
+        request.method === "agent/run" && sessionId && resolvedProjectId
+          ? { sessionId, projectId: resolvedProjectId }
+          : undefined;
+      if (registration) workbenchRuns.set(admission.id, registration);
+      let outcome: WorkerRpcOutcome;
+      try {
+        const params = JSON.parse(normalized.outLine).params;
+        if (registration && normalized.tentative) params.captureSessionV2Creation = true;
+        outcome = await core.request(request.method, params, {
+          id: admission.id,
+          timeoutMs: request.method === "agent/run" ? 0 : 30_000,
+          failFast: true,
+          settleOnExit: true,
+          consume: true,
+          meta: { origin: "renderer", producer: "agent:msg" },
+        });
+        await observers.output?.drain();
+        const admitted = workbenchRuns.get(admission.id);
+        if (admitted && observers.sessionRegistration && !(await admitted.registration)) {
+          try {
+            await observers.sessionRegistration.recover({
+              sessionId: admitted.sessionId,
+              projectId: admitted.projectId,
+            });
+          } catch (error) {
+            observers.sessionRegistration.failed(error);
+          }
+        }
+      } finally {
+        if (registration && workbenchRuns.get(admission.id) === registration)
+          workbenchRuns.delete(admission.id);
+      }
       const error =
         outcome.status === "error"
           ? outcome.error
@@ -466,6 +503,19 @@ export function bindHostWorker(
         });
       return outcome.status === "result" ? (outcome.result ?? null) : null;
     },
+    observeSessionCreation(frame: OutputPublication) {
+      const { requestId, envelope } = frame;
+      const admitted = requestId === undefined ? undefined : workbenchRuns.get(requestId);
+      if (!admitted || admitted.registration || admitted.sessionId !== envelope.sessionId ||
+          !observers.sessionRegistration) return;
+      const receipt = sessionV2Registration(frame, admitted.projectId);
+      if (!receipt) return;
+      const { register, failed } = observers.sessionRegistration;
+      admitted.registration = register(receipt).catch((error) => {
+        failed(error);
+        return false;
+      });
+    },
     pauseOutput: (paused: boolean) => core.pauseOutput(paused),
     publish(frames: OutputPublication[]) {
       const deliveries = routeAudienceOutput(frames, audiences);
@@ -478,4 +528,26 @@ export function bindHostWorker(
       if (observed.length) post({ type: "frames", frames: observed });
     },
   };
+}
+
+/** The existing trusted worker stream supplies the creation receipt. Session
+ * registration is never a renderer request or a side effect of listing. */
+export function sessionV2Registration(
+  frame: OutputPublication,
+  projectId: string | undefined,
+): SessionV2Registration | undefined {
+  const { origin, envelope } = frame;
+  const event = envelope.event as Record<string, unknown> | undefined;
+  if (
+    origin !== "worker" ||
+    !projectId ||
+    event?.type !== "session_started" ||
+    event.agentId !== undefined ||
+    event.sessionId !== envelope.sessionId ||
+    typeof event.outputCursor !== "string" ||
+    typeof event.createdSessionAt !== "number" ||
+    !Number.isSafeInteger(event.createdSessionAt)
+  )
+    return undefined;
+  return { sessionId: envelope.sessionId, projectId, createdAt: event.createdSessionAt };
 }

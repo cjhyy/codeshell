@@ -3,7 +3,8 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../src/test-utils/renderHook.js";
-import { initialChatState } from "../src/lib/streamReducer.js";
+import { initialChatState, reduceStream } from "../src/lib/streamReducer.js";
+import { roomHistoryToEvents } from "../src/lib/messageMappers.js";
 import type { RemoteApp } from "../src/hooks/useRemoteApp.js";
 import { useDesktopController } from "./DesktopApp.js";
 import { getApiWorkspace } from "./api-context.js";
@@ -1531,6 +1532,45 @@ function textOf(node: any): string {
   if (node.nodeType === 3) return node.nodeValue ?? node.textContent ?? "";
   return node.childNodes?.length ? node.childNodes.map(textOf).join("") : (node.textContent ?? "");
 }
+
+test("CLI room status is a standalone info line between the reply and a real error", async () => {
+  ensureMiniDom();
+  const previous = Object.getOwnPropertyDescriptor(window, "matchMedia");
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: () => ({ matches: true }),
+  });
+  browserRestores.push(() =>
+    previous
+      ? Object.defineProperty(window, "matchMedia", previous)
+      : Reflect.deleteProperty(window, "matchMedia"),
+  );
+  const chat = roomHistoryToEvents([
+    { seq: 1, from: "agent", type: "text", text: "已有回复" },
+    { seq: 2, from: "system", type: "status", text: "等待后台任务" },
+    { seq: 3, from: "system", type: "error", text: "真实错误" },
+  ]).reduce(reduceStream, initialChatState());
+  const room = {
+    id: "cli",
+    cwd: "/repo",
+    kind: "claude-code" as const,
+    name: "CLI",
+    open: true,
+    permissionMode: "default" as const,
+    createdAt: 1,
+    lastActiveAt: 1,
+  };
+  const app = remoteApp({ activeRoomId: room.id, activeRoom: room, chat });
+  const hook = await renderHook(() => useDesktopController(app, undefined, noop));
+  try {
+    const markup = renderToStaticMarkup(<Workbench controller={hook.result.current} />);
+    expect(markup).toMatch(
+      /已有回复.*class="msg info">等待后台任务<.*class="msg error">真实错误</s,
+    );
+  } finally {
+    await hook.unmount();
+  }
+});
 
 test("CLI room permission picker explains the next turn and retains the Host-confirmed mode", () => {
   const room = {

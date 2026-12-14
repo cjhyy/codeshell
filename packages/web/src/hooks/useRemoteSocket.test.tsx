@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { act } from "react";
+import type { MobileTurnQueueState } from "@cjhyy/code-shell-core";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { useRemoteSocket, type ResyncReason } from "./useRemoteSocket";
+import { invokeRoomQueueControl } from "./roomQueueControl";
 import { accountRelayRecoveryPage } from "../lib/accountRelayBootstrap";
 import {
   AccountRelaySessionExpired,
@@ -360,8 +362,26 @@ describe("useRemoteSocket resync", () => {
     }) as typeof fetch;
     const resync: ResyncReason[] = [];
     const statuses: string[] = [];
+    const receipts: Array<[string, number, string?]> = [];
+    const raw: unknown[] = [];
+    const target = { kind: "room", roomId: "a" } as const;
+    const roomB = { kind: "room", roomId: "b" } as const;
+    const queue = (epoch: string, revision: number): MobileTurnQueueState => ({
+      target, epoch, revision, entries: [],
+    });
+    const one = queue("old", 8);
+    const two = queue("new", 2);
+    const publish = (state: MobileTurnQueueState) => ({ type: "queue.state", ...state });
     const hook = await renderHook(() => {
-      const socket = useRemoteSocket({ onResyncNeeded: (reason) => resync.push(reason) });
+      const socket = useRemoteSocket({
+        onResyncNeeded: (reason) => resync.push(reason),
+        onServerEvent: (event, generation) => {
+          receipts.push(event.type === "queue.state"
+            ? [event.type, generation, event.epoch]
+            : [event.type, generation]);
+        },
+        onRawLine: (line) => raw.push(line),
+      });
       statuses.push(socket.status);
       return socket;
     });
@@ -369,10 +389,21 @@ describe("useRemoteSocket resync", () => {
       const old = FakeWebSocket.instances[0]!;
       await act(async () => {
         old.open();
+        old.message(publish(queue("unauthenticated", 100)));
         old.message({ type: "auth.ok" });
+        old.message(publish(one));
         await flushMicrotasks();
       });
       const generation = hook.result.current.connectionGeneration;
+      expect(receipts).toEqual([["auth.ok", generation], ["queue.state", generation, "old"]]);
+      const click = (state: MobileTurnQueueState, next: MobileTurnQueueState["target"] = target) =>
+        invokeRoomQueueControl(state, { type: "queue.resume" }, () => {
+          hook.result.current.send({ type: "queue.resume", target: next });
+          hook.result.current.send({ type: "queue.resume", target: next });
+        });
+      const queued = (socket: FakeWebSocket) =>
+        socket.sent.map((line) => JSON.parse(line)).filter((event) => event.type === "queue.resume");
+      const lateOldFrame = old.onmessage!;
       expect(hook.result.current.send({ type: "chat.send", text: "one request" }, generation)).toBe(
         true,
       );
@@ -398,6 +429,8 @@ describe("useRemoteSocket resync", () => {
         current.open();
         // Replacement output before authentication is never surfaced.
         current.message({ type: "session.list.ok", sessions: [] });
+        current.message(publish(queue("premature", 99)));
+        current.message({ method: "agent/streamEvent", params: { premature: true } });
         await flushMicrotasks();
       });
       expect(hook.result.current.status).toBe("online");
@@ -406,6 +439,12 @@ describe("useRemoteSocket resync", () => {
       expect(old.sent.map((line) => JSON.parse(line).type)).toContain("session.list");
       await act(async () => {
         current.message({ type: "auth.ok" });
+        expect(click(one)).toBe(false);
+        lateOldFrame({ data: JSON.stringify(publish(queue("late-old-socket", 99))) });
+        current.message(publish(two));
+        current.message(publish(queue("new", 1)));
+        current.message({ type: "session.list.ok", sessions: [] });
+        current.message({ method: "agent/streamEvent", params: { current: true } });
         await flushMicrotasks();
       });
       expect(old.readyState).toBe(FakeWebSocket.CLOSED);
@@ -421,6 +460,19 @@ describe("useRemoteSocket resync", () => {
           .filter((event) => event.type === "chat.send"),
       ).toEqual([{ type: "chat.send", text: "one request" }]);
       expect(current.sent.map((line) => JSON.parse(line).type)).toEqual(["auth.device"]);
+      expect(receipts).toEqual([
+        ["auth.ok", generation],
+        ["queue.state", generation, "old"],
+        ["auth.ok", generation + 1],
+        ["queue.state", generation + 1, "new"],
+        ["session.list.ok", generation + 1],
+      ]);
+      expect(raw).toEqual([{ method: "agent/streamEvent", params: { current: true } }]);
+      expect(click(one)).toBe(false);
+      expect(click(two, roomB)).toBe(false);
+      expect(click(two)).toBe(true);
+      expect(queued(old)).toEqual([]);
+      expect(queued(current)).toEqual([{ type: "queue.resume", target }]);
       // Only the first connection is an "online" resync; the swap is a handoff.
       expect(resync.filter((reason) => reason === "online")).toHaveLength(1);
       expect(resync.at(-1)).toBe("handoff");

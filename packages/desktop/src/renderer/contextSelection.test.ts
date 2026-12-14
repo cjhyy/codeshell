@@ -264,6 +264,22 @@ describe("MessageStream context selection", () => {
     ).toEqual({ status: "failed" });
   });
 
+  it("excludes this submission's echo or replay while preserving distinct same-text history", () => {
+    const echo: Message = { kind: "user", id: "echo", clientMessageId: "current", text: "repeat" };
+    expect(buildExternalRuntimeHandoff([echo], "current")).toBeUndefined();
+    const context = buildExternalRuntimeHandoff(
+      [
+        { kind: "user", id: "older", clientMessageId: "prior", text: "repeat" },
+        { kind: "system", id: "note", text: "required context" },
+        echo,
+        { ...echo, id: "replayed" },
+      ],
+      "current",
+    );
+    expect(context?.match(/USER: repeat/g)).toHaveLength(1);
+    expect(context).toContain("SYSTEM NOTE: required context");
+  });
+
   it("hands a forwarded session's summary to the external runtime ahead of the tail", () => {
     const card: Message = {
       kind: "context_boundary",

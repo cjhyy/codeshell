@@ -172,6 +172,23 @@ describe("ExternalRuntimeApprovals", () => {
     expect(approvals.settleForSession("selected", requestId, { approved: true }, 1)).toBe(false);
   });
 
+  test("Host transport can distinguish a missing answer from explicit denial", async () => {
+    const { window, sent } = fakeWindow(1);
+    const approvals = new ExternalRuntimeApprovals({
+      approvalLog: noLog,
+      windows: () => [window] as never,
+      timeoutMs: 5,
+    });
+    const pending = approvals.request("selected", { ...request, reportFailure: true });
+    expect((sent[0]!.payload as { request: object }).request).not.toHaveProperty("reportFailure");
+    await expect(pending).resolves.toMatchObject({ approved: false, failure: "timed_out" });
+
+    const denied = approvals.request("selected", { ...request, reportFailure: true });
+    const requestId = (sent[2]!.payload as { requestId: string }).requestId;
+    approvals.settleForSession("selected", requestId, { approved: false }, 1);
+    await expect(denied).resolves.toEqual({ approved: false });
+  });
+
   test("parses only the bounded renderer decision fields", () => {
     expect(
       parseExternalApprovalDecision({

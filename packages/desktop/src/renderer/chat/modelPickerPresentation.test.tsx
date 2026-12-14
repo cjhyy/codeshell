@@ -4,6 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { ModelPill, type ModelOption } from "./ModelPill";
 import { groupModelOptions } from "./modelPickerPresentation";
+import type { WorkspaceVersionRequest, WorkspaceVersionResult } from "../../shared/workspace-runtime-version";
+import { WorkspaceRuntimeVersionControls } from "./WorkspaceRuntimeVersionControls";
 
 describe("model picker presentation groups", () => {
   test("keeps first-seen provider order and each provider's original model objects", () => {
@@ -82,6 +84,7 @@ function props(node: Element): Record<string, any> {
 describe("model picker grouped keyboard navigation", () => {
   let root: Root;
   let container: HTMLElement;
+  let bridgeBefore: PropertyDescriptor | undefined;
   let storageBefore: PropertyDescriptor | undefined;
   let elementPrototype: object;
   const windowBefore = new Map<string, PropertyDescriptor | undefined>();
@@ -96,6 +99,7 @@ describe("model picker grouped keyboard navigation", () => {
 
   beforeEach(() => {
     ensureMiniDom();
+    bridgeBefore = Object.getOwnPropertyDescriptor(window, "codeshell");
     storageBefore = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
     Object.defineProperty(globalThis, "localStorage", {
       configurable: true,
@@ -127,6 +131,8 @@ describe("model picker grouped keyboard navigation", () => {
       await flushMicrotasks();
     });
     document.body.removeChild(container);
+    if (bridgeBefore) Object.defineProperty(window, "codeshell", bridgeBefore);
+    else Reflect.deleteProperty(window, "codeshell");
     if (storageBefore) Object.defineProperty(globalThis, "localStorage", storageBefore);
     else Reflect.deleteProperty(globalThis, "localStorage");
     for (const [key, descriptor] of windowBefore) {
@@ -141,13 +147,18 @@ describe("model picker grouped keyboard navigation", () => {
     layoutBefore.clear();
   });
 
-  const render = async (activeKey: string | null) => {
+  const render = async (
+    activeKey: string | null,
+    onSelect: React.ComponentProps<typeof ModelPill>["onSelect"] = (option) => {
+      selected.push(option);
+    },
+  ) => {
     await act(async () => {
       root.render(
         <ModelPill
           activeKey={activeKey}
           options={options}
-          onSelect={(option) => selected.push(option)}
+          onSelect={onSelect}
           portal={false}
         />,
       );
@@ -186,6 +197,48 @@ describe("model picker grouped keyboard navigation", () => {
     });
   };
 
+  test("a blank picker separates a version check from selection and discards a closed visit", async () => {
+    const requests: WorkspaceVersionRequest[] = [];
+    const first = Promise.withResolvers<WorkspaceVersionResult>();
+    Object.defineProperty(window, "codeshell", { configurable: true, value: {
+      externalRuntime: { workspaceVersion: async (request: WorkspaceVersionRequest) => {
+        requests.push(request);
+        if (request.action === "list") return [{
+          token: "projectId" in request.target ? request.target.projectId : request.target.sessionId,
+          label: "Fixture", minimumVersion: "0.190.0",
+        }];
+        return request.action === "check" ? first.promise : null;
+      } },
+    } });
+    const workspaceA = { projectId: "a" };
+    const workspaceB = { projectId: "b" };
+    const visit = async (target: typeof workspaceA, key: string) => act(async () => {
+      root.render(<ModelPill activeKey={null} options={[]} portal={false} onSelect={(opt) => { selected.push(opt); }}
+        menuActions={<WorkspaceRuntimeVersionControls key={key} target={target} />} />);
+      await flushMicrotasks();
+    });
+    const action = () => descendants(container).find((node) => String(props(node)["aria-label"]).includes(" · Fixture"))!;
+    await visit(workspaceA, "first visit");
+    await open();
+    expect(optionNodes()).toHaveLength(0);
+    expect(requests).toEqual([{ action: "list", target: workspaceA }]);
+    await click(action());
+    const started = requests[1];
+    expect(started).toMatchObject({ action: "check", target: workspaceA, token: "a" });
+    if (started.action !== "check") throw Error("Version check did not start");
+    await visit(workspaceB, "second visit");
+    await visit(workspaceA, "third visit");
+    await act(async () => first.resolve({ status: "eligible", version: "0.200.0" }));
+    expect(requests.slice(2)).toEqual([
+      { action: "cancel", requestId: started.requestId },
+      { action: "list", target: workspaceB },
+      { action: "list", target: workspaceA },
+    ]);
+    expect(optionNodes()).toHaveLength(0);
+    expect(container.textContent).not.toContain("0.200.0");
+    expect(selected).toEqual([]);
+  });
+
   test("Arrow and Home/End follow grouped display order for an interleaved catalog", async () => {
     await render("a-one");
     await open();
@@ -214,6 +267,24 @@ describe("model picker grouped keyboard navigation", () => {
     await press("ArrowUp");
     expect(focused()).toBe("b-one");
     expect(selected).toHaveLength(0);
+  });
+
+  test("Escape aborts an unfinished selection and a late result does not close a reopened menu", async () => {
+    const reply = Promise.withResolvers<boolean>();
+    let pending: AbortSignal | undefined;
+    await render("a-one", (_option, signal) => {
+      pending = signal;
+      return reply.promise;
+    });
+    await open();
+    await click(optionNodes()[1]);
+    expect(pending?.aborted).toBe(false);
+    expect(props(optionNodes()[1])["aria-busy"]).toBe(true);
+    await press("Escape");
+    expect(pending?.aborted).toBe(true);
+    await open();
+    await act(async () => reply.resolve(true));
+    expect(optionNodes()).toHaveLength(4);
   });
 
   test("equal model labels retain distinct selected keys and select the exact source object", async () => {

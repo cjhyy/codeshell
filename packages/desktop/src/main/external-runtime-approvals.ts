@@ -17,6 +17,7 @@
  */
 import type { BrowserWindow } from "electron";
 import { randomUUID } from "node:crypto";
+import { validStructuredQuestionAnswer } from "../shared/structured-question-answer.js";
 import { dlog } from "./desktop-logger.js";
 import {
   approvalLogEntry,
@@ -33,6 +34,8 @@ import {
 export interface ExternalApprovalRequest {
   toolName: string;
   riskLevel?: "low" | "medium" | "high";
+  /** Private Host requester wants withdrawal and delivery failures as typed outcomes. */
+  reportFailure?: true;
   [key: string]: unknown;
 }
 
@@ -56,6 +59,7 @@ export function askUserApprovalRequest(question: string, options?: Record<string
 
 export interface ExternalApprovalDecision {
   approved: boolean;
+  failure?: "cancelled" | "timed_out" | "unavailable";
   reason?: string;
   /**
    * Main's own wording for the model when the person gave no reason (Mimi's IM
@@ -155,12 +159,15 @@ const LOG_RUNTIMES: Readonly<Record<string, ApprovalLogRuntime>> = Object.freeze
 interface Pending {
   sessionId: string;
   request: ExternalApprovalRequest;
+  reportFailure?: true;
   runtime?: ExternalApprovalRuntime;
   targetWebContentsId: number;
   createdAt: number;
   expiresAt: number;
   resolve: (decision: ExternalApprovalDecision) => void;
   timer: ReturnType<typeof setTimeout>;
+  signal?: AbortSignal;
+  withdraw(): void;
 }
 
 /**
@@ -184,13 +191,17 @@ export function settleWindowDecision(
   senderWebContentsId: number,
 ): boolean {
   const requestId = typeof payload?.requestId === "string" ? payload.requestId : "";
+  const decision = parseExternalApprovalDecision(payload);
   return (
     !!requestId &&
     !!approvals?.settle(
       requestId,
-      parseExternalApprovalDecision(payload),
+      decision,
       senderWebContentsId,
       payload?.manual === true ? { kind: "desktop" } : undefined,
+      decision.answer === undefined && typeof payload?.answer === "string"
+        ? payload.answer
+        : undefined,
     )
   );
 }
@@ -243,7 +254,7 @@ export class ExternalRuntimeApprovals {
    */
   request(
     sessionId: string,
-    request: ExternalApprovalRequest,
+    { reportFailure, ...request }: ExternalApprovalRequest,
     /**
      * `signal`: abort withdraws the prompt (its asker, a delegated worker, ended).
      * `runtime`: the runtime start that asked, named in the approval log.
@@ -251,12 +262,19 @@ export class ExternalRuntimeApprovals {
     options?: { signal?: AbortSignal; runtime?: ExternalApprovalRuntime },
   ): Promise<ExternalApprovalDecision> {
     const signal = options?.signal;
-    if (signal?.aborted) return Promise.resolve({ approved: false, reason: WITHDRAWN_REASON });
+    const withdrawn: ExternalApprovalDecision = {
+      approved: false,
+      reason: WITHDRAWN_REASON,
+      ...(reportFailure && { failure: "cancelled" as const }),
+    };
+    if (signal?.aborted) return Promise.resolve(withdrawn);
     const target = this.resolveTarget(sessionId);
+    if (signal?.aborted) return Promise.resolve(withdrawn);
     if (!target) {
       dlog("external-runtime", "approval.no_window", { sessionId, tool: request.toolName });
       return Promise.resolve({
         approved: false,
+        ...(reportFailure && { failure: "unavailable" as const }),
         reason:
           "This session has no window that can show an approval prompt, so the " +
           "call was refused rather than auto-approved.",
@@ -268,6 +286,8 @@ export class ExternalRuntimeApprovals {
     const requestId = `${EXTERNAL_APPROVAL_ID_PREFIX}${randomUUID()}`;
     const timeoutMs = this.deps.timeoutMs ?? APPROVAL_TIMEOUT_MS;
     const createdAt = this.deps.now?.() ?? Date.now();
+    const targetWebContentsId = target.webContents.id;
+    if (signal?.aborted) return Promise.resolve(withdrawn);
     return new Promise<ExternalApprovalDecision>((resolve) => {
       const timer = setTimeout(() => {
         if (!this.finish(requestId, { approved: false, reason: "approval timed out" }, "timed_out"))
@@ -277,16 +297,29 @@ export class ExternalRuntimeApprovals {
       // `unref` so a parked prompt cannot keep the process alive at quit.
       (timer as unknown as { unref?: () => void }).unref?.();
 
+      const withdraw = () => {
+        if (this.finish(requestId, withdrawn, "cancelled"))
+          dlog("external-runtime", "approval.withdrawn", { sessionId, requestId });
+      };
       this.pending.set(requestId, {
         sessionId,
         request,
+        reportFailure,
         ...(options?.runtime ? { runtime: options.runtime } : {}),
-        targetWebContentsId: target.webContents.id,
+        targetWebContentsId,
         createdAt,
         expiresAt: createdAt + timeoutMs,
         resolve,
         timer,
+        signal,
+        withdraw,
       });
+      // Delivery and requested observers may synchronously settle or withdraw this prompt.
+      signal?.addEventListener("abort", withdraw, { once: true });
+      if (signal?.aborted) {
+        this.takePending(requestId)?.resolve(withdrawn);
+        return;
+      }
       try {
         target.webContents.send("externalRuntime:approvalRequest", {
           sessionId,
@@ -294,38 +327,31 @@ export class ExternalRuntimeApprovals {
           request,
         });
       } catch (error) {
-        this.pending.delete(requestId);
-        clearTimeout(timer);
         dlog("external-runtime", "approval.delivery_failed", {
           sessionId,
           requestId,
           error: error instanceof Error ? error.message : String(error),
         });
-        resolve({ approved: false, reason: "approval prompt could not be delivered" });
+        this.takePending(requestId)?.resolve({
+          approved: false,
+          reason: "approval prompt could not be delivered",
+          ...(reportFailure && { failure: "unavailable" as const }),
+        });
         return;
       }
-      this.notify({
-        type: "requested",
-        sessionId,
-        requestId,
-        ownerWebContentsId: target.webContents.id,
-        request,
-      });
+      if (!this.pending.has(requestId)) return;
       dlog("external-runtime", "approval.requested", {
         sessionId,
         requestId,
         tool: request.toolName,
       });
-      // Retires the card on the desktop and, through the observers, on every
-      // paired client. A no-op once the prompt has settled another way.
-      signal?.addEventListener(
-        "abort",
-        () => {
-          if (this.finish(requestId, { approved: false, reason: WITHDRAWN_REASON }, "cancelled"))
-            dlog("external-runtime", "approval.withdrawn", { sessionId, requestId });
-        },
-        { once: true },
-      );
+      this.notify({
+        type: "requested",
+        sessionId,
+        requestId,
+        ownerWebContentsId: targetWebContentsId,
+        request,
+      });
     });
   }
 
@@ -341,6 +367,7 @@ export class ExternalRuntimeApprovals {
     decision: ExternalApprovalDecision,
     callerWebContentsId?: number,
     via?: ApprovalLogViaSource,
+    unparsedAnswer?: string,
   ): boolean {
     const entry = this.pending.get(requestId);
     if (!entry) return false;
@@ -348,7 +375,15 @@ export class ExternalRuntimeApprovals {
       dlog("external-runtime", "approval.wrong_window", { requestId });
       return false;
     }
-    this.finish(requestId, decision, "answered", via);
+    const args = entry.request.args as Record<string, unknown> | undefined;
+    if (entry.request.toolName === "__ask_user__" && args?.structuredQuestion === "acp") {
+      const answer = decision.answer ?? unparsedAnswer;
+      if (decision.approved && answer !== undefined && !validStructuredQuestionAnswer(answer, args))
+        return false;
+      if (!decision.approved || decision.answer === undefined)
+        decision = { approved: false, reason: decision.reason };
+    }
+    if (!this.finish(requestId, decision, "answered", via)) return false;
     dlog("external-runtime", "approval.settled", { requestId, approved: decision.approved });
     return true;
   }
@@ -453,6 +488,15 @@ export class ExternalRuntimeApprovals {
     );
   }
 
+  private takePending(requestId: string): Pending | undefined {
+    const entry = this.pending.get(requestId);
+    if (!entry) return undefined;
+    this.pending.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.signal?.removeEventListener("abort", entry.withdraw);
+    return entry;
+  }
+
   private finish(
     requestId: string,
     decision: ExternalApprovalDecision,
@@ -462,9 +506,17 @@ export class ExternalRuntimeApprovals {
     const timedOut = cause === "timed_out";
     const entry = this.pending.get(requestId);
     if (!entry) return false;
-    this.pending.delete(requestId);
-    clearTimeout(entry.timer);
-    entry.resolve(deliveredDecision(decision));
+    if (cause !== "cancelled" && entry.signal?.aborted) {
+      // An earlier abort listener can reenter before this prompt's listener runs.
+      entry.withdraw();
+      return false;
+    }
+    this.takePending(requestId);
+    entry.resolve(
+      deliveredDecision(
+        entry.reportFailure && cause !== "answered" ? { ...decision, failure: cause } : decision,
+      ),
+    );
     // Only an answer a person gave is kept; deadlines and withdrawals name nobody.
     // It is written after the answer is delivered.
     if (cause === "answered" && via) {
@@ -519,6 +571,7 @@ export class ExternalRuntimeApprovals {
   private notify(event: ExternalApprovalEvent): void {
     const first = this.deps.onPendingChange;
     for (const observer of first ? [first, ...this.observers] : [...this.observers]) {
+      if (event.type === "requested" && !this.pending.has(event.requestId)) break;
       try {
         observer(event);
       } catch (error) {

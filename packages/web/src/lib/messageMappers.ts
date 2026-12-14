@@ -1,3 +1,6 @@
+import type { CcTranscriptSnapshot } from "@cjhyy/code-shell-core";
+import { readRoomItemDetail } from "./roomItemDetail.js";
+
 /**
  * Pure mappers between server payloads and the shapes the phone UI uses:
  *  - room messages (RoomManager.messages.jsonl) → streamReducer events
@@ -11,13 +14,18 @@
  * The shapes MUST match what RoomManager actually persists (room-manager.ts
  * onAgentEvent/send): `{from:'agent',type:'text'}`, `{type:'tool',tool,summary}`,
  * `{type:'tool_result',summary,isError}`, `{type:'turn_end',reason}`,
- * `{from:'system',type:'error',text}`, `{from:'system',type:'agent_exit',reason}`,
+ * `{from:'system',type:'status'|'error',text}`, `{from:'system',type:'agent_exit',reason}`,
  * and `{from:'system',type:'room_created',text}`. Anything unmapped → `_noop`.
  */
 export function roomMsgToEvent(msg: unknown): unknown {
   const m = msg as Record<string, unknown>;
   const from = m.from as string;
   const type = m.type as string;
+  if (type === "status") {
+    return from === "system" && typeof m.text === "string" && m.text.trim()
+      ? { type: "room_status", text: m.text }
+      : { type: "_noop" };
+  }
   // A user line: the agent's resident transcript records the prompt verbatim.
   if (from === "user") {
     return {
@@ -60,15 +68,31 @@ export function roomMsgToEvent(msg: unknown): unknown {
   if (type === "tool_result") {
     const toolId = typeof m.toolId === "string" ? m.toolId : undefined;
     if (toolId) {
+      // `detail` locates the full stored body; only its validated metadata travels on.
+      const roomDetail = m.detail === undefined ? undefined : readRoomItemDetail(m.detail);
       return {
         type: "tool_result",
-        result: { id: toolId, result: m.summary, isError: m.isError },
+        result: {
+          id: toolId,
+          result: m.summary,
+          isError: m.isError,
+          ...(roomDetail && { roomDetail }),
+        },
       };
     }
     return { type: "room_tool_result", summary: m.summary, isError: m.isError };
   }
   if (type === "turn_end") return { type: "turn_complete", reason: m.reason ?? "completed" };
-  if (type === "error") return { type: "error", error: m.text };
+  if (type === "error") {
+    const roomDiagnostic =
+      from === "system" &&
+      m.reason === "thread_occupied" &&
+      typeof m.summary === "string" &&
+      m.summary.length <= 512
+        ? m.summary
+        : undefined;
+    return { type: "error", error: m.text, ...(roomDiagnostic ? { roomDiagnostic } : {}) };
+  }
   if (type === "agent_exit")
     return { type: "error", error: `agent 退出 (code ${m.reason ?? "?"})` };
   // room_created (audit anchor) and anything else have no visible rendering.
@@ -93,12 +117,30 @@ export function roomHistoryToEvents(messages: unknown): unknown[] {
  * array and each entry. A message expands to its tool starts first (so the tools
  * render under the turn) followed by the prose bubble.
  */
-export function ccHistoryToEvents(messages: unknown): unknown[] {
+export function ccHistoryToEvents(
+  messages: unknown,
+  roomActivity?: CcTranscriptSnapshot["roomActivity"],
+): unknown[] {
   if (!Array.isArray(messages)) return [];
   const out: unknown[] = [];
+  const activity = Array.isArray(roomActivity)
+    ? roomActivity
+        .filter((row) => row && Number.isSafeInteger(row.seq) && Number.isFinite(row.ts))
+        .sort((a, b) => a.seq - b.seq)
+    : [];
+  let local = 0;
+  const appendLocal = (before: number) => {
+    while (local < activity.length && activity[local]!.ts < before) {
+      const record = activity[local++]!;
+      if (local === 1 || record.seq !== activity[local - 2]!.seq) {
+        out.push(roomMsgToEvent(record));
+      }
+    }
+  };
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i] as Record<string, unknown> | null;
     if (!m || typeof m !== "object") continue;
+    if (typeof m.ts === "number") appendLocal(m.ts);
     const role = m.role === "assistant" ? "assistant" : "user";
     if (role === "user") {
       out.push({ type: "user_message", text: typeof m.text === "string" ? m.text : "" });
@@ -143,6 +185,9 @@ export function ccHistoryToEvents(messages: unknown): unknown[] {
     }
     out.push({ type: "turn_complete", reason: "completed" });
   }
+  // Older transcript messages can lack timestamps. All remaining Host records
+  // still appear in their original room order after the external backlog.
+  appendLocal(Infinity);
   return out;
 }
 

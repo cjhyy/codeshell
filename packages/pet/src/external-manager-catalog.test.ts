@@ -166,6 +166,38 @@ describe("reviewed external Mimi manager catalog", () => {
     expect(deriveExternalToolExposure(changed, { mimiHost: true }).toolNames.size).toBe(0);
   });
 
+  test("the external Host contract refuses retired index calls without altering accepted work", async () => {
+    const { host, reported } = createHost();
+    try {
+      const delegate = host.listTools().find((tool) => tool.name === "DelegateWork")!;
+      expect(delegate.inputSchema.properties).not.toHaveProperty("replace_pending_index");
+      expect(delegate.inputSchema.properties).not.toHaveProperty("cancel_pending_index");
+      const invoke = (id: string, args: Record<string, unknown>) =>
+        host.execute({
+          id,
+          name: "DelegateWork",
+          input: { workspace_id: "workspace-owned", ...args },
+        });
+      const accepted = await invoke("original", { objective: "Review the document" });
+      expect(accepted.isError).toBe(false);
+      const original = reported.workDelegations;
+      expect(original).toEqual([
+        { workspaceId: "workspace-owned", objective: "Review the document" },
+      ]);
+      for (const [id, args] of [
+        ["replace", { objective: "Replacement", replace_pending_index: 1 }],
+        ["cancel", { objective: "Withdraw", cancel_pending_index: 1 }],
+        ["numeric", { objective: "Withdraw", operation: "cancel", work_selector: 1 }],
+        ["guessed", { objective: "Withdraw", operation: "cancel", work_selector: "1" }],
+      ] as const) {
+        expect((await invoke(id, args)).isError).toBe(true);
+        expect(reported.workDelegations).toBe(original);
+      }
+    } finally {
+      await host.dispose();
+    }
+  });
+
   test("hides manager tools without Pet visibility and rejects direct calls", async () => {
     const { host, reported } = createHost({ manager: false });
     try {

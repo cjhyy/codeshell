@@ -12,11 +12,8 @@ import {
   type GoalConfig,
   type PermissionMode,
 } from "@cjhyy/code-shell-core";
-import { CODING_TOOLS } from "@cjhyy/code-shell-capability-coding/capability";
-import {
-  claudePermissionModeFor,
-  type ExternalRuntimeSessionOptions,
-} from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import { createCodingModule } from "@cjhyy/code-shell-capability-coding/capability";
+import type { ExternalRuntimeSessionOptions } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { EXTERNAL_GOAL_TOOLS } from "./external-runtime-goals.js";
 import {
   EXTERNAL_MIMI_TOOL_CATALOG,
@@ -83,8 +80,10 @@ export function externalToolHostContext(context: Partial<ToolContext>): Partial<
 /** Compose one capability's catalog, reviewed exposure and matching tool grants together. */
 export function createExternalRuntimeToolSurface(options: {
   toolProfile?: ExternalRuntimeToolProfile;
+  codexThreadWriter?: Parameters<typeof createCodingModule>[0];
   hostToolsEnabled: boolean;
   configuredMcp?: boolean;
+  localDescription?: boolean;
   planMode: boolean;
   sessionId: string;
   createMainToolDispatch: typeof createExternalMainToolDispatch;
@@ -95,7 +94,8 @@ export function createExternalRuntimeToolSurface(options: {
   assertActive(): void;
 }) {
   const { toolProfile, hostToolsEnabled, planMode } = options;
-  const goalToolsAvailable = hostToolsEnabled && !planMode && !toolProfile;
+  const goalToolsAvailable =
+    hostToolsEnabled && !planMode && !toolProfile && !options.localDescription;
   if (toolProfile && !hostToolsEnabled)
     throw new Error("External chat requires CodeShell Host tools. Enable external_host_tools.");
   // The registry must actually CONTAIN the tools the exposure policy allows.
@@ -105,7 +105,12 @@ export function createExternalRuntimeToolSurface(options: {
   // The registry contains the full catalog. SessionToolHost intersects it
   // with the reviewed exposure policy and the current capability settings;
   // registration alone never grants external access.
-  const catalog = toolProfile?.catalog ?? [...BUILTIN_TOOLS, ...CODING_TOOLS];
+  const catalog = toolProfile?.catalog ?? [
+    ...BUILTIN_TOOLS,
+    ...(createCodingModule(options.codexThreadWriter).engine?.tools ?? []).flatMap((entry) =>
+      entry.kind === "preset-tags" ? [entry.tool] : [],
+    ),
+  ];
   const registry = new ToolRegistry({
     toolCatalog: toolProfile
       ? catalog
@@ -122,7 +127,10 @@ export function createExternalRuntimeToolSurface(options: {
   // Known limitation: read once per start, so a runtime started before Main's
   // notice wiring exists has no NotifyMe until it restarts.
   const mimiHost =
-    hostToolsEnabled && !planMode && (!toolProfile || toolProfile.mimiHost)
+    hostToolsEnabled &&
+    !options.localDescription &&
+    !planMode &&
+    (!toolProfile || toolProfile.mimiHost)
       ? options.mimiHost()
       : undefined;
   const mimiTools =
@@ -187,12 +195,5 @@ export function externalRuntimePermissionPolicy(request: {
         : "workspace-write";
   const approvalPolicy =
     fullAccess || request.permissionMode === "dontAsk" ? "never" : "on-request";
-  // Claude Code's NATIVE tools follow the user's selection directly; host tools
-  // keep hostPermissionMode above. Plan → plan, full access → bypassPermissions,
-  // and nothing else escalates.
-  const claudePermissionMode = claudePermissionModeFor({
-    permissionMode: request.permissionMode,
-    planMode: request.planMode === true,
-  });
-  return { fullAccess, hostPermissionMode, sandbox, approvalPolicy, claudePermissionMode };
+  return { fullAccess, hostPermissionMode, sandbox, approvalPolicy };
 }

@@ -1,19 +1,32 @@
-import { lstatSync, realpathSync } from "node:fs";
-import { randomUUID } from "node:crypto";
-import { join, resolve } from "node:path";
+import {
+  builtinExternalRuntimes,
+  runtimeUsageAccounting,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import {
+  openExternalRuntimeSession,
+  persistExternalRuntimeModel,
+} from "./external-runtime-session-setup.js";
+import { preserveLegacyAcpTarget } from "./external-runtime-binding-identity.js";
+import { isAcpQuestionCall } from "./external-runtime-output.js";
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import {
   SessionManager,
+  type TranscriptEvent,
   sessionsRoot,
   type ContentBlock,
   type SessionProjectBinding,
+  type SessionState,
   type StreamEvent,
   type TerminalReason,
   type TokenUsage,
+  type ToolResult,
   type TurnCompletionKind,
 } from "@cjhyy/code-shell-core";
 import {
   SessionOutputJournal,
   SessionOutputPublisher,
+  readOutputJournal,
   OUTPUT_SESSION_REPLACED,
   OutputDeltaJournal,
   isStreamDelta,
@@ -21,6 +34,7 @@ import {
   createRunTiming,
   normalizeCumulativeUsageCounters,
   isEphemeralSessionState,
+  type HistoryAttachmentInput,
 } from "@cjhyy/code-shell-core/internal";
 import type { ExternalMemorySnapshot } from "./external-runtime-memory.js";
 import { captureExternalRuntimeUsage } from "./external-runtime-usage.js";
@@ -35,18 +49,25 @@ import {
   type ExternalRuntimeTurnInput,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 
+import {
+  externalRunTerminal,
+  type ExternalRuntimeReceipt,
+  type ExternalRuntimeTurnOutcome,
+  type OrphanedExternalReceipt,
+} from "./external-runtime-receipt.js";
+
 type RecordedExternalRuntimeTurnInput = ExternalRuntimeTurnInput & {
   /** Main-owned display projection, without copying image bytes into the journal. */
   transcriptContent?: string;
+  sessionInputToken?: string;
+  historyAttachments?: HistoryAttachmentInput;
 };
-
-function canonicalCwd(path: string): string {
-  try {
-    return resolve(realpathSync(path));
-  } catch {
-    return resolve(path);
-  }
-}
+type GoalReplyClaim = NonNullable<SessionState["externalGoalReply"]>;
+export type RecordedRunningGoalReply = { claim: GoalReplyClaim; user: TranscriptEvent };
+export type GoalReplyIntent = Pick<
+  GoalReplyClaim,
+  "operationId" | "questionDigest" | "inputDigest" | "deviceId" | "decision"
+>;
 
 interface UsageSnapshot {
   promptTokens: number;
@@ -55,16 +76,10 @@ interface UsageSnapshot {
   cacheCreationTokens: number;
 }
 
-export interface ExternalRuntimeTurnOutcome {
-  ok: boolean;
-  reason: TerminalReason;
-  completionKind?: TurnCompletionKind;
-  text?: string;
-  /** The terminal/error events were already delivered to the shared stream. */
-  streamed: true;
-  /** What the run's tool preset reported (Pet manager results). */
-  profileResult?: Record<string, unknown>;
-}
+export type { ExternalRuntimeTurnOutcome } from "./external-runtime-receipt.js";
+
+/** Bounded inline receipt payload. Larger output remains addressable by its logical run. */
+const MAX_RECEIPT_PAYLOAD_BYTES = 256 * 1024;
 
 /** UTF-16 units of a final answer an external run's `turn_complete.text` carries. */
 export const EXTERNAL_TERMINAL_TEXT_MAX = 32 * 1024;
@@ -76,6 +91,68 @@ function boundedTerminalText(text: string): string {
   const last = text.charCodeAt(end - 1);
   if (last >= 0xd800 && last <= 0xdbff) end -= 1;
   return `${text.slice(0, end)}…`;
+}
+
+/** A legacy or incomplete submission still owns its ID without a replayable receipt. */
+export function findExternalSubmissionReceipt(
+  sessionId: string,
+  accepted: TranscriptEvent | undefined,
+  input: RecordedExternalRuntimeTurnInput,
+  inputDigest: string | undefined,
+  findReceipt: (turnId: string) => Record<string, unknown> | undefined,
+  orphaned?: OrphanedExternalReceipt,
+): ExternalRuntimeTurnOutcome | undefined {
+  const operationId = input.clientMessageId;
+  if (!operationId || (!accepted && !orphaned)) return undefined;
+
+  const turnId = accepted?.id ?? orphaned?.turnId;
+  const record = accepted ? findReceipt(accepted.id) : orphaned?.record;
+  const terminal =
+    record && record.operationId === operationId && record.turnId === turnId
+      ? externalRunTerminal(record)
+      : undefined;
+  const saved = accepted?.data.externalRuntimeSubmission as { inputDigest?: unknown } | undefined;
+  const savedDigest = accepted ? saved?.inputDigest : terminal && record?.inputDigest;
+  if (
+    (typeof savedDigest === "string" && savedDigest !== inputDigest) ||
+    (!saved &&
+      accepted?.data.role === "user" &&
+      (input.transcriptContent ?? textWithAttachmentReferences(input)) !== accepted.data.content)
+  ) {
+    throw Object.assign(
+      new Error("External operation ID was already recorded with different input or target"),
+      {
+        code: "EXTERNAL_RUNTIME_OPERATION_CONFLICT",
+      },
+    );
+  }
+  const receipt = turnId ? { operationId, sessionId, turnId } : undefined;
+  if (
+    !receipt ||
+    !record ||
+    !terminal ||
+    !inputDigest ||
+    savedDigest !== inputDigest ||
+    (typeof record.inputDigest === "string" && record.inputDigest !== inputDigest)
+  ) {
+    return { ok: false, reason: "replay_incomplete", streamed: true, ...(receipt && { receipt }) };
+  }
+  return {
+    ok: terminal.reason === "completed",
+    reason: terminal.reason,
+    streamed: true,
+    ...(terminal.completionKind ? { completionKind: terminal.completionKind } : {}),
+    ...(typeof record.text === "string" ? { text: record.text } : {}),
+    ...(record.profileResult &&
+    typeof record.profileResult === "object" &&
+    !Array.isArray(record.profileResult)
+      ? { profileResult: structuredClone(record.profileResult) as Record<string, unknown> }
+      : {}),
+    receipt: {
+      ...receipt,
+      ...(record.outputReferenced === true ? { outputReferenced: true } : {}),
+    },
+  };
 }
 
 /**
@@ -106,8 +183,13 @@ export class ExternalRuntimeSessionRecorder {
   envelope: ExternalRunEnvelope | undefined;
   /** The run this submission's `runId` replaced, and the submission's own id (`session_started`). */
   private runClientMessageId?: string;
+  private runInputDigest?: string;
+  private takeProfileResult?: () => Record<string, unknown> | undefined;
+  private readonly receipts = new Map<string, Record<string, unknown>>();
+  private readonly receiptOperations = new Map<string, string | null>();
   private runOrigin: { previousRunId?: string; clientMessageId?: string } = {};
   private runClosed = true;
+  private awaitingGoalReply = false;
   private runTiming: ReturnType<typeof createRunTiming> | undefined;
   private persistenceFailed = false;
   private boundaryId: string | undefined;
@@ -133,7 +215,7 @@ export class ExternalRuntimeSessionRecorder {
     string,
     { toolName: string; args: Record<string, unknown>; block: ContentBlock }
   >();
-  private readonly unresolvedTools = new Map<string, string>();
+  private readonly unresolvedTools = new Map<string, { toolName: string; acpQuestion: boolean }>();
   private usage: UsageSnapshot = {
     promptTokens: 0,
     completionTokens: 0,
@@ -156,36 +238,23 @@ export class ExternalRuntimeSessionRecorder {
     private readonly provider: ExternalRuntimeKind,
     projectBinding?: SessionProjectBinding,
     sessionKind = "work",
+    private readonly usageAccounting = runtimeUsageAccounting(
+      builtinExternalRuntimes.get(provider)!,
+    ),
   ) {
     this.failureTextIsErrorOnly = sessionKind === "pet";
-    const bundle = this.manager.exists(sessionId)
-      ? this.manager.resume(sessionId)
-      : this.manager.create(cwd, model, provider, sessionId, null, "desktop", sessionKind);
-    if (canonicalCwd(bundle.state.cwd) !== canonicalCwd(cwd)) {
-      throw new Error(`external runtime session project mismatch: ${sessionId}`);
-    }
-    const persistedProject = bundle.state.project;
-    if (persistedProject && !projectBinding) {
-      throw new Error(`external runtime session project authority is unavailable: ${sessionId}`);
-    }
-    if (
-      persistedProject &&
-      projectBinding &&
-      (persistedProject.projectId !== projectBinding.projectId ||
-        persistedProject.mainRootId !== projectBinding.mainRootId)
-    ) {
-      throw new Error(`external runtime session project binding mismatch: ${sessionId}`);
-    }
-    // External runtimes bypass agent/run, so Desktop must persist the same
-    // stable project identity that the native Engine writes on cold start.
-    // The resolver is main-owned and exact-root-only; this also safely upgrades
-    // older cwd-only external sessions without trusting model/renderer input.
-    if (!persistedProject && projectBinding) {
-      // The main root already matched above. This is an identity upgrade, not
-      // a root migration: preserve any worktree the Session has selected.
-      this.manager.updateSessionState(sessionId, { project: { ...projectBinding } });
-    }
+    const bundle = openExternalRuntimeSession(
+      this.manager,
+      sessionId,
+      cwd,
+      model,
+      provider,
+      sessionKind,
+      projectBinding,
+    );
     this.transcript = bundle.transcript;
+    for (const { data } of this.transcript.getEvents("external_run_result"))
+      this.rememberReceipt(data);
     this.cwd = bundle.state.cwd;
     this.startedAt = bundle.state.startedAt;
     const accountingSessionId = bundle.state.costState?.accountingSessionId;
@@ -194,40 +263,161 @@ export class ExternalRuntimeSessionRecorder {
     this.manager.registerSessionGeneration(sessionId);
     const directory = lstatSync(join(this.manager.getStorageDir(), sessionId));
     this.directoryIdentity = { dev: directory.dev, ino: directory.ino };
-    const sameModel = bundle.state.model === model && bundle.state.provider === provider;
-    if (!sameModel) {
-      this.manager.updateSessionState(this.sessionId, {
-        model,
-        provider,
-        tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
-      });
-    }
-    // A session that once ran on the Engine keeps that model connection. Left
-    // behind, it lets core reopen this external session on the old native
-    // model and overwrite the runtime it now belongs to.
-    if (bundle.state.modelConnectionId !== undefined) {
-      this.manager.updateSessionState(this.sessionId, { modelConnectionId: undefined });
+    if (provider !== "acp") {
+      this.assertBindingOwner();
+      preserveLegacyAcpTarget(bundle.state);
+      persistExternalRuntimeModel(this.manager, sessionId, bundle.state, model, provider);
     }
   }
 
+  assertBindingOwner(): void {
+    this.assertOwner(false);
+  }
+
+  confirmRuntimeModel(): void {
+    this.assertBindingOwner();
+    persistExternalRuntimeModel(
+      this.manager,
+      this.sessionId,
+      this.manager.readSessionState(this.sessionId)!,
+      this.model,
+      this.provider,
+    );
+  }
+
+  private rememberReceipt(data: Record<string, unknown>): void {
+    const { version, turnId, operationId } = data;
+    if (version !== 1 || typeof turnId !== "string") return;
+    this.receipts.set(turnId, data);
+    if (typeof operationId !== "string" || !operationId) return;
+    const prior = this.receiptOperations.get(operationId);
+    this.receiptOperations.set(
+      operationId,
+      prior === undefined || prior === turnId ? turnId : null,
+    );
+  }
+
+  hasSubmission(operationId: string | undefined): boolean {
+    return (
+      !!operationId &&
+      (this.transcript.hasClientMessageId(operationId) || this.receiptOperations.has(operationId))
+    );
+  }
+
   assertNewSubmission(input: RecordedExternalRuntimeTurnInput): void {
-    if (input.clientMessageId && this.transcript.hasClientMessageId(input.clientMessageId))
+    if (this.hasSubmission(input.clientMessageId))
       throw new Error(
         "External submission clientMessageId was already recorded; refusing to repeat it",
       );
   }
 
-  recordGoalReply(text: string, clientMessageId: string = randomUUID()): StreamEvent {
+  /** A legacy or incomplete submission still owns its ID, even without a replayable receipt. */
+  submissionReceipt(
+    input: RecordedExternalRuntimeTurnInput,
+    inputDigest: string | undefined,
+  ): ExternalRuntimeTurnOutcome | undefined {
+    if (!input.clientMessageId) return undefined;
+    const accepted = this.transcript.findMessageByClientId(input.clientMessageId);
+    const orphanTurn = accepted ? undefined : this.receiptOperations.get(input.clientMessageId);
+    return findExternalSubmissionReceipt(
+      this.sessionId,
+      accepted,
+      input,
+      inputDigest,
+      (turnId) => this.receipts.get(turnId),
+      orphanTurn === undefined
+        ? undefined
+        : {
+            turnId: orphanTurn ?? undefined,
+            record: orphanTurn ? this.receipts.get(orphanTurn) : undefined,
+          },
+    );
+  }
+
+  hasRecordedGoalQuestion(questionDigest: string): boolean {
+    return this.transcript
+      .getEvents("message")
+      .some(
+        (row) =>
+          row.data.source === "goal-control" &&
+          (row.data.externalRuntimeSubmission as { inputDigest?: string } | undefined)
+            ?.inputDigest === questionDigest,
+      );
+  }
+
+  recordedGoalReply(questionDigest: string): GoalReplyClaim | undefined {
+    const state = this.manager.readSessionState(this.sessionId);
+    const claim = state?.externalGoalReply;
+    if (
+      state?.runId &&
+      claim?.questionDigest === questionDigest &&
+      (claim.runId === state.runId || claim.sourceRunId === state.runId)
+    )
+      return claim;
+  }
+
+  recordGoalReply(text: string, intent: GoalReplyIntent) {
     this.assertOwner();
+    const sourceRunId = this.runId!;
+    this.assertNewSubmission({ text, clientMessageId: intent.operationId });
+    if (this.hasRecordedGoalQuestion(intent.questionDigest))
+      throw new Error("A response is already recorded for this Goal question.");
+    this.flushDeltas();
+    const before = readOutputJournal(this.manager.getStorageDir(), this.sessionId, {
+      maxFrames: 1,
+    });
+    if (before.status !== "ok") throw new Error("Cannot stage a Goal reply on incomplete output");
     const user = this.transcript.appendMessage("user", text, {
-      clientMessageId,
+      clientMessageId: intent.operationId,
       displayText: text,
+      source: "goal-control",
+      externalRuntimeSubmission: { inputDigest: intent.questionDigest },
     });
     this.transcript.sync();
-    return this.appendDurable({
+    const event = this.appendDurable({
       ...outputUserMessage(user.data, this.sessionId, this.cwd),
       timestamp: user.timestamp,
     });
+    const claim: GoalReplyClaim = {
+      ...intent,
+      runId: user.id,
+      sourceRunId,
+      after: before.through,
+      phase: "recording",
+    };
+    this.manager.updateSessionRunState(this.sessionId, sourceRunId, () => ({
+      externalGoalReply: claim,
+    }));
+    return { claim, event };
+  }
+
+  recordedRunningReplyRow(claim: GoalReplyClaim, text: string): TranscriptEvent {
+    this.assertOwner(false);
+    const row = this.transcript.findMessageByClientId(claim.operationId);
+    if (
+      !row ||
+      row.id !== claim.runId ||
+      row.data.source !== "goal-control" ||
+      row.data.role !== "user" ||
+      row.data.content !== text ||
+      (row.data.externalRuntimeSubmission as { inputDigest?: string } | undefined)?.inputDigest !==
+        claim.questionDigest
+    )
+      throw new Error("Recorded Goal reply does not match its transcript");
+    const page = readOutputJournal(this.manager.getStorageDir(), this.sessionId, {
+      after: claim.after,
+      maxFrames: 1,
+    });
+    const frame = page.frames[0];
+    if (
+      page.status !== "ok" ||
+      page.uncommittedTail ||
+      frame?.runId !== claim.sourceRunId ||
+      frame?.event?.type !== "session_user_message" ||
+      frame.event.clientMessageId !== claim.operationId
+    )
+      throw new Error("Recorded Goal reply is missing from output");
+    return row;
   }
 
   recordControlOutput(event: StreamEvent): StreamEvent {
@@ -245,15 +435,128 @@ export class ExternalRuntimeSessionRecorder {
 
   beginTurn(
     input: RecordedExternalRuntimeTurnInput,
+    continueRun?: boolean,
+    trigger?: SessionRunTrigger,
+    inputDigest?: string,
+    takeProfileResult?: () => Record<string, unknown> | undefined,
+    reply?: GoalReplyIntent,
+  ): StreamEvent;
+  beginTurn(
+    input: RecordedExternalRuntimeTurnInput,
+    continueRun: boolean,
+    trigger: SessionRunTrigger | undefined,
+    inputDigest: string | undefined,
+    takeProfileResult: (() => Record<string, unknown> | undefined) | undefined,
+    reply: GoalReplyIntent | undefined,
+    resumedReply: RecordedRunningGoalReply | undefined,
+  ): StreamEvent | undefined;
+  beginTurn(
+    input: RecordedExternalRuntimeTurnInput,
     continueRun = false,
     trigger?: SessionRunTrigger,
-  ): StreamEvent {
-    this.assertNewSubmission(input);
+    inputDigest?: string,
+    takeProfileResult?: () => Record<string, unknown> | undefined,
+    reply?: GoalReplyIntent,
+    resumedReply?: RecordedRunningGoalReply,
+  ): StreamEvent | undefined {
+    if (!resumedReply) this.assertNewSubmission(input);
     this.assertOwner(continueRun);
     if (this.persistenceFailed) throw new Error("Session output recovery is incomplete");
+    const before =
+      reply &&
+      readOutputJournal(this.manager.getStorageDir(), this.sessionId, {
+        maxFrames: 1,
+      });
+    if (before && before.status !== "ok" && before.status !== "unavailable")
+      throw new Error("Cannot stage a Goal reply on incomplete output");
+    this.resetTurn(continueRun, trigger, takeProfileResult);
+    const persistedText = input.transcriptContent ?? textWithAttachmentReferences(input);
+    const previousEventId = this.transcript.lastEvent?.id;
+    const user =
+      resumedReply?.user ??
+      this.transcript.appendMessage("user", persistedText, {
+        ...(input.clientMessageId ? { clientMessageId: input.clientMessageId } : {}),
+        ...(input.displayText ? { displayText: input.displayText } : {}),
+        ...(input.injected === true ? { injected: true } : {}),
+        ...(!continueRun
+          ? {
+              externalRuntimeSubmission: { inputDigest },
+              sessionInputToken: input.sessionInputToken,
+              ...(input.sessionInputToken &&
+                !input.injected && { historyAttachments: input.historyAttachments }),
+            }
+          : {}),
+      });
+    this.submissionId = user.id;
+    if (!continueRun) {
+      const state = this.manager.readSessionState(this.sessionId);
+      if (!state) throw new Error("Session no longer exists");
+      this.runClientMessageId = input.clientMessageId;
+      this.runInputDigest = inputDigest;
+      this.runOrigin = {
+        ...(state.runId ? { previousRunId: state.runId } : {}),
+        // Only an announced message has a bubble its run can be folded under.
+        ...(input.clientMessageId && announcesUserMessage(input)
+          ? { clientMessageId: input.clientMessageId }
+          : {}),
+      };
+      this.runId = user.id;
+      this.runClosed = false;
+      this.awaitingGoalReply = !!reply;
+      this.manager.startSessionRun(
+        state,
+        user.id,
+        input.clientMessageId,
+        undefined,
+        undefined,
+        resumedReply
+          ? { ...resumedReply.claim, phase: "accepted" }
+          : reply && { ...reply, after: before?.through },
+      );
+    }
+    // A failed user write must stop the physical CLI request, even though the
+    // ordinary Transcript append API deliberately reports failures as sticky state.
+    this.transcript.sync();
+    this.manager.updateSessionRunState(this.sessionId, this.runId!, (state) => {
+      const summaryText = (state.kind === "pet" ? persistedText : input.text).trim();
+      return {
+        status: "active",
+        model: this.model,
+        provider: this.provider,
+        lastCompletionKind: undefined,
+        lastModelStop: undefined,
+        ...(!state.summary && summaryText
+          ? { summary: summaryText.replace(/\s+/g, " ").slice(0, 200) }
+          : {}),
+      };
+    });
+    if (!continueRun) {
+      let legacyBase = previousEventId;
+      if (resumedReply) {
+        // The reply was already written under the preceding run.
+        const events = this.transcript.getEvents();
+        const index = events.findIndex((event) => event.id === user.id);
+        legacyBase = index > 0 ? events[index - 1].id : undefined;
+      }
+      this.openJournal(legacyBase);
+    }
+    // This user projection was already committed inside the prior run.
+    if (resumedReply) return undefined;
+    return this.appendDurable({
+      ...outputUserMessage(user.data, this.sessionId, this.cwd),
+      timestamp: user.timestamp,
+    });
+  }
+
+  private resetTurn(
+    continueRun: boolean,
+    trigger?: SessionRunTrigger,
+    takeProfileResult?: () => Record<string, unknown> | undefined,
+  ): void {
     if (!continueRun) {
       this.runTiming = createRunTiming();
       this.envelope?.open(trigger);
+      this.takeProfileResult = takeProfileResult;
     }
     this.textBuffer = "";
     this.finalText = "";
@@ -270,65 +573,127 @@ export class ExternalRuntimeSessionRecorder {
     this.contextAnchorPromptTokens = 0;
     this.lastError = undefined;
     this.outcome = undefined;
-    const persistedText = input.transcriptContent ?? textWithAttachmentReferences(input);
-    const user = this.transcript.appendMessage("user", persistedText, {
-      ...(input.clientMessageId ? { clientMessageId: input.clientMessageId } : {}),
-      ...(input.displayText ? { displayText: input.displayText } : {}),
-      ...(input.injected === true ? { injected: true } : {}),
+  }
+
+  private openJournal(legacyBase?: string): void {
+    const journal = new SessionOutputJournal(
+      this.manager.getStorageDir(),
+      this.sessionId,
+      this.runId!,
+      legacyBase,
+    );
+    this.journal = journal;
+    this.deltaJournal = new OutputDeltaJournal({
+      commit: (batch) => {
+        if (this.persistenceFailed) throw new Error("Session output recovery is incomplete");
+        this.assertOwner();
+        return journal.appendBatch(batch);
+      },
+      publish: (event) => this.live.publish(event),
+      failed: (error) => this.live.failed(error),
     });
-    this.submissionId = user.id;
-    if (!continueRun) {
-      const state = this.manager.readSessionState(this.sessionId);
-      if (!state) throw new Error("Session no longer exists");
-      this.runClientMessageId = input.clientMessageId;
-      this.runOrigin = {
-        ...(state.runId ? { previousRunId: state.runId } : {}),
-        // Only an announced message has a bubble its run can be folded under.
-        ...(input.clientMessageId && announcesUserMessage(input)
-          ? { clientMessageId: input.clientMessageId }
-          : {}),
-      };
-      this.runId = user.id;
-      this.runClosed = false;
-      this.manager.startSessionRun(state, user.id, input.clientMessageId);
-    }
-    // A failed user write must stop the physical CLI request, even though the
-    // ordinary Transcript append API deliberately reports failures as sticky state.
-    this.transcript.sync();
-    this.manager.updateSessionRunState(this.sessionId, this.runId!, (state) => ({
-      status: "active",
-      model: this.model,
-      provider: this.provider,
-      lastCompletionKind: undefined,
-      lastModelStop: undefined,
-      ...(!state.summary && input.text.trim()
-        ? { summary: input.text.trim().replace(/\s+/g, " ").slice(0, 200) }
-        : {}),
-    }));
-    if (!continueRun) {
-      const events = this.transcript.getEvents();
-      const index = events.findIndex((event) => event.id === user.id);
-      this.journal = new SessionOutputJournal(
-        this.manager.getStorageDir(),
-        this.sessionId,
-        this.runId!,
-        index > 0 ? events[index - 1].id : undefined,
-      );
-      const journal = this.journal;
-      this.deltaJournal = new OutputDeltaJournal({
-        commit: (batch) => {
-          if (this.persistenceFailed) throw new Error("Session output recovery is incomplete");
-          this.assertOwner();
-          return journal.appendBatch(batch);
-        },
-        publish: (event) => this.live.publish(event),
-        failed: (error) => this.live.failed(error),
+  }
+
+  stagedGoalOperation(operationId: string | undefined): GoalReplyClaim | undefined {
+    if (!operationId) return;
+    const state = this.manager.readSessionState(this.sessionId);
+    const claim = state?.externalGoalReply;
+    if (
+      state?.runId &&
+      claim?.phase === "recording" &&
+      (claim.runId === state.runId || claim.sourceRunId === state.runId) &&
+      claim.operationId === operationId
+    )
+      return claim;
+  }
+
+  stagedGoalReply(questionDigest: string): GoalReplyClaim | undefined {
+    const claim = this.recordedGoalReply(questionDigest);
+    return claim?.phase === "recording" ? claim : undefined;
+  }
+
+  recoverGoalReply(
+    claim: GoalReplyClaim,
+    input: RecordedExternalRuntimeTurnInput,
+    takeProfileResult?: () => Record<string, unknown> | undefined,
+  ) {
+    this.assertOwner(false);
+    this.runId = claim.runId;
+    this.assertOwner();
+    const row = this.transcript.getEvents().find((event) => event.id === claim.runId);
+    if (
+      row?.type !== "message" ||
+      row.data.role !== "user" ||
+      row.data.clientMessageId !== claim.operationId ||
+      row.data.content !== (input.transcriptContent ?? textWithAttachmentReferences(input)) ||
+      (row.data.displayText || undefined) !== (input.displayText || undefined)
+    )
+      throw new Error("Recorded Goal reply does not match its transcript");
+    let after = claim.after;
+    let through: string | undefined;
+    let user: StreamEvent | undefined;
+    let start: Extract<StreamEvent, { type: "session_started" }> | undefined;
+    while (true) {
+      const page = readOutputJournal(this.manager.getStorageDir(), this.sessionId, {
+        after,
+        through,
       });
+      // A repaired prefix stays marked historical. The staged head must still
+      // identify the start of this operation in the current journal epoch.
+      if (
+        page.status !== "ok" ||
+        (page.historicalGap && claim.after === undefined) ||
+        page.uncommittedTail
+      )
+        throw new Error("Incomplete Goal reply output");
+      through = page.through;
+      for (const frame of page.frames) {
+        if (frame.runId !== claim.runId) continue;
+        const event = frame.event;
+        if (
+          event?.type === "session_user_message" &&
+          event.clientMessageId === claim.operationId &&
+          !user
+        )
+          user = { ...event, outputCursor: frame.cursor };
+        else if (event?.type === "session_started" && event.runId === claim.runId && user && !start)
+          start = { ...event, outputCursor: frame.cursor };
+        else throw new Error("Unexpected output from an unaccepted Goal reply");
+      }
+      if (page.complete) break;
+      if (!page.next || page.next === after) throw new Error("Incomplete Goal reply output");
+      after = page.next;
     }
-    return this.appendDurable({
-      ...outputUserMessage(user.data, this.sessionId, this.cwd),
-      timestamp: user.timestamp,
+    if (!user || !start) throw new Error("Goal reply input or start is missing from output");
+    this.resetTurn(false, start.trigger, takeProfileResult);
+    this.envelope?.prepare(start);
+    this.submissionId = this.runId;
+    this.runClientMessageId = claim.operationId;
+    this.runInputDigest = claim.inputDigest;
+    this.runClosed = false;
+    this.awaitingGoalReply = true;
+    this.openJournal();
+    return { user, start };
+  }
+
+  markGoalReplyDelivered(runId: string): void {
+    const current = this.manager.readSessionState(this.sessionId);
+    if (
+      !current?.runId ||
+      current.externalGoalReply?.runId !== runId ||
+      current.externalGoalReply.phase !== "accepted"
+    )
+      return;
+    this.manager.updateSessionRunState(this.sessionId, current.runId, (state) => {
+      const reply = state.externalGoalReply;
+      return reply?.runId === runId && reply.phase === "accepted"
+        ? { externalGoalReply: { ...reply, phase: "delivered" } }
+        : {};
     });
+  }
+
+  markGoalReplyAccepted(): void {
+    this.awaitingGoalReply = false;
   }
 
   get isCurrentOutputOwner(): boolean {
@@ -393,6 +758,7 @@ export class ExternalRuntimeSessionRecorder {
         current.workspace,
         current.project,
         current.workspaceProfile,
+        current.profileChoice,
         current.costState?.namespace,
         current.costState?.sessionScopeId,
         current.costState?.accountingSessionId,
@@ -421,23 +787,21 @@ export class ExternalRuntimeSessionRecorder {
 
   /** Automatic wakeups continue the last real user intent, including after restart. */
   get operationIntentId(): string | undefined {
-    const messages = this.transcript.getEvents("message");
-    for (let index = messages.length - 1; index >= 0; index--) {
-      const event = messages[index];
-      if (
-        event.data.role === "user" &&
-        event.data.injected !== true &&
-        (event.data.authority === undefined || event.data.authority === "user")
-      )
-        return typeof event.data.clientMessageId === "string" && event.data.clientMessageId
-          ? event.data.clientMessageId
-          : event.id;
-    }
-    return undefined;
+    const event = this.transcript.findLastEvent(
+      ({ type, data }) =>
+        type === "message" &&
+        data.role === "user" &&
+        data.injected !== true &&
+        (data.authority === undefined || data.authority === "user"),
+    );
+    if (!event) return undefined;
+    return typeof event.data.clientMessageId === "string" && event.data.clientMessageId
+      ? event.data.clientMessageId
+      : event.id;
   }
 
   get hasOpenRun(): boolean {
-    return !!this.runId && !this.runClosed && this.isCurrentOutputOwner;
+    return !!this.runId && !this.runClosed && !this.awaitingGoalReply && this.isCurrentOutputOwner;
   }
 
   /** Sticky even when a CLI adapter catches its consumer's callback exception. */
@@ -560,7 +924,6 @@ export class ExternalRuntimeSessionRecorder {
       ...(cutOff ? {} : this.completedText(reason)),
       ...(kind ? { completionKind: kind } : {}),
     });
-    this.runClosed = true;
     this.outcome = {
       ...this.outcome,
       ok: reason === "completed",
@@ -568,7 +931,60 @@ export class ExternalRuntimeSessionRecorder {
       ...(kind ? { completionKind: kind } : {}),
       streamed: true,
     };
+    this.commitTerminal();
     return event;
+  }
+
+  private commitTerminal(): void {
+    const turnId = this.runId!;
+    const outcome = this.outcome!;
+    const operationId = this.runClientMessageId;
+    const text = outcome.text;
+    const profileResult = this.takeProfileResult?.();
+    this.takeProfileResult = undefined;
+    const payload = { ...(text ? { text } : {}), ...(profileResult ? { profileResult } : {}) };
+    const outputReferenced =
+      !!operationId &&
+      ((text?.length ?? 0) > MAX_RECEIPT_PAYLOAD_BYTES ||
+        Buffer.byteLength(JSON.stringify(payload)) > MAX_RECEIPT_PAYLOAD_BYTES);
+    const referencedProfile =
+      profileResult && Buffer.byteLength(JSON.stringify(profileResult)) <= MAX_RECEIPT_PAYLOAD_BYTES
+        ? { profileResult }
+        : {};
+    const data = {
+      version: 1,
+      turnId,
+      reason: outcome.reason,
+      ...(outcome.completionKind ? { completionKind: outcome.completionKind } : {}),
+      ...(operationId
+        ? {
+            operationId,
+            ...(this.runInputDigest ? { inputDigest: this.runInputDigest } : {}),
+            ...(outputReferenced
+              ? { outputReferenced: true, ...structuredClone(referencedProfile) }
+              : structuredClone(payload)),
+          }
+        : {}),
+    };
+    this.transcript.append("external_run_result", data);
+    this.transcript.sync();
+    if (this.transcript.flushFailed())
+      throw new Error("External runtime receipt could not be saved");
+    this.rememberReceipt(data);
+    this.runClosed = true;
+
+    if (operationId) {
+      const receipt: ExternalRuntimeReceipt = {
+        operationId,
+        sessionId: this.sessionId,
+        turnId,
+        ...(outputReferenced ? { outputReferenced: true } : {}),
+      };
+      const { text: _text, ...terminal } = outcome;
+      this.outcome = { ...terminal, ...(outputReferenced ? referencedProfile : payload), receipt };
+    } else if (profileResult) {
+      this.outcome = { ...outcome, profileResult };
+    }
   }
 
   onEvent(event: StreamEvent, providerTerminalOnly = false): StreamEvent | undefined {
@@ -613,7 +1029,10 @@ export class ExternalRuntimeSessionRecorder {
           args: event.toolCall.args,
           block,
         });
-        this.unresolvedTools.set(event.toolCall.id, event.toolCall.toolName);
+        this.unresolvedTools.set(event.toolCall.id, {
+          toolName: event.toolCall.toolName,
+          acpQuestion: isAcpQuestionCall(event.toolCall),
+        });
         break;
       }
       case "tool_use_args_delta": {
@@ -630,14 +1049,17 @@ export class ExternalRuntimeSessionRecorder {
         this.replyText = "";
         this.commitDeferredToolUse(event.result.id);
         this.flushToolUseMessage();
-        this.transcript.appendToolResult(
-          event.result.id,
-          event.result.toolName,
-          event.result.result,
-          event.result.error,
-          event.result.contentBlocks,
-        );
-        this.unresolvedTools.delete(event.result.id);
+        if (event.result.question) {
+          this.appendQuestionResult(event.result);
+        } else {
+          this.transcript.appendToolResult(
+            event.result.id,
+            event.result.toolName,
+            event.result.result,
+            event.result.error,
+            event.result.contentBlocks,
+          );
+        }
         break;
       case "usage_update": {
         event = { ...event, cacheUsageVersion: 1 };
@@ -650,8 +1072,8 @@ export class ExternalRuntimeSessionRecorder {
         this.usageComplete &&=
           safeCount(event.singleTurnPromptTokens) &&
           safeCount(event.completionTokens) &&
-          (this.provider === "claude-code" ||
-            (this.provider === "codex" &&
+          (this.usageAccounting === "turn" ||
+            (this.usageAccounting === "cumulative" &&
               safeCount(event.cumulativePromptTokens) &&
               safeCount(event.cumulativeCompletionTokens)));
         this.cacheReadReported ||= safeCount(event.singleTurnCacheReadTokens);
@@ -758,13 +1180,17 @@ export class ExternalRuntimeSessionRecorder {
       };
     }
     const published = this.appendOutput(event);
-    if (event.type === "turn_complete") this.runClosed = true;
+    if (event.type === "tool_result" && published) this.unresolvedTools.delete(event.result.id);
+    if (event.type === "turn_complete") this.commitTerminal();
     return published;
   }
 
   finishIfMissing(): ExternalRuntimeTurnOutcome {
     if (!this.outcome)
-      this.onEvent({ type: "turn_complete", reason: this.lastError ? "model_error" : "completed" });
+      this.onEvent({
+        type: "turn_complete",
+        reason: "replay_incomplete",
+      });
     return this.outcome!;
   }
 
@@ -825,6 +1251,24 @@ export class ExternalRuntimeSessionRecorder {
     }
   }
 
+  private appendQuestionResult({
+    id,
+    toolName,
+    result,
+    error,
+    contentBlocks,
+    question,
+  }: ToolResult) {
+    this.transcript.append("tool_result", {
+      toolCallId: id,
+      toolName,
+      result,
+      error,
+      ...(contentBlocks?.length ? { contentBlocks } : {}),
+      question,
+    });
+  }
+
   private finish(
     reason: TerminalReason,
     terminalRun: boolean,
@@ -837,7 +1281,15 @@ export class ExternalRuntimeSessionRecorder {
     // tool_result in the transcript.
     this.commitAllDeferredToolUses();
     this.flushToolUseMessage();
-    for (const [toolCallId, toolName] of this.unresolvedTools) {
+    for (const [toolCallId, { toolName, acpQuestion }] of this.unresolvedTools) {
+      if (acpQuestion) {
+        const result: ToolResult = { id: toolCallId, toolName, question: { status: "cancelled" } };
+        this.appendQuestionResult(result);
+        const event = this.appendDurable({ type: "tool_result", result });
+        this.unresolvedTools.delete(toolCallId);
+        this.live.publish(event);
+        continue;
+      }
       this.transcript.appendToolResult(
         toolCallId,
         toolName,
@@ -966,3 +1418,7 @@ export {
   removeExternalRuntimeBinding,
   type ExternalRuntimeBinding,
 } from "./external-runtime-binding.js";
+
+/** Persist and publish provider events through the recorder owned by this run. */
+
+export { bindExternalRuntimeOutput } from "./external-runtime-output.js";

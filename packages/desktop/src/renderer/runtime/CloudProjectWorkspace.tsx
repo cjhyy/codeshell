@@ -50,6 +50,7 @@ export function CloudProjectWorkspace({ runtime, ...projects }: CloudProjectWork
     runtime.error,
     runtime.uncertain,
     runtime.historyFailed,
+    runtime.historyPartial,
     runtime.uploading,
   ]);
   const models =
@@ -117,6 +118,13 @@ export function CloudProjectWorkspace({ runtime, ...projects }: CloudProjectWork
                   : "Delivery is uncertain. Reconnect to recover the remote status."}
               </span>
             )}
+            {runtime.historyPartial && (
+              <span>
+                {zh
+                  ? "已显示已保存的内容；运行中尚未保存的部分暂不可见，运行结束后会自动重新读取。"
+                  : "Showing saved content. Unsaved output from the running task is not visible yet and is reloaded when the run ends."}
+              </span>
+            )}
             {runtime.status === "connected" && (runtime.historyFailed || runtime.uncertain) && (
               <Button
                 type="button"
@@ -173,7 +181,8 @@ export function CloudProjectWorkspace({ runtime, ...projects }: CloudProjectWork
               runtime.loading ||
               runtime.uploading ||
               runtime.uncertain ||
-              runtime.historyFailed
+              runtime.historyFailed ||
+              runtime.historyPartial
             }
             messages={runtime.state.messages}
             awaitingHydration={runtime.loading}

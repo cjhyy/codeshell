@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import {
+  effectiveMimiModelKey,
+  inheritedMimiModelKey,
+  isPetChatModelKey,
+} from "../shared/pet-settings";
+import { defaultSessionModelKeyFromSettingsLayers } from "../shared/session-model-default";
 
 const rendererRoot = join(import.meta.dir);
 const appSource = readFileSync(join(rendererRoot, "App.tsx"), "utf8");
@@ -95,10 +101,16 @@ describe("App Pet lifecycle boundaries", () => {
     expect(appSource).toContain('openMimiSettings({ section: "connections" })');
     expect(appSource).toContain("hasModelOverride={petChatModelKey !== null}");
     const petChat = appSource.match(/<PetChatHost\b[\s\S]*?\/>/)?.[0];
-    expect(petChat).toContain("defaultModelKey={defaultActiveModelKey}");
+    expect(petChat).toContain("defaultModelKey={mimiDefaultModelKey}");
+    expect(petChat).not.toContain("defaultActiveModelKey");
     expect(petChat).toContain("modelOptions={petModelOptions}");
     const petSettings = appSource.match(/<PetSettingsPage\b[\s\S]*?\/>/)?.[0];
-    expect(petSettings).toContain("activeModelKey={petChatModelKey ?? defaultActiveModelKey}");
+    expect(petSettings).toContain("activeModelKey={petChatModelKey ?? mimiDefaultModelKey}");
+    expect(petSettings).not.toContain("defaultActiveModelKey");
+    expect(appSource).toContain('option.provider !== "" && isPetChatModelKey(option.key)');
+    expect(appSource).toMatch(
+      /inheritedMimiModelKey\(\s*configuredDefault,[\s\S]*?setMimiDefaultModelKey/,
+    );
     expect(petSettings).toContain("modelOptions={petModelOptions}");
     // Mimi supports external runtimes; the independent Quick Chat fork still
     // uses the native executor and its own filtered model choices.
@@ -109,6 +121,22 @@ describe("App Pet lifecycle boundaries", () => {
       "() => modelOptions.filter((option) => !isExternalRuntimeModelKey(option.key))",
     );
     expect(appSource).not.toContain("model: petChatModelKey");
+  });
+
+  test("filters a workbench-only runtime from Mimi and keeps Mimi's selection out of work defaults", () => {
+    const orchard = "external-runtime/codex-app-server/orchard/orchard-spark";
+    const native = "native-text";
+    const claude = "claude-code/sonnet";
+    const codex = "codex/fixture-model";
+    const user = { defaults: { text: native } };
+    const project = { sessionDefaults: { model: orchard } };
+    const workbench = defaultSessionModelKeyFromSettingsLayers(user, project);
+    expect(workbench).toBe(orchard);
+    expect(inheritedMimiModelKey(workbench, native)).toBe(native);
+    expect([orchard, native, claude, codex].filter(isPetChatModelKey)).toEqual([native, claude, codex]);
+    const ownModel = { ...user, pet: { chatModelKey: claude } };
+    expect(effectiveMimiModelKey({ ...ownModel, ...project })).toBe(claude);
+    expect(defaultSessionModelKeyFromSettingsLayers(ownModel, project)).toBe(orchard);
   });
 
   test("keeps one Pet input while main owns automatic Work Session execution", () => {

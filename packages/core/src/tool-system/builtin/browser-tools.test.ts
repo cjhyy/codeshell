@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import {
   browserObserveTool,
   browserActTool,
+  browserActToolDef,
   browserNavigateTool,
   isBrowserAutomationAvailable,
 } from "./browser-tools.js";
@@ -28,7 +29,7 @@ describe("browser tools — host without a browser bridge", () => {
       await browserObserveTool({ mode: "read" }, ctx),
       await browserObserveTool({ mode: "extract" }, ctx),
       await browserActTool({ action: "click", ref: "e1" }, ctx),
-      await browserActTool({ action: "type", ref: "e1", text: "x" }, ctx),
+      await browserActTool({ action: "set_value", ref: "e1", text: "x" }, ctx),
       await browserActTool({ action: "select", ref: "e1", value: "a" }, ctx),
       await browserActTool({ action: "press_key", key: "Enter" }, ctx),
       await browserActTool({ action: "hover", ref: "e1" }, ctx),
@@ -480,7 +481,7 @@ describe("slow-page actions", () => {
     expect(waitForLoad).not.toHaveBeenCalled();
   });
 
-  test.each(["click", "type", "select", "press_key"])(
+  test.each(["click", "set_value", "select", "press_key"])(
     "%s timeout does not repeat an uncertain write",
     async (action) => {
       const write = mock(async () => ({
@@ -537,13 +538,36 @@ describe("browser_act", () => {
     expect(stale).toContain("no longer valid");
   });
 
-  test("type validates ref + text", async () => {
+  test("set_value validates ref + text", async () => {
     const ctx = ctxWith({ type: async () => ({ ok: true }) });
-    expect(await browserActTool({ action: "type", text: "hi" }, ctx)).toContain("ref is required");
-    expect(await browserActTool({ action: "type", ref: "e1" }, ctx)).toContain("text is required");
-    expect(await browserActTool({ action: "type", ref: "e1", text: "hi" }, ctx)).toContain(
+    expect(await browserActTool({ action: "set_value", text: "hi" }, ctx)).toContain("ref is required");
+    expect(await browserActTool({ action: "set_value", ref: "e1" }, ctx)).toContain("text is required");
+    expect(await browserActTool({ action: "set_value", ref: "e1", text: "hi" }, ctx)).toContain(
       "Typed into e1",
     );
+  });
+
+  test("publishes and accepts canonical edit actions without executing the retired type alias", async () => {
+    const actions = (browserActToolDef.inputSchema.properties as Record<
+      string, { enum?: string[] }
+    >).action.enum;
+    expect(actions).toContain("set_value");
+    expect(actions).toContain("type_text");
+    expect(actions).not.toContain("type");
+    const type = mock(async (_ref: string, _text: string) => ({ ok: true }));
+    const insertText = mock(async (_ref: string, _text: string) => ({ ok: true }));
+    const switchTab = mock(async () => ({ ok: true }));
+    const ctx = ctxWith({ type, insertText, switchTab });
+    expect(await browserActTool({ action: "type", tabId: "another", ref: "e1", text: "old" }, ctx))
+      .toContain("unknown action");
+    expect(switchTab).not.toHaveBeenCalled();
+    expect(type).not.toHaveBeenCalled();
+    expect(await browserActTool({ action: "set_value", ref: "e1", text: "" }, ctx))
+      .toBe("Typed into e1");
+    expect(await browserActTool({ action: "type_text", ref: "e2", text: "literal" }, ctx))
+      .toBe("Inserted text into e2");
+    expect(type.mock.calls).toEqual([["e1", ""]]);
+    expect(insertText.mock.calls).toEqual([["e2", "literal"]]);
   });
 
   test("includes a successful driver's detail in the tool result", async () => {
@@ -667,7 +691,7 @@ describe("browser_act", () => {
     expect(out).toContain("[9] (separate window) C — https://c.com");
   });
 
-  test("set_value writes the whole field through the same path as type", async () => {
+  test("set_value writes the whole field through the browser bridge", async () => {
     const calls: Array<[string, string]> = [];
     const ctx = ctxWith({
       type: async (ref, text) => {
@@ -875,36 +899,35 @@ describe("browser_act request_takeover", () => {
   });
 });
 
-describe("browser_act request_panel_access", () => {
-  test("reports the tab the user granted", async () => {
-    let asked = 0;
-    const out = await browserActTool(
-      { action: "request_panel_access" },
-      ctxWith({
-        requestPanelAccess: async () => {
-          asked += 1;
-          return { ok: true, code: "OK", detail: 'browser actions now drive "Example"' };
-        },
-      }),
-    );
-    expect(asked).toBe(1);
-    expect(out).toContain("BrowserPanel tab granted");
-    expect(out).toContain("Take a new snapshot");
-  });
+test("a retired panel access action cannot select a tab through the optional tabId", async () => {
+  const switchTab = mock(async () => ({ ok: true }));
+  const out = await browserActTool(
+    { action: "request_panel_access", tabId: "observed" },
+    ctxWith({ switchTab }),
+  );
+  expect(out).toContain("unknown action");
+  expect(switchTab).not.toHaveBeenCalled();
+});
 
-  test("passes a decline through without claiming access", async () => {
-    const detail = "The user did not grant the BrowserPanel tab. Do not ask again.";
-    const out = await browserActTool(
-      { action: "request_panel_access" },
-      ctxWith({ requestPanelAccess: async () => ({ ok: false, code: "NEEDS_HUMAN", detail }) }),
-    );
-    expect(out).toBe(`Error: ${detail}`);
+test("listing and selecting a panel tab uses the observed id and surfaces refusal", async () => {
+  const switchTab = mock(async (tabId) =>
+    tabId === "panel-tab"
+      ? { ok: true }
+      : { ok: false, detail: "The selected tab is no longer available" },
+  );
+  const ctx = ctxWith({
+    listTabs: async () => [
+      { tabId: "panel-tab", title: "Synthetic", url: "", active: false, placement: "panel", focused: true },
+    ],
+    switchTab,
   });
-
-  test("hosts without a BrowserPanel say so", async () => {
-    const out = await browserActTool({ action: "request_panel_access" }, ctxWith({}));
-    expect(out).toContain("no BrowserPanel");
-  });
+  expect(await browserActTool({ action: "list_tabs" }, ctx)).toContain("[panel-tab]");
+  expect(switchTab).not.toHaveBeenCalled();
+  expect(await browserActTool({ action: "switch_tab", tabId: "panel-tab" }, ctx)).toContain("re-observe");
+  expect(await browserActTool({ action: "switch_tab", tabId: "gone" }, ctx)).toBe(
+    "Error: The selected tab is no longer available",
+  );
+  expect(switchTab.mock.calls).toEqual([["panel-tab"], ["gone"]]);
 });
 
 describe("closed browser target guidance", () => {

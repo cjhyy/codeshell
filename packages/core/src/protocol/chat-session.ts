@@ -31,6 +31,9 @@ export interface PendingApprovalEntry {
 }
 
 export interface TurnOpts {
+  captureSessionV2Creation?: boolean;
+  /** Private Host reservation linked to the canonical input record. */
+  sessionInputToken?: string;
   registeredRunTools?: readonly import("../engine/run-types.js").RunToolRegistration[];
   onSteerReady?: () => void;
   /** Host-resolved configured text connection, immutable for this run. */
@@ -97,6 +100,7 @@ export interface TurnOpts {
   profileParams?: Record<string, unknown>;
   /** Digital human to bind durably to this Work Session. */
   workspaceProfile?: string;
+  profileChoice?: EngineRunOptions["profileChoice"];
   /** Closed same-project Session catalog available to SendMessageToSession. */
   sessionMessageTargets?: readonly SessionMessageTarget[];
   /** @deprecated Compat alias for `profileParams.runtimeContext`. */
@@ -315,7 +319,7 @@ export class ChatSession {
       skillAllowlist: opts.skillAllowlist ? [...opts.skillAllowlist] : undefined,
       ephemeral: opts.ephemeral,
       profileParams: opts.profileParams ? { ...opts.profileParams } : undefined,
-      workspaceProfile: opts.workspaceProfile,
+      workspaceProfile: opts.profileChoice === undefined ? opts.workspaceProfile : undefined,
       sessionMessageTargets: opts.sessionMessageTargets?.map((target) => ({ ...target })),
       kind: opts.kind,
       approvalRouter: opts.approvalRouter,
@@ -684,6 +688,8 @@ export class ChatSession {
         registeredRunTools: next.opts.registeredRunTools,
         cwd: next.opts.cwd,
         workspaceContext: next.opts.workspaceContext,
+        captureSessionV2Creation: next.opts.captureSessionV2Creation,
+        sessionInputToken: next.opts.sessionInputToken,
         sessionId: this.id,
         displayText: next.opts.displayText,
         signal: this.controller.signal,
@@ -712,6 +718,7 @@ export class ChatSession {
         nativePluginId: next.opts.nativePluginId,
         profileParams: next.opts.profileParams,
         workspaceProfile: next.opts.workspaceProfile,
+        profileChoice: next.opts.profileChoice,
         sessionMessageTargets: next.opts.sessionMessageTargets,
         petRuntimeContext: next.opts.petRuntimeContext,
         petWorkspaces: next.opts.petWorkspaces,

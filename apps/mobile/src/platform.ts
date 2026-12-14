@@ -35,6 +35,8 @@ const HOST_KEYS = [
   "cs.deviceSecret",
   "cs.deviceName",
   "cs.lastSession",
+  "cs.sessionReadHost",
+  "cs.sessionReadCheckpoints",
   "cs.defaultPermissionMode",
 ] as const;
 const LAST_HOST_KEY = "app.lastHost";

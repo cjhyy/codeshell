@@ -476,7 +476,7 @@ export const extensions = {
             approved: {
               title: "原生插件已授权",
               description:
-                "授权针对安装或更新下来的版本和下面列出的能力，也包括它的 Hook 与 MCP server。之后在本地修改插件不影响授权，重启插件即可用上改动。",
+                "授权适用于安装或更新下来的版本，涵盖原生入口、Hook 和 MCP server。核心与宿主能力可在下方单独授权。本地改动会在插件重启后生效。",
             },
             pending: {
               title: "原生插件等待授权",
@@ -514,7 +514,38 @@ export const extensions = {
           backgroundOn: "后台逻辑：插件加载期间持续运行",
           backgroundOff: "后台逻辑：不再声明",
           changedSinceApproval: "（与上次授权不同）",
-          capabilitiesNote: "核心能力与宿主能力目前只是声明，此版本还不能调用。",
+          capability: {
+            note: "这些授权控制插件通过 CodeShell 接口发起的调用。插件进程以你的用户权限运行。",
+            pendingNote: "先授权插件，再单独管理它声明的能力。",
+            state: {
+              granted: "已授权",
+              "not-granted": "未授权",
+              unsupported: "当前版本不支持",
+              removed: "已移除",
+            },
+            grant: "授予",
+            withdraw: "撤回",
+            grantLabel: "授予 {capability}",
+            withdrawLabel: "撤回 {capability}",
+            grantTitle: "授予插件能力？",
+            withdrawTitle: "撤回插件能力？",
+            grantMessage:
+              "允许“{name}”通过 CodeShell 接口使用 {capability}？该授权仅适用于当前安装版本。",
+            withdrawMessage: "撤回“{name}”对 {capability} 的接口授权？",
+          },
+          companion: {
+            title: "配套面板",
+            loading: "正在查找",
+            missing: "未安装",
+            installed: "已安装，当前项目不可用",
+            available: "当前项目可用",
+            unavailable: "面板包不可用",
+            error: "读取面板状态失败",
+            open: "打开配套面板",
+            install: "前往安装面板",
+            manage: "管理面板",
+            openFailed: "请切换到此面板已启用的本地项目后再打开。",
+          },
           approve: "授权此插件",
           revoke: "撤销授权",
           settingTitle: "运行已授权的原生插件",
@@ -1772,7 +1803,7 @@ export const extensions = {
             approved: {
               title: "Native plugin approved",
               description:
-                "The approval covers the version that was installed or updated and everything listed below, including its hooks and MCP servers. Editing the plugin locally afterwards keeps it; restart the plugin to run your edits.",
+                "Approval covers the native entry, hooks and MCP servers of the installed version. Manage Core and host capability grants below. Local edits take effect when the plugin restarts.",
             },
             pending: {
               title: "Native plugin pending approval",
@@ -1811,8 +1842,38 @@ export const extensions = {
           backgroundOn: "Background logic: runs while the plugin is loaded",
           backgroundOff: "Background logic: no longer declared",
           changedSinceApproval: "(differs from the last approval)",
-          capabilitiesNote:
-            "Core and host capabilities are only declared for now; this version does not let plugins call them yet.",
+          capability: {
+            note: "These grants control calls through CodeShell APIs. The plugin process runs with your user permissions.",
+            pendingNote: "Approve the plugin to manage its declared capabilities individually.",
+            state: {
+              granted: "Granted",
+              "not-granted": "Not granted",
+              unsupported: "Unsupported in this version",
+              removed: "Removed",
+            },
+            grant: "Grant",
+            withdraw: "Withdraw",
+            grantLabel: "Grant {capability}",
+            withdrawLabel: "Withdraw {capability}",
+            grantTitle: "Grant plugin capability?",
+            withdrawTitle: "Withdraw plugin capability?",
+            grantMessage:
+              "Allow “{name}” to use {capability} through CodeShell APIs for this installed version?",
+            withdrawMessage: "Withdraw CodeShell API access to {capability} from “{name}”?",
+          },
+          companion: {
+            title: "Companion panel",
+            loading: "Looking up panel",
+            missing: "Not installed",
+            installed: "Installed, unavailable in this project",
+            available: "Available in this project",
+            unavailable: "Panel package unavailable",
+            error: "Could not read panel status",
+            open: "Open companion panel",
+            install: "Go to panel installation",
+            manage: "Manage panel",
+            openFailed: "Switch to a local project with this panel enabled to open it.",
+          },
           approve: "Approve this plugin",
           revoke: "Revoke approval",
           settingTitle: "Run approved native plugins",

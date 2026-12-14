@@ -352,6 +352,7 @@ export function createDesktopHost(
     },
     automation,
     catalogListeners: supervisor.catalogListeners,
+    externalRuntimeCatalogListeners: supervisor.externalRuntimeCatalogListeners,
     knownGitRoots: supervisor.knownGitRoots,
     projectRegistryListeners: supervisor.projectRegistryListeners,
     start(preparePath?: Promise<void>) {

@@ -48,7 +48,7 @@ const { recoverDesktopOutputJournal } =
 const { MobileOutputRecovery } =
   await import("../packages/desktop/src/main/mobile-remote/output-recovery.js");
 const { recoverMobileOutput } = await import("../packages/web/src/lib/mobileOutputRecovery.js");
-const { HubRunReplay } = await import("../packages/server/src/hub/run-replay.js");
+const { HubStreamCoverage } = await import("../packages/server/src/hub/stream-coverage.js");
 const { chatFromOutputJournal } = await import("../packages/web/app/chat.js");
 const { initialChatState, reduceStream } = await import("../packages/web/src/lib/streamReducer.js");
 const { applyTranscriptStreamEvent } =
@@ -110,10 +110,10 @@ function fixture(prestate = false) {
   ];
   const emit = (event: any) => publishOwnedExternalStream(snapshots, windows, 7, id, event);
   const hub = prestate
-    ? new HubRunReplay(undefined, new SessionOutputCoverageStore(() => root))
+    ? new HubStreamCoverage(new SessionOutputCoverageStore(() => root))
     : undefined;
   if (hub) {
-    hub.begin(id, "request", 0);
+    hub.begin(id, "request", true);
     const input = { type: "session_user_message", text: "question", clientMessageId: "input" };
     expect(emit(input)).toBeUndefined();
     expect(sends).toHaveLength(0);
@@ -282,11 +282,9 @@ for (const type of [
 ] as const)
   test(`real ${type} gap survives eviction/run finish/restart at all three recovery entrances`, async () => {
     const f = fixture();
-    const hub = new HubRunReplay(
-      { maxEvents: 1, maxBytes: 1000 },
-      new SessionOutputCoverageStore(() => f.root),
-    );
-    hub.begin(f.id, "request", 1);
+    // The former 1-event replay bound is moot: no event copy is retained at all.
+    const hub = new HubStreamCoverage(new SessionOutputCoverageStore(() => f.root));
+    hub.begin(f.id, "request", false);
     const event =
       type === "background_agent_completed"
         ? {
@@ -325,7 +323,7 @@ for (const type of [
     });
     const page = readOutputJournal(f.root, f.id),
       base = readOutputJournalLegacyBase(f.root, f.id, page.legacyBaseThroughEventId);
-    const hubRecover = (replay: InstanceType<typeof HubRunReplay>) =>
+    const hubRecover = (replay: InstanceType<typeof HubStreamCoverage>) =>
       chatFromOutputJournal(
         {
           state: {},
@@ -346,7 +344,7 @@ for (const type of [
       unpaired: false,
       historicalGap: true,
     });
-    const restartedHub = new HubRunReplay(undefined, new SessionOutputCoverageStore(() => f.root));
+    const restartedHub = new HubStreamCoverage(new SessionOutputCoverageStore(() => f.root));
     await expect(hubRecover(restartedHub)).rejects.toThrow("unpaired");
     const state = f.manager.readSessionState(f.id)!;
     expect(state.outputRecoveryIncomplete).toBeUndefined();
@@ -419,7 +417,7 @@ test("pending user inputs settle only from real durable anchors across more than
 test("real Engine-generated journal input and output remain recoverable with current coverage contract", async () => {
   const f = await outputUserInputFixture("normal");
   try {
-    const replay = new HubRunReplay(undefined, new SessionOutputCoverageStore(() => f.sessionRoot));
+    const replay = new HubStreamCoverage(new SessionOutputCoverageStore(() => f.sessionRoot));
     for (const event of f.events) replay.append(f.sessionId, event);
     const page = readOutputJournal(f.sessionRoot, f.sessionId),
       base = readOutputJournalLegacyBase(f.sessionRoot, f.sessionId, page.legacyBaseThroughEventId);
@@ -636,7 +634,7 @@ test("FIFO state is rejected by a bounded guarded child without blocking Host co
 
 test("finished persisted Hub coverage releases healthy RAM entries while retaining durable gaps", () => {
   const f = fixture(),
-    hub = new HubRunReplay(undefined, new SessionOutputCoverageStore(() => f.root));
+    hub = new HubStreamCoverage(new SessionOutputCoverageStore(() => f.root));
   for (let n = 0; n < 32; n++) {
     const id = `retired-${n}`,
       session = f.manager.create(f.root, "fixture", "fixture", id);
@@ -653,12 +651,12 @@ test("finished persisted Hub coverage releases healthy RAM entries while retaini
       text: "question",
       clientMessageId: "input",
     };
-    hub.begin(id, "run", 1);
+    hub.begin(id, "run", false);
     hub.append(id, { ...event, outputCursor: journal.append(event) });
     hub.finish(id, "run");
   }
   expect((hub as any).coverage.size).toBe(0);
-  hub.begin(f.id, "gap", 1);
+  hub.begin(f.id, "gap", false);
   hub.append(f.id, {
     type: "background_agent_completed",
     agentId: "late",
@@ -673,7 +671,7 @@ test("finished persisted Hub coverage releases healthy RAM entries while retaini
   const oldId = "retired-without-journal";
   f.manager.create(f.root, "fixture", "fixture", oldId);
   cleanups.push(() => rmSync(join(f.root, oldId), { recursive: true, force: true }));
-  hub.begin(oldId, "gap", 1);
+  hub.begin(oldId, "gap", false);
   hub.append(oldId, { type: "context_compact", summary: "visible boundary" });
   hub.finish(oldId, "gap");
   expect((hub as any).coverage.size).toBe(0);
@@ -697,7 +695,7 @@ test("journal-unavailable fallback retains legacy sessions but rejects published
         coverage: new SessionOutputCoverageStore(() => root),
       });
     let snapshots = makeStore();
-    const replay = new HubRunReplay(undefined, new SessionOutputCoverageStore(() => root));
+    const replay = new HubStreamCoverage(new SessionOutputCoverageStore(() => root));
     if (kind !== "legacy") {
       const event =
         kind === "input"
@@ -724,7 +722,7 @@ test("journal-unavailable fallback retains legacy sessions but rejects published
         ),
       ).toBeDefined();
       expect(sends).toHaveLength(1);
-      replay.begin(id, "run", 1);
+      replay.begin(id, "run", false);
       replay.append(id, event);
       replay.finish(id, "run");
       snapshots = makeStore(); // All Main RAM is gone; the proof belongs to the Session.

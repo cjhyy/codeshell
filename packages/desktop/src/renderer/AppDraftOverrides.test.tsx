@@ -150,7 +150,12 @@ function installCodeshellStub(): void {
     subscribeSession: async () => ({ entries: [], nextSeq: 0 }),
     goalGet: async () => ({ goal: null }),
     listRuns: async () => [],
-    listDiskSessions: async () => ({ sessions: [], nextCursor: null }),
+    listDiskSessions: async (opts) => ({
+      sessions: opts?.sessionId
+        ? [{ id: opts.sessionId, provider: "openai", modelConnectionId: "default-model" } as any]
+        : [],
+      nextCursor: null,
+    }),
     onStreamEvent: () => unsubscribe,
     onAutomationSession: () => unsubscribe,
     onMobileSession: () => unsubscribe,

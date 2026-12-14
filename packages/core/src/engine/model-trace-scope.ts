@@ -9,7 +9,9 @@ export function withEngineRunTrace(
   state: SessionState,
   cwd: string,
   runId: string,
-  options: EngineRunOptions | undefined,
+  options:
+    | (Pick<EngineRunOptions, "signal" | "modelTraceSource"> & { omitContent?: boolean })
+    | undefined,
   operation: () => EngineResult | Promise<EngineResult>,
 ): Promise<EngineResult> {
   const signal = options?.signal;
@@ -20,6 +22,7 @@ export function withEngineRunTrace(
       sessionId: state.sessionId,
       runId,
       ephemeral: isEphemeralSessionState(state),
+      ...(options?.omitContent ? { omitContent: true } : {}),
       ...(source && /^[A-Za-z0-9][A-Za-z0-9:._/-]{0,127}$/.test(source) ? { source } : {}),
     },
     async () => {

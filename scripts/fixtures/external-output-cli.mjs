@@ -1,6 +1,6 @@
 // Synthetic stdio protocol backends. No installed/logged-in CLI or provider is used.
 import { createInterface } from "node:readline";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, closeSync } from "node:fs";
 import { once } from "node:events";
 const kind = process.env.CODESHELL_OUTPUT_KIND;
 const send = async (value) => {
@@ -21,32 +21,57 @@ const record = (event) =>
 const part = (index) => `${index.toString().padStart(4, "0")}-汉🙂${"x".repeat(48 * 1024)}\n`;
 const count = Number(process.env.CODESHELL_OUTPUT_PARTS ?? "1");
 if (kind === "claude-code") {
+  const stdinCase = process.env.CODESHELL_OUTPUT_CLAUDE_STDIN_CASE;
+  if (stdinCase) record("stdin-case-launch");
+  if (stdinCase === "closed") {
+    process.on("SIGTERM", () => {});
+    closeSync(0);
+    record("stdin-closed");
+    await new Promise(() => setInterval(() => {}, 1000));
+  }
   let input = "";
   for await (const chunk of process.stdin) input += chunk;
+  if (JSON.parse(input).type !== "user") throw new Error("Expected a Claude user frame");
   record("physical-turn");
   await send({ type: "system", subtype: "init", session_id: "fixture-claude" });
-  await send({
-    type: "stream_event",
-    event: { type: "message_start", message: { id: "message" } },
-  });
-  for (let index = 0; index < count; index++)
+  if (stdinCase === "lost") {
+    await send({
+      type: "result",
+      subtype: "success",
+      parent_tool_use_id: "child",
+    });
+    process.exitCode = 2;
+  } else if (stdinCase === "failed") {
+    await send({
+      type: "result",
+      subtype: "error_during_execution",
+      is_error: true,
+      result: "synthetic Claude root failure",
+    });
+  } else {
     await send({
       type: "stream_event",
-      event: {
-        type: "content_block_delta",
-        index: 0,
-        delta: { type: "text_delta", text: part(index) },
-      },
+      event: { type: "message_start", message: { id: "message" } },
     });
-  await send({
-    type: "result",
-    subtype: "success",
-    result: "",
-    usage: { input_tokens: 10, output_tokens: 2 },
-  });
-  if (process.env.CODESHELL_OUTPUT_DELAYED_EXIT) {
-    record("result-before-exit");
-    await new Promise((done) => setTimeout(done, 1000));
+    for (let index = 0; index < count; index++)
+      await send({
+        type: "stream_event",
+        event: {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: part(index) },
+        },
+      });
+    await send({
+      type: "result",
+      subtype: "success",
+      result: "",
+      usage: { input_tokens: 10, output_tokens: 2 },
+    });
+    if (process.env.CODESHELL_OUTPUT_DELAYED_EXIT) {
+      record("result-before-exit");
+      await new Promise((done) => setTimeout(done, 1000));
+    }
   }
 } else {
   let turns = 0;

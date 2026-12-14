@@ -117,6 +117,10 @@ export interface QueuedInputRange {
 }
 
 export interface RunParams {
+  /** Private Desktop Host creation-receipt request. */
+  captureSessionV2Creation?: boolean;
+  /** Private Host reservation linked to the canonical input record. */
+  sessionInputToken?: string;
   editableQueuedInput?: QueuedInputRange;
   /** Offered only for this turn, subject to a server-owned connection grant. */
   clientTools?: readonly import("./client-tool-contract.js").ClientToolDeclaration[];
@@ -229,6 +233,7 @@ export interface RunParams {
   profileParams?: Record<string, unknown>;
   /** Digital human to bind to this Work Session. */
   workspaceProfile?: string;
+  profileChoice?: import("../session/profile-choice.js").ProfileChoice;
   /**
    * Standing brief for this Session, injected as a system section on every run
    * (see SessionState.sessionBrief). Set when a team is summoned; a planned
@@ -278,6 +283,8 @@ export interface RunParams {
 }
 
 export interface RunResult {
+  /** The result is a stored transcript receipt. It carries no fresh execution authority. */
+  replayed?: true;
   runId?: string;
   text: string;
   reason: TerminalReason;

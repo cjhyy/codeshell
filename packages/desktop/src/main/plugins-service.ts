@@ -19,7 +19,7 @@ import {
   loadPluginCatalog,
   describePluginContent,
   listPluginMcpTrust,
-  listNativePlugins,
+  reviewNativePlugin,
   PluginInstallError,
   type NativePluginReview,
   type PluginContentInventory,
@@ -180,9 +180,8 @@ export interface PluginDetail extends PluginSummary {
 function nativeReview(installKey: string): NativePluginReview | undefined {
   try {
     // The newest entry of a key is the one the runtime loads.
-    return listNativePlugins()
-      .filter((entry) => entry.installKey === installKey)
-      .at(-1);
+    const review = reviewNativePlugin(installKey).at(-1);
+    return review?.state === "none" ? undefined : review;
   } catch {
     return undefined;
   }

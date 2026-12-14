@@ -667,25 +667,25 @@ describe("Mimi mocked multi-turn chat replay", () => {
     });
   });
 
-  test("two injected instructions add then revise independent work in the same workspace and replay the final list once", async () => {
+  test("two injected instructions add independent work in the same workspace and replay the final list once", async () => {
     const workspace = "ws-project";
     const first = "下载发布视频";
     const second = "把 README 安装步骤改成 bun";
-    const revised = "下载发布视频、转成 MP3，再告诉我文件路径";
-    const reply = "视频会转成 MP3，README 安装步骤也会更新。";
+    const independent = "整理发布说明";
+    const reply = "视频、README 和发布说明都已安排。";
     const replay = createReplay((options, round) => {
       const args =
         round === 1
           ? { workspace_id: workspace, objective: first, reply: "先下载视频。" }
           : round === 2
             ? { workspace_id: workspace, objective: second, reply: "也会更新 README。" }
-            : { workspace_id: workspace, replace_pending_index: 1, objective: revised, reply };
+            : { workspace_id: workspace, objective: independent, reply };
       if (round === 2) expect(JSON.stringify(options.messages)).toContain(second);
-      if (round === 3) expect(JSON.stringify(options.messages)).toContain(revised);
+      if (round === 3) expect(JSON.stringify(options.messages)).toContain(independent);
       return call("DelegateWork", args, "delegate-" + round);
     });
-    const instructions = [second, revised];
-    const receipts: Array<Array<{ index: number; objective: string }>> = [];
+    const instructions = [second, independent];
+    const receipts: Array<{ status: string; objective: string }> = [];
     const clientMessageId = "original-work";
     const observed = await replay.run(
       first,
@@ -695,14 +695,9 @@ describe("Mimi mocked multi-turn chat replay", () => {
         observe(event) {
           if (event.type !== "tool_result" || event.result.toolName !== "DelegateWork") return;
           const receipt = JSON.parse(event.result.result!);
-          receipts.push(
-            receipt.pendingDelegations.map(
-              ({ index, objective }: { index: number; objective: string }) => ({
-                index,
-                objective,
-              }),
-            ),
-          );
+          expect(receipt).not.toHaveProperty("pendingDelegations");
+          expect(receipt).not.toHaveProperty("index");
+          receipts.push({ status: receipt.status, objective: receipt.objective });
           const text = instructions[receipts.length - 1];
           if (text) {
             const id = "real-steer-" + receipts.length;
@@ -715,58 +710,63 @@ describe("Mimi mocked multi-turn chat replay", () => {
       replay.events.filter((event) => event.type === "steer_injected").map((event) => event.text),
     ).toEqual(instructions);
     expect(receipts).toEqual([
-      [{ index: 1, objective: first }],
-      [
-        { index: 1, objective: first },
-        { index: 2, objective: second },
-      ],
-      [
-        { index: 1, objective: revised },
-        { index: 2, objective: second },
-      ],
+      { status: "accepted", objective: first },
+      { status: "accepted", objective: second },
+      { status: "accepted", objective: independent },
     ]);
     expect(observed.extensions?.pet).toEqual({
-      workDelegations: [
-        { workspaceId: workspace, objective: revised },
-        { workspaceId: workspace, objective: second },
-      ],
+      workDelegations: [first, second, independent].map((objective) => ({
+        workspaceId: workspace,
+        objective,
+      })),
       hostActions: [{ kind: "gatewayReply", payload: { text: reply } }],
     });
     expect(observed.petWorkDelegation).toBeUndefined();
     const replayed = await replay.run(first, {}, { clientMessageId });
+    expect(replayed.replayed).toBe(true);
     expect(replayed.extensions?.pet).toEqual(observed.extensions?.pet);
     expect(replayed.petWorkDelegation).toBeUndefined();
     expect(replay.replay.rounds).toHaveLength(3);
   });
 
-  test("cancelling a middle item leaves its index retired and cancelling the final item clears both legacy mirrors", async () => {
+  test("a stale index neither withdraws recorded work nor commits its own reply", async () => {
     const workspace_id = "ws-project";
-    const replay = createReplay(() => ({
-      text: "",
-      toolCalls: [
-        { objective: "A" },
-        { objective: "B" },
-        { objective: "C" },
-        { cancel_pending_index: 2, objective: "撤回 B" },
-        { objective: "D" },
-        { cancel_pending_index: 4, objective: "撤回 D" },
-        { cancel_pending_index: 3, objective: "撤回 C" },
-        { cancel_pending_index: 1, objective: "撤回 A", reply: "都已撤回。" },
-      ].map((args, n) => ({
-        id: "pending-" + n,
-        toolName: "DelegateWork",
-        args: { workspace_id, ...args },
-      })),
-    }));
-    const result = await replay.run("核对派活，然后全部撤回");
-    const receipts = toolResults(replay.events).map((tool) => JSON.parse(tool.result!));
-    expect(receipts[4].pendingDelegations.map((item: { index: number }) => item.index)).toEqual([
-      1, 3, 4,
+    const replay = createReplay((_options, round) =>
+      round === 1
+        ? {
+            text: "",
+            toolCalls: [
+              { objective: "A" },
+              { objective: "B" },
+              { cancel_pending_index: 2, objective: "撤回 B", reply: "已撤回 B。" },
+              { objective: "C" },
+              { replace_pending_index: 1, objective: "改掉 A", reply: "已修改 A。" },
+            ].map((args, n) => ({
+              id: "deferred-" + n,
+              toolName: "DelegateWork",
+              args: { workspace_id, ...args },
+            })),
+          }
+        : call("GatewayReply", { text: "这轮无法撤回或修改已登记的工作。" }),
+    );
+    const result = await replay.run("核对已登记的派活");
+    const receipts = toolResults(replay.events);
+    expect(receipts.map((tool) => tool.isError === true)).toEqual([
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
     ]);
-    expect(receipts.at(-1).pendingDelegations).toEqual([]);
     expect(result.extensions?.pet).toEqual({
-      workDelegations: [],
-      hostActions: [{ kind: "gatewayReply", payload: { text: "都已撤回。" } }],
+      workDelegations: ["A", "B", "C"].map((objective) => ({
+        workspaceId: workspace_id,
+        objective,
+      })),
+      hostActions: [
+        { kind: "gatewayReply", payload: { text: "这轮无法撤回或修改已登记的工作。" } },
+      ],
     });
     expect(result.petWorkDelegation).toBeUndefined();
   });
@@ -796,17 +796,16 @@ describe("Mimi mocked multi-turn chat replay", () => {
                 id: "final",
                 toolName: "DelegateWork",
                 args: {
-                  cancel_pending_index: 1,
                   workspace_id: "ws-no-workspace",
-                  objective: "用户说下载先不要",
-                  reply: "README 交给会话了，下载先不做。",
+                  objective: "整理发布说明",
+                  reply: "下载、README 和发布说明都交给会话了。",
                 },
               },
             ],
           }
         : { text: "", toolCalls: [] },
     );
-    const result = await replay.run("下载视频，再把 README 改成 bun；算了下载先不要");
+    const result = await replay.run("下载视频、把 README 改成 bun，再整理发布说明");
 
     expect(result.reason).toBe("completed");
     expect(replay.replay.rounds).toHaveLength(1);
@@ -818,13 +817,16 @@ describe("Mimi mocked multi-turn chat replay", () => {
       ["DelegateWork", false],
     ]);
     expect(result.extensions?.pet).toMatchObject({
-      workDelegations: [{ workspaceId: "ws-project", objective: "把 README 安装步骤改成 bun" }],
-      hostActions: [{ kind: "gatewayReply", payload: { text: "README 交给会话了，下载先不做。" } }],
+      workDelegations: [
+        { workspaceId: "ws-no-workspace", objective: "下载视频" },
+        { workspaceId: "ws-project", objective: "把 README 安装步骤改成 bun" },
+        { workspaceId: "ws-no-workspace", objective: "整理发布说明" },
+      ],
+      hostActions: [
+        { kind: "gatewayReply", payload: { text: "下载、README 和发布说明都交给会话了。" } },
+      ],
     });
-    expect(result.petWorkDelegation).toEqual({
-      workspaceId: "ws-project",
-      objective: "把 README 安装步骤改成 bun",
-    });
+    expect(result.petWorkDelegation).toBeUndefined();
   });
 
   test("a failed delegation after a committed reply withdraws it and lets Mimi answer again", async () => {

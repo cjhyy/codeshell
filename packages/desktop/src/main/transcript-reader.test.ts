@@ -17,8 +17,8 @@ import {
 } from "../../../../tests/helpers/context-privacy.js";
 import { listDiskSessions, listSessions } from "@cjhyy/code-shell-server/storage";
 
-function line(type: string, data: Record<string, unknown>): string {
-  return JSON.stringify({ id: "x", type, timestamp: 1, turnNumber: 0, data });
+function line(type: string, data: Record<string, unknown>, id = "x"): string {
+  return JSON.stringify({ id, type, timestamp: 1, turnNumber: 0, data });
 }
 
 describe("transcriptToFoldItems", () => {
@@ -87,6 +87,70 @@ describe("transcriptToFoldItems", () => {
           : { kind: "stream", event: { type: "error" } },
       );
     }
+  });
+  it("requires per-turn evidence when an exported journal has lost its identity", () => {
+    const rows = [
+      line("message", { role: "user", content: "known native call" }),
+      line("model_request_boundary", { version: 1, logicalCallId: "native" }),
+      line("message", { role: "assistant", content: "native answer" }),
+      line("turn_boundary", {}),
+      line("message", { role: "user", content: "external error" }, "external-input"),
+      line("error", { error: "provider failed", source: "external-runtime" }),
+      line("turn_boundary", {}),
+      line("message", { role: "user", content: "unattributed" }),
+      line("message", { role: "assistant", content: "partial" }),
+      line("turn_boundary", {}),
+      line("message", { role: "user", content: "receipted native", clientMessageId: "native-id" }),
+      line("message", { role: "assistant", content: "native response" }),
+      line("turn_boundary", {}),
+      line("run_result", { clientMessageId: "native-id", result: { reason: "completed" } }),
+    ];
+    const items = transcriptToFoldItems(rows.join("\n"), { journalIdentityLost: () => true });
+    expect(
+      items.flatMap((item) =>
+        item.kind === "stream" && item.event.type === "turn_complete" ? [item.event.reason] : [],
+      ),
+    ).toEqual(["completed", "replay_incomplete", "replay_incomplete", "completed"]);
+    expect(items).toContainEqual({
+      kind: "stream",
+      event: { type: "error", error: "provider failed" },
+      timestamp: 1,
+    });
+  });
+  it("restores a paired native failure without a boundary in an exported history", () => {
+    const rows = [
+      line("message", { role: "user", content: "old question", clientMessageId: "old-id" }),
+      line("message", { role: "assistant", content: "old partial answer" }),
+      line("turn_boundary", {}),
+      line(
+        "message",
+        { role: "user", content: "Find the order.", clientMessageId: "order-id" },
+        "order-run",
+      ),
+      line("run_result", {
+        clientMessageId: "order-id",
+        result: { runId: "other", reason: "completed" },
+      }),
+      line("run_result", {
+        clientMessageId: "other-id",
+        result: { runId: "order-run", reason: "completed" },
+      }),
+      line("run_result", {
+        clientMessageId: "order-id",
+        result: { runId: "order-run", reason: "model_error" },
+      }),
+    ];
+    const readReasons = (lines: string[]) =>
+      transcriptToFoldItems(lines.join("\n"), { journalIdentityLost: () => true }).flatMap(
+        (item) =>
+          item.kind === "stream" && item.event.type === "turn_complete" ? [item.event.reason] : [],
+      );
+    expect(readReasons(rows.slice(0, -1))).toEqual(["replay_incomplete"]);
+    expect(readReasons(rows)).toEqual(["replay_incomplete", "model_error"]);
+    expect(readReasons([...rows, rows.at(-1)!, line("turn_boundary", {})])).toEqual([
+      "replay_incomplete",
+      "model_error",
+    ]);
   });
   it("maps a simple user→assistant turn", () => {
     const jsonl = [
@@ -833,6 +897,50 @@ describe("getSessionTranscript", () => {
     expect(await getSessionTranscript("sess-9", dir)).toEqual([
       { kind: "user", text: "yo", sourceEventId: "x", timestamp: 1 },
     ]);
+  });
+
+  it("keeps a transcript export, its state and expired fork staging read-only", async () => {
+    const id = "read-only";
+    const session = path.join(dir, id);
+    const state = path.join(session, "state.json");
+    const transcript = path.join(session, "transcript.jsonl");
+    const expired = path.join(dir, ".pending-fork-export-12345678");
+    fs.mkdirSync(session);
+    fs.mkdirSync(expired);
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    fs.writeFileSync(path.join(expired, "state.json"), "pending");
+    fs.utimesSync(expired, old, old);
+    fs.writeFileSync(
+      state,
+      JSON.stringify({ sessionId: id, provider: "openai", status: "completed" }),
+    );
+    fs.writeFileSync(
+      transcript,
+      line("message", { role: "user", content: "exported input" }) + "\n",
+    );
+    if (process.platform !== "win32") {
+      fs.chmodSync(dir, 0o750);
+      fs.chmodSync(session, 0o750);
+      fs.chmodSync(state, 0o640);
+    }
+    const paths = [dir, session, state, transcript, expired, path.join(expired, "state.json")];
+    const snapshot = () =>
+      paths.map((name) => {
+        const stat = fs.statSync(name);
+        return {
+          mode: stat.mode,
+          mtimeMs: stat.mtimeMs,
+          ctimeMs: stat.ctimeMs,
+          contents: stat.isDirectory()
+            ? fs.readdirSync(name).sort()
+            : fs.readFileSync(name, "utf8"),
+        };
+      });
+    const before = snapshot();
+    expect((await getSessionTranscriptPage(id, {}, dir)).items).toMatchObject([
+      { kind: "user", text: "exported input" },
+    ]);
+    expect(snapshot()).toEqual(before);
   });
 
   it("reads archived, TUI and legacy history without exposing them in the resumable sidebar catalog", async () => {

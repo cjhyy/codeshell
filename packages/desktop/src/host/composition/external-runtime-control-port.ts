@@ -51,21 +51,29 @@ export function serveExternalRuntimeControl(
     signal.throwIfAborted();
     const fn = commands.methods[method as keyof typeof commands.methods];
     try {
-      if (scopes && (method === "ensure" || method === "ensureContinuation")) {
+      if (
+        scopes &&
+        (method === "ensure" ||
+          method === "ensureContinuation" ||
+          method === "lookupSubmission" ||
+          method === "prepareSubmission")
+      ) {
         if (
           !record(input) ||
           typeof input.scopeId !== "string" ||
           !Array.isArray(input.args) ||
-          input.args.length !== 1 ||
+          input.args.length !==
+            (method === "prepareSubmission" ? 4 : method === "lookupSubmission" ? 3 : 1) ||
           !record(input.args[0])
         )
           throw Error("Missing external runtime start admission");
-        const [request] = input.args as [ExternalRuntimeStartRequest];
+        const args = input.args;
+        const request = args[0] as ExternalRuntimeStartRequest;
         return {
           ok: true,
           value: await scopes.withStart(input.scopeId, request, async () => {
             signal.throwIfAborted();
-            return Reflect.apply(fn, undefined, [request]);
+            return Reflect.apply(fn, undefined, args);
           }),
         };
       }
@@ -102,7 +110,8 @@ export function serveExternalRuntimeControl(
     service = create({
       authorizeStart: (token) => peer.call("start/authorize", token),
       authorizeInput: (token) => peer.call("input/authorize", token),
-      inputAccepted: (token) => peer.notify("input/accepted", token),
+      inputAccepted: (token, receipt) =>
+        peer.notify("input/accepted", receipt ? { token, receipt } : token),
       stateChanged: (sessionId, active, ownerId) =>
         peer.notify("session/state", { sessionId, active, ownerId }),
       beforeInterrupt: (sessionId, keepGoal) => peer.call("run/interrupt", { sessionId, keepGoal }),
@@ -123,7 +132,8 @@ export function serveExternalRuntimeControl(
       interrupt: owner.interrupt.bind(owner),
       stop: owner.stop.bind(owner),
       yieldGoal: owner.yieldGoal.bind(owner),
-      answerRunningGoal: owner.answerRunningGoal.bind(owner),
+      answerRunningGoal: (id, key, answer, caller, messageId) =>
+        owner.answerRunningGoal(id, key, answer, caller, messageId),
     }),
     externalRuntimeMirror: {
       getCwd(id, caller) {

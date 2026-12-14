@@ -4,8 +4,7 @@ import {
   focusOrganizeFromSettings,
   type FocusOrganizeSettings,
 } from "../../../shared/focus-settings";
-import { petChatModelKeyFromSettings } from "../../../shared/pet-settings";
-import { defaultSessionModelKeyFromSettings } from "../../../shared/session-model-default";
+import { effectiveMimiModelKey } from "../../../shared/pet-settings";
 import {
   focusOrganizeSettingsApi,
   type FocusOrganizeSettingsApi,
@@ -17,10 +16,10 @@ export type FocusAutoSettings = FocusOrganizeSettings & {
 };
 
 function fromSettings(value: unknown): FocusAutoSettings {
-  const mimi = petChatModelKeyFromSettings(value) ?? defaultSessionModelKeyFromSettings(value);
+  const mimi = effectiveMimiModelKey(value);
   return {
     ...focusOrganizeFromSettings(value),
-    ...(mimi ? { mimiModelKey: normalizeExternalRuntimeModelKey(mimi) } : {}),
+    ...(mimi === null ? {} : { mimiModelKey: normalizeExternalRuntimeModelKey(mimi) }),
   };
 }
 

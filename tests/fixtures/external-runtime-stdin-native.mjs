@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { registerNativeCli } from "../helpers/registered-native-cli.ts";
 import { installFixtureNetworkGuard } from "../helpers/network-fixture.ts";
 const guard = installFixtureNetworkGuard();
+const { roomProcessTransport } =
+  await import("../../packages/host/src/services/external-rooms/room-process-owner.ts");
 const { ResidentAgentProcess } =
-  await import("../../packages/server/src/mobile-remote/resident-agent.ts");
+  await import("../../packages/coding/src/external-runtimes/legacy-rooms/resident-agent.ts");
 const { CodexRoomAgent } =
-  await import("../../packages/server/src/mobile-remote/codex-room-agent.ts");
+  await import("../../packages/coding/src/external-runtimes/legacy-rooms/codex-room-agent.ts");
 const { CodexAppServerClient } =
   await import("../../packages/coding/src/external-runtimes/codex/app-server-client.ts");
 const { ClaudeCodeRuntime } =
@@ -40,8 +43,12 @@ if (!existsSync("healthy")) {
   closeSync(0);
   setInterval(() => {}, 1000);
 } else if (process.argv.includes("-p")) {
-  process.stdin.resume();
+  let input = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", chunk => input += chunk);
   process.stdin.on("end", () => {
+    const frame = JSON.parse(input);
+    appendFileSync("claude-inputs", JSON.stringify(frame) + "\\n");
     console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,result:"recovered"}));
   });
 } else if (process.argv.includes("exec")) {
@@ -58,7 +65,9 @@ if (!existsSync("healthy")) {
   });
 }
 `;
-writeFileSync(command, "#!" + process.execPath + "\n" + script, { mode: 0o755 });
+const source = "#!" + process.execPath + "\n" + script;
+writeFileSync(command, source, { flag: "wx", mode: 0o755 });
+const restoreCli = registerNativeCli(command, source);
 const children = () =>
   existsSync(pidsPath)
     ? readFileSync(pidsPath, "utf8").trim().split("\n").filter(Boolean).map(Number)
@@ -69,6 +78,7 @@ try {
     const events = [];
     const previous = children().length;
     const agent = new Agent({
+      process: roomProcessTransport(),
       command,
       cwd: root,
       permissionMode: "default",
@@ -153,6 +163,8 @@ try {
     assert.equal(alive(children()[claudePrevious]), false, "failed input must reap a stubborn CLI");
     assert.equal(claudeEvents.filter((event) => event.type === "error").length, 1);
     assert.match(claudeEvents.find((event) => event.type === "error").error, /input pipe closed/);
+    const claudeInputs = join(root, "claude-inputs");
+    assert.equal(existsSync(claudeInputs), false);
     assert.deepEqual(
       claudeEvents.filter((event) => event.type === "turn_complete").map((event) => event.reason),
       ["model_error"],
@@ -166,7 +178,17 @@ try {
       retryEvents.some((event) => event.type === "error"),
       false,
     );
-    assert.equal(retryEvents.filter((event) => event.type === "turn_complete").length, 1);
+    assert.deepEqual(
+      retryEvents.filter((event) => event.type === "turn_complete").map((event) => event.reason),
+      ["completed"],
+    );
+    assert.equal(children().length, claudePrevious + 2);
+    assert.notEqual(children()[claudePrevious + 1], children()[claudePrevious]);
+    assert.equal(alive(children()[claudePrevious + 1]), false);
+    const received = readFileSync(claudeInputs, "utf8").trim().split("\n").map(JSON.parse);
+    assert.deepEqual(received, [
+      { type: "user", message: { role: "user", content: [{ type: "text", text: "retry" }] } },
+    ]);
   } finally {
     await claude.close();
   }
@@ -179,5 +201,6 @@ try {
       process.kill(pid, "SIGKILL");
     } catch {}
   }
+  restoreCli();
   guard.restore();
 }

@@ -2,7 +2,8 @@ import { expect, mock, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PendingMobileApprovals, RoomManager } from "@cjhyy/code-shell-server/mobile-remote";
+import { PendingMobileApprovals } from "@cjhyy/code-shell-server/mobile-remote";
+import { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
 import type { MobileRemoteOrchestratorDeps } from "../mobile-remote-orchestrator.js";
 // The real storage/project/orchestrator execute in a private child process.
 // Only the unused Electron worker import is replaced; these tests never spawn a worker.

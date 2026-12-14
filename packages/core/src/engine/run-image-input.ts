@@ -18,6 +18,7 @@ import type { EngineResult } from "./types.js";
 export interface PreparedRunImageInput {
   parsedTask: ParsedTask;
   taskText: string;
+  attachmentDisplayText: string;
 }
 
 export type PrepareRunImageInputResult =
@@ -100,6 +101,7 @@ export async function prepareRunImageInput(args: {
       },
     };
   }
+  const attachmentDisplayText = parsedTask.text;
   if (attachmentContext.text || attachmentContext.hasStructuredImageAttachments) {
     parsedTask = {
       text: [parsedTask.text, attachmentContext.text].filter(Boolean).join("\n\n"),
@@ -189,7 +191,7 @@ export async function prepareRunImageInput(args: {
   // tree below.
   const taskText = parsedTask.text;
 
-  return { ok: true, parsedTask, taskText };
+  return { ok: true, parsedTask, taskText, attachmentDisplayText };
 }
 
 export function buildRunUserMessageContent(

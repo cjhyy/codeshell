@@ -20,16 +20,24 @@ export interface ModelOption {
   key: string;
   label: string;
   provider: string;
+  providerLabel?: string;
   maxContextTokens?: number;
   /** Whether this model accepts image content blocks. */
   supportsVision?: boolean;
+  permissionModes?: readonly import("./PermissionPill").PermissionMode[];
+  supportsGoal?: boolean;
+  presentationRevision?: string;
+  workspaceVersionExpiresAt?: number;
 }
 
 interface Props {
   /** Active model key (matches ModelOption.key). */
   activeKey: string | null;
+  activeLabel?: string;
   options: ModelOption[];
-  onSelect: (opt: ModelOption) => void;
+  onSelect: (opt: ModelOption, signal: AbortSignal) => void | boolean | Promise<void | boolean>;
+  onOpenChange?: (open: boolean) => void;
+  menuActions?: React.ReactNode;
   disabled?: boolean;
   compact?: boolean;
   /**
@@ -41,8 +49,11 @@ interface Props {
 
 export function ModelPill({
   activeKey,
+  activeLabel,
   options,
   onSelect,
+  onOpenChange,
+  menuActions,
   disabled,
   compact = false,
   portal = true,
@@ -50,16 +61,25 @@ export function ModelPill({
   const { t } = useT();
   const [open, setOpen] = useState(false);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  const [pendingKey, setPendingKey] = useState<string>();
+  const pendingSelection = useRef<AbortController | undefined>(undefined);
   const groups = useMemo(() => groupModelOptions(options), [options]);
   const displayedOptions = useMemo(() => groups.flatMap((group) => group.options), [groups]);
   const popupId = useId();
   const ref = useRef<HTMLDivElement>(null);
   const anchorRef = useRef<HTMLButtonElement>(null);
-  const popoverRef = useRef<HTMLUListElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
   const optionRefs = useRef(new Map<string, HTMLButtonElement>());
   const popupOwned = useRef(false);
   const focusedLayout = useRef("");
   const isOpen = open && !disabled;
+  useLayoutEffect(() => () => pendingSelection.current?.abort(), [isOpen]);
+  useLayoutEffect(() => {
+    if (!isOpen || !onOpenChange) return;
+    onOpenChange(true);
+    return () => onOpenChange(false);
+  }, [isOpen, onOpenChange]);
   const popoverStyle = useAnchoredPopover(isOpen, anchorRef, popoverRef, {
     align: "end",
     preferredSide: "top",
@@ -68,6 +88,8 @@ export function ModelPill({
 
   useLayoutEffect(() => {
     if (disabled) {
+      pendingSelection.current?.abort();
+      setPendingKey(undefined);
       popupOwned.current = false;
       setOpen(false);
     }
@@ -78,16 +100,22 @@ export function ModelPill({
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (ref.current?.contains(target) || popoverRef.current?.contains(target)) return;
+      pendingSelection.current?.abort();
+      setPendingKey(undefined);
       popupOwned.current = false;
       setOpen(false);
     };
     const onFocusIn = (event: FocusEvent) => {
       const target = event.target as Node;
       if (ref.current?.contains(target) || popoverRef.current?.contains(target)) return;
+      pendingSelection.current?.abort();
+      setPendingKey(undefined);
       popupOwned.current = false;
       setOpen(false);
     };
     const onBlur = () => {
+      pendingSelection.current?.abort();
+      setPendingKey(undefined);
       popupOwned.current = false;
       setOpen(false);
     };
@@ -102,8 +130,9 @@ export function ModelPill({
   }, [isOpen]);
 
   useLayoutEffect(() => {
-    const list = popoverRef.current;
-    if (!isOpen || !list || popoverStyle.visibility !== "visible") return;
+    const list = listRef.current;
+    const popup = popoverRef.current;
+    if (!isOpen || !list || !popup || popoverStyle.visibility !== "visible") return;
     const activeElement = document.activeElement;
     if (
       !list.contains(activeElement) &&
@@ -121,15 +150,15 @@ export function ModelPill({
     if (target !== activeElement) target.focus({ preventScroll: true });
     popupOwned.current = true;
     if (target !== list) {
-      const bounds = list.getBoundingClientRect();
-      const layout = `${nextKey}:${bounds.top}:${list.clientHeight}:${target.offsetHeight}`;
+      const bounds = popup.getBoundingClientRect();
+      const layout = `${nextKey}:${bounds.top}:${popup.clientHeight}:${target.offsetHeight}`;
       if (layout === focusedLayout.current) return;
       focusedLayout.current = layout;
-      const top = bounds.top + list.clientTop;
-      const bottom = top + list.clientHeight;
+      const top = bounds.top + popup.clientTop;
+      const bottom = top + popup.clientHeight;
       const box = target.getBoundingClientRect();
-      if (box.top < top - 1 || box.height > list.clientHeight) list.scrollTop += box.top - top;
-      else if (box.bottom > bottom + 1) list.scrollTop += box.bottom - bottom;
+      if (box.top < top - 1 || box.height > popup.clientHeight) popup.scrollTop += box.top - top;
+      else if (box.bottom > bottom + 1) popup.scrollTop += box.bottom - bottom;
     }
   }, [activeKey, focusedKey, isOpen, displayedOptions, popoverStyle]);
 
@@ -148,10 +177,29 @@ export function ModelPill({
     const activeElement = document.activeElement;
     const owned =
       popoverRef.current?.contains(activeElement) || activeElement === anchorRef.current;
+    pendingSelection.current?.abort();
+    setPendingKey(undefined);
     popupOwned.current = false;
     setOpen(false);
     if (restore && owned && anchorRef.current?.isConnected && !anchorRef.current.disabled)
       anchorRef.current.focus({ preventScroll: true });
+  };
+  const select = (option: ModelOption) => {
+    if (disabled) return;
+    pendingSelection.current?.abort();
+    const selection = new AbortController();
+    pendingSelection.current = selection;
+    const finish = (accepted: void | boolean) => {
+      if (pendingSelection.current !== selection || selection.signal.aborted) return;
+      pendingSelection.current = undefined;
+      setPendingKey(undefined);
+      if (accepted !== false) closeMenu(true);
+    };
+    const result = onSelect(option, selection.signal);
+    if (result instanceof Promise) {
+      setPendingKey(option.key);
+      void result.then(finish, () => finish(false));
+    } else finish(result);
   };
   const composing = (event: React.KeyboardEvent) => {
     if (!event.nativeEvent.isComposing && event.keyCode !== 229) return false;
@@ -165,6 +213,14 @@ export function ModelPill({
       event.stopPropagation();
       closeMenu(true);
     } else if (event.key === "Tab") {
+      if (!event.shiftKey) {
+        const action = popoverRef.current?.querySelector<HTMLButtonElement>("[data-model-menu-actions] button");
+        if (action) {
+          event.preventDefault();
+          action.focus();
+          return;
+        }
+      }
       // Move the starting point back to the trigger before the browser's native
       // Tab action, so the portal continues through the surrounding controls.
       closeMenu(true);
@@ -185,18 +241,9 @@ export function ModelPill({
   };
 
   const active = options.find((o) => o.key === activeKey) ?? null;
-  const label = active?.label ?? activeKey ?? t("chat.model.select");
-  const popover = isOpen ? (
-    <ul
-      id={popupId}
-      ref={popoverRef}
-      style={popoverStyle}
-      className="cs-popup-surface max-h-[min(20rem,calc(100vh-20px))] w-72 max-w-[calc(100vw-20px)] overflow-y-auto rounded-xl p-1.5"
-      role="listbox"
-      aria-label={t("chat.model.select")}
-      tabIndex={-1}
-      onKeyDown={onMenuKeyDown}
-    >
+  const label = activeLabel ?? active?.label ?? activeKey ?? t("chat.model.select");
+  const list = isOpen && (
+    <ul id={popupId} ref={listRef} role="listbox" aria-label={t("chat.model.select")} tabIndex={-1} onKeyDown={onMenuKeyDown}>
       {options.length === 0 ? (
         <li className="px-2 py-1.5 text-sm text-muted-foreground">{t("chat.model.noModels")}</li>
       ) : (
@@ -213,7 +260,7 @@ export function ModelPill({
               data-model-provider-label
               className="px-2.5 py-1.5 text-[11px] font-medium leading-4 text-muted-foreground [overflow-wrap:anywhere]"
             >
-              {group.provider}
+              {group.options[0]?.providerLabel ?? group.provider}
             </div>
             <ul role="none" className="space-y-0.5">
               {group.options.map((o) => (
@@ -228,6 +275,7 @@ export function ModelPill({
                     size="sm"
                     role="option"
                     aria-selected={o.key === activeKey}
+                    aria-busy={o.key === pendingKey || undefined}
                     tabIndex={o.key === focusedKey ? 0 : -1}
                     data-model-key={o.key}
                     title={`${o.provider} · ${o.label}`}
@@ -236,11 +284,7 @@ export function ModelPill({
                       o.key === activeKey && "bg-primary/8 text-foreground",
                     )}
                     onFocus={() => setFocusedKey(o.key)}
-                    onClick={() => {
-                      if (disabled) return;
-                      onSelect(o);
-                      closeMenu(true);
-                    }}
+                    onClick={() => select(o)}
                   >
                     <span
                       data-model-label
@@ -268,6 +312,27 @@ export function ModelPill({
         ))
       )}
     </ul>
+  );
+  const popover = isOpen ? (
+    <div
+      ref={popoverRef}
+      style={popoverStyle}
+      className="cs-popup-surface max-h-[min(20rem,calc(100vh-20px))] w-72 max-w-[calc(100vw-20px)] overflow-y-auto rounded-xl p-1.5"
+    >
+      {list}
+      {menuActions && (
+        <div data-model-menu-actions onKeyDown={(event) => {
+          if (event.key === "Escape") onMenuKeyDown(event);
+          if (event.key === "Tab" && event.shiftKey &&
+              event.target === event.currentTarget.querySelector("button")) {
+            event.preventDefault();
+            ((focusedKey && optionRefs.current.get(focusedKey)) || listRef.current)?.focus();
+          }
+        }}>
+          {menuActions}
+        </div>
+      )}
+    </div>
   ) : null;
 
   return (

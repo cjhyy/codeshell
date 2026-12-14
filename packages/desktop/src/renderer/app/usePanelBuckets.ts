@@ -669,13 +669,13 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
    * deliberately discarded; only composer controls and annotations migrate.
    */
   const updateActivePanelBucket = useCallback(
-    (updater: (state: PanelBucketState) => PanelBucketState): void => {
+    (updater: (state: PanelBucketState) => PanelBucketState): boolean => {
       const sourceBucket = activeBucketRef.current;
       const targetBucket = materializeActiveSessionForPanel();
-      if (!targetBucket) return;
+      if (!targetBucket) return false;
       if (sourceBucket === targetBucket) {
         updatePanelBucket(targetBucket, updater);
-        return;
+        return true;
       }
 
       clearPanelState(sourceBucket);
@@ -694,11 +694,12 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
         next[targetBucket] = updater(target);
         return next;
       });
+      return true;
     },
     [materializeActiveSessionForPanel, updatePanelBucket],
   );
 
-  const togglePanel = (): void =>
+  const togglePanel = (): void => {
     updateActivePanelBucket((state) => {
       const open = !state.open;
       return {
@@ -709,6 +710,7 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
         openUrl: open ? state.openUrl : undefined,
       };
     });
+  };
 
   const openSubagent = useCallback(
     (selection: SubagentSelection): void => {
@@ -724,9 +726,9 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
     [activeBucketRef, updatePanelBucket],
   );
 
-  const openPanel = (kind: PanelTab): void => {
-    if (kind === "review" && !gitReviewAvailable) return;
-    updateActivePanelBucket((state) => ({
+  const openPanel = (kind: PanelTab): boolean => {
+    if (kind === "review" && !gitReviewAvailable) return false;
+    return updateActivePanelBucket((state) => ({
       ...state,
       open: true,
       requestNonce: state.requestNonce + 1,

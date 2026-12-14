@@ -96,7 +96,7 @@ beforeEach(async () => {
       events.push(event);
     },
     readMainAuthority: () => ({ projectTrusted: false }),
-    prepareCodexLaunch: async () => ({ command: "/fixture/codex", env: { PATH: "/fixture" } }),
+    prepareRuntimeLaunch: async () => ({ command: "/fixture/codex", env: { PATH: "/fixture" } }),
   });
   mirror = new ExternalRuntimeMirror();
   svc.subscribeViews((id, view) => mirror.apply(id, view));

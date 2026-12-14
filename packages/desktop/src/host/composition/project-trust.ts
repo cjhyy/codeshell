@@ -6,12 +6,14 @@ import type { TrustLevel } from "../../main/trust-store.js";
 export function projectTrustOperations(
   storage: Promise<StateStorage>,
   cache: import("./external-project-trust.js").ExternalProjectTrust,
+  revokeReads?: () => void,
 ) {
   return {
     async "trust/set"(input, grant) {
       grant.assertCurrent();
       const settled = cache.changing(input.path);
       try {
+        if (input.level === "untrusted") revokeReads?.();
         const db = await storage;
         grant.assertCurrent();
         const ok = await db.request("trust/set", { input, permit: grant.permit });

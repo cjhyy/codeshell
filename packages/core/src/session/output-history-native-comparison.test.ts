@@ -139,7 +139,7 @@ describe("known native and external history projection proof", () => {
   });
   test("the external recorder proof also skips provenance and tool settlement observations", () => {
     const f = fixture();
-    f.user("question");
+    const input = f.user("question");
     f.emit({ type: "tool_use_start", toolCall: { id: "read-1", toolName: "Read", args: {} } });
     f.tool("read-1", {});
     f.emit({
@@ -158,12 +158,20 @@ describe("known native and external history projection proof", () => {
     });
     f.text("done");
     f.boundary();
+    const receipt = f.record("external_run_result", {
+      version: 1,
+      turnId: input.id,
+      reason: "completed",
+    });
     f.done();
     const compare = () => compareOutputHistory(f.transcript, f.events, sid, cwd);
     expect(compare()).toEqual({
       ok: true,
       comparison: { turns: 1, userInputs: 1, toolCalls: 1, toolResults: 1 },
     });
+    receipt.data = { ...receipt.data, reason: "model_error" };
+    expect(compare()).toEqual({ ok: false, reason: "history_mismatch" });
+    receipt.data = { ...receipt.data, reason: "completed" };
     provenance.data = { ...provenance.data, changedFiles: undefined };
     expect(compare()).toEqual({ ok: false, reason: "unsupported_history" });
   });

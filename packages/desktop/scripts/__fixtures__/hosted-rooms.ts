@@ -1,15 +1,22 @@
-import { fork, type ChildProcess } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { execFileSync, fork, type ChildProcess } from "node:child_process";
+import {
+  appendFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { setTimeout as wait } from "node:timers/promises";
 import { encodeCwd } from "@cjhyy/code-shell-capability-coding/orchestration";
-import {
-  roomProcessLauncher,
-  RoomHistoryReader,
-  type MobileServerEvent,
-} from "@cjhyy/code-shell-server/mobile-remote";
+import { roomProcessLauncher } from "@cjhyy/code-shell-host/external-rooms";
+import type { MobileServerEvent } from "@cjhyy/code-shell-core";
+import { RoomHistoryReader } from "@cjhyy/code-shell-host/external-rooms/history";
 import { PrivateHostPeer, type PrivatePort } from "../../src/host/native-peer.js";
 import { hostedRooms } from "../../src/host/rooms/service.js";
 import { NativeRooms } from "../../src/main/desktop-host/rooms-client.js";
@@ -48,10 +55,53 @@ async function until(ok: () => boolean) {
   }
   throw Error("room fixture timeout: " + observed());
 }
-if (process.argv[3] === "utility") {
+const cliThread = "dk10-fixture-thread";
+const cliMarker = "codeshell-dk10-room-fixture";
+const cli = join(root, "dk10-room-cli.mjs");
+const cliLedger = join(root, "dk10-process.jsonl");
+const nodeBinary = realpathSync.native(process.execPath);
+const hashFile = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+const cliSource = String.raw`#!${nodeBinary}
+import { appendFileSync } from "node:fs";
+const [command, ...args] = process.argv.slice(2);
+const thread = ${JSON.stringify(cliThread)};
+const marker = ${JSON.stringify(cliMarker)};
+if (command === "--version") {
+  console.log(JSON.stringify({ marker, thread, interpreter: process.execPath }));
+  process.exit(0);
+}
+if (command !== "exec" || (args.includes("resume") && args[args.indexOf("resume") + 1] !== thread))
+  process.exit(91);
+const write = (record) => appendFileSync(${JSON.stringify(cliLedger)}, JSON.stringify(record) + "\n");
+write({ marker, thread, pid: process.pid, args });
+console.log(JSON.stringify({ type: "thread.started", thread_id: thread }));
+let input = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => { input += chunk; });
+process.stdin.on("end", () => {
+  write({ marker, thread, input });
+  console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "received " + input } }));
+  console.log(JSON.stringify({ type: "turn.completed" }));
+});
+`;
+function verifyCli() {
+  const stat = lstatSync(cli);
+  assert(!stat.isSymbolicLink() && stat.isFile() && stat.nlink === 1);
+  assert.equal(realpathSync.native(cli), cli);
+  assert.equal(readFileSync(cli, "utf8"), cliSource);
+  assert.equal(realpathSync.native(process.execPath), nodeBinary);
+  assert.equal(hashFile(nodeBinary), readFileSync(join(root, "dk10-node.sha256"), "utf8"));
+  if (process.platform !== "win32") assert.equal(stat.mode & 0o777, 0o700);
+}
+
+if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
   const peer = new PrivateHostPeer(
     port(process),
     (method, input, signal) => {
+      if (method === "fixture/history-page") {
+        const { roomId, limit } = input as { roomId: string; limit: number };
+        return rooms.history.getHistoryPage(roomId, { limit });
+      }
       if (method !== "fixture/workbench") return rooms.run(method, input, signal);
       const { caller, action } = input as { caller: DesktopHostIdentity; action: WorkbenchAction };
       return rooms.workbench(
@@ -80,40 +130,58 @@ if (process.argv[3] === "utility") {
       roomHistory: async (method, p) => {
         const reader = new RoomHistoryReader(join(root, "mobile-remote", "rooms"));
         assert.equal(reader.rootIdentity, p.rootIdentity);
-        if (method !== "rooms/messages" || !("sinceSeq" in p))
-          throw Error("Unexpected history page");
-        return reader.getMessages(p.roomId, p.sinceSeq) as never;
+        if (method === "rooms/messages" && "sinceSeq" in p)
+          return reader.getMessages(p.roomId, p.sinceSeq) as never;
+        if (method === "rooms/historyPage" && "request" in p)
+          return reader.getHistoryPage(p.roomId, p.request) as never;
+        throw Error("Unexpected history command");
       },
     },
-    createAgent: (room, emit) => {
-      let active = false;
-      return {
-        start() {
-          active = true;
-          text("start " + room.permissionMode);
-        },
-        stop() {
-          active = false;
-        },
-        isRunning: () => active,
-        send(value) {
-          text("send " + value);
-          if (value === "needs-review") {
-            emit({
-              type: "approval_request",
-              toolName: "Read",
-              requestId: "offline-card",
-              input: { file_path: "private-test-path" },
-            });
-            return active;
-          }
-          if (value === "crash-during-write") process.kill(process.pid, "SIGKILL");
-          if (value !== "keep-busy")
-            setTimeout(() => emit({ type: "turn_end", reason: "complete" }), 15);
-          return active;
-        },
-      };
-    },
+    ...(process.argv[3] === "cli-utility"
+      ? {
+          launchRoomProcess(directory: string, owners: string[]) {
+            const launch = roomProcessLauncher(directory, owners);
+            return ((command, args, options) => {
+              verifyCli();
+              assert.equal(command, "codex");
+              assert.equal(args[0], "exec");
+              assert.equal(options.cwd, cwd);
+              assert.match(realpathSync.native("/bin/sh"), /^\/(?:usr\/)?bin\/(?:sh|dash|bash)$/);
+              return launch(cli, args, options);
+            }) satisfies ReturnType<typeof roomProcessLauncher>;
+          },
+        }
+      : {
+          createAgent: (room, emit) => {
+            let active = false;
+            return {
+              start() {
+                active = true;
+                text("start " + room.permissionMode);
+              },
+              stop() {
+                active = false;
+              },
+              isRunning: () => active,
+              send(value) {
+                text("send " + value);
+                if (value === "needs-review") {
+                  emit({
+                    type: "approval_request",
+                    toolName: "Read",
+                    requestId: "offline-card",
+                    input: { file_path: "private-test-path" },
+                  });
+                  return active;
+                }
+                if (value === "crash-during-write") process.kill(process.pid, "SIGKILL");
+                if (value !== "keep-busy")
+                  setTimeout(() => emit({ type: "turn_end", reason: "complete" }), 15);
+                return active;
+              },
+            };
+          },
+        }),
   });
 } else if (process.argv[3] === "launcher") {
   const launch = roomProcessLauncher(join(root, "guard"), ["room1", "session1"]);
@@ -156,7 +224,7 @@ if (process.argv[3] === "utility") {
   });
   let doc = new AbortController();
   let generation = 1;
-  let peer: PrivateHostPeer;
+  let peer!: PrivateHostPeer;
   const desktop = (action: WorkbenchAction) =>
     peer.call("fixture/workbench", { caller: workbenchIdentity(generation), action }, doc.signal);
   const rooms = new NativeRooms(() => peer, {
@@ -199,8 +267,8 @@ if (process.argv[3] === "utility") {
       if (event.type !== "room.changed") output.push(event);
     },
   });
-  const start = () => {
-    const child = fork(here, [root, "utility"], {
+  const start = (mode = "utility") => {
+    const child = fork(here, [root, mode], {
       serialization: "advanced",
       stdio: ["ignore", "inherit", "inherit", "ipc"],
     });
@@ -456,6 +524,135 @@ if (process.argv[3] === "utility") {
       } catch {
         /* It exited with its Windows guard. */
       }
+  }
+  if (process.platform !== "win32") {
+    writeFileSync(cli, cliSource, { mode: 0o700, flag: "wx" });
+    writeFileSync(join(root, "dk10-node.sha256"), hashFile(nodeBinary), { flag: "wx" });
+    verifyCli();
+    const identity = JSON.parse(execFileSync(cli, ["--version"], { encoding: "utf8", cwd }));
+    assert.deepEqual(identity, { marker: cliMarker, thread: cliThread, interpreter: nodeBinary });
+    console.log("DK10 preflight", identity);
+    const executions = () =>
+      existsSync(cliLedger)
+        ? readFileSync(cliLedger, "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => JSON.parse(line))
+        : [];
+    const receipts = () => executions().filter((row) => "input" in row);
+    const launches = () => executions().filter((row) => "pid" in row);
+    const settled = (roomId: string, count: number) =>
+      until(
+        () =>
+          receipts().length === count &&
+          launches().every(({ pid }) => {
+            try {
+              process.kill(pid, 0);
+              return false;
+            } catch (error) {
+              return (error as NodeJS.ErrnoException).code === "ESRCH";
+            }
+          }) &&
+          output.filter(
+            (event) =>
+              event.type === "room.message" &&
+              event.roomId === roomId &&
+              event.msg &&
+              typeof event.msg === "object" &&
+              "type" in event.msg &&
+              event.msg.type === "turn_end",
+          ).length === count,
+      );
+    const closeUtility = async () => {
+      const exit = new Promise((resolve) => child.once("exit", resolve));
+      peer.close();
+      child.kill();
+      await exit;
+    };
+    valid = true;
+    child = start("cli-utility");
+    try {
+      const room = (await desktop({ op: "create", input: { cwd, kind: "codex" } })) as {
+        id: string;
+      };
+      assert.equal(await desktop({ op: "send", roomId: room.id, text: "from-workbench" }), true);
+      await settled(room.id, 1);
+      const packet = {
+        type: "room.send",
+        roomId: room.id,
+        text: "from-phone",
+        clientMessageId: "dk10-once",
+      };
+      await phone(packet);
+      await settled(room.id, 2);
+      const accepted = () =>
+        output.filter(
+          (event) => event.type === "room.accepted" && event.clientMessageId === "dk10-once",
+        ).length;
+      assert.equal(accepted(), 1);
+      await desktop({ op: "close", roomId: room.id });
+      await closeUtility();
+      child = start("cli-utility");
+      await phone({ type: "room.history", roomId: room.id });
+      assert(
+        output.some(
+          (event) =>
+            event.type === "room.history.ok" &&
+            event.roomId === room.id &&
+            event.messages.some(
+              (message) =>
+                !!message &&
+                typeof message === "object" &&
+                "text" in message &&
+                message.text === "from-phone",
+            ),
+        ),
+      );
+      const page = await peer.call<{ messages: unknown[]; nextCursor?: string }>(
+        "fixture/history-page",
+        { roomId: room.id, limit: 1 },
+      );
+      assert.equal(page.messages.length, 1);
+      assert.equal(typeof page.nextCursor, "string");
+      await phone(packet);
+      assert.equal(accepted(), 2);
+      assert.equal(receipts().length, 2);
+      assert.equal(launches().length, 2);
+      assert.equal(await desktop({ op: "send", roomId: room.id, text: "after-cold-reopen" }), true);
+      await settled(room.id, 3);
+      assert.deepEqual(
+        receipts().map(({ input }) => input),
+        ["from-workbench", "from-phone", "after-cold-reopen"],
+      );
+      assert.deepEqual(
+        launches().map(({ args }) => args.includes("resume")),
+        [false, true, true],
+      );
+      assert(
+        executions().every(({ marker, thread }) => marker === cliMarker && thread === cliThread),
+      );
+      const reader = new RoomHistoryReader(join(root, "mobile-remote", "rooms"));
+      assert.equal(reader.getRoom(room.id)?.claudeSessionId, cliThread);
+      assert.deepEqual(
+        reader
+          .getMessages(room.id)
+          .filter((row) => row.from === "user")
+          .map((row) => row.text),
+        ["from-workbench", "from-phone", "after-cold-reopen"],
+      );
+      console.log(
+        "DK10 hosted CLI",
+        JSON.stringify({
+          launches: launches().length,
+          inputs: receipts().map(({ input }) => input),
+          phoneAcknowledgements: accepted(),
+          originalThread: cliThread,
+          historyPageRows: page.messages.length,
+        }),
+      );
+    } finally {
+      await closeUtility();
+    }
   }
   console.log("PASS hosted rooms");
 }

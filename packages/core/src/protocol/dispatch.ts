@@ -1,5 +1,6 @@
 /** Protocol request routing and domain-neutral ingress validation. */
 import { isConfiguredTextModelIntent } from "../engine/configured-text-model.js";
+import { parseProfileChoice } from "../session/profile-choice.js";
 import type { ExtensionQueryHandler } from "../tool-system/capability-module.js";
 import type { Transport } from "./transport.js";
 import { handleSubagentControl } from "./subagent-control.js";
@@ -90,6 +91,13 @@ async function dispatchExtensionRequest(
 }
 
 export function runInputError(params: RunParams): string | null {
+  if (params.profileChoice !== undefined) {
+    try {
+      parseProfileChoice(params.profileChoice);
+    } catch {
+      return "invalid workspace profile choice";
+    }
+  }
   if (
     params.configuredModel !== undefined &&
     (params.model !== undefined || !isConfiguredTextModelIntent(params.configuredModel))

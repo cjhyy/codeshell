@@ -1,5 +1,9 @@
-import { isExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
-import { persistedExternalRuntimeModelKey } from "../mobile-remote/external-runtime-commands.js";
+import { PROVIDER_KINDS } from "@cjhyy/code-shell-core/internal";
+import {
+  isPersistedExternalRuntime,
+  parseExternalRuntimeModelKey,
+} from "../../shared/external-runtime-models.js";
+import { isSessionModelKey } from "../../shared/session-model-default.js";
 
 /**
  * A work Session this desktop runs on an external runtime (Codex / Claude Code
@@ -59,6 +63,7 @@ export interface PersistedExternalSessionState {
   ephemeral?: boolean;
   provider?: string;
   model?: string;
+  modelConnectionId?: string;
   title?: string;
   summary?: string;
   parentSessionId?: string | null;
@@ -116,7 +121,17 @@ export function isTopLevelWork(state: PersistedExternalSessionState): boolean {
 }
 
 function persistedOnExternalRuntime(state: PersistedExternalSessionState | undefined): boolean {
-  return state !== undefined && isExternalRuntimeModelKey(persistedExternalRuntimeModelKey(state));
+  if (!state) return false;
+  if (isPersistedExternalRuntime(state)) return true;
+
+  // Older CLI sessions can have an unrecognized provider and a built-in model
+  // key. Keep their notice rules visible without granting run or resume authority.
+  const { provider, model, modelConnectionId } = state;
+  if (!provider || Object.hasOwn(PROVIDER_KINDS, provider) || modelConnectionId)
+    return false;
+  if (!isSessionModelKey(model)) return false;
+  const legacy = parseExternalRuntimeModelKey(model);
+  return !!legacy?.model && legacy.runtimeId === undefined;
 }
 
 function text(value: string | undefined): string | undefined {

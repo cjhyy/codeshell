@@ -25,6 +25,7 @@ function deferred() {
 }
 function baseParams(toasts: unknown[]): Omit<Params, "approvals"> {
   const noop = () => {};
+  const sessionBucket = "_no_repo_::session";
   return {
     shell: {
       t: ((key: string) => key) as any,
@@ -37,7 +38,7 @@ function baseParams(toasts: unknown[]): Omit<Params, "approvals"> {
     session: {
       activeProjectId: null,
       activeSessionId: "session",
-      activeBucket: "_no_repo_::session",
+      activeBucket: sessionBucket,
       projects: [],
       sessionIndices: {},
       setSessionIndices: noop,
@@ -51,8 +52,10 @@ function baseParams(toasts: unknown[]): Omit<Params, "approvals"> {
       setGoalOverrides: noop,
       modelOverrides: {},
       setModelOverrides: noop,
-      defaultActiveModelKey: null,
       quickChatDefaultModelKey: null,
+      workbenchModelRoute: (bucket) =>
+        bucket === sessionBucket ? { key: "fixture-native" } : { reason: "reselect" },
+      externalHandoffPending: false,
     },
     runtime: {
       setBusyForKey: noop,

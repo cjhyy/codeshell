@@ -1,3 +1,4 @@
+import { noteDesktopModelChoice } from "./useSessionModelReconcile";
 import { useEffect, useRef, useState } from "react";
 import { playThemeSound } from "../theme-audio";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
@@ -688,7 +689,10 @@ export function useHostSubscriptions({
           flushSync(() => setPermissionOverrides((prev) => ({ ...prev, [bucket]: mode })));
         }
         const modelKey = pending?.modelKey;
-        if (modelKey !== undefined) setModelOverrides((prev) => ({ ...prev, [bucket]: modelKey }));
+        if (modelKey !== undefined) {
+          noteDesktopModelChoice(bucket, modelKey);
+          setModelOverrides((prev) => ({ ...prev, [bucket]: modelKey }));
+        }
       }
       engineToBucketRef.current.set(meta.sessionId, bucket);
       window.codeshell.registerBrowserSessionBucket({
@@ -923,6 +927,11 @@ export function useHostSubscriptions({
           options,
           multiSelect,
           optionsOnly,
+          ...(env.source === "external-runtime" &&
+          args.structuredQuestion === "acp" &&
+          typeof args.maxAnswerLength === "number"
+            ? { maxAnswerLength: args.maxAnswerLength }
+            : {}),
           asynchronous: args.asynchronous === true,
           keepWaitable: args.keepWaitable === true,
           skippable: args.skippable === true,
@@ -1233,7 +1242,10 @@ export function useHostSubscriptions({
         const { permissionMode, modelKey } = settings;
         if (permissionMode !== undefined)
           setPermissionOverrides((prev) => ({ ...prev, [bucket]: permissionMode }));
-        if (modelKey !== undefined) setModelOverrides((prev) => ({ ...prev, [bucket]: modelKey }));
+        if (modelKey !== undefined) {
+          noteDesktopModelChoice(bucket, modelKey);
+          setModelOverrides((prev) => ({ ...prev, [bucket]: modelKey }));
+        }
       },
     );
     const offStatus = window.codeshell.onStatus((evt) => {

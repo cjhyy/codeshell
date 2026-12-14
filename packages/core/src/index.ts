@@ -850,7 +850,7 @@ export {
 } from "./utils/openrouter-sync.js";
 
 // ─── External agent config (Mobile Web Remote Rooms) ─────────────
-// Resolves the externalAgents settings block (notably claudeCode.trustedWorkspaces),
+// Resolves the externalAgents settings block (notably claude-code.trustedWorkspaces),
 // the source of truth for a Room's permission mode. The former /cc & /codex
 // managed-job path was removed — the phone now talks to resident Rooms only.
 

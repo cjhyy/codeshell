@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { ApprovalBridge } from "../cc-room/approval-bridge.js";
-import { handleCcRoomEvent } from "./handle-cc-room-event.js";
+import { handleCcRoomEvent } from "../../host/rooms/phone-cc-events.js";
 
 function harness() {
   const viewers: Array<[string, Record<string, unknown>]> = [];
@@ -261,7 +261,7 @@ test("a failed approval response reports its room and approval so the card can r
 
 test("every way a room's process ends reaches phones as room.closed, not only a phone close", async () => {
   const { RoomManager } = await import("@cjhyy/code-shell-server/mobile-remote");
-  const { publishRoomEnded } = await import("./lifecycle.js");
+  const { publishRoomEnded } = await import("../../host/rooms/lifecycle.js");
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");

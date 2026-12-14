@@ -82,6 +82,12 @@ export type ClaudePermissionPromptDecider = (
   reason?: string;
   /** The user allowed this tool for the rest of the session. Ignored on a refusal. */
   forSession?: boolean;
+  /**
+   * The user's answer baked into the asked tool's input. Honoured only for
+   * `AskUserQuestion` (see `withClaudePermissionPrompt`); every other tool runs
+   * exactly the input the model asked for.
+   */
+  updatedInput?: Record<string, unknown>;
 }>;
 
 /**
@@ -99,6 +105,7 @@ export function rememberClaudePermissionGrants(
   options: { sessionId: string; cwd: string },
 ): { decide: ClaudePermissionPromptDecider; clear(): void } {
   const prompts = new WeakMap<object, ClaudePermissionPromptRequest>();
+  const answers = new WeakMap<object, Record<string, unknown>>();
   const memory = rememberSessionApprovals(
     {
       requestApproval: async (request, promptOptions) => {
@@ -108,6 +115,7 @@ export function rememberClaudePermissionGrants(
         );
         if (!decision.approved)
           return { approved: false, ...(decision.reason ? { reason: decision.reason } : {}) };
+        if (decision.updatedInput) answers.set(request.args, decision.updatedInput);
         return decision.forSession
           ? { approved: true, always: true, scope: "session" }
           : { approved: true };
@@ -122,8 +130,10 @@ export function rememberClaudePermissionGrants(
         { toolName: request.toolName, args: request.input, description: "", riskLevel: "high" },
         signal ? { signal } : undefined,
       );
+      const updatedInput = answers.get(request.input);
+      answers.delete(request.input);
       return result.approved
-        ? { approved: true }
+        ? { approved: true, ...(updatedInput ? { updatedInput } : {}) }
         : { approved: false, ...(result.reason ? { reason: result.reason } : {}) };
     },
     clear: () => memory.clear(),
@@ -207,8 +217,13 @@ export function withClaudePermissionPrompt(
           signal,
         );
         if (signal?.aborted) return deny("The permission request was cancelled.");
+        // A question's answer travels in its input; nothing else may be rewritten.
+        const updatedInput =
+          toolName === "AskUserQuestion" && asRecord(decision.updatedInput)
+            ? decision.updatedInput
+            : input;
         return decision.approved
-          ? { result: JSON.stringify({ behavior: "allow", updatedInput: input }) }
+          ? { result: JSON.stringify({ behavior: "allow", updatedInput }) }
           : deny(decision.reason || "The CodeShell user denied this tool call.");
       } catch {
         return deny("The CodeShell approval request failed.");

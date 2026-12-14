@@ -45,7 +45,6 @@ function openArgs(manager: SessionManager, metadata?: SubAgentContinuation): Ope
     userMessageContent: "work",
     cwd: "/repo",
     sessionKind: "work",
-    sessionWorkspaceProfile: undefined,
     llmModel: "test",
     llmProvider: "test",
     isSubAgent: true,
@@ -161,7 +160,19 @@ describe("durable sub-agent continuation scope", () => {
   it("forwards trusted metadata through both legacy and live child runners", async () => {
     for (const live of [false, true]) {
       const runs: EngineRunOptions[] = [];
+      const configs: EngineConfig[] = [];
       const metadata = snapshot();
+      const profileScope = {
+        cwd: "/repo",
+        choice: { kind: "none" } as const,
+        overrides: {},
+        disabledLists: {
+          disabledSkills: ["blocked"],
+          disabledPlugins: [],
+          disabledPluginHooks: [],
+        },
+        skillAllowlist: ["public"],
+      };
       const run = async (_task: string, options?: EngineRunOptions) => {
         runs.push(options!);
         return {
@@ -179,16 +190,27 @@ describe("durable sub-agent continuation scope", () => {
           enabledBuiltinTools: [],
         } as EngineConfig,
         parentSessionId: "parent",
-        parentSandbox: { mode: "off" },
+        parentSandbox: { mode: "off", writableRoots: [], deniedReads: [], network: "allow" },
         presetName: "general",
         cwd: "/repo",
         permissionMode: "acceptEdits",
         appendParentSubagent: () => {},
         sessionExists: () => false,
         getSessionContinuation: () => metadata,
+        getChildProfileScope: () => profileScope,
         childRunner: {
-          ...(live ? { createChild: () => ({ run, setAgentControlStateListener: () => {} }) } : {}),
-          runChild: (_config, task, options) => run(task, options),
+          ...(live
+            ? {
+                createChild: (config: EngineConfig) => {
+                  configs.push(config);
+                  return { run, setAgentControlStateListener: () => {} };
+                },
+              }
+            : {}),
+          runChild: (config, task, options) => {
+            configs.push(config);
+            return run(task, options);
+          },
         },
       });
       await spawner.spawn({
@@ -204,6 +226,8 @@ describe("durable sub-agent continuation scope", () => {
       expect(runs).toHaveLength(1);
       expect(runs[0]!.subAgentContinuation).toEqual(metadata);
       expect(runs[0]!.toolAllowlist).toEqual(["Read"]);
+      expect(configs[0]?.childProfileScope).toEqual(profileScope);
+      expect(configs[0]?.skillAllowlist).toEqual(["public"]);
       expect(spawner.getSessionContinuation?.("child")).toEqual(metadata);
       await spawner.spawn({
         agentId: "empty-child",

@@ -40,12 +40,14 @@ export function MemorySection({
   onOpenMemoryCenter,
   api = defaultApi(),
   modelOptions,
+  onModelPickerOpenChange,
   focusApi,
 }: {
   onOpenMemoryCenter: () => void;
   api?: MemoryApi;
   /** The model picker's options, for the organize model. */
   modelOptions?: readonly ModelOption[];
+  onModelPickerOpenChange?: (open: boolean) => void;
   /** Injected in tests; the user settings otherwise. */
   focusApi?: FocusOrganizeSettingsApi;
 }) {
@@ -162,7 +164,11 @@ export function MemorySection({
           </Button>
         </CardContent>
       </Card>
-      <FocusOrganizeField modelOptions={modelOptions} {...(focusApi ? { api: focusApi } : {})} />
+      <FocusOrganizeField
+        modelOptions={modelOptions}
+        onModelPickerOpenChange={onModelPickerOpenChange}
+        {...(focusApi ? { api: focusApi } : {})}
+      />
     </>
   );
 }

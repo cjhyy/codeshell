@@ -1,0 +1,222 @@
+import { createHash } from "node:crypto";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { join } from "node:path";
+import type { SessionManager } from "@cjhyy/code-shell-core";
+import { createWorkspaceContext } from "@cjhyy/code-shell-core/internal";
+import { sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
+import {
+  encodeSessionInputIntent,
+  sessionAccessRevoked,
+  sessionDirectoryChanged,
+  sessionInputConflict,
+  sessionReadMethods,
+  sessionUpgradeRequired,
+  sessionV2,
+  sessionVersion,
+  type SessionInput,
+  type SessionInputKey,
+  type SessionInputReceipt,
+} from "@cjhyy/code-shell-core/session-v2";
+import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+
+const submitMethod = "session-v2/sessions/submitInput";
+const receiptMethod = "session-v2/sessions/getInputReceipt";
+const projectsMethod = "session-v2/projects/list";
+const resolveMethod = "session-v2/resolve";
+const listMethod = "session-v2/sessions/list";
+const outputMethod = "session-v2/sessions/readOutput";
+const itemMethod = "session-v2/sessions/readItem";
+const outputPageMethod = "serve/sessionOutputPage";
+const inputFields = new Set(["task", "displayText", "modelTraceSource", "uploadIds"]);
+
+export function isHubSessionMethod(method: unknown): method is string {
+  return typeof method === "string" &&
+    (method === "initialize" || method.startsWith("session-v2/") || method === outputPageMethod);
+}
+
+function nativeInput(input: SessionInput["input"]) {
+  const { task, displayText, modelTraceSource, uploadIds } = input;
+  const optionalText = (value: unknown, max: number) =>
+    value === undefined || (typeof value === "string" && value.length <= max);
+  if (
+    Object.keys(input).some((key) => !inputFields.has(key)) ||
+    typeof task !== "string" || task.length > 1024 * 1024 ||
+    !optionalText(displayText, 1024 * 1024) || !optionalText(modelTraceSource, 512) ||
+    (uploadIds !== undefined && (!Array.isArray(uploadIds) ||
+      uploadIds.length > 16 || uploadIds.some((id) => typeof id !== "string" || id.length > 128))) ||
+    (!task.trim() && (!Array.isArray(uploadIds) || uploadIds.length === 0))
+  ) return;
+  return input;
+}
+
+const error = (code: number, message: string) => ({ error: { code, message } });
+const invalid = () => error(-32602, "Invalid Hub session request");
+const denied = () => error(sessionAccessRevoked, "Session is unavailable in this Hub workspace");
+const conflict = () => error(sessionInputConflict, "Input identifiers conflict with a previous submission");
+const unknown = (key: SessionInputKey): SessionInputReceipt => ({ ...key, status: "unknown" });
+
+export function createHubSessionInput(
+  dataDir: string,
+  workspaceCwd: string,
+  projectId: string,
+  sessions: SessionManager,
+) {
+  const directoryPath = join(dataDir, "session-v2");
+  if (!sqliteDriver()) {
+    if (existsSync(join(directoryPath, "directory.sqlite")))
+      throw new Error("This Hub's Session input directory requires an SQLite-enabled runtime");
+    return;
+  }
+  const workspaceIdentity = () => {
+    const path = realpathSync(workspaceCwd);
+    const stat = statSync(path, { bigint: true });
+    if (!stat.isDirectory()) throw new Error("Hub workspace is unavailable");
+    return JSON.stringify([path, String(stat.dev), String(stat.ino)]);
+  };
+  const identity = workspaceIdentity();
+  const rootId = createHash("sha256").update(identity).digest("hex");
+  const workspaceContext = createWorkspaceContext({
+    projectId,
+    projectRevision: 1,
+    sessionMainRootId: rootId,
+    roots: [{ id: rootId, path: workspaceCwd, role: "primary" }],
+  });
+  const workspace = { rootId, identity, cwd: workspaceCwd };
+  const rootIds = [rootId];
+  const authorizedRoots = [workspace];
+  const directory = new SessionV2Directory(directoryPath, sessions.getStorageDir());
+  const { hostId } = directory;
+  const current = () => {
+    try {
+      return workspaceIdentity() === identity;
+    } catch {
+      return false;
+    }
+  };
+  const fresh = (sessionId: string) => !sessionId.startsWith("qchat-") && !sessions.exists(sessionId);
+  const reserve = (key: SessionInputKey, principal: string, digest?: string, write = false) =>
+    directory.inputReservation(
+      key, rootIds, principal, digest, write, write ? authorizedRoots[0] : undefined,
+      authorizedRoots, { allowFresh: fresh(key.sessionId) },
+    );
+  const receipt = (
+    key: SessionInputKey,
+    row: ReturnType<typeof reserve>,
+  ): SessionInputReceipt | ReturnType<typeof denied> => {
+    if (!row) return denied();
+    if (row.kind === "conflict") return conflict();
+    if (row.kind === "missing") return { ...key, status: "missing" };
+    if (row.kind === "existing" && row.rejection)
+      return { ...key, status: "rejected", message: row.rejection };
+    const turnId =
+      (row.kind === "existing" && row.turnId) ||
+      directory.confirmInputFromTranscript(key, row.token, workspaceCwd);
+    return turnId ? { ...key, status: "accepted", turnId } : unknown(key);
+  };
+
+  const recover = (sessionId: string, principal?: string) =>
+    directory.recoverHubInput({ projectId, sessionId }, workspace, principal);
+  return {
+    current,
+    ownsSession: (id: string) => directory.ownsSession(id),
+    observeFirstInput(sessionId: string) {
+      if (current() && !directory.registeredProject(sessionId)) recover(sessionId);
+    },
+    close: () => directory.close(),
+    handle(method: string | undefined, params: unknown, username: string) {
+      if (!isHubSessionMethod(method)) return;
+      if (!current()) return denied();
+      if (method === "initialize") {
+        const parsed = sessionV2.initialize.params.safeParse(params);
+        if (!parsed.success) return invalid();
+        if (!parsed.data.sessionVersions.includes(sessionVersion))
+          return error(sessionUpgradeRequired, "Hub and Web require a compatible session protocol");
+        return { result: { sessionVersion, hostId, capabilities: {
+          methods: [...sessionReadMethods],
+          maxPageFrames: 64,
+          ...(parsed.data.inputReceipts && { inputReceipts: true }),
+          ...(parsed.data.ordinaryInput && parsed.data.inputReceipts && { ordinaryInput: true }),
+        } } };
+      }
+      if (method === projectsMethod) {
+        const parsed = sessionV2[projectsMethod].params.safeParse(params);
+        if (!parsed.success) return invalid();
+        if (parsed.data.hostId !== hostId) return denied();
+        return { result: { hostId, projects: [{ projectId, name: "Hub" }] } };
+      }
+      const principal = `hub:${username}`;
+      if (method === listMethod) {
+        const parsed = sessionV2[listMethod].params.safeParse(params);
+        if (!parsed.success) return invalid();
+        if (parsed.data.hostId !== hostId || parsed.data.projectId !== projectId) return denied();
+        const result = directory.list(parsed.data, {
+          rootIds, scope: JSON.stringify([principal, identity]), cwd: workspaceCwd,
+        });
+        return result ? { result } : error(sessionDirectoryChanged, "Hub session directory changed");
+      }
+      if (method === outputMethod || method === outputPageMethod || method === itemMethod) {
+        const parsed = sessionV2[method === itemMethod ? itemMethod : outputMethod].params.safeParse(params);
+        if (!parsed.success) return invalid();
+        if (parsed.data.hostId !== hostId || parsed.data.projectId !== projectId) return denied();
+        if (!directory.registeredProject(parsed.data.sessionId))
+          recover(parsed.data.sessionId, principal);
+        const result = "itemId" in parsed.data
+          ? directory.item(parsed.data, rootIds, workspaceCwd)
+          : method === outputPageMethod
+            ? directory.workbenchOutputPage(parsed.data, rootIds, workspaceCwd, principal)
+            : directory.output(parsed.data, rootIds, workspaceCwd);
+        return result && current() ? { result } : denied();
+      }
+      if (method === resolveMethod) {
+        const parsed = sessionV2[resolveMethod].params.safeParse(params);
+        if (!parsed.success) return invalid();
+        if (parsed.data.hostId !== hostId) return denied();
+        const { sessionId, allowFresh } = parsed.data;
+        if (!allowFresh && directory.canRead({ hostId, projectId, sessionId }, rootIds, workspaceCwd))
+          return { result: { kind: "v2", projectId } };
+        const state = recover(sessionId, principal);
+        if (state === "registered")
+          return { result: { kind: "v2", projectId } };
+        if (state === "denied") return denied();
+        if (state === "pending") return error(-32009, "首次消息的送达结果待核对，请稍后重试。");
+        return { result: allowFresh && fresh(sessionId)
+          ? { kind: "fresh", projectId }
+          : { kind: "legacy" } };
+      }
+      if (method === receiptMethod) {
+        const parsed = sessionV2[receiptMethod].params.safeParse(params);
+        if (!parsed.success) return invalid();
+        const { inputDigest, ...key } = parsed.data;
+        if (key.hostId !== hostId || key.projectId !== projectId) return denied();
+        const result = receipt(key, reserve(key, principal, inputDigest));
+        return "error" in result ? result : { result };
+      }
+      if (method !== submitMethod) return error(-32601, "Session method is not available in Hub");
+      const parsed = sessionV2[submitMethod].params.safeParse(params);
+      if (!parsed.success || parsed.data.channel !== "native") return invalid();
+      const { input, channel, ...key } = parsed.data;
+      const command = nativeInput(input);
+      if (!command) return invalid();
+      if (key.hostId !== hostId || key.projectId !== projectId) return denied();
+      const digest = createHash("sha256").update(encodeSessionInputIntent({ input, channel })).digest("hex");
+      const row = reserve(key, principal, digest, true);
+      if (row?.kind !== "reserved") {
+        const result = receipt(key, row);
+        return "error" in result ? result : { result: { receipt: result } };
+      }
+      const { token } = row;
+      return {
+        run: {
+          params: { ...command, sessionId: key.sessionId, clientMessageId: key.inputId },
+          workerParams: { workspaceContext, captureSessionV2Creation: true, sessionInputToken: token },
+          finish(rejection?: string) {
+            if (rejection) directory.rejectInput(key, token, rejection);
+            return { receipt: rejection
+              ? { ...key, status: "rejected", message: rejection.slice(0, 1024) }
+              : unknown(key) };
+          },
+        },
+      };
+    },
+  };
+}

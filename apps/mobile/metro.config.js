@@ -13,11 +13,19 @@ const projectRoot = __dirname;
 const repoRoot = path.resolve(projectRoot, "../..");
 const webSrc = path.join(repoRoot, "packages/web/src");
 const webApp = path.join(repoRoot, "packages/web/app");
+const sessionProtocol = path.join(repoRoot, "packages/core/src/protocol/session-v2.ts");
+const coreZod = require.resolve("zod", { paths: [path.join(repoRoot, "packages/core")] });
 const WEB_ALIAS = "@codeshell/web/";
 
 const config = getDefaultConfig(projectRoot);
 
-config.watchFolders = [webSrc, webApp];
+config.watchFolders = [
+  webSrc,
+  webApp,
+  path.dirname(sessionProtocol),
+  // The protocol uses the workspace's locked Zod version.
+  path.resolve(coreZod, "../.."),
+];
 // Bare imports made from packages/web resolve as if made from this app.
 const appOrigin = path.join(projectRoot, "App.tsx");
 
@@ -25,6 +33,10 @@ const upstream = config.resolver.resolveRequest;
 config.resolver.resolveRequest = (context, moduleName, platform) => {
   const resolve = upstream ?? context.resolveRequest;
   let name = moduleName;
+  if (name === "@cjhyy/code-shell-core/session-v2")
+    return resolve(context, sessionProtocol, platform);
+  if (context.originModulePath === sessionProtocol && name === "zod")
+    return resolve(context, coreZod, platform);
   if (name.startsWith(WEB_ALIAS)) name = path.join(webSrc, name.slice(WEB_ALIAS.length));
   if (name.startsWith("@codeshell/account-ui/"))
     name = path.join(webApp, name.slice("@codeshell/account-ui/".length));

@@ -2600,6 +2600,7 @@ export class PanelAppBridge {
       ? async (): Promise<{ ok: boolean; message?: string; failureStreamed: boolean }> => {
           const service = this.options.getExternalRuntimeControl?.();
           if (!service) throw new Error("external runtime service is unavailable");
+          if (parsedRuntime.runtimeId) throw new Error("Select this runtime from the Desktop workbench");
           if (!owner || owner.isDestroyed()) throw new Error("owner window is unavailable");
           const workspace = await this.options.externalRuntimeStartContext?.(
             sessionId,

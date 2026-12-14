@@ -1,4 +1,5 @@
 import type {
+  ExternalRuntimeAdmission,
   ExternalRuntimeKind,
   ExternalRuntimeSession,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
@@ -12,6 +13,7 @@ import type {
 import type { ExternalRuntimeOperationRun } from "./external-runtime-operations.js";
 import type { startExternalRuntimeTrace } from "./external-runtime-tracing.js";
 import type { ExternalRuntimeStartRequest } from "./external-runtime-lifecycle.js";
+import type { ExternalRuntimeQueuedTurn } from "./external-runtime-turn-queue.js";
 
 /** One admitted physical runtime and its serialized logical submissions. */
 export interface ExternalRuntimeLiveSession {
@@ -22,12 +24,18 @@ export interface ExternalRuntimeLiveSession {
   model?: string;
   developerInstructions: string;
   initialContext?: string;
-  /** Persisted Profile pin this runtime's instructions and tools were built for. */
-  workspaceProfile?: string;
+  /** Persisted ProfileChoice key this runtime's instructions and tools were built for. */
+  profileKey: string;
+  /** Static persona basis (choice + instructions) this instance was started with. */
+  profileBasis?: string;
   routingKey: string;
+  /** Shared only by uninterrupted physical replacements of the same delivery target. */
+  submissionTarget: string;
   configurationKey: string;
+  submissionConfiguration: string;
   continuationConfiguration: Pick<
     ExternalRuntimeStartRequest,
+    | "runtimeId"
     | "planMode"
     | "hasGoal"
     | "developerInstructions"
@@ -36,8 +44,10 @@ export interface ExternalRuntimeLiveSession {
     | "toolProfile"
   >;
   authority: ExternalRuntimeAuthority;
+  admission?: ExternalRuntimeAdmission;
+  unsubscribeAdmission?: () => void;
   ownerWebContentsId?: number;
-  forwardEvent: (event: StreamEvent) => void;
+  forwardEvent: (event: StreamEvent) => AbortSignal | true | void;
   flushOutput: () => void;
   outputFailure: () => ExternalRuntimeTurnOutcome;
   operations: { current?: ExternalRuntimeOperationRun };
@@ -51,9 +61,9 @@ export interface ExternalRuntimeLiveSession {
   modelTrace?: ReturnType<typeof startExternalRuntimeTrace>;
   /** Serializes turns so one recorder can never be reset by an overlapping send. */
   turnTail: Promise<void>;
-  /** User/host submissions waiting behind `turnTail` (background wakes excluded). */
-  queuedTurns: Set<{ generation: number }>;
-  /** Accepted submissions, including input preparation before a provider run opens. */
+  /** Submissions waiting for a writer slot, including cancellable background wakes. */
+  queuedTurns: Set<ExternalRuntimeQueuedTurn>;
+  /** Outstanding submissions, including input preparation before a provider run opens. */
   pendingSubmissions: number;
   /** `queuedTurns` when the last turn_complete was published (the notices' "busy"). */
   queuedAtTerminal: number;
