@@ -22,6 +22,11 @@ export interface MimiRecentSourceState {
   enabled: boolean;
   /** A read failure for this source; other sources still return rows. */
   error?: string;
+  /**
+   * Nothing was read yet: the Host has not received the project list that decides
+   * this source's scope. A later read returns its rows; nothing announces when.
+   */
+  waiting?: true;
 }
 
 export interface MimiRecentSessionsSnapshot {
