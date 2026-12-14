@@ -61,6 +61,8 @@ const outputGap = "部分运行记录无法验证，已保留当前可见内容�
 // no Session input registration; this workbench can only read them.
 const legacyInputNote =
   "此会话由桌面云项目或旧版本创建，网页仅供查看。请在 CodeShell 桌面端对应的云项目中继续，或新建会话；草稿已保留。";
+const unreadHistoryNote =
+  "此会话的已有记录尚未读取成功，暂不发送。已重新读取，显示记录后请再发送；草稿和附件已保留。";
 const liveTailNote =
   "已显示已保存的记录；本页打开前正在生成、尚未保存的内容暂不可见，运行结束后重新打开可查看完整记录。";
 type HubOutputSelection = {
@@ -143,9 +145,17 @@ export function useHubController({
   const confirmSession = React.useCallback((id: string) => {
     setConfirmedSessionIds((current) => (current.has(id) ? current : new Set([...current, id])));
   }, []);
-  const [activeId, setActiveId] = React.useState<string>(
-    () => sessionIdFromSearch(window.location.search) ?? newSessionId(),
-  );
+  const [initial] = React.useState(() => {
+    const linked = sessionIdFromSearch(window.location.search);
+    return { id: linked ?? newSessionId(), local: !linked };
+  });
+  const [activeId, setActiveId] = React.useState<string>(initial.id);
+  /** Conversations started on this page. Any other ID (history, link, catalog)
+   * has Host context that must be read on its selection before new input. */
+  const pageLocalIds = React.useRef(new Set(initial.local ? [initial.id] : []));
+  /** The selected Session whose history was read since it was selected. */
+  const historyRead = React.useRef<string | null>(null);
+  const needsHistory = (id: string) => hub && !pageLocalIds.current.has(id) && historyRead.current !== id;
   const compaction = useSessionCompaction(activeId);
   const [chat, setChat] = React.useState<ChatState>(initialChatState());
   const [loadingSession, setLoadingSession] = React.useState<string | null>(null);
@@ -434,6 +444,11 @@ export function useHubController({
       const current = () => mounted.current && clientRef.current === client &&
         client.connectionGeneration === generation && currentInputScope(scope) &&
         loadingTranscript.current === load && activeIdRef.current === sessionId;
+      // A successful read for this selection lets its context take new input.
+      const read = (ok: boolean) => {
+        if (ok && current()) historyRead.current = sessionId;
+        return ok;
+      };
       try {
         if (hub) {
           let output = sharedOutput.current;
@@ -512,17 +527,17 @@ export function useHubController({
                     : known === "rejected" ? "消息未被接纳，暂无运行记录。"
                     : view ? outputGap : "暂时无法读取已核验的会话记录。");
                   confirmSession(sessionId);
-                  return known === "inputs" || known === "empty";
+                  return read(known === "inputs" || known === "empty");
                 }
                 output.view = applyHubOutput(view, result);
                 setHistoryEarlier(!!output.view.earlier);
                 setReplayNote(hubHistoryNote(output.view));
                 displayOutput(output.view.chat, sessionId);
                 confirmSession(sessionId);
-                if (journal.complete) return true;
+                if (journal.complete) return read(true);
               }
               load.refreshOutput = true;
-              return true;
+              return read(true);
             }
           }
           if (output.mode === "shared") {
@@ -606,7 +621,7 @@ export function useHubController({
           displayOutput(restored, sessionId);
         }
         if (!durableFailed) confirmSession(sessionId);
-        return !durableFailed;
+        return read(!durableFailed);
       } catch (cause) {
         if (current() && sharedOutput.current?.mode === "shared") {
           if (cause instanceof ProtocolRequestError && cause.code === -32010) {
@@ -808,6 +823,7 @@ export function useHubController({
           mounted.current &&
           clientRef.current === client &&
           (sessionsRef.current.some((item) => item.sessionId === id) ||
+            !pageLocalIds.current.has(id) ||
             liveRuns.current.has(id) ||
             runPending.current.has(id) ||
             uncertainSubmissions.current.has(id) ||
@@ -1023,6 +1039,7 @@ export function useHubController({
     reconcileRuns.current([sessionId]);
     if (previousId !== sessionId) {
       sharedOutput.current = null;
+      historyRead.current = null;
       setHistoryEarlier(false);
       setHistoryLoading(false);
       setHistoryError(undefined);
@@ -1031,9 +1048,11 @@ export function useHubController({
         : initialChatState());
     }
     setReplayNote(null);
-    // A purely local draft has no Host history yet. A Session confirmed earlier
-    // (e.g. history from a later catalog page) is read again: its ownership too.
+    // Only a draft started on this page and never seen by the Host skips the
+    // Host. Any other Session (a later catalog page, a link, a failed or late
+    // first read) is read again, with its ownership, before it takes input.
     if (
+      pageLocalIds.current.has(sessionId) &&
       !sessions.some((item) => item.sessionId === sessionId) &&
       !confirmedSessionIds.has(sessionId) &&
       !liveRuns.current.has(sessionId) &&
@@ -1045,6 +1064,8 @@ export function useHubController({
 
   const createNewSession = (): void => {
     const id = newSessionId();
+    pageLocalIds.current.add(id);
+    historyRead.current = null;
     activeIdRef.current = id;
     activeStreamCursor.current = null;
     activeOutputCursor.current = null;
@@ -1081,6 +1102,12 @@ export function useHubController({
     if (compaction.pending.has(sessionId) ||
         (loadingTarget?.sessionId === sessionId && !loadingTarget.background))
       return false;
+    if (needsHistory(sessionId)) {
+      // Existing context that is not on screen is never continued blind.
+      setError(unreadHistoryNote, sessionId);
+      if (loadingTarget?.sessionId !== sessionId) void loadTranscript(sessionId);
+      return false;
+    }
     if (
       runPending.current.has(sessionId) ||
       liveRuns.current.has(sessionId) ||
@@ -1300,20 +1327,22 @@ export function useHubController({
   const empty = chat.items.length === 0 && approvals.length === 0;
   const loading = loadingSession === activeId;
   const activeSession = sessions.find((item) => item.sessionId === activeId);
+  // An existing conversation whose history is not read is not a new one.
+  const unread = needsHistory(activeId);
   const title =
-    empty && !loading
+    empty && !loading && !unread
       ? "新对话"
       : activeSession?.customTitle ||
         chat.title ||
         activeSession?.title ||
         activeSession?.preview?.trim() ||
-        sessionTitle(chat, loading ? "正在加载会话…" : (activeId ?? "新对话"));
+        sessionTitle(chat, loading ? "正在加载会话…" : unread ? "记录未读取的会话" : (activeId ?? "新对话"));
   const established = confirmedSessionIds.has(activeId) || !!activeSession;
   // Commands follow the selected Session's ownership as read on this connection.
   const ownership = (id: string) => {
     const selected = sharedOutput.current?.sessionId === id ? sharedOutput.current : undefined;
-    return selected?.writableOn !== undefined && selected.writableOn === clientRef.current?.connectionGeneration
-      ? "writable" : selected?.legacyInput ? "readOnly" : "unknown";
+    return selected?.writableOn !== undefined && selected.writableOn === clientRef.current?.connectionGeneration &&
+      !needsHistory(id) ? "writable" : selected?.legacyInput ? "readOnly" : "unknown";
   };
   return {
     compaction: hub

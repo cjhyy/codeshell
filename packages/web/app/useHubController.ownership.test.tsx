@@ -86,8 +86,10 @@ function environment() {
 }
 
 /** A real Hub: a registered Web Session, a Desktop-created one, then 50 newer. */
-async function hubWithSecondPage() {
+async function hubWithSecondPage(linked?: string) {
   environment();
+  // A shared link opens the page on an existing conversation.
+  if (linked) window.history.replaceState(null, "", `/?session=${linked}`);
   const root = mkdtempSync(join(tmpdir(), "hub-ownership-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const cwd = join(root, "work");
@@ -317,4 +319,103 @@ test("a purely local draft is not read from the Hub and keeps its text", async (
     request.method !== "serve/sessionRunStatus")).toBe(false);
   expect(f.view()).toMatchObject({ rows: [], readOnly: false, canCompact: false, draft: "not sent yet" });
   expect(f.writes).toEqual([]);
+});
+
+const submitted = () =>
+  Socket.instances.flatMap((socket) => socket.requests.filter((request) => request.method === submit))
+    .map((request) => [request.params.sessionId, (request.params.input as { uploadIds?: string[] }).uploadIds]);
+const withDraftAndFile = async (f: Awaited<ReturnType<typeof hubWithSecondPage>>) => {
+  await f.step(() => f.app().setDraft("  keep this \nsecond line \n"));
+  await f.step(() => f.app().addFiles([new File(["kept"], "kept.txt")] as unknown as FileList));
+};
+const firstRead = {
+  resolve: resolving(webId),
+  page: (request: Request) => request.method === "serve/sessionOutputPage" && request.params.sessionId === webId,
+};
+
+for (const [point, match] of Object.entries(firstRead))
+  for (const order of ["late answer, then back", "back, then late answer"] as const)
+    test(`a page-2 Web Session whose first read (${point}) lands after leaving is read again (${order})`, async () => {
+      const f = await hubWithSecondPage();
+      f.holdNext(match);
+      await f.step(() => void f.app().selectSession(webId));
+      expect(f.held).toHaveLength(1);
+      await withDraftAndFile(f);
+      await f.step(() => f.app().newSession());
+      if (order === "late answer, then back") await f.release(f.hubReply);
+      await f.select(webId);
+      if (order === "back, then late answer") await f.release(f.hubReply);
+      // The existing conversation shows its history, not an empty new one.
+      expect(f.view()).toMatchObject({ rows: ["web question"], draft: "  keep this \nsecond line \n", files: ["kept-file"] });
+      expect(f.app().title).not.toBe("新对话");
+      expect(f.writes).toEqual([]);
+      let sent = false;
+      await f.step(() => {
+        sent = f.app().send();
+      });
+      expect(sent).toBe(true);
+      expect(submitted()).toEqual([[webId, ["kept-file"]]]);
+    });
+
+for (const [point, match] of Object.entries(firstRead))
+  test(`a failed first read (${point}) of a page-2 Web Session refuses blind input and can be retried`, async () => {
+    const f = await hubWithSecondPage();
+    f.holdNext(match);
+    await f.step(() => void f.app().selectSession(webId));
+    await withDraftAndFile(f);
+    // The user stays on the conversation; its only read fails.
+    await f.release((request) => ({ id: request.id, error: { code: -32603, message: "temporary read failure" } }));
+    expect(f.view().rows).toEqual([]);
+    expect(f.app().title).not.toBe("新对话");
+    expect(f.view().canCompact).toBe(false);
+    f.holdNext(match);
+    let sent = true;
+    await f.step(() => {
+      sent = f.app().send();
+    });
+    // Refused with an explicit notice; the draft stays and a new read starts.
+    expect(sent).toBe(false);
+    expect(f.app().error).toContain("尚未读取成功");
+    expect(f.view()).toMatchObject({ draft: "  keep this \nsecond line \n", files: ["kept-file"] });
+    expect(f.app().loading).toBe(true);
+    await f.compact();
+    expect(f.writes).toEqual([]);
+    await f.release(f.hubReply);
+    expect(f.view().rows).toEqual(["web question"]);
+    // Only the user's next action sends, once, with the original attachment.
+    expect(f.writes).toEqual([]);
+    await f.step(() => {
+      sent = f.app().send();
+    });
+    expect(sent).toBe(true);
+    expect(submitted()).toEqual([[webId, ["kept-file"]]]);
+  });
+
+test("a conversation opened from a link is read before it takes input", async () => {
+  const f = await hubWithSecondPage(webId);
+  expect(f.app().activeId).toBe(webId);
+  expect(f.view().rows).toEqual(["web question"]);
+  await withDraftAndFile(f);
+  let sent = false;
+  await f.step(() => {
+    sent = f.app().send();
+  });
+  expect(sent).toBe(true);
+  expect(submitted()).toEqual([[webId, ["kept-file"]]]);
+});
+
+test("a draft started on this page sends without reading the Host first", async () => {
+  const f = await hubWithSecondPage();
+  await f.step(() => f.app().newSession());
+  const localId = f.app().activeId;
+  await withDraftAndFile(f);
+  expect(f.app().title).toBe("新对话");
+  let sent = false;
+  await f.step(() => {
+    sent = f.app().send();
+  });
+  expect(sent).toBe(true);
+  expect(f.socket().requests.some((request) => request.params.sessionId === localId &&
+    request.method === "serve/sessionOutputPage")).toBe(false);
+  expect(submitted()).toEqual([[localId, ["kept-file"]]]);
 });
