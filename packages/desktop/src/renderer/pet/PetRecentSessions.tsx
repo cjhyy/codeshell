@@ -39,6 +39,12 @@ import {
 export const RECENT_AUTO_REFRESH_MS = 2 * 60_000;
 /** Focus events can arrive in bursts; one read per window is enough. */
 const FOCUS_REFRESH_MIN_MS = 15_000;
+/**
+ * Just after start the Host may not have the project list yet, and says so with
+ * `waiting`; read again, backing off, until it does.
+ */
+const RECENT_WAITING_RETRY_MS = 1_000;
+const RECENT_WAITING_RETRY_MAX_MS = 15_000;
 /** Live work keeps its session; only settled sessions can be archived from here. */
 function archivable(item: PetWorkItem): boolean {
   return item.state !== "running" && item.state !== "queued" && item.state !== "needs-action";
@@ -86,6 +92,7 @@ export function PetRecentSessions({
   const [clock, setClock] = React.useState(() => fixedNow ?? Date.now());
   const sequence = React.useRef(0);
   const lastLoad = React.useRef(0);
+  const waitingReads = React.useRef(0);
 
   const load = React.useCallback(async () => {
     if (!api.getRecentSessions) return;
@@ -146,6 +153,26 @@ export function PetRecentSessions({
       window.removeEventListener("focus", onFocus);
     };
   }, [active, load]);
+
+  // Rows that were not read yet are not a snapshot to keep: read again once the
+  // Host can scope them. Settles as soon as a read is no longer waiting.
+  const waiting = !!snapshot && (snapshot.sources.claude.waiting || snapshot.sources.codex.waiting);
+  React.useEffect(() => {
+    if (!waiting) {
+      waitingReads.current = 0;
+      return;
+    }
+    if (!active || loading) return;
+    const delay = Math.min(
+      RECENT_WAITING_RETRY_MS * 2 ** waitingReads.current,
+      RECENT_WAITING_RETRY_MAX_MS,
+    );
+    const timer = setTimeout(() => {
+      waitingReads.current += 1;
+      if (document.visibilityState === "visible") void load();
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [waiting, snapshot, active, loading, load]);
 
   const now = fixedNow ?? clock;
   const sources = React.useMemo(() => {

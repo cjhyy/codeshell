@@ -124,7 +124,7 @@ describe("recent rows", () => {
 describe("PetRecentSessions", () => {
   async function mount(
     props: Partial<React.ComponentProps<typeof PetRecentSessions>> = {},
-    recentSnapshot = snapshot,
+    recentSnapshot: MimiRecentSessionsSnapshot | (() => MimiRecentSessionsSnapshot) = snapshot,
   ) {
     ensureMiniDom();
     const calls = {
@@ -144,7 +144,7 @@ describe("PetRecentSessions", () => {
       pet: {
         getRecentSessions: async (params: unknown) => {
           calls.reads.push(params);
-          return recentSnapshot;
+          return typeof recentSnapshot === "function" ? recentSnapshot() : recentSnapshot;
         },
       },
     };
@@ -233,6 +233,47 @@ describe("PetRecentSessions", () => {
       expect(view.calls.reads).toEqual([{ sinceDays: 1 }, { sinceDays: 3 }]);
     } finally {
       await view.done();
+    }
+  });
+
+  test("a read made before the Host has the project list is read again without a click", async () => {
+    // Cold start: the first read comes back before the Host has the project list.
+    const waiting: MimiRecentSessionsSnapshot = {
+      ...snapshot,
+      sources: {
+        claude: { enabled: true, error: "project list not loaded", waiting: true },
+        codex: { enabled: false },
+      },
+      sessions: [],
+    };
+    let hostHasProjects = false;
+    // The first re-read comes about a second later, not after the two-minute refresh.
+    const afterRetry = 1_200;
+    const visibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    const view = await mount({}, () => (hostHasProjects ? snapshot : waiting));
+    try {
+      expect(view.calls.reads).toEqual([{ sinceDays: 1 }]);
+      expect(
+        findElementByProp(view.container, "data-pet-recent-row", "claude:cc-1"),
+      ).toBeUndefined();
+      hostHasProjects = true;
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, afterRetry));
+        await flushMicrotasks();
+      });
+      expect(view.calls.reads).toEqual([{ sinceDays: 1 }, { sinceDays: 1 }]);
+      expect(findElementByProp(view.container, "data-pet-recent-row", "claude:cc-1")).toBeDefined();
+      // Settled: a read that is no longer waiting is a snapshot again, kept until a refresh.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, afterRetry));
+        await flushMicrotasks();
+      });
+      expect(view.calls.reads).toHaveLength(2);
+    } finally {
+      await view.done();
+      if (visibility) Object.defineProperty(document, "visibilityState", visibility);
+      else delete (document as unknown as Record<string, unknown>).visibilityState;
     }
   });
 

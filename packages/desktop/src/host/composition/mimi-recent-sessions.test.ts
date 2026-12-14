@@ -620,7 +620,14 @@ test("workbench and Sessions share source identities, current scope and read-onl
         } as never),
       );
 
-    expect((await activity.recent({ sinceDays: 1 })).sessions).toEqual([]);
+    // Before the projection reports the project list nothing is read, and the reply
+    // says so structurally so the workbench reads again instead of keeping it.
+    const early = await activity.recent({ sinceDays: 1 });
+    expect(early.sessions).toEqual([]);
+    expect(early.sources).toEqual({
+      claude: { enabled: true, error: "project list not loaded", waiting: true },
+      codex: { enabled: true, error: "project list not loaded", waiting: true },
+    });
     expect(
       JSON.parse(await invoke({ action: "list" })).sessions.map((row: { id: string }) => row.id),
     ).toEqual([`cs:${id}`]);
@@ -639,6 +646,7 @@ test("workbench and Sessions share source identities, current scope and read-onl
     expect(probes).toBe(0);
 
     const workbench = await activity.recent({ sinceDays: 1 });
+    expect(workbench.sources).toEqual({ claude: { enabled: true }, codex: { enabled: true } });
     expect(workbench.sessions.map((row) => row.sessionId)).toEqual([id, id]);
     expect(workbench.sessions.map((row) => row.source)).toEqual(["claude", "codex"]);
     expect(

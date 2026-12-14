@@ -460,7 +460,7 @@ export async function readMimiRecentSessions(
     if (!scope) return;
     snapshot.sources[source] = { enabled: true };
     if (options.projectScopeKnown === false) {
-      snapshot.sources[source].error = "project list not loaded";
+      snapshot.sources[source] = { enabled: true, error: "project list not loaded", waiting: true };
       return;
     }
     try {
