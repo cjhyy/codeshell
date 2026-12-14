@@ -24,18 +24,21 @@ breaking.
 - Desktop and the phone read Mimi's conversation from the same chat log. A follow-up shows when it has joined a running conversation.
 - Desktop and mobile workspaces use a new indigo theme. The web workspace keeps the selected conversation in view as you move between projects.
 - The phone and Hub use session receipts to check whether a message was accepted after a disconnect. The Hub reads saved output in pages and refreshes it when a run finishes.
-- Codex and Claude Code rooms share the external session connection. A compatible phone client can expand stored tool results and view file changes page by page.
+- Codex and Claude Code rooms now use their respective runtime’s session connection and coordinate writes with regular conversations. A compatible phone client can expand stored tool results and view file changes page by page.
 
 ### Fixed
 
 - Interrupted model replies are checked before continuing a session. A connection reset closes the affected transport.
 - Claude Code sessions that moved into a worktree can open from the session list. A room waiting for background work now displays a status message, and an expired approval no longer leaves a card behind.
 - Opening the same Claude Code session from a room and a regular conversation no longer gives both views permission to write at once.
+- When a new Claude Code room has a confirmed session and its first input was accepted, closing it during background work now preserves the session for the next connection.
 - When a connection changes while a new session is opening, stale replies can no longer redirect the first message to an unrelated session.
 
 ### Preview scope
 
-- Older, unregistered work sessions are read-only in the new phone client and Hub web app. Open a new conversation to continue. Update the phone and desktop together, and deploy matching Hub and web builds.
+- Standalone Hub mode (`--auth hub`) requires built-in SQLite for session receipts. Use Node.js 22.13 or newer on the 22.x line, 23.4 or newer on 23.x, a later major with SQLite enabled, or Bun. Remove `--no-experimental-sqlite` if set. Upgrade the Hub and web app together.
+- Continue Hub web conversations in the browser and desktop cloud conversations in the desktop app. In this preview each client can view the other’s conversations but cannot send follow-ups there. Your draft stays in the original client.
+- Older, unregistered work sessions are read-only in the new phone client and Hub web app. Open a new conversation to continue. Update the phone and desktop together.
 - Switching digital humans may start a new thread in the external runtime. The CodeShell conversation history stays available.
 - This release includes desktop installers and npm packages. Phone features require a compatible mobile build distributed separately.
 - External runtime availability depends on the installed runtime and its approved capabilities. This preview does not claim full ACP interoperability.
