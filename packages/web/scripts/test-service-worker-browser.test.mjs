@@ -167,7 +167,8 @@ test("the original eleven incognito SW operations retain their exact callbacks a
   const normalized = JSON.stringify(normalize(parsed));
   assert.equal(
     createHash("sha256").update(normalized).digest("hex"),
-    "7ee620baa4851b81457f555f404b08df14916cc7ec7fd6280654fe0c047a053c",
+    // Both scopes now migrate the public assets from v2 to v3.
+    "5c935ff15e6ec251fa1f29e204d789ab0639bc51dc4a3f16df8fc8cfe196614e",
     "Keep all original operation callbacks, assertions, labels and 10s waits intact",
   );
   assert.equal((body.match(/report\.cases\.push\(/g) ?? []).length, 11);

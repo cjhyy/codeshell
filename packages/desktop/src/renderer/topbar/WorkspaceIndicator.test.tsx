@@ -2121,8 +2121,8 @@ describe("TopBar workspace label", () => {
         isFullscreen={false}
       />,
     );
-    expect(html).toContain("code-shell");
-    expect(html).toContain("codeshell");
+    expect(html).toContain(">CodeShell<");
+    expect(html.match(/>codeshell</g)).toHaveLength(1);
 
     const label = workspaceIndicatorText({ root: "/repo/codeshell", kind: "main" }, "codeshell", {
       includeProjectName: false,
