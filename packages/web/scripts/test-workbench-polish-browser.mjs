@@ -134,6 +134,9 @@ sockets.on("connection", (socket) => {
         message: "Unknown query type: output_journal",
       });
     if (method === "serve/approval.snapshot") return send(socket, id, { approvals, leases: [] });
+    // An older Hub without the session-v2 surface (like output_journal above).
+    if (method === "initialize")
+      return send(socket, id, undefined, { code: -32601, message: "Unknown method: initialize" });
     blocked.push(`WS ${method}`);
     send(socket, id, undefined, { code: -32601, message: "Unhandled owned method" });
   });

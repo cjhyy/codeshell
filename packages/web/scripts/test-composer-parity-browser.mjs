@@ -42,6 +42,9 @@ const styles = bundle.outputFiles
   .map((file) => file.text)
   .join("\n");
 
+const hubHost = "fixture-hub-host",
+  hubProject = "fixture-hub-project",
+  hubSubmit = "session-v2/sessions/submitInput";
 const session = {
   cwd: "/owned",
   sessionId: "first",
@@ -74,6 +77,8 @@ const approvals = [
   },
 ];
 const calls = [];
+// Either input route counts as sending; the Hub must use only session-v2 submission.
+const sends = (method) => method === hubSubmit || method === "agent/run";
 const blocked = [];
 const errors = [];
 let uploaded = 0;
@@ -170,7 +175,36 @@ sockets.on("connection", (socket) => {
       approvals.length = 0;
       return send(socket, id, {});
     }
-    if (method === "agent/run") return; // held: the test only checks admission
+    // The Hub's ordinary input (packages/server/src/serve/hub-session-input.ts):
+    // a session-v2 handshake, then submission of the existing Session's input.
+    if (method === "initialize") {
+      if (params.sessionVersions?.includes(2) && params.inputReceipts && params.ordinaryInput)
+        return send(socket, id, {
+          sessionVersion: 2,
+          hostId: hubHost,
+          capabilities: {
+            methods: ["session-v2/projects/list"],
+            maxPageFrames: 64,
+            inputReceipts: true,
+            ordinaryInput: true,
+          },
+        });
+      return send(socket, id, undefined, { code: -32602, message: "Invalid Hub session request" });
+    }
+    if (
+      method === "session-v2/resolve" &&
+      params.hostId === hubHost &&
+      params.sessionId === session.sessionId
+    )
+      return send(socket, id, { kind: "v2", projectId: hubProject });
+    if (
+      method === hubSubmit &&
+      params.hostId === hubHost &&
+      params.projectId === hubProject &&
+      params.sessionId === session.sessionId &&
+      params.channel === "native"
+    )
+      return; // held: the test only checks admission
     blocked.push(`WS ${method}`);
     send(socket, id, undefined, { code: -32601, message: "Unhandled owned method" });
   });
@@ -247,7 +281,7 @@ try {
   assert.deepEqual(request[0].params, { type: "compact", sessionId: "first" });
   await input.fill("new draft while compacting");
   await input.press("Enter");
-  assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
+  assert.equal(calls.filter((call) => sends(call.method)).length, 0);
   const changeLanguage = (language) =>
     page.evaluate((value) => {
       window.localStorage.setItem("codeshell.uiLanguage", value);
@@ -294,7 +328,7 @@ try {
   await input.press("ArrowUp");
   assert.equal(await input.inputValue(), "unsent");
   await input.fill("");
-  assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
+  assert.equal(calls.filter((call) => sends(call.method)).length, 0);
   reports.push("user-input-history-and-editable-draft");
   const mod = process.platform === "darwin" ? "Meta" : "Control";
   await input.fill("Owned draft survives palette");
@@ -323,7 +357,7 @@ try {
   await page.keyboard.press(mod + "+b");
   await rail.waitFor();
   await input.press(mod + "+1");
-  assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
+  assert.equal(calls.filter((call) => sends(call.method)).length, 0);
   reports.push("command-and-session-shortcuts-retain-draft");
   await input.fill("Owned draft survives settings");
   await input.press(mod + "+k");
@@ -368,7 +402,7 @@ try {
   await input.fill(" @no");
   await mentions.getByRole("option", { name: "@notes Owned notes", exact: true }).click();
   assert.equal(await input.inputValue(), " @notes ");
-  assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
+  assert.equal(calls.filter((call) => sends(call.method)).length, 0);
   await input.fill("");
   reports.push("scoped-enabled-skill-mentions-respect-caret-and-send");
   const slow = page.waitForRequest((req) => new URL(req.url()).searchParams.get("q") === "lag");
@@ -382,7 +416,7 @@ try {
   await file.waitFor();
   await input.press("Tab");
   assert.equal(await input.inputValue(), "查看 @docs/Diagram review.md ");
-  assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
+  assert.equal(calls.filter((call) => sends(call.method)).length, 0);
   await input.fill("@docs/");
   await file.click();
   assert.equal(await input.inputValue(), "@docs/Diagram review.md ");
@@ -428,16 +462,17 @@ try {
     node.dispatchEvent(new KeyboardEvent("keydown", init));
   });
   await page.waitForTimeout(100);
-  assert.equal(calls.filter((call) => call.method === "agent/run").length, 0);
+  assert.equal(calls.filter((call) => sends(call.method)).length, 0);
   assert.equal(await input.inputValue(), "中文输入 @docs/Diagram review.md @no");
   await input.press("Tab");
   assert.equal(await input.inputValue(), "中文输入 @docs/Diagram review.md @notes ");
   await input.press("Enter");
   await until(
-    () => calls.some((call) => call.method === "agent/run"),
+    () => calls.some((call) => call.method === hubSubmit),
     "a plain Enter must still send",
   );
-  const run = calls.find((call) => call.method === "agent/run").params;
+  assert.equal(calls.filter((call) => sends(call.method)).length, 1);
+  const run = calls.find((call) => call.method === hubSubmit).params.input;
   assert.equal(run.task, "中文输入 @docs/Diagram review.md @notes");
   assert.equal(run.uploadIds.length, 2);
   reports.push("ime-enter-guard-and-send-with-attachments");
