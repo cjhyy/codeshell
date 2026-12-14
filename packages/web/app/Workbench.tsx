@@ -1,3 +1,4 @@
+import { WorkbenchTranscript, WorkbenchWelcome } from "./WorkbenchTranscript.js";
 import { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
 import { localizedPanelTitle } from "./panel-title.js";
 import { sessionStatusLabel, useWorkbenchLanguage } from "./workbench-i18n.js";
@@ -22,35 +23,22 @@ import { HubLinks } from "./HubLinks.js";
 import { HubPanels } from "./HubPanels.js";
 import { PanelHost } from "./PanelHost.js";
 import { usePanelDock } from "./usePanelDock.js";
-import { WorkspaceLandscape } from "./WorkspaceLandscape.js";
 import { WebConversationFind } from "./WebConversationFind.js";
 import { WorkbenchNav } from "./WorkbenchNav.js";
 import { loadPage } from "./deferred-page.js";
 import { PanelSessionBar } from "./PanelSessionBar.js";
 import type { ManagedPanel } from "../src/panels.js";
-import { OutputHistoryRecoveryExit } from "../src/components/OutputHistoryRecovery.js";
 import { isCompactInvocation } from "./useSessionCompaction.js";
 import { ComposerInput } from "./ComposerInput.js";
 import { connectionModelLabel } from "./configuration.js";
-import { MessageContent } from "./MessageContent.js";
-import { SubagentRowButton } from "./SubagentView.js";
-import { AnswerContent } from "./AnswerContent.js";
-import { BrowserActivity } from "./BrowserActivity.js";
-import { ProcessActivity } from "./ProcessActivity.js";
-import { projectProcessActivity } from "./processActivityProjection.js";
 import { sessionTitle } from "./chat.js";
 import type { WorkbenchController, WorkbenchNavigation } from "./workbench-types.js";
 import { useWorkbenchNavigation } from "./useWorkbenchNavigation.js";
 import { getApiProject } from "./api-context.js";
 import { useLatestMessages } from "./useLatestMessages.js";
 import { useTranscriptWindow } from "./useTranscriptWindow.js";
-import { isInvisibleAssistant } from "./toolDisplayRecords.js";
-import { ToolActivity } from "./ToolActivity.js";
-import { ExpandedHistoryText } from "./ExpandedHistoryText.js";
 import { TurnQueueList } from "./TurnQueueList.js";
-import { WebsiteSetupSteps } from "./WebsiteSetupSteps.js";
 import { ProjectSessionNavigation } from "./ProjectSessionNavigation.js";
-import { SessionLoadingState } from "./SessionLoadingState.js";
 import {
   ConnectionBanner,
   submitsOnEnter,
@@ -1475,260 +1463,28 @@ export function Workbench({
               }}
             >
               <div className="transcript" ref={latest.contentRef}>
-                <OutputHistoryRecoveryExit.Provider value={startNewSession}>
-                  {controller.chatControls}
-                </OutputHistoryRecoveryExit.Provider>
-                {controller.loading ? (
-                  <SessionLoadingState
-                    label={controller.loadingLabel}
-                    progress={controller.loadingProgress}
-                    retained={!empty}
-                    failed={controller.loadingFailed}
+                <WorkbenchTranscript
+                  controller={controller}
+                  transcript={transcript}
+                  web={web}
+                  empty={empty}
+                  startNewSession={startNewSession}
+                  openMessageFile={openMessageFile}
+                  approvalAnchor={approvalAnchor}
+                />
+                {/* Recovery and observed CLI sessions are read-only even when empty. */}
+                {showWelcome && (
+                  <WorkbenchWelcome
+                    workspaceName={projectName ?? workspaceName}
+                    web={web}
+                    taskMode={taskMode}
+                    plainChat={plainChat}
+                    cloudWelcome={cloudWelcome}
+                    needsWebsiteModel={needsWebsiteModel}
+                    hasTextModel={!!configuration?.connections.some((item) => item.tag === "text")}
+                    onConfigure={() => openSettings("models", "chat")}
                   />
-                ) : null}
-                {controller.subagentEntry}
-                {chat.goal ? (
-                  <div className="banner goal">
-                    <span>{chat.goal}</span>
-                    {controller.goalActions}
-                  </div>
-                ) : null}
-                {transcript.hidden > 0 ? (
-                  <button className="library-button" onClick={transcript.showEarlier}>
-                    {translate("showEarlierMessages", { count: transcript.hidden })}
-                  </button>
-                ) : null}
-                {!transcript.hidden &&
-                controller.loadEarlierHistory &&
-                (controller.historyHasEarlier || controller.historyEarlierError) ? (
-                  <div className="message-earlier-history">
-                    <button
-                      type="button"
-                      className="library-button"
-                      disabled={controller.historyLoadingEarlier || controller.loading}
-                      onClick={() => {
-                        const cancel = transcript.prepareEarlierPage();
-                        void controller.loadEarlierHistory!().catch(cancel);
-                      }}
-                    >
-                      {controller.historyLoadingEarlier
-                        ? translate("loadingEarlierHistory")
-                        : controller.historyEarlierError
-                          ? translate("retryEarlierHistory")
-                          : translate("loadEarlierHistory")}
-                    </button>
-                    {controller.historyEarlierError && (
-                      <p role="alert">{controller.historyEarlierError}</p>
-                    )}
-                  </div>
-                ) : null}
-                {projectProcessActivity(transcript.items, {
-                  running,
-                  partial: transcript.hidden > 0 || !!controller.historyHasEarlier,
-                }).map((item) => {
-                  switch (item.kind) {
-                    case "user":
-                      return (
-                        <div key={item.id} className="msg user" data-turn={item.id}>
-                          <ExpandedHistoryText
-                            key={`${controller.workspaceKey}:${activeId}:${item.id}`}
-                            text={item.text}
-                            reference={item.textDetailRef}
-                            scope={`${controller.workspaceKey}:${activeId}`}
-                            load={controller.loadHistoryDetail}
-                            reload={controller.reloadHistory}
-                          >
-                            {(text) => <span>{text}</span>}
-                          </ExpandedHistoryText>
-                          {item.attachments?.map((attachment, index) =>
-                            hub && attachment.path ? (
-                              <button
-                                className="attachment attachment-open"
-                                key={index}
-                                onClick={() => openFiles(attachment.path)}
-                              >
-                                📎 {attachment.name}
-                              </button>
-                            ) : (
-                              <span className="attachment" key={index}>
-                                📎 {attachment.name}
-                              </span>
-                            ),
-                          )}
-                        </div>
-                      );
-                    case "answer":
-                      return (
-                        <div
-                          key={`${controller.workspaceKey}:${activeId}:${item.id}`}
-                          className="msg assistant"
-                        >
-                          {web && (
-                            <div aria-hidden="true" className="web-author">
-                              <span>
-                                <WorkbenchIcon name="brand" />
-                              </span>
-                              CodeShell
-                            </div>
-                          )}
-                          <AnswerContent
-                            items={item.items}
-                            partial={item.partial}
-                            pending={item.pending}
-                            detailScope={`${controller.workspaceKey}:${activeId}`}
-                            loadHistoryDetail={controller.loadHistoryDetail}
-                            reloadHistory={controller.reloadHistory}
-                            onOpenFile={hub ? openMessageFile : undefined}
-                          />
-                        </div>
-                      );
-                    case "browser-activity":
-                      return (
-                        <div key={item.id} className="msg tool">
-                          <BrowserActivity
-                            loadPage={controller.loadBrowserActivity}
-                            group={item}
-                            detailScope={`${controller.workspaceKey}:${activeId}`}
-                            running={running}
-                            loadHistoryDetail={controller.loadHistoryDetail}
-                            reloadHistory={controller.reloadHistory}
-                          />
-                        </div>
-                      );
-                    case "process":
-                      return (
-                        <div
-                          key={`${controller.workspaceKey}:${activeId}:${item.id}`}
-                          className="msg tool"
-                        >
-                          <ProcessActivity
-                            group={item}
-                            detailScope={`${controller.workspaceKey}:${activeId}`}
-                            loadHistoryDetail={controller.loadHistoryDetail}
-                            reloadHistory={controller.reloadHistory}
-                            onOpenFile={hub ? openMessageFile : undefined}
-                          />
-                        </div>
-                      );
-                    case "assistant":
-                      if (isInvisibleAssistant(item)) return null;
-                      return (
-                        <div key={item.id} className="msg assistant">
-                          <MessageContent
-                            key={`${controller.workspaceKey}:${activeId}:${item.id}`}
-                            text={item.text}
-                            reasoning={item.reasoning}
-                            reasoningDetailRef={item.reasoningDetailRef}
-                            textDetailRef={item.textDetailRef}
-                            detailScope={`${controller.workspaceKey}:${activeId}`}
-                            loadHistoryDetail={controller.loadHistoryDetail}
-                            reloadHistory={controller.reloadHistory}
-                            streaming={!item.done}
-                            showCopy={false}
-                            onOpenFile={hub ? openMessageFile : undefined}
-                          />
-                        </div>
-                      );
-                    case "tool":
-                      return (
-                        <div
-                          key={JSON.stringify([
-                            controller.workspaceKey,
-                            activeId,
-                            "tool",
-                            item.agentId ?? null,
-                            item.id,
-                          ])}
-                          className={`msg tool${item.error ? " tool-error" : ""}`}
-                        >
-                          <ToolActivity
-                            items={[item]}
-                            running={running}
-                            detailScope={`${controller.workspaceKey}:${activeId}`}
-                            loadHistoryDetail={controller.loadHistoryDetail}
-                            reloadHistory={controller.reloadHistory}
-                          />
-                        </div>
-                      );
-                    case "subagent":
-                      return (
-                        <SubagentRowButton
-                          key={item.id}
-                          item={item}
-                          onOpen={controller.openSubagent}
-                        />
-                      );
-                    case "system":
-                      return (
-                        <div key={item.id} className="msg info">
-                          {item.text}
-                        </div>
-                      );
-                    case "system_error":
-                      return (
-                        <div key={item.id} className="msg error">
-                          {item.text}
-                        </div>
-                      );
-                    default:
-                      return null;
-                  }
-                })}
-                <div ref={approvalAnchor} className="approval-anchor">
-                  {controller.approvalContent}
-                </div>
-
-                {/* A read-only conversation (recovery pending, observed CLI room) is not
-                    a blank slate, so it gets no "start something" welcome. */}
-                {showWelcome ? (
-                  needsWebsiteModel ? (
-                    <div className="empty-chat website-model-setup">
-                      <WebsiteSetupSteps current={3} />
-                      <span className="welcome-workspace">
-                        <WorkbenchIcon name="folder" />
-                        {projectName ?? workspaceName}
-                      </span>
-                      <h1>
-                        {configuration!.connections.some((item) => item.tag === "text")
-                          ? translate("chooseDefaultModel")
-                          : translate("connectModel")}
-                      </h1>
-                      <p>
-                        {configuration!.connections.some((item) => item.tag === "text")
-                          ? translate("existingModelHelp")
-                          : translate("firstModelHelp")}
-                      </p>
-                      <button
-                        className="library-button primary"
-                        onClick={() => openSettings("models", "chat")}
-                      >
-                        {translate("configureFirstModel")} <span aria-hidden="true">→</span>
-                      </button>
-                      <small>{translate("draftKeeps")}</small>
-                    </div>
-                  ) : web ? (
-                    <div className="web-greeting">
-                      <WorkspaceLandscape />
-                      <h1>{taskMode ? translate("cloudWelcome") : translate("welcome")}</h1>
-                      {taskMode && <p>{translate("cloudWelcomeHelp")}</p>}
-                      {!plainChat && <p>{projectName ?? workspaceName}</p>}
-                    </div>
-                  ) : plainChat ? (
-                    cloudWelcome
-                  ) : (
-                    <div className="empty-chat">
-                      <span className="welcome-mark">
-                        <WorkbenchIcon name="brand" />
-                      </span>
-                      <h1>{translate("welcome")}</h1>
-                      <p>{translate("welcomeHelp")}</p>
-                      <span className="welcome-workspace">
-                        <WorkbenchIcon name="folder" />
-                        {projectName ?? workspaceName}
-                      </span>
-                    </div>
-                  )
-                ) : null}
+                )}
               </div>
             </div>
             {latest.showJump && (
