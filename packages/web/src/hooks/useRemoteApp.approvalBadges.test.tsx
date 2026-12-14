@@ -3,6 +3,7 @@ import { act } from "react";
 import { sessionReadMethods, sessionVersion } from "@cjhyy/code-shell-core/session-v2";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { useRemoteApp } from "./useRemoteApp";
+import { useSessionApprovalBadges } from "./useSessionApprovalBadges";
 
 class MemoryStorage {
   private readonly values = new Map<string, string>();
@@ -534,6 +535,286 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
       expect(f.hook.result.current.unreadSessionIds.has("v2-b")).toBe(true);
     } finally {
       await f.hook.unmount();
+    }
+  });
+});
+
+describe("useRemoteApp approval badges when a catalog reply is overtaken", () => {
+  test("a first reply overtaken by a resolution asks again instead of resurrecting B", async () => {
+    const f = await mount();
+    try {
+      await f.authenticate();
+      await f.directory([workRow("v2-b")]);
+      const first = f.lists().length;
+      await f.send(request("v2-b", "early"));
+      await f.send({ type: "approval.resolved", approvalId: "early", sessionId: "v2-b" });
+      expect(f.badge("v2-b")).toBe(false);
+      // Computed before the resolution.
+      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      expect(f.lists().length).toBe(first + 1);
+      await f.send(f.listReply([legacyRow("old-a")], []));
+      expect(f.badge("v2-b")).toBe(false);
+      expect(f.lists().length).toBe(first + 1);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("an empty set then a stale reply keeps B only if the fresh set still reports it", async () => {
+    const f = await mount();
+    try {
+      await f.authenticate();
+      await f.directory([workRow("v2-b")]);
+      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await act(async () => {
+        f.hook.result.current.refreshSessions();
+        await flushMicrotasks();
+      });
+      const inFlight = f.lists().length;
+      await f.send(request("v2-b", "one"));
+      await f.send({ type: "approval.resolved", approvalId: "one", sessionId: "v2-b" });
+      expect(f.lists().length).toBe(inFlight);
+      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      expect(f.lists().length).toBe(inFlight + 1);
+      // Another request in B still waits: the session-level set keeps the badge.
+      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      expect(f.badge("v2-b")).toBe(true);
+      expect(f.lists().length).toBe(inFlight + 1);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("one resolution announced by Host and worker in different shapes asks once", async () => {
+    const f = await mount();
+    try {
+      await f.authenticate();
+      await f.directory([workRow("v2-b")]);
+      const first = f.lists().length;
+      const routed = { connectionId: "worker-1", generation: 1 };
+      await f.send(request("v2-b", "dup", "Bash", routed));
+      await f.send(
+        { type: "approval.resolved", approvalId: "dup", sessionId: "v2-b", ...routed },
+        {
+          jsonrpc: "2.0",
+          method: "agent/approvalResolved",
+          params: { sessionId: "v2-b", requestId: "dup", ...routed },
+        },
+        { type: "approval.resolved", approvalId: "dup", sessionId: "v2-b" },
+      );
+      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      expect(f.lists().length).toBe(first + 1);
+      await f.send(f.listReply([legacyRow("old-a")], []));
+      expect(f.badge("v2-b")).toBe(false);
+      expect(f.lists().length).toBe(first + 1);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("a new worker generation reusing a request id is not hidden by the old resolution", async () => {
+    const f = await mount();
+    try {
+      await f.authenticate();
+      await f.directory([workRow("v2-b")]);
+      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      const gen1 = { connectionId: "worker-1", generation: 1 };
+      const gen2 = { connectionId: "worker-1", generation: 2 };
+      await f.send(request("v2-b", "same", "Bash", gen1));
+      await f.send({ type: "approval.resolved", approvalId: "same", sessionId: "v2-b", ...gen1 });
+      expect(f.badge("v2-b")).toBe(false);
+      await f.send(request("v2-b", "same", "Bash", gen2));
+      expect(f.badge("v2-b")).toBe(true);
+      // A repeated announcement for the old generation leaves the new one.
+      await f.send({ type: "approval.resolved", approvalId: "same", sessionId: "v2-b", ...gen1 });
+      expect(f.badge("v2-b")).toBe(true);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("a resolution on a lost connection does not affect the next connection's replies", async () => {
+    const f = await mount();
+    try {
+      await f.authenticate();
+      await f.directory([workRow("v2-b")]);
+      await f.send(request("v2-b", "old"));
+      await f.send({ type: "approval.resolved", approvalId: "old", sessionId: "v2-b" });
+      await f.reconnect();
+      await f.authenticate();
+      await f.directory([workRow("v2-b")]);
+      const after = f.lists().length;
+      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      expect(f.badge("v2-b")).toBe(true);
+      expect(f.lists().length).toBe(after);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+});
+
+describe("useSessionApprovalBadges deadlines", () => {
+  // The test's own sleeps must not count as timers the hook armed.
+  const realTimeout = globalThis.setTimeout;
+  const wait = (ms: number) =>
+    act(async () => {
+      await new Promise((resolve) => realTimeout(resolve, ms));
+      await flushMicrotasks();
+    });
+
+  /** Counts renders and the timers the hook arms or clears while `watch` is on. */
+  async function mountBadges() {
+    ensureMiniDom();
+    let renders = 0;
+    const hook = await renderHook(() => {
+      renders += 1;
+      return useSessionApprovalBadges(true);
+    });
+    const armed: { id: unknown; delay: number }[] = [];
+    const cleared = new Set<unknown>();
+    const realSet = globalThis.setTimeout;
+    const realClear = globalThis.clearTimeout;
+    let watching = false;
+    const restoreSet = defineTestProperty(globalThis, "setTimeout", {
+      value: ((handler: () => void, delay?: number, ...args: unknown[]) => {
+        const id = realSet(handler, delay, ...args);
+        if (watching) armed.push({ id, delay: delay ?? 0 });
+        return id;
+      }) as typeof setTimeout,
+      writable: true,
+    });
+    const restoreClear = defineTestProperty(globalThis, "clearTimeout", {
+      value: ((id: Parameters<typeof clearTimeout>[0]) => {
+        if (watching) cleared.add(id);
+        return realClear(id);
+      }) as typeof clearTimeout,
+      writable: true,
+    });
+    const badges = () => hook.result.current[0];
+    const badge = (id: string) => badges().project([{ id }])[0]!.awaitingApproval === true;
+    const run = (fn: () => void) =>
+      act(async () => {
+        fn();
+        await flushMicrotasks();
+      });
+    return {
+      hook,
+      badges,
+      badge,
+      run,
+      renders: () => renders,
+      armed,
+      cleared,
+      watch(on: boolean) {
+        watching = on;
+        armed.length = 0;
+        cleared.clear();
+      },
+      restore() {
+        restoreClear();
+        restoreSet();
+      },
+    };
+  }
+
+  test("expiry retires each deadline in turn, then nothing re-renders or re-arms", async () => {
+    const b = await mountBadges();
+    try {
+      await b.run(() => {
+        b.badges().connect();
+        b.badges().request({ requestId: "soon", sessionId: "B", expiresAt: Date.now() + 40 });
+        b.badges().request({ requestId: "later", sessionId: "C", expiresAt: Date.now() + 110 });
+      });
+      await wait(70);
+      expect(b.badge("B")).toBe(false);
+      expect(b.badge("C")).toBe(true);
+      await wait(80);
+      expect(b.badge("C")).toBe(false);
+      const renders = b.renders();
+      b.watch(true);
+      await wait(60);
+      expect(b.renders()).toBe(renders);
+      expect(b.armed).toEqual([]);
+    } finally {
+      b.restore();
+      await b.hook.unmount();
+    }
+  });
+
+  test("the same request republished with a later or no deadline keeps its badge", async () => {
+    const b = await mountBadges();
+    try {
+      const route = { requestId: "ask", sessionId: "B" };
+      await b.run(() => {
+        b.badges().connect();
+        b.badges().request({ ...route, expiresAt: Date.now() + 30 });
+        b.badges().request({ ...route, expiresAt: Date.now() + 90 });
+      });
+      await wait(60);
+      expect(b.badge("B")).toBe(true);
+      // Someone chose to keep waiting: no deadline at all.
+      await b.run(() => b.badges().request(route));
+      const renders = b.renders();
+      b.watch(true);
+      await wait(80);
+      expect(b.badge("B")).toBe(true);
+      expect(b.renders()).toBe(renders);
+      expect(b.armed).toEqual([]);
+    } finally {
+      b.restore();
+      await b.hook.unmount();
+    }
+  });
+
+  test("a deadline beyond the host timer range is re-armed, not fired at once", async () => {
+    const b = await mountBadges();
+    try {
+      b.watch(true);
+      await b.run(() => {
+        b.badges().connect();
+        b.badges().request({
+          requestId: "far",
+          sessionId: "B",
+          expiresAt: Date.now() + 40 * 24 * 60 * 60 * 1000,
+        });
+      });
+      expect(b.armed.length).toBe(1);
+      expect(b.armed[0]!.delay).toBe(2_147_483_647);
+      const renders = b.renders();
+      await wait(40);
+      expect(b.badge("B")).toBe(true);
+      expect(b.renders()).toBe(renders);
+      expect(b.armed.length).toBe(1);
+    } finally {
+      b.restore();
+      await b.hook.unmount();
+    }
+  });
+
+  test("another connection and unmount cancel a pending deadline", async () => {
+    const b = await mountBadges();
+    try {
+      b.watch(true);
+      await b.run(() => {
+        b.badges().connect();
+        b.badges().request({ requestId: "r", sessionId: "B", expiresAt: Date.now() + 40 });
+      });
+      const first = b.armed.at(-1)!.id;
+      await b.run(() => b.badges().connect());
+      expect(b.badge("B")).toBe(false);
+      expect(b.cleared.has(first)).toBe(true);
+      const renders = b.renders();
+      await wait(70);
+      expect(b.renders()).toBe(renders);
+      await b.run(() =>
+        b.badges().request({ requestId: "r2", sessionId: "C", expiresAt: Date.now() + 40 }),
+      );
+      const second = b.armed.at(-1)!.id;
+      await b.hook.unmount();
+      expect(b.cleared.has(second)).toBe(true);
+    } finally {
+      b.restore();
+      await b.hook.unmount();
     }
   });
 });

@@ -31,23 +31,50 @@ interface LiveApprovalBadge extends ApprovalRoute {
   expiresAt?: number;
 }
 
+interface ApprovalResolution extends ApprovalRoute {
+  /** Sessions it resolved; `undefined` when the route names none. */
+  sessions: (string | undefined)[];
+  observed: number;
+}
+
+/** Announcements remembered per connection to recognise a repeated resolution. */
+const RESOLUTION_HISTORY = 512;
+
+/** Host timers clamp longer delays to 1 ms; re-arm instead. */
+const MAX_TIMER_DELAY = 2_147_483_647;
+
+/** Both announcements of one resolution, possibly one with and one without its worker route. */
+function sameResolution(a: ApprovalRoute, b: ApprovalRoute): boolean {
+  const compatible = <T>(x: T | undefined, y: T | undefined) =>
+    x === undefined || y === undefined || x === y;
+  return (
+    a.requestId === b.requestId &&
+    a.roomId === b.roomId &&
+    a.sessionId === b.sessionId &&
+    compatible(a.connectionId, b.connectionId) &&
+    compatible(a.generation, b.generation)
+  );
+}
+
 /**
  * Which listed sessions wait for a person, for list badges only (never an
  * actionable card). The Host's complete waiting set from the latest accepted
  * catalog reply is authoritative for every row, registered or legacy. Requests
- * observed live after that reply was requested are added until it resolves or
- * expires; a resolution for a session the snapshot reports cannot prove that
- * session has nothing else waiting, so it asks for a fresh snapshot.
+ * observed live after that reply was requested are added until they resolve
+ * or expire. The waiting set is per session, so a resolution cannot prove its
+ * session has nothing else waiting: when the set reports that session, or a
+ * reply requested before the resolution reports it, the Host is asked again.
  * Nothing from an earlier connection is shown.
  */
 export class SessionApprovalBadges {
   private connected = false;
   private snapshot: Set<string> | undefined;
   private readonly live = new Map<string, LiveApprovalBadge>();
-  private readonly resolved = new Set<string>();
+  /** Resolutions newer than some catalog reply still to arrive. */
+  private resolutions: ApprovalResolution[] = [];
+  private announced: ApprovalRoute[] = [];
   private rowFlags = false;
   private clock = 0;
-  private staleAfter = 0;
 
   /** A new connection: forget everything until its Host answers again. */
   connect(): void {
@@ -65,7 +92,10 @@ export class SessionApprovalBadges {
     return ++this.clock;
   }
 
-  /** Returns true when a resolution arrived after `mark`, so the reply may be stale. */
+  /**
+   * Returns true when a session the reply reports was resolved after `mark`:
+   * the reply may predate that resolution, so a fresh one is needed.
+   */
   applySnapshot(ids: readonly string[] | undefined, mark: number): boolean {
     if (!this.connected) return false;
     if (!ids) {
@@ -75,42 +105,48 @@ export class SessionApprovalBadges {
     }
     this.snapshot = new Set(ids);
     for (const [key, entry] of this.live) if (entry.observed <= mark) this.live.delete(key);
-    return this.staleAfter > mark;
+    // Later catalog requests are marked after every resolution kept here.
+    this.resolutions = this.resolutions.filter((resolution) => resolution.observed > mark);
+    return this.resolutions.some(({ sessions }) =>
+      sessions.some((id) => (id === undefined ? ids.length > 0 : this.snapshot!.has(id))),
+    );
   }
 
+  /** The same route republished (for example without a deadline) replaces its entry. */
   observeRequest(request: Omit<LiveApprovalBadge, "observed">, now: number): boolean {
     if (!this.connected) return false;
-    if (request.expiresAt !== undefined && request.expiresAt <= now) return false;
-    if (this.resolved.has(JSON.stringify([request.sessionId, request.requestId]))) return false;
-    this.live.set(approvalRouteKey(request), { ...request, observed: ++this.clock });
+    const key = approvalRouteKey(request);
+    if (request.expiresAt !== undefined && request.expiresAt <= now) return this.live.delete(key);
+    this.live.set(key, { ...request, observed: ++this.clock });
     return true;
   }
 
-  /** Returns true when the Host must be asked for a fresh waiting set. */
+  /** Returns true when the current waiting set may be stale and must be requested again. */
   observeResolution(route: ApprovalRoute): boolean {
     // CLI room approvals belong to rooms, not listed sessions.
     if (!this.connected || route.roomId !== undefined) return false;
-    // The Host and its worker may both announce one resolution.
-    const repeated =
-      route.sessionId !== undefined &&
-      this.resolved.has(JSON.stringify([route.sessionId, route.requestId]));
     const sessions = new Set<string | undefined>();
     for (const [key, entry] of this.live) {
       if (!approvalMatchesRoute(entry, route)) continue;
       this.live.delete(key);
       sessions.add(entry.sessionId);
-      this.resolved.add(JSON.stringify([entry.sessionId, entry.requestId]));
     }
+    if (this.announced.some((seen) => sameResolution(seen, route))) return false;
+    this.announced = [...this.announced.slice(1 - RESOLUTION_HISTORY), route];
     if (!sessions.size) sessions.add(route.sessionId);
-    if (route.sessionId !== undefined)
-      this.resolved.add(JSON.stringify([route.sessionId, route.requestId]));
-    const stale =
-      !repeated &&
-      [...sessions].some((id) =>
-        id === undefined ? !!this.snapshot?.size : this.snapshot?.has(id),
-      );
-    if (stale) this.staleAfter = ++this.clock;
-    return stale;
+    this.resolutions.push({ ...route, sessions: [...sessions], observed: ++this.clock });
+    return [...sessions].some((id) =>
+      id === undefined ? !!this.snapshot?.size : this.snapshot?.has(id),
+    );
+  }
+
+  /** Drops requests whose deadline has passed; true when any was dropped. */
+  expire(now: number): boolean {
+    let changed = false;
+    for (const [key, entry] of this.live)
+      if (entry.expiresAt !== undefined && entry.expiresAt <= now)
+        changed = this.live.delete(key) || changed;
+    return changed;
   }
 
   /** Badge for one listed row; `rowFlag` is the row's own catalog flag. */
@@ -124,18 +160,18 @@ export class SessionApprovalBadges {
   }
 
   nextDeadline(): number | undefined {
-    const deadlines = [...this.live.values()].flatMap((entry) =>
-      entry.expiresAt === undefined ? [] : [entry.expiresAt],
-    );
-    return deadlines.length ? Math.min(...deadlines) : undefined;
+    let next: number | undefined;
+    for (const { expiresAt } of this.live.values())
+      if (expiresAt !== undefined && (next === undefined || expiresAt < next)) next = expiresAt;
+    return next;
   }
 
   private reset(): void {
     this.snapshot = undefined;
     this.rowFlags = false;
     this.live.clear();
-    this.resolved.clear();
-    this.staleAfter = 0;
+    this.resolutions = [];
+    this.announced = [];
   }
 }
 
@@ -172,12 +208,18 @@ export function useSessionApprovalBadges(enabled: boolean) {
     };
   });
   useEffect(() => {
-    const deadline = badges.tracker.nextDeadline();
-    if (deadline === undefined) return;
-    const timer = setTimeout(
-      () => setVersion((value) => value + 1),
-      Math.max(0, deadline - Date.now()),
-    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      const deadline = badges.tracker.nextDeadline();
+      if (deadline === undefined) return;
+      const delay = Math.min(MAX_TIMER_DELAY, Math.max(0, deadline - Date.now()));
+      timer = setTimeout(() => {
+        // Re-render only when a badge was retired; the next effect arms the next deadline.
+        if (badges.tracker.expire(Date.now())) setVersion((value) => value + 1);
+        else arm();
+      }, delay);
+    };
+    arm();
     return () => clearTimeout(timer);
   }, [badges, version]);
   return [badges, version] as const;
