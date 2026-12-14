@@ -20,6 +20,15 @@ export interface RoomTurnContext {
   authorize(): Promise<void>;
   /** Call immediately before submitting input to the provider. */
   handoff(threadId?: string): void;
+  /**
+   * Record the native thread the provider confirmed for a room that had none,
+   * after `handoff`. Before the turn is reported accepted it is held and saved
+   * together with the accepted input; it is discarded when the delivery is
+   * rejected or unknown. Afterwards it is saved only while the same agent and
+   * room generation still own the room. A different thread than the room's is
+   * refused with `RoomStateChangedError`.
+   */
+  confirmThread(threadId: string): void;
   emit(event: RoomAgentEvent): void;
 }
 

@@ -148,12 +148,7 @@ function fixture() {
         permissionMode: "default",
       } as RoomMeta,
       async () => ({ options: {} as never, assertCurrent() {}, release() {} }),
-      {
-        ...claudeProcessOwner(directory, { id: name, currentId: () => stored }, ports),
-        bindSession(value) {
-          stored = value;
-        },
-      },
+      claudeProcessOwner(directory, { id: name, currentId: () => stored }, ports),
       { cancelRoom: () => 0, respond: () => false },
       (event) => rows.push(event),
       start,
@@ -172,6 +167,10 @@ function fixture() {
           async authorize() {},
           handoff(thread) {
             handoffs.push(thread);
+          },
+          // The room saves a thread confirmed for its accepted input.
+          confirmThread(thread) {
+            stored = thread;
           },
           emit(event) {
             rows.push(event);

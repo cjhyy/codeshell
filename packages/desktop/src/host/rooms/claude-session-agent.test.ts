@@ -7,6 +7,7 @@ import type {
 import { CC_COST_GUARD_PROMPT } from "@cjhyy/code-shell-capability-coding/orchestration";
 import type { StreamEvent } from "@cjhyy/code-shell-core";
 import {
+  RoomStateChangedError,
   RoomWriterOccupiedError,
   type RoomAgentEvent,
   type RoomMeta,
@@ -41,6 +42,8 @@ function harness(
     confirm?: (child: ChildProcess, id: string) => void;
     acquireError?: Error;
     assertAvailable?: () => void;
+    /** The room refuses a confirmed thread (another identity or generation). */
+    refuseThread?: () => boolean;
   } = {},
 ) {
   const room = { ...baseRoom, ...options.room };
@@ -78,9 +81,6 @@ function harness(
     assertAvailable: options.assertAvailable ?? (() => {}),
     spawn: (options.spawn ?? (() => ({ pid: 4242 }) as ChildProcess)) as ClaudeRoomProcess["spawn"],
     confirm: options.confirm ?? (() => {}),
-    bindSession: (id) => {
-      bound.push(id);
-    },
   };
   const agent = new ClaudeSessionRoomAgent(
     room,
@@ -123,6 +123,10 @@ function harness(
     },
     handoff: (thread) => {
       handoffs.push(thread);
+    },
+    confirmThread: (thread) => {
+      if (options.refuseThread?.()) throw new RoomStateChangedError();
+      bound.push(thread);
     },
     emit: (event) => emitted.push(event),
   });
@@ -357,18 +361,24 @@ describe("Claude Code room on the unified external session", () => {
     expect(h.sends).toHaveLength(1);
   });
 
-  test("a fresh confirmation must claim the live child before waiting or publishing a binding", async () => {
+  test("a fresh confirmation claims the live child before the room is given the binding", async () => {
     const child = { pid: 42, exitCode: null, signalCode: null } as ChildProcess;
-    const claimed: unknown[] = [];
-    const h = harness({ spawn: () => child, confirm: (owner, id) => claimed.push([owner, id]) });
+    const order: unknown[] = [];
+    const h = harness({
+      spawn: () => child,
+      confirm: (owner, id) => order.push(["claim", owner, id]),
+    });
     const pending = h.agent.submitTurn(input, h.context());
     await tick();
     h.setRuntimeSession("native-first");
     h.provider({ type: "session_started", sessionId: "room-a", promptTokens: 0 });
+    expect(h.bound).toEqual([]);
+    order.push("started");
     h.provider({ type: "stream_request_start", turnNumber: 1 });
     expect(await pending).toBe("accepted");
-    expect(claimed).toEqual([[child, "native-first"]]);
-    expect(h.bound).toEqual([]);
+    expect(order).toEqual([["claim", child, "native-first"], "started"]);
+    // Given with the acceptance, while the process still owns the turn.
+    expect(h.bound).toEqual(["native-first"]);
     expect(h.agent.isBusy()).toBe(true);
     h.provider({ type: "turn_complete", reason: "completed" });
     h.finish();
@@ -396,21 +406,117 @@ describe("Claude Code room on the unified external session", () => {
     expect(h.sends).toHaveLength(1);
   });
 
-  test("a fresh room records its confirmed session id only after the Host took the input", async () => {
+  test("a fresh room hands its confirmed session id to the room only with an accepted input", async () => {
     const h = harness();
     const pending = h.agent.submitTurn(input, h.context());
     await tick();
     expect(h.handoffs).toEqual([undefined]);
     h.setRuntimeSession("sess-new");
+    h.provider({ type: "session_started", sessionId: "room-a", promptTokens: 0 });
+    expect(h.bound).toEqual([]);
+    h.provider({ type: "stream_request_start", turnNumber: 1 });
+    expect(await pending).toBe("accepted");
+    expect(h.bound).toEqual(["sess-new"]);
+    h.provider({ type: "turn_complete", reason: "completed" });
+    h.finish();
+    await tick();
+    expect(h.bound).toEqual(["sess-new"]);
+    expect(h.agent.isRunning()).toBe(true);
+  });
+
+  test("stopping while the accepted first turn waits on background work keeps its binding", async () => {
+    const h = harness();
+    const pending = h.agent.submitTurn(input, h.context());
+    await tick();
+    h.setRuntimeSession("sess-new");
+    h.provider({ type: "session_started", sessionId: "room-a", promptTokens: 0 });
+    h.provider({ type: "stream_request_start", turnNumber: 1 });
+    expect(await pending).toBe("accepted");
+    h.provider({ type: "text_delta", text: "reply" } as StreamEvent);
+    h.provider({
+      type: "runtime_background_tasks",
+      tasks: [{ id: "bg", kind: "shell" }],
+      hasMore: false,
+      waiting: true,
+    } as StreamEvent);
+    expect(h.agent.isBusy()).toBe(true);
+    expect(await h.agent.stopAndWait(1_000)).toBe(true);
+    h.finish();
+    await tick();
+    expect(h.bound).toEqual(["sess-new"]);
+    expect(h.agent.isRunning()).toBe(false);
+  });
+
+  test("an input never accepted gives the room no binding, even with a confirmed id", async () => {
+    const h = harness();
+    const pending = h.agent.submitTurn(input, h.context());
+    await tick();
+    h.setRuntimeSession("sess-new");
+    h.provider({ type: "session_started", sessionId: "room-a", promptTokens: 0 });
+    // The process exits before starting a model request: the input is unknown.
+    h.finish();
+    expect(await pending).toBe("unknown");
+    await tick();
+    expect(h.bound).toEqual([]);
+    expect(h.agent.isRunning()).toBe(false);
+    expect(h.sends).toHaveLength(1);
+  });
+
+  test("a confirmation that arrives after the request started is still given to the room", async () => {
+    const h = harness();
+    const pending = h.agent.submitTurn(input, h.context());
+    await tick();
+    h.provider({ type: "stream_request_start", turnNumber: 1 });
+    expect(await pending).toBe("accepted");
+    expect(h.bound).toEqual([]);
+    h.setRuntimeSession("sess-late");
+    h.provider({ type: "session_started", sessionId: "room-a", promptTokens: 0 });
+    expect(h.bound).toEqual(["sess-late"]);
+    h.provider({ type: "text_delta", text: "reply" } as StreamEvent);
+    expect(h.bound).toEqual(["sess-late"]);
+    expect(h.agent.isRunning()).toBe(true);
+  });
+
+  test("a binding the room refuses makes the input unknown and stops without resending", async () => {
+    const h = harness({ refuseThread: () => true });
+    const pending = h.agent.submitTurn(input, h.context());
+    await tick();
+    h.setRuntimeSession("sess-new");
+    h.provider({ type: "session_started", sessionId: "room-a", promptTokens: 0 });
+    h.provider({ type: "stream_request_start", turnNumber: 1 });
+    expect(await pending).toBe("unknown");
+    await tick();
+    expect(h.bound).toEqual([]);
+    expect(h.agent.isRunning()).toBe(false);
+    expect(h.sends).toHaveLength(1);
+  });
+
+  test("a late confirmation the room refuses stops the room", async () => {
+    let refuse = false;
+    const h = harness({ refuseThread: () => refuse });
+    const pending = h.agent.submitTurn(input, h.context());
+    await tick();
+    h.provider({ type: "stream_request_start", turnNumber: 1 });
+    expect(await pending).toBe("accepted");
+    refuse = true;
+    h.setRuntimeSession("sess-late");
+    h.provider({ type: "session_started", sessionId: "room-a", promptTokens: 0 });
+    await tick();
+    expect(h.bound).toEqual([]);
+    expect(h.agent.isRunning()).toBe(false);
+  });
+
+  test("a resumed room never re-binds its session", async () => {
+    const h = harness({ room: { claudeSessionId: "sess-1" } });
+    const pending = h.agent.submitTurn(input, h.context());
+    await tick();
     h.provider({ type: "stream_request_start", turnNumber: 1 });
     expect(await pending).toBe("accepted");
     h.provider({ type: "turn_complete", reason: "completed" });
     h.finish();
-    await Promise.resolve();
-    expect(h.bound).toEqual([]);
     await tick();
-    expect(h.bound).toEqual(["sess-new"]);
-    expect(h.agent.isRunning()).toBe(true);
+    expect(h.handoffs).toEqual(["sess-1"]);
+    expect(h.bound).toEqual([]);
   });
 
   test("a resumed room whose provider reports another session stops instead of continuing", async () => {

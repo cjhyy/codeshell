@@ -87,9 +87,6 @@ function rig(trace = false) {
           },
           spawn: (() => ({ pid: 4242 }) as ChildProcess) as never,
           confirm() {},
-          bindSession(id) {
-            manager.setRoomSessionId(room.id, id);
-          },
         },
         approvals,
         onEvent,
@@ -611,4 +608,80 @@ test("an immediate first result commits the accepted input before binding, and a
   await tick();
   expect(h.manager.getMessages(id)).toEqual(before);
   expect(h.callbacks).toHaveLength(1);
+});
+
+describe("a Claude room closed while its accepted turn waits on background work", () => {
+  /** Reply, then the CLI keeps its process for background work (Astra #06). */
+  async function waitingTurn(h: ReturnType<typeof rig>, roomId?: string) {
+    const { id, provider } = await h.turn(roomId);
+    provider.emit({ type: "text_delta", text: "reply" } as StreamEvent);
+    provider.emit({
+      type: "runtime_background_tasks",
+      tasks: [{ id: "bg", kind: "shell" }],
+      hasMore: false,
+      waiting: true,
+    } as StreamEvent);
+    await tick();
+    expect(h.manager.isExecutionBusy(id)).toBe(true);
+    expect(h.manager.getMessages(id).some((row) => row.text === "reply")).toBe(true);
+    return { id, provider };
+  }
+  /** Reopen with a new input and report the native session it resumes. */
+  async function reopen(h: ReturnType<typeof rig>, id: string) {
+    await until(() => !h.manager.isOpen(id));
+    expect(h.manager.isOpen(id)).toBe(false);
+    const sends = h.callbacks.length;
+    const next = h.manager.sendTurn(id, "continue");
+    await until(() => h.callbacks.length > sends);
+    expect(h.callbacks).toHaveLength(sends + 1);
+    const provider = await h.connected(id);
+    provider.emit({ type: "stream_request_start", turnNumber: 1 } as StreamEvent);
+    expect(await next).toBe(true);
+    await h.endTurn(provider);
+    return provider.options.resumeRuntimeSessionId;
+  }
+
+  for (const stop of [true, false]) {
+    test(`a new room resumes its confirmed native session (${stop ? "closed while waiting" : "after a normal end"})`, async () => {
+      const h = rig();
+      const { id, provider } = await waitingTurn(h);
+      // Saved with the accepted input, while the process is still alive.
+      expect(h.manager.getRoom(id)?.claudeSessionId).toBe("sess-" + id);
+      if (!stop) await h.endTurn(provider);
+      h.manager.close(id);
+      expect(await reopen(h, id)).toBe("sess-" + id);
+      const rows = h.manager.getMessages(id);
+      expect(rows.filter((row) => row.from === "user").map((row) => row.text)).toEqual([
+        "go",
+        "continue",
+      ]);
+      expect(rows.some((row) => row.text === "reply")).toBe(true);
+    });
+  }
+
+  test("an already bound room closed while waiting keeps and resumes its own session", async () => {
+    const h = rig();
+    const { id } = h.manager.createRoom({ kind: "claude-code", cwd: h.root });
+    h.manager.setRoomSessionId(id, "sess-old");
+    const { provider } = await waitingTurn(h, id);
+    expect(provider.options.resumeRuntimeSessionId).toBe("sess-old");
+    h.manager.close(id);
+    expect(h.manager.getRoom(id)?.claudeSessionId).toBe("sess-old");
+    expect(await reopen(h, id)).toBe("sess-old");
+  });
+
+  test("a new room closed before the provider accepted its input binds nothing and resends nothing", async () => {
+    const h = rig();
+    const { id } = h.manager.createRoom({ kind: "claude-code", cwd: h.root });
+    const first = h.manager.sendTurn(id, "go");
+    void first.catch(() => {});
+    await h.connected(id);
+    // The provider confirmed its id (session_started) but never started a request.
+    h.manager.close(id);
+    await expect(first).rejects.toMatchObject({ code: "ROOM_INPUT_ACCEPTED" });
+    await until(() => !h.manager.isOpen(id));
+    expect(h.manager.getRoom(id)?.claudeSessionId).toBeUndefined();
+    expect(h.manager.getMessages(id).some((row) => row.from === "user")).toBe(false);
+    expect(h.callbacks).toHaveLength(1);
+  });
 });

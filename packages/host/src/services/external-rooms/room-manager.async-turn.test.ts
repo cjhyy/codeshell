@@ -2,7 +2,12 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RoomManager, type RoomAgent, type RoomTurnContext } from "./room-manager.js";
+import {
+  RoomManager,
+  RoomStateChangedError,
+  type RoomAgent,
+  type RoomTurnContext,
+} from "./room-manager.js";
 import { roomInputReceipt } from "./room-input-receipts.js";
 
 const cleanups: Array<() => void> = [];
@@ -279,3 +284,87 @@ for (const decision of ["accepted", "rejected"] as const) {
     expect(h.deliveries).toHaveLength(3);
   });
 }
+
+test("a new room saves a confirmed thread only together with its accepted input", async () => {
+  const h = setup();
+  const { id } = h.rooms.createRoom({ kind: "codex", cwd: h.room.cwd });
+  const work = h.rooms.sendTurn(id, "first");
+  const scope = await h.entered(id);
+  expect(() => scope.confirmThread("thread-new")).toThrow("not submitted");
+  scope.handoff();
+  scope.confirmThread("thread-new");
+  scope.confirmThread("thread-new");
+  expect(() => scope.confirmThread("thread-other")).toThrow(RoomStateChangedError);
+  // Pending is not accepted: the identity waits for the receipt.
+  expect(h.rooms.getRoom(id)?.claudeSessionId).toBeUndefined();
+  h.deliveries[0]!("accepted");
+  await expect(work).resolves.toBe(true);
+  expect(h.rooms.getRoom(id)?.claudeSessionId).toBe("thread-new");
+  expect(h.open().getRoom(id)?.claudeSessionId).toBe("thread-new");
+  // Later turns carry it and the room's own thread cannot be replaced.
+  expect(() => scope.confirmThread("thread-other")).toThrow(RoomStateChangedError);
+  await scope.authorize();
+});
+
+for (const decision of ["rejected", "unknown"] as const) {
+  test(`a thread confirmed for ${decision} input is discarded`, async () => {
+    const h = setup();
+    const { id } = h.rooms.createRoom({ kind: "codex", cwd: h.room.cwd });
+    const work = h.rooms.sendTurn(id, "first");
+    const scope = await h.entered(id);
+    scope.handoff();
+    scope.confirmThread("thread-new");
+    h.deliveries[0]!(decision);
+    if (decision === "rejected") await expect(work).resolves.toBe(false);
+    else await expect(work).rejects.toMatchObject({ code: "ROOM_INPUT_ACCEPTED" });
+    expect(h.rooms.getRoom(id)?.claudeSessionId).toBeUndefined();
+  });
+}
+
+test("a room closed before its confirmed input was reported accepted still saves the thread", async () => {
+  const h = setup();
+  const { id } = h.rooms.createRoom({ kind: "codex", cwd: h.room.cwd });
+  const work = h.rooms.sendTurn(id, "first");
+  const scope = await h.entered(id);
+  scope.handoff();
+  scope.confirmThread("thread-new");
+  h.rooms.close(id);
+  h.deliveries[0]!("accepted");
+  await expect(work).resolves.toBe(true);
+  expect(h.rooms.getMessages(id).some((row) => row.text === "first")).toBe(true);
+  expect(h.rooms.getRoom(id)?.claudeSessionId).toBe("thread-new");
+});
+
+test("a confirmation after acceptance binds only the same live room generation", async () => {
+  const h = setup();
+  const live = h.rooms.createRoom({ kind: "codex", cwd: h.room.cwd }).id;
+  const first = h.rooms.sendTurn(live, "first");
+  const scope = await h.entered(live);
+  scope.handoff();
+  h.deliveries[0]!("accepted");
+  await expect(first).resolves.toBe(true);
+  scope.confirmThread("thread-late");
+  expect(h.rooms.getRoom(live)?.claudeSessionId).toBe("thread-late");
+
+  // Late, after Stop: the room no longer belongs to that agent.
+  const closed = h.rooms.createRoom({ kind: "codex", cwd: h.room.cwd }).id;
+  const second = h.rooms.sendTurn(closed, "first");
+  const stopped = await h.entered(closed);
+  stopped.handoff();
+  h.deliveries[1]!("accepted");
+  await expect(second).resolves.toBe(true);
+  h.rooms.close(closed);
+  expect(() => stopped.confirmThread("thread-late")).toThrow(RoomStateChangedError);
+  expect(h.rooms.getRoom(closed)?.claudeSessionId).toBeUndefined();
+
+  // Late, after another generation bound the room.
+  const replaced = h.rooms.createRoom({ kind: "codex", cwd: h.room.cwd }).id;
+  const third = h.rooms.sendTurn(replaced, "first");
+  const old = await h.entered(replaced);
+  old.handoff();
+  h.deliveries[2]!("accepted");
+  await expect(third).resolves.toBe(true);
+  h.rooms.setRoomSessionId(replaced, "thread-other");
+  expect(() => old.confirmThread("thread-late")).toThrow(RoomStateChangedError);
+  expect(h.rooms.getRoom(replaced)?.claudeSessionId).toBe("thread-other");
+});

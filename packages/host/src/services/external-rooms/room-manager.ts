@@ -1981,6 +1981,9 @@ export class RoomManager extends RoomHistoryReader {
     const events = new RoomTurnEvents();
     let threadId = meta.claudeSessionId;
     let release: (() => void) | undefined;
+    /** A thread confirmed before the accepted input committed; saved with it. */
+    let confirmedThread: string | undefined;
+    let committed = false;
     const matches = () => {
       const current = this.getRoom(id);
       return current?.createdAt === meta.createdAt &&
@@ -2018,6 +2021,23 @@ export class RoomManager extends RoomHistoryReader {
         release = reserveRoomInput(this.roomDir(id), inputReceipt, syncRoomDirectory);
         this.turnStreams.set(id, events);
       },
+      confirmThread: (thread) => {
+        if (!release) throw new Error("Room turn not submitted");
+        if (threadId !== undefined) {
+          if (thread !== threadId) throw new RoomStateChangedError();
+          return;
+        }
+        if (!committed) {
+          // Pending input is not accepted input: hold the identity until it is.
+          if (confirmedThread !== undefined && confirmedThread !== thread)
+            throw new RoomStateChangedError();
+          confirmedThread = thread;
+          return;
+        }
+        if (this.agents.get(id) !== agent || !matches()) throw new RoomStateChangedError();
+        this.setRoomSessionId(id, thread);
+        threadId = thread;
+      },
       emit: (event) => {
         if (release && !controller.signal.aborted && this.turnStreams.get(id) === events)
           events.emit(event);
@@ -2049,6 +2069,12 @@ export class RoomManager extends RoomHistoryReader {
           this.recordAcceptedInput(id, meta, agent, displayText, displayText,
             roomAttachmentSummary(files), [], inputReceipt, true);
           release();
+          committed = true;
+          // matches() held above: this is still the generation that took the input.
+          if (confirmedThread !== undefined) {
+            this.setRoomSessionId(id, confirmedThread);
+            threadId = confirmedThread;
+          }
           this.pendingTurns.delete(id);
           events.accept(publish);
           published = true;
