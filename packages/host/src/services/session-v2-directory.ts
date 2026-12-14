@@ -16,7 +16,12 @@ import type {
   SessionV2Params,
   SessionV2Result,
 } from "@cjhyy/code-shell-core/session-v2";
-import { readSessionFileSync, readSessionListStateSync } from "./session-files.js";
+import {
+  readSessionFileRangeSync,
+  readSessionFileSync,
+  readSessionListStateSync,
+  statSessionFileSync,
+} from "./session-files.js";
 import {
   itemId,
   itemText,
@@ -32,6 +37,10 @@ import {
 type DirectoryAccess = { rootIds: readonly string[]; scope: string; cwd?: string };
 const DIRECTORY_PAGE_SIZE = 64;
 const SESSION_ID = /^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;
+/** Whole-record confirmation bound, kept for reservations without an offset. */
+const LEGACY_CONFIRM_BYTES = 16 * 1024 * 1024;
+/** Bytes scanned after a reservation's recorded transcript offset. */
+const INPUT_CONFIRM_WINDOW_BYTES = 16 * 1024 * 1024;
 
 type SessionList = SessionV2Result<"session-v2/sessions/list">;
 type Registration = {
@@ -102,6 +111,10 @@ export class SessionV2Directory {
             incarnation TEXT NOT NULL, turnId TEXT, rejection TEXT,
             PRIMARY KEY (sessionId, operationId),
             UNIQUE (sessionId, inputId)
+          );
+          -- Separate table: older releases keep writing session_inputs unchanged.
+          CREATE TABLE IF NOT EXISTS session_input_offsets (
+            token TEXT PRIMARY KEY, transcriptOffset INTEGER NOT NULL
           );
           CREATE INDEX IF NOT EXISTS registered_project
             ON registered_sessions (projectId, sessionId);
@@ -256,6 +269,10 @@ export class SessionV2Directory {
         token,
         incarnation,
       ]);
+      // The token is new, so its durable row can only follow the current end.
+      const offset = this.transcriptSize(key.sessionId);
+      if (offset !== undefined)
+        this.db.run("INSERT INTO session_input_offsets VALUES (?, ?)", [token, offset]);
       return { kind: "reserved" as const, token };
     });
   }
@@ -326,8 +343,46 @@ export class SessionV2Directory {
     return this.confirmInputFromTranscript(key, row.token, root.cwd) ? "registered" : "pending";
   }
 
-  /** Consult only the reserved intent's durable user row. Incomplete or
-   * oversized history leaves the original reservation unresolved. */
+  private transcriptSize(sessionId: string): number | undefined {
+    try {
+      return statSessionFileSync(this.root, sessionId, "transcript.jsonl").size;
+    } catch (error) {
+      // A Session without a record yet starts at zero; anything else keeps the
+      // older whole-record proof.
+      return (error as NodeJS.ErrnoException).code === "ENOENT" ? 0 : undefined;
+    }
+  }
+
+  /** Every line that can contain the reservation's row: the whole suffix after
+   * its recorded offset (at most the window), or the whole record (bounded)
+   * for older reservations. Uniqueness is only decided over a complete read.
+   * A suffix longer than the window yields null: the receipt stays unknown
+   * (never rejected or resent) instead of trusting a matching prefix. */
+  private transcriptAfterReservation(sessionId: string, token: string): string | null {
+    const offset = this.db.get<{ transcriptOffset: number }>(
+      "SELECT transcriptOffset FROM session_input_offsets WHERE token = ?",
+      [token],
+    )?.transcriptOffset;
+    if (offset !== undefined && Number.isSafeInteger(offset) && offset >= 0) {
+      try {
+        const range = readSessionFileRangeSync(
+          this.root, sessionId, "transcript.jsonl", offset, INPUT_CONFIRM_WINDOW_BYTES, true,
+        );
+        if (range.lineStart) return range.complete ? range.text : null;
+      } catch {
+        // A shrunk or replaced record cannot use its offset.
+      }
+    }
+    try {
+      return readSessionFileSync(this.root, sessionId, "transcript.jsonl", LEGACY_CONFIRM_BYTES, true);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Consult only the reserved intent's durable user row, after the record
+   * offset captured with the reservation. Incomplete history leaves the
+   * original reservation unresolved. */
   confirmInputFromTranscript(key: SessionInputKey, token: string, cwd: string): string | null {
     const draft = this.draft(key.sessionId);
     const registered = this.lookup(key);
@@ -344,9 +399,8 @@ export class SessionV2Directory {
     const current = readProof();
     if (!current) return null;
     try {
-      const transcript = readSessionFileSync(
-        this.root, key.sessionId, "transcript.jsonl", 16 * 1024 * 1024, true,
-      );
+      const transcript = this.transcriptAfterReservation(key.sessionId, token);
+      if (transcript === null) return null;
       let turnId: string | undefined;
       for (const line of transcript.slice(0, transcript.lastIndexOf("\n") + 1).split("\n")) {
         if (!line) continue;

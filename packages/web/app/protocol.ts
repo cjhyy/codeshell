@@ -289,6 +289,15 @@ export class ProtocolClient {
     return this.request("serve/approval.snapshot", {});
   }
 
+  /** Hub's authoritative run state for selected Sessions, ordered against
+   * `serve/sessionStatus` by `revision` on this connection. */
+  sessionRunStatus(sessionIds: string[]): Promise<{
+    revision: number;
+    sessions: Array<{ sessionId: string; running: boolean }>;
+  }> {
+    return this.request("serve/sessionRunStatus", { sessionIds });
+  }
+
   private retire(ws: WebSocket): void {
     if (this.ws !== ws) return;
     this.generation++;

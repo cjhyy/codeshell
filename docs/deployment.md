@@ -14,7 +14,19 @@
 
 ## 1. 安装与构建
 
-准备 Node.js **22.12 或更新版本**、仓库声明的 Bun **1.3.11**，以及 Git。服务包运行时最低要求为 Node 20.10；这里采用更高版本以同时满足 Web 构建工具要求。Agent 要用到的项目工具（例如 Python、编译器、Git）也需要装在服务器上。
+准备 Node.js **22.13 或更新版本**、仓库声明的 Bun **1.3.11**，以及 Git。Agent 要用到的项目工具（例如 Python、编译器、Git）也需要装在服务器上。构建与运行的版本要求分开看：
+
+| 用途 | 最低运行时 | 说明 |
+| --- | --- | --- |
+| 构建（`bun run build:server`） | Node.js 22.12+ 与 Bun | Web 构建工具的要求。 |
+| 运行独立 Hub（`--auth hub`，默认） | Node.js **22.13+ 或 23.4+**，或 Bun | 网页发送、送达回执和会话目录保存在 SQLite 中，需要运行时内置的 `node:sqlite`（Bun 使用 `bun:sqlite`）。不要加 `--no-experimental-sqlite`，也不要在 `NODE_OPTIONS` 里关闭它。 |
+| 其他服务包用途（`--auth passcode`、CLI 与库调用） | Node.js 20.10+ | 与 `package.json` 的 `engines` 一致，不要求 SQLite。 |
+
+缺少可用 SQLite 时，独立 Hub 会在启动时直接退出，不创建数据目录，并打印 `CodeShell Hub requires SQLite ...` 及当前运行时版本和处理方法。按提示升级 Node.js（或去掉禁用参数）后重新启动即可，已有数据目录不需要迁移。Docker 镜像使用 Node.js 22 系列的最新版本，已满足要求。可以先检查服务用户实际使用的 Node：
+
+```bash
+node -e "require('node:sqlite'); console.log(process.version, 'SQLite OK')"
+```
 
 在仓库根目录执行：
 

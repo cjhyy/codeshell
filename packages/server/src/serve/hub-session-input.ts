@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionManager } from "@cjhyy/code-shell-core";
 import { createWorkspaceContext } from "@cjhyy/code-shell-core/internal";
@@ -55,18 +55,33 @@ const denied = () => error(sessionAccessRevoked, "Session is unavailable in this
 const conflict = () => error(sessionInputConflict, "Input identifiers conflict with a previous submission");
 const unknown = (key: SessionInputKey): SessionInputReceipt => ({ ...key, status: "unknown" });
 
+/** Why this runtime cannot host a standalone Hub, or undefined when it can.
+ * Web input and receipts are durable SQLite records; there is no fallback that
+ * could send without them, so the Hub refuses to start instead of degrading. */
+export function hubSqliteUnavailable(driver: typeof sqliteDriver = sqliteDriver): string | undefined {
+  if (driver()) return;
+  const runtime = process.versions.bun ? `Bun ${process.versions.bun}` : `Node.js ${process.version}`;
+  const disabled = [...process.execArgv, ...(process.env.NODE_OPTIONS ?? "").split(/\s+/)]
+    .includes("--no-experimental-sqlite");
+  return (
+    `CodeShell Hub requires SQLite for Web session input and receipts, but ${runtime} has no ` +
+    "usable SQLite driver" + (disabled ? " (disabled by --no-experimental-sqlite)" : "") + ". " +
+    "Start the Hub with Node.js 22.13+ or 23.4+ (built-in node:sqlite" +
+    (disabled ? "; remove --no-experimental-sqlite" : "") + ") or with Bun. " +
+    "Other code-shell-serve modes and packages keep their Node.js 20.10+ support."
+  );
+}
+
 export function createHubSessionInput(
   dataDir: string,
   workspaceCwd: string,
   projectId: string,
   sessions: SessionManager,
+  driver: typeof sqliteDriver = sqliteDriver,
 ) {
   const directoryPath = join(dataDir, "session-v2");
-  if (!sqliteDriver()) {
-    if (existsSync(join(directoryPath, "directory.sqlite")))
-      throw new Error("This Hub's Session input directory requires an SQLite-enabled runtime");
-    return;
-  }
+  const unavailable = hubSqliteUnavailable(driver);
+  if (unavailable) throw new Error(unavailable);
   const workspaceIdentity = () => {
     const path = realpathSync(workspaceCwd);
     const stat = statSync(path, { bigint: true });

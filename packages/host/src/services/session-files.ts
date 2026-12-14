@@ -109,6 +109,43 @@ export function readSessionFileSync(
   });
 }
 
+/** Reads at most `maximumBytes` starting at `start`, independent of the
+ * record's total size. `lineStart` reports whether `start` begins a line. */
+export function readSessionFileRangeSync(
+  root: string,
+  id: string,
+  leaf: string,
+  start: number,
+  maximumBytes: number,
+  durable = false,
+): { text: string; size: number; lineStart: boolean; complete: boolean } {
+  if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(maximumBytes) ||
+      maximumBytes < 0)
+    throw new SessionFileError("invalid_path", "Invalid session record range");
+  return withFileSync(root, id, leaf, Number.MAX_SAFE_INTEGER, (fd, info) => {
+    if (info.size < start) throw new SessionFileError("changed", "Session record shrank", "file");
+    // Include the preceding byte to prove the range starts on a line boundary.
+    const from = start > 0 ? start - 1 : 0;
+    const end = Math.min(info.size, start + maximumBytes);
+    const data = Buffer.alloc(end - from);
+    let offset = 0;
+    while (offset < data.length) {
+      const bytes = fs.readSync(fd, data, offset, data.length - offset, from + offset);
+      if (!bytes) break;
+      offset += bytes;
+    }
+    if (durable) fs.fsyncSync(fd);
+    const lineStart = start === 0 || (offset > 0 && data[0] === 0x0a);
+    const body = data.subarray(start > 0 ? 1 : 0, offset);
+    return {
+      text: body.toString("utf8"),
+      size: info.size,
+      lineStart,
+      complete: from + offset >= info.size,
+    };
+  });
+}
+
 /** Lists tolerate at most two ordinary-file atomic replacements, never directory changes. */
 export function readSessionListStateSync(root: string, id: string, maximumBytes: number): string {
   const path = paths(root, id, "state.json");

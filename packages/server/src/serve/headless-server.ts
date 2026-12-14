@@ -56,7 +56,11 @@ import { headlessWorkerEnv } from "../headless-worker-env.js";
 import { HostRuntime, interceptHostRequest } from "@cjhyy/code-shell-host";
 import { createModelTraceHttp } from "../model-trace-http.js";
 
-import { createHubSessionInput, isHubSessionMethod } from "./hub-session-input.js";
+import {
+  createHubSessionInput,
+  hubSqliteUnavailable,
+  isHubSessionMethod,
+} from "./hub-session-input.js";
 import { authorizeServeRequest, hostQueryError, readOptionalHubSessionState } from "./worker-request-policy.js";
 import { hostSessionStorage, replyToHostSessionQuery } from "./host-session-query.js";
 
@@ -72,6 +76,9 @@ type InputDispatch = {
   dispatched: boolean;
   rejection?: string;
 };
+
+/** Hub Session IDs, including older dotted IDs, without traversal. */
+const RUN_STATUS_SESSION_ID = /^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;
 
 export interface HeadlessServeOptions {
   /** Bind host. Default 127.0.0.1 — expose beyond loopback deliberately. */
@@ -150,6 +157,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     const { raw: _raw, text: _text, ...metadata } = data ?? {};
     opts.log(event, opts.debugLogs ? data : metadata);
   };
+  // A standalone Hub without SQLite could show history but never send from
+  // Web. Refuse before touching its data directory, with the fix in the error.
+  const sqliteUnavailable = opts.authMode === "hub" ? hubSqliteUnavailable() : undefined;
+  if (sqliteUnavailable) throw new Error(sqliteUnavailable);
   const environment =
     opts.authMode === "hub"
       ? describeEnvironment(await environmentIdentity(opts.dataDir), "hub")
@@ -226,6 +237,15 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
   const hubInputs = environment
     ? createHubSessionInput(opts.dataDir, workspaceCwd, environment.id, sessionManager)
     : undefined;
+  // Sessions owned by the Session input protocol refuse agent/run; clients
+  // that only speak agent/run (Desktop cloud projects) show them read-only.
+  const sessionInputProtocol = (sessionId: string): "session-v2" | undefined => {
+    try {
+      return hubInputs?.ownsSession(sessionId) ? "session-v2" : undefined;
+    } catch {
+      return undefined;
+    }
+  };
   const observeFirstInput = (sessionId: string) => {
     try {
       hubInputs?.observeFirstInput(sessionId);
@@ -290,7 +310,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       else streamRuns.set(sessionId, count - 1);
     } else return;
     const running = isRunning(sessionId);
-    if (running !== before) notify("serve/sessionStatus", { sessionId, running });
+    if (running !== before) notifyRunStatus(sessionId, running);
   };
   let nextTabId = 1;
   let nextWorkerRequestId = 1;
@@ -309,6 +329,11 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
   const notify = (method: string, params: unknown): void => {
     broadcast(JSON.stringify({ jsonrpc: "2.0", method, params }));
   };
+  // Orders run-status notifications against serve/sessionRunStatus snapshots
+  // within this process; a reconnecting tab can tell which one is newer.
+  let runStatusRevision = 0;
+  const notifyRunStatus = (sessionId: string, running: boolean): void =>
+    notify("serve/sessionStatus", { sessionId, running, revision: ++runStatusRevision });
   const publishStream = (sessionId: string, event: unknown): boolean => {
     const output = event as { outputCursor?: unknown; type?: unknown } | null;
     if (hubInputs && (typeof output?.outputCursor === "string" || output?.type === "session_user_message"))
@@ -629,10 +654,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       if (finishedSession && !isRunning(finishedSession)) runOwners.delete(finishedSession);
       streamCoverage.finish(runSessionId, String(message.id));
       if (hubAuth)
-        notify("serve/sessionStatus", {
-          sessionId: runSessionId,
-          running: isRunning(runSessionId),
-        });
+        notifyRunStatus(runSessionId, isRunning(runSessionId));
     }
     const route = pendingWorkerResponses.get(String(message.id));
     if (!route) {
@@ -819,6 +841,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         dataDir: opts.dataDir,
         isAuthorized: configurationOptions.isAuthorized,
         isRunning: (id) => isRunning(id) || isCompacting(id),
+        inputProtocol: sessionInputProtocol,
         remove: sessionDeletion.remove,
         sessionIndex: getSessionIndex,
         onChanged: (sessionId) => {
@@ -1090,6 +1113,38 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           }
           return sendToTab(tab, line, context);
         };
+        if (hubAuth && parsed.method === "serve/sessionRunStatus") {
+          // Read-only, same authenticated workspace: the authoritative run state
+          // a reconnecting or reselecting tab uses instead of missed notifications.
+          const id = parsed.id;
+          const ids = (parsed.params as { sessionIds?: unknown } | undefined)?.sessionIds;
+          if (!((typeof id === "string" && id.length > 0 && id.length <= 512) ||
+                (typeof id === "number" && Number.isSafeInteger(id)))) {
+            routeReply(ws, hostQueryError(null, -32600, "request id required"), "run-status");
+          } else if (
+            !Array.isArray(ids) || ids.length < 1 || ids.length > 64 ||
+            ids.some((value) => typeof value !== "string" || !RUN_STATUS_SESSION_ID.test(value))
+          ) {
+            routeReply(ws, hostQueryError(id, -32602, "sessionIds must list 1-64 session ids"), "run-status");
+          } else {
+            routeReply(
+              ws,
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id,
+                result: {
+                  revision: runStatusRevision,
+                  sessions: [...new Set(ids as string[])].map((sessionId) => ({
+                    sessionId,
+                    running: isRunning(sessionId),
+                  })),
+                },
+              }),
+              "run-status",
+            );
+          }
+          return;
+        }
         if (hubAuth && parsed.method === "serve/approval.snapshot") {
           const id = parsed.id;
           if (
@@ -1155,6 +1210,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           storage: sessionStorage,
           workspaceCwd,
           isRunning,
+          inputProtocol: sessionInputProtocol,
           coverage: streamCoverage,
           list: () =>
             listHubSessionEntries(
@@ -1539,7 +1595,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
               const ownerId = tabAuth.get(ws)?.sessionId;
               if (ownerId) runOwners.set(runSessionId, ownerId);
               if (hubAuth)
-                notify("serve/sessionStatus", { sessionId: runSessionId, running: true });
+                notifyRunStatus(runSessionId, true);
             }
           }
           const workerLine = JSON.stringify(workerMessage);
@@ -1687,13 +1743,13 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
               attachments: [],
             },
           });
-          notify("serve/sessionStatus", { sessionId, running: true });
+          notifyRunStatus(sessionId, true);
           return () => {
             runningSessions.delete(requestId);
             runInputs.delete(requestId);
             if (runOwners.get(sessionId) === requestId) runOwners.delete(sessionId);
             streamCoverage.finish(sessionId, requestId);
-            notify("serve/sessionStatus", { sessionId, running: isRunning(sessionId) });
+            notifyRunStatus(sessionId, isRunning(sessionId));
           };
         },
       });
