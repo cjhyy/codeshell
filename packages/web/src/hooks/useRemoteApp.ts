@@ -1026,7 +1026,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const onServerEvent = useCallback(
     (event: MobileServerEvent, generation: number) => {
       if (event.type === "auth.ok") {
-        // Authentication and a confirmation can arrive before React renders the new socket.
+        // Auth and confirmations may precede the render. Older effects must skip this connection.
         connectionGenerationRef.current = generation;
         const pending = pendingCreateRef.current;
         if (sessionReads && pending && pending.connectionGeneration !== generation &&
@@ -2249,7 +2249,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   });
   useEffect(() => cancelPush, [socket.connectionGeneration, cancelPush]);
   useEffect(() => {
-    if (!sessionReads) return;
+    if (!sessionReads || socket.connectionGeneration !== connectionGenerationRef.current) return;
     if (socket.status !== "online") {
       const revoked = socket.status === "unpaired" || socket.accountAccessRequired === true;
       if (revoked) retireUnusedSession();
@@ -2266,7 +2266,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       clearInterval(output);
       clearInterval(directory);
     };
-  }, [sessionReads, socket.status, socket.accountAccessRequired, retireUnusedSession]);
+  }, [sessionReads, socket.status, socket.connectionGeneration, socket.accountAccessRequired, retireUnusedSession]);
   useEffect(() => () => sessionReads?.disconnect(), [sessionReads]);
   sendRef.current = (event, generation) =>
     socket.send(event.type === "session.select" ? selectGoalConsent(event) : event, generation);
@@ -2370,6 +2370,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   ]);
 
   useEffect(() => {
+    if (socket.connectionGeneration !== connectionGenerationRef.current) return;
     socketOnlineRef.current = socket.status === "online";
     if (socketOnlineRef.current) return;
     fileAttachmentsRef.current = false;
@@ -2410,7 +2411,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       waiter.reject(error);
     }
     messageAckWaitersRef.current.clear();
-  }, [socket.status, failSessionCreation, setNotice, approvalBadges]);
+  }, [socket.status, socket.connectionGeneration, failSessionCreation, setNotice, approvalBadges]);
 
   // ── actions ────────────────────────────────────────────────────────────
   const getSessionOutputRecoveryPlan = useCallback(
