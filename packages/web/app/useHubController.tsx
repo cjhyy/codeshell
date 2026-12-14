@@ -37,6 +37,7 @@ import {
 import { reduceApprovals, type ApprovalState } from "./approvals.js";
 import { readConfiguration, type HubConfiguration } from "./configuration.js";
 import { useSessionCompaction } from "./useSessionCompaction.js";
+import { HubSessionContext, unreadHistoryNote } from "./hub-session-context.js";
 import { SessionDrafts, type SubmittedDraft } from "./drafts.js";
 import { readManagedSessions } from "./HubSessions.js";
 import { HubApprovalCard } from "./HubApprovalCard.js";
@@ -61,8 +62,6 @@ const outputGap = "部分运行记录无法验证，已保留当前可见内容�
 // no Session input registration; this workbench can only read them.
 const legacyInputNote =
   "此会话由桌面云项目或旧版本创建，网页仅供查看。请在 CodeShell 桌面端对应的云项目中继续，或新建会话；草稿已保留。";
-const unreadHistoryNote =
-  "此会话的已有记录尚未读取成功，暂不发送。已重新读取，显示记录后请再发送；草稿和附件已保留。";
 const liveTailNote =
   "已显示已保存的记录；本页打开前正在生成、尚未保存的内容暂不可见，运行结束后重新打开可查看完整记录。";
 type HubOutputSelection = {
@@ -142,20 +141,20 @@ export function useHubController({
   const [confirmedSessionIds, setConfirmedSessionIds] = React.useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const confirmSession = React.useCallback((id: string) => {
-    setConfirmedSessionIds((current) => (current.has(id) ? current : new Set([...current, id])));
-  }, []);
   const [initial] = React.useState(() => {
     const linked = sessionIdFromSearch(window.location.search);
     return { id: linked ?? newSessionId(), local: !linked };
   });
   const [activeId, setActiveId] = React.useState<string>(initial.id);
-  /** Conversations started on this page. Any other ID (history, link, catalog)
-   * has Host context that must be read on its selection before new input. */
-  const pageLocalIds = React.useRef(new Set(initial.local ? [initial.id] : []));
-  /** The selected Session whose history was read since it was selected. */
-  const historyRead = React.useRef<string | null>(null);
-  const needsHistory = (id: string) => hub && !pageLocalIds.current.has(id) && historyRead.current !== id;
+  /** Whether a Session's Host context is on screen before it takes new input. */
+  const [context] = React.useState(() => new HubSessionContext(initial.local ? initial.id : undefined));
+  const knownToHost = (id: string) =>
+    liveRuns.current.has(id) || sessionsRef.current.some((item) => item.sessionId === id);
+  const needsHistory = (id: string) => hub && context.needsHistory(id, knownToHost(id));
+  const confirmSession = React.useCallback((id: string) => {
+    context.confirm(id);
+    setConfirmedSessionIds((current) => (current.has(id) ? current : new Set([...current, id])));
+  }, [context]);
   const compaction = useSessionCompaction(activeId);
   const [chat, setChat] = React.useState<ChatState>(initialChatState());
   const [loadingSession, setLoadingSession] = React.useState<string | null>(null);
@@ -456,7 +455,7 @@ export function useHubController({
         loadingTranscript.current === load && activeIdRef.current === sessionId;
       // A successful read for this selection lets its context take new input.
       const read = (ok: boolean) => {
-        if (ok && current()) historyRead.current = sessionId;
+        if (ok && current()) context.show(sessionId);
         return ok;
       };
       try {
@@ -475,6 +474,7 @@ export function useHubController({
           if (hello && retained && retained.hostId !== hello.hostId) {
             output.view = undefined;
             output.recovered = undefined;
+            context.forget();
             setChat(initialChatState());
             setHistoryEarlier(false);
           }
@@ -501,6 +501,7 @@ export function useHubController({
               if (retained && (retained.hostId !== hello.hostId || retained.projectId !== target.projectId)) {
                 output.view = undefined;
                 output.recovered = undefined;
+                context.forget();
                 setChat(initialChatState());
                 setHistoryEarlier(false);
               }
@@ -638,6 +639,7 @@ export function useHubController({
             sharedOutput.current.view = undefined;
             sharedOutput.current.recovered = undefined;
             setHistoryEarlier(false);
+            context.forget();
             setChat(initialChatState());
           }
           setReplayNote(outputGap);
@@ -692,6 +694,7 @@ export function useHubController({
           selected.view = undefined;
           selected.recovered = undefined;
           setHistoryEarlier(false);
+          context.forget();
           setChat(initialChatState());
         }
         setHistoryError("无法加载较早的运行记录。");
@@ -712,6 +715,7 @@ export function useHubController({
       setHistoryEarlier(false);
       setHistoryLoading(false);
       setHistoryError(undefined);
+      context.forget();
       setChat(initialChatState());
       onAuthLost();
     });
@@ -833,7 +837,7 @@ export function useHubController({
           mounted.current &&
           clientRef.current === client &&
           (sessionsRef.current.some((item) => item.sessionId === id) ||
-            !pageLocalIds.current.has(id) ||
+            !context.isPureDraft(id, knownToHost(id)) ||
             liveRuns.current.has(id) ||
             runPending.current.has(id) ||
             uncertainSubmissions.current.has(id) ||
@@ -1049,7 +1053,7 @@ export function useHubController({
     reconcileRuns.current([sessionId]);
     if (previousId !== sessionId) {
       sharedOutput.current = null;
-      historyRead.current = null;
+      context.forget();
       setHistoryEarlier(false);
       setHistoryLoading(false);
       setHistoryError(undefined);
@@ -1058,14 +1062,12 @@ export function useHubController({
         : initialChatState());
     }
     setReplayNote(null);
-    // Only a draft started on this page and never seen by the Host skips the
+    // Only a draft started on this page and never taken by the Host skips the
     // Host. Any other Session (a later catalog page, a link, a failed or late
-    // first read) is read again, with its ownership, before it takes input.
+    // first read, this page's own conversation once accepted) is read again,
+    // with its ownership, before it takes input.
     if (
-      pageLocalIds.current.has(sessionId) &&
-      !sessions.some((item) => item.sessionId === sessionId) &&
-      !confirmedSessionIds.has(sessionId) &&
-      !liveRuns.current.has(sessionId) &&
+      context.isPureDraft(sessionId, knownToHost(sessionId)) &&
       (pending || draftStore.current.unsent().some((item) => item.sessionId === sessionId))
     )
       return false;
@@ -1074,8 +1076,7 @@ export function useHubController({
 
   const createNewSession = (): void => {
     const id = newSessionId();
-    pageLocalIds.current.add(id);
-    historyRead.current = null;
+    context.start(id);
     activeIdRef.current = id;
     activeStreamCursor.current = null;
     activeOutputCursor.current = null;
@@ -1131,6 +1132,8 @@ export function useHubController({
       uncertainSubmissions.current.has(sessionId)
     )
       return false;
+    // Input sent from this selection is on screen: the next turn continues it.
+    context.show(sessionId);
     activeIdRef.current = sessionId;
     setActiveId(sessionId);
     compaction.clear(sessionId);
