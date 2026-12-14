@@ -142,10 +142,30 @@ export function responsesResult(
   if (response.status !== "completed" && response.status !== "incomplete") {
     throw new LLMError("OpenAI Responses did not complete successfully", "openai");
   }
+  if (
+    response.status === "incomplete" &&
+    response.incomplete_details?.reason !== "max_output_tokens" &&
+    response.incomplete_details?.reason !== "content_filter"
+  )
+    throw new LLMError("Unknown incomplete Responses result", "openai");
+  if (
+    response.output.some(
+      (item) => item.type === "message" && item.content.some((part) => part.type === "refusal"),
+    )
+  ) {
+    const text = response.output
+      .flatMap((item) =>
+        item.type === "message"
+          ? item.content.map((part) => (part.type === "refusal" ? part.refusal : part.text))
+          : [],
+      )
+      .join("");
+    return { text, toolCalls: [], usage, stopReason: "refusal" };
+  }
   const toolCalls: ToolCall[] = [];
   const text: string[] = [];
   const items: OpenAIResponsesReplay["items"] = [];
-  const seen = new Map<string, { name: string; arguments: string }>();
+  const seen = new Set<string>();
   for (const item of response.output) {
     if (item.type === "message") {
       const value = item.content
@@ -158,21 +178,12 @@ export function responsesResult(
       items.push({ kind: "reasoning", id: item.id, encrypted: item.encrypted_content });
     }
     if (item.type !== "function_call" || response.status !== "completed") continue;
-    if (
-      !item.call_id ||
-      !item.name ||
-      item.status === "incomplete" ||
-      item.status === "in_progress"
-    ) {
+    if (!item.call_id || !item.name || (item.status !== undefined && item.status !== "completed")) {
       throw new LLMError("Incomplete function call in OpenAI Responses", "openai");
     }
-    const previous = seen.get(item.call_id);
-    if (previous) {
-      if (previous.name !== item.name || previous.arguments !== item.arguments)
-        throw new LLMError("Conflicting function call ID in OpenAI Responses", "openai");
-      continue;
-    }
-    seen.set(item.call_id, item);
+    if (seen.has(item.call_id))
+      throw new LLMError("Duplicate function call ID in OpenAI Responses", "openai");
+    seen.add(item.call_id);
     items.push({ kind: "call", id: item.call_id, name: item.name, arguments: item.arguments });
     let args: Record<string, unknown> = {};
     let invalidArguments: true | undefined;

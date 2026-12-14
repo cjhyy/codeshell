@@ -36,8 +36,8 @@
 import type { ContentBlock, Message } from "../types.js";
 
 const SYNTHETIC_ERROR_TEXT =
-  "Error: Tool execution did not complete (process interrupted or earlier API failure). " +
-  "This result was injected during session resume to keep the message sequence valid.";
+  "Error: Tool outcome unknown after interruption. Check the actual state before retrying. " +
+  "Do not automatically repeat a write or other side effect.";
 
 export interface PatchOrphanedSummary {
   /** How many gaps were found across the whole history. */

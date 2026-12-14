@@ -19,6 +19,7 @@ import { isMcpToolNameAllowed, isRegisteredMcpToolAllowed } from "./mcp-tool-pol
 import type { HookRegistry } from "../hooks/registry.js";
 import { ToolRegistry } from "./registry.js";
 import { ToolTiming } from "./tool-timing.js";
+import { isDeepStrictEqual } from "node:util";
 import { PermissionClassifier, classifyBashCommand } from "./permission.js";
 import { ToolNotFoundError } from "../exceptions.js";
 import { logger as rootLogger, getCurrentSid } from "../logging/logger.js";
@@ -101,6 +102,7 @@ export class ToolExecutor {
     private readonly registry: ToolRegistry,
     private readonly permission: PermissionClassifier,
     private readonly hooks: HookRegistry,
+    private readonly unresolvedToolUses: readonly ToolCall[] = [],
   ) {}
 
   /** Trusted execution observers run after all tool hooks, including on failure. */
@@ -493,6 +495,15 @@ export class ToolExecutor {
       }
     }
 
+    // A new model request may generate a fresh ID for the same interrupted
+    // operation. Check both proposed and hook-rewritten inputs.
+    const matchesInterrupted = (args: ToolCall["args"]) =>
+      toolDef?.isReadOnly !== true &&
+      this.unresolvedToolUses.some(
+        (previous) => previous.toolName === call.toolName && isDeepStrictEqual(previous.args, args),
+      );
+    const repeatedInput = matchesInterrupted(call.args);
+
     // 0.6. Pre-tool-use hook (can approve/deny before execution)
     const hookResult = await this.hooks.emit("pre_tool_use", {
       toolName: call.toolName,
@@ -615,8 +626,15 @@ export class ToolExecutor {
     const registration = this.registry.registrationOf(call.toolName);
     const isMcpTool = this.registry.getTool(call.toolName)?.source === "mcp";
     const hostApproval = !!registration && toolsWithHostApproval.has(registration);
-    const classified = this.permission.classify(call.toolName, call.args, hostApproval, !!clientHosted);
-    const classifierDecision = clientHosted && classified === "allow" ? "ask" : classified;
+    const classified = this.permission.classify(
+      call.toolName,
+      call.args,
+      hostApproval,
+      !!clientHosted,
+    );
+    const interrupted = repeatedInput || matchesInterrupted(call.args);
+    const classifierDecision =
+      (clientHosted || interrupted) && classified === "allow" ? "ask" : classified;
     this.log.info("permission.classify", {
       cat: "permission",
       tool: call.toolName,
@@ -685,12 +703,20 @@ export class ToolExecutor {
         if (failure) return { id: call.id, toolName: call.toolName, error: failure, isError: true };
         call = { ...call, args: structuredClone(call.args) };
       }
+      const origin = clientHosted
+        ? `Client-hosted tool · ${clientHosted.label} · this call only`
+        : constraint?.origin;
       const reason = permissionAskReason(
         hookResult.decision === "ask" ? hookResult.messages : undefined,
         permHook.decision === "ask" ? permHook.messages : undefined,
-        clientHosted
-          ? `Client-hosted tool · ${clientHosted.label} · this call only`
-          : constraint?.origin,
+        interrupted
+          ? [
+              "Previous tool outcome unknown. Verify the effect before approving another execution.",
+              origin,
+            ]
+              .filter(Boolean)
+              .join("\n")
+          : origin,
       );
       const approval = await trace.timing.approve(() =>
         this.permission.handleAskResult(
@@ -699,7 +725,10 @@ export class ToolExecutor {
           reason,
           {
             sessionId: this.toolCtx?.sessionId,
-            ...(constraint || clientHosted ? { signal: this.signal ?? this.toolCtx?.signal } : {}),
+            ...(interrupted ? { requireExplicitApproval: true } : {}),
+            ...(constraint || clientHosted || interrupted
+              ? { signal: this.signal ?? this.toolCtx?.signal }
+              : {}),
             ...(clientHosted
               ? {
                   clientTool: { route: clientHosted.route, router: this.toolCtx?.approvalRouter },
@@ -866,7 +895,12 @@ export class ToolExecutor {
                 // A distinct wrapper preserves the per-call cancellation signal
                 // without racing another call's executor state. Authority, rules,
                 // hooks, guards and recording remain the same as the parent call.
-                const nested = new ToolExecutor(this.registry, this.permission, this.hooks);
+                const nested = new ToolExecutor(
+                  this.registry,
+                  this.permission,
+                  this.hooks,
+                  this.unresolvedToolUses,
+                );
                 nested.completionObservers = this.completionObservers;
                 nested.setContext(
                   this.toolCtx

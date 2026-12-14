@@ -65,6 +65,7 @@ export interface ContentBlock {
   // on the next request, alongside the assistant's content/tool_calls.
   reasoningContent?: string;
   openaiResponsesReplay?: OpenAIResponsesReplay;
+  openRouterReplay?: import("./llm/openrouter-replay.js").OpenRouterReplay;
 }
 
 export interface Message {

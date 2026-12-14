@@ -42,6 +42,12 @@ const ALWAYS_APPROVED_TOOLS = new Set(["UpdateAutomationMemory"]);
 function withAlwaysApproved(backend: ApprovalBackend): ApprovalBackend {
   return {
     async requestApproval(req, options): Promise<ApprovalResult> {
+      if (options?.requireExplicitApproval)
+        return {
+          approved: false,
+          failure: "unavailable",
+          reason: "Automations cannot give explicit approval",
+        };
       if (ALWAYS_APPROVED_TOOLS.has(req.toolName)) return { approved: true };
       return backend.requestApproval(req, options);
     },

@@ -93,6 +93,7 @@ export function wireRunModelFacade(args: {
   llmClient: LLMClientBase;
   auxSummaryClient: LLMClientBase;
   transcript: Transcript;
+  sessionId?: string;
   accounting: RunUsageAccounting;
   assertInstructionsCurrent?: () => void;
   requestBinding?: ModelRequestBinding;
@@ -109,6 +110,7 @@ export function wireRunModelFacade(args: {
     transcript,
     args.requestBinding,
     args.onPrimaryResponse,
+    args.sessionId,
   );
   const getRunUsage = () => {
     const visible = modelFacade.getUsage();

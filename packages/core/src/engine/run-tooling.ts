@@ -12,6 +12,7 @@ import type {
   PermissionMode,
   SessionToolSelection,
   TaskInfo,
+  ToolCall,
   ToolDefinition,
 } from "../types.js";
 import type { SettingsScope } from "../settings/manager.js";
@@ -366,6 +367,7 @@ export function buildRunToolContext(args: {
 /** engine.ts L1876-1933 —— 权限分类器 + 审批监听 + ToolExecutor + guards。 */
 export function buildRunPermissionPipeline(args: {
   permissionController: PermissionController;
+  unresolvedToolUses?: readonly ToolCall[];
   mode: PermissionMode;
   cwd: string;
   approvalRouter: ToolContext["approvalRouter"];
@@ -441,7 +443,12 @@ export function buildRunPermissionPipeline(args: {
     });
   }
 
-  const toolExecutor = new ToolExecutor(args.toolRegistry, permission, args.hooks);
+  const toolExecutor = new ToolExecutor(
+    args.toolRegistry,
+    permission,
+    args.hooks,
+    args.unresolvedToolUses,
+  );
   const investigationGuard = new InvestigationGuard();
   if (args.readOnlySession) {
     investigationGuard.setPolicy("read-only-review");

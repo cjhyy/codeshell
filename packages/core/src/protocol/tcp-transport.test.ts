@@ -23,6 +23,28 @@ describe("SocketTransport — NDJSON framing", () => {
     expect((got[1] as { method: string }).method).toBe("pong");
   });
 
+  test("a reset closes the reader and drops late replies without another write", async () => {
+    const sock = new PassThrough();
+    const transport = new SocketTransport(sock);
+    const closed = new Promise<void>((resolve) => sock.once("close", resolve));
+    const replies: RpcMessage[] = [];
+    transport.onMessage((message) => replies.push(message));
+    const reset = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+    // The input stream forwards its error to readline synchronously.
+    sock.emit("error", reset);
+    expect(sock.destroyed).toBe(true);
+    await closed;
+    let writes = 0;
+    sock.write = () => {
+      writes++;
+      return false;
+    };
+    transport.send({ jsonrpc: "2.0", id: 1, result: {} } as RpcMessage);
+    transport.close();
+    expect(writes).toBe(0);
+    expect(replies).toEqual([]);
+  });
+
   test("send writes a newline-terminated JSON line", async () => {
     const sock = new PassThrough();
     const t = new SocketTransport(sock);

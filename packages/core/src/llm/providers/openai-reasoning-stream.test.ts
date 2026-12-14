@@ -35,15 +35,21 @@ async function fixture(
   await once(server, "listening");
   const port = (server.address() as { port: number }).port;
   return {
-    client: (provider = "openai", retryMaxAttempts = 1) =>
+    client: (
+      provider = "openai",
+      retryMaxAttempts = 1,
+      providerKind?: "openrouter",
+      attemptTimeoutMs?: number,
+    ) =>
       new OpenAIClient(
         {
           provider,
+          providerKind,
           model: "fixture-model",
           apiKey: "local-fixture",
           baseUrl: `http://127.0.0.1:${port}/v1`,
         },
-        { retryMaxAttempts, timeout: 3_000 },
+        { retryMaxAttempts, timeout: 3_000, attemptTimeoutMs },
         // Full-suite renderer tests install a mini DOM in this process. This
         // client only targets the loopback fixture with a synthetic credential.
         { dangerouslyAllowBrowser: true },
@@ -569,3 +575,279 @@ test("a caller Stop during a budgeted request remains a cancellation", async () 
     await server.close();
   }
 });
+
+const pendingCall = {
+  index: 0,
+  id: "test-tool",
+  type: "function",
+  function: { name: "Read", arguments: '{"path":"x"}' },
+};
+for (const delta of [
+  { reasoning: "fixture" },
+  { content: "unfinished" },
+  { tool_calls: [pendingCall] },
+]) {
+  test(
+    "a step deadline after " + Object.keys(delta)[0] + " cannot commit an unfinished response",
+    async () => {
+      const server = await fixture((_req, res) => {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        send(res, delta);
+      });
+      try {
+        const transcript = Transcript.inMemory("deadline-test");
+        const facade = new ModelFacade(server.client("openai", 3), transcript);
+        const attemptBudget = new ModelAttemptBudget(3, 250);
+        await expect(
+          facade.call("test", [], [], () => {}, undefined, { attemptBudget }),
+        ).rejects.toBeInstanceOf(ModelAttemptBudgetError);
+        expect(attemptBudget.remaining).toBe(2);
+        expect(assistantBlocks(transcript)).toEqual([]);
+      } finally {
+        await server.close();
+      }
+    },
+  );
+}
+test("a single request deadline leaves capacity for a replacement, without persisting partial tools", async () => {
+  let n = 0;
+  const server = await fixture((_req, res) => {
+    if (++n === 1) {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      send(res, { tool_calls: [pendingCall] });
+    } else {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { role: "assistant", content: "done" }, finish_reason: "stop" }],
+        }),
+      );
+    }
+  });
+  try {
+    const transcript = Transcript.inMemory("physical-deadline");
+    const facade = new ModelFacade(server.client("openai", 3), transcript);
+    const attemptBudget = facade.createAttemptBudget({
+      attemptTimeoutMs: 250,
+      stepTimeoutMs: 5000,
+    });
+    await expect(
+      facade.call("test", [], [], () => {}, undefined, { attemptBudget }),
+    ).rejects.toThrow();
+    expect(attemptBudget.hasCapacity()).toBe(true);
+    expect(assistantBlocks(transcript)).toEqual([]);
+    const reply = await facade.callWithoutStreaming("test", [], [], undefined, { attemptBudget });
+    expect(reply.text).toBe("done");
+    expect(attemptBudget.remaining).toBe(1);
+    expect(n).toBe(2);
+  } finally {
+    await server.close();
+  }
+});
+for (const stream of [true, false]) {
+  test("OpenRouter structured reasoning survives a tool round trip, stream=" + stream, async () => {
+    const requests: any[] = [];
+    const details = [
+      { type: "reasoning.text", index: 0, text: "first part", signature: "sig" },
+      { type: "reasoning.encrypted", index: 1, data: "opaque" },
+    ];
+    const server = await fixture(async (req, res) => {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      requests.push(JSON.parse(Buffer.concat(chunks).toString()));
+      if (requests.length === 1 && stream) {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        send(res, { reasoning: "first", reasoning_details: [{ ...details[0], text: "first" }] });
+        send(res, {
+          reasoning: " part",
+          reasoning_details: [{ index: 0, text: " part" }, details[1]],
+        });
+        send(res, { tool_calls: [pendingCall] }, "tool_calls");
+        res.end("data: [DONE]\n\n");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              message:
+                requests.length === 1
+                  ? {
+                      role: "assistant",
+                      reasoning: "first part",
+                      reasoning_details: details,
+                      tool_calls: [pendingCall],
+                    }
+                  : { role: "assistant", content: "done" },
+              finish_reason: requests.length === 1 ? "tool_calls" : "stop",
+            },
+          ],
+        }),
+      );
+    });
+    try {
+      const transcript = Transcript.inMemory("router");
+      const facade = new ModelFacade(server.client("openai", 1, "openrouter"), transcript);
+      if (stream) await facade.call("test", [], [], () => {});
+      else await facade.callWithoutStreaming("test", [], []);
+      const blocks = JSON.parse(JSON.stringify(assistantBlocks(transcript)[0]));
+      const history = () => [
+        { role: "assistant" as const, content: blocks },
+        {
+          role: "user" as const,
+          content: [{ type: "tool_result" as const, tool_use_id: "test-tool", content: "result" }],
+        },
+      ];
+      await facade.callWithoutStreaming("test", history(), []);
+      const assistant = (i: number) =>
+        requests[i].messages.find((m: any) => m.role === "assistant");
+      expect(assistant(1).reasoning_details).toEqual(details);
+      expect(assistant(1).reasoning_content).toBeUndefined();
+      expect(assistant(1).reasoning).toBeUndefined();
+      const sameRoute = server.client("openai", 1, "openrouter");
+      const elsewhere = new ModelFacade(sameRoute, Transcript.inMemory("copy"));
+      await elsewhere.callWithoutStreaming("test", history(), []);
+      expect(assistant(2).reasoning_details).toBeUndefined();
+      await new ModelFacade(sameRoute, transcript).callWithoutStreaming("test", history(), []);
+      expect(assistant(3).reasoning_details).toEqual(details);
+      await new ModelFacade(server.client(), Transcript.inMemory("other")).callWithoutStreaming(
+        "test",
+        history(),
+        [],
+      );
+      expect(assistant(4).reasoning_details).toBeUndefined();
+      blocks.find((b: any) => b.type === "tool_use").input.path = "different";
+      await facade.callWithoutStreaming("test", history(), []);
+      expect(assistant(5).reasoning_details).toBeUndefined();
+    } finally {
+      await server.close();
+    }
+  });
+}
+
+test("a completed continuation persists the combined assistant text once", async () => {
+  let n = 0;
+  const server = await fixture((_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    const first = ++n === 1;
+    send(res, { content: first ? "part one " : "part two" }, first ? "length" : "stop");
+    res.end("data: [DONE]\n\n");
+  });
+  try {
+    const transcript = Transcript.inMemory("continuation-test");
+    const facade = new ModelFacade(server.client(), transcript);
+    const first = await facade.call("test", [], [], () => {});
+    expect(assistantBlocks(transcript)).toEqual([]);
+    await facade.call("test", [], [], () => {}, undefined, { continuationPrefix: first.text });
+    expect(assistantBlocks(transcript)).toEqual(["part one part two"]);
+  } finally {
+    await server.close();
+  }
+});
+
+for (const finish of [null, "vendor_unrecognized", "stop"]) {
+  test("missing or contradictory nonstream terminal cannot commit a tool: " + finish, async () => {
+    const server = await fixture((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [
+            { message: { role: "assistant", tool_calls: [pendingCall] }, finish_reason: finish },
+          ],
+        }),
+      );
+    });
+    try {
+      const transcript = Transcript.inMemory("bad-fallback");
+      const facade = new ModelFacade(server.client(), transcript);
+      await expect(facade.callWithoutStreaming("test", [], [])).rejects.toThrow();
+      expect(assistantBlocks(transcript)).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+}
+
+test("per-run limits respect cleanup, legacy deadlines, retry and the earliest parent limit", async () => {
+  const server = await fixture(() => {});
+  try {
+    const facade = new ModelFacade(server.client("openai", 3), Transcript.inMemory("budget"));
+    const extended = facade.createAttemptBudget({ attemptTimeoutMs: 480_000 });
+    expect(extended.stepTimeoutMs).toBe(540_000);
+    expect(extended.attemptTimeoutMs).toBe(480_000);
+    const capped = facade.createAttemptBudget({
+      deadlineAt: Date.now() + 35_000,
+      cleanupReserveMs: 20_000,
+    });
+    expect(capped.remainingMs).toBeLessThanOrEqual(15_000);
+    expect(capped.remainingMs).toBeGreaterThan(14_000);
+    expect(capped.deadlineCause).toBe("run_deadline");
+    const normal = facade.createAttemptBudget();
+    expect(normal.stepTimeoutMs).toBe(180_000);
+    expect(normal.remaining).toBe(3);
+    const legacy = new OpenAIClient(
+      { provider: "openai", model: "offline", apiKey: "fixture", baseUrl: "http://127.0.0.1:1/v1" },
+      { modelDeadlineAt: Date.now() + 10_000 },
+      { dangerouslyAllowBrowser: true },
+    );
+    const bounded = new ModelFacade(legacy, Transcript.inMemory("legacy")).createAttemptBudget({
+      deadlineAt: Date.now() + 40_000,
+      cleanupReserveMs: 20_000,
+    });
+    expect(bounded.remainingMs).toBeLessThanOrEqual(10_000);
+    expect(bounded.remainingMs).toBeGreaterThan(9_000);
+    expect(
+      new ModelFacade(server.client(), Transcript.inMemory("once")).createAttemptBudget({
+        attemptTimeoutMs: 700,
+      }).stepTimeoutMs,
+    ).toBe(700);
+  } finally {
+    await server.close();
+  }
+});
+
+test("sensitive results have only one physical attempt on a transient error", async () => {
+  let count = 0;
+  const server = await fixture((_req, res) => {
+    count++;
+    res.writeHead(503, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { message: "fixture unavailable" } }));
+  });
+  try {
+    const facade = new ModelFacade(server.client("openai", 3), Transcript.inMemory("once"));
+    const attemptBudget = facade.createAttemptBudget(undefined, true);
+    await expect(
+      facade.call("test", [], [], () => {}, undefined, { attemptBudget }),
+    ).rejects.toThrow();
+    expect(count).toBe(1);
+    expect(attemptBudget.remaining).toBe(0);
+  } finally {
+    await server.close();
+  }
+});
+
+test.each([false, true])(
+  "explicit Chat refusal with mixed tools cannot dispatch, streaming=%s",
+  async (stream) => {
+    const server = await fixture((_req, res) => {
+      const message = { refusal: "declined", tool_calls: [pendingCall] };
+      if (stream) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        send(res, message, "stop");
+        res.end("data: [DONE]\n\n");
+      } else {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message, finish_reason: "stop" }] }));
+      }
+    });
+    try {
+      const result = await server
+        .client()
+        .createMessage({ systemPrompt: "test", messages: [], stream, onChunk: () => {} });
+      expect(result).toMatchObject({ text: "declined", stopReason: "refusal", toolCalls: [] });
+    } finally {
+      await server.close();
+    }
+  },
+);

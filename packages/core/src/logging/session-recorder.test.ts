@@ -24,6 +24,10 @@ function record(env: Record<string, string | undefined>, args: string[] = []) {
     new URL("./session-recorder.ts", import.meta.url),
     join(root, "session-recorder.ts"),
   );
+  copyFileSync(
+    new URL("./sanitize-messages.ts", import.meta.url),
+    join(root, "sanitize-messages.ts"),
+  );
   const runner = join(root, "record.ts");
   writeFileSync(
     runner,
@@ -32,7 +36,7 @@ function record(env: Record<string, string | undefined>, args: string[] = []) {
     recordLLMRequest("test-session", {
       provider: "test-provider", model: "test-model", stream: true,
       systemPrompt: "PRIVATE_SYSTEM_CONTENT",
-      messages: [{ role: "user", content: "PRIVATE_USER_CONTENT" }],
+      messages: [{ role: "user", content: "PRIVATE_USER_CONTENT",openRouterReplay:{details:["NEVER_RECORD"]},openaiResponsesReplay:{items:["NEVER_RECORD"]} }],
       tools: [{ name: "tool", description: "PRIVATE_TOOL_SCHEMA" }],
     }, "test-request");
     recordLLMResponse("test-session", {
@@ -95,6 +99,7 @@ test.each([
 test("explicit opt-in in a dev run records the declared model content scope", () => {
   const records = record({ CODE_SHELL_DEV: "1", CODE_SHELL_RECORD_MODEL_CONTENT: "1" });
   expect(records.every((item) => item.contentRecorded === true)).toBe(true);
+  expect(JSON.stringify(records)).not.toContain("NEVER_RECORD");
   expect(records[0].systemPrompt).toBe("PRIVATE_SYSTEM_CONTENT");
   expect(records[0].messages[0].content).toBe("PRIVATE_USER_CONTENT");
   expect(records[0].tools[0].description).toBe("PRIVATE_TOOL_SCHEMA");

@@ -75,10 +75,23 @@ describe("ModelFacade primary cache lifecycle", () => {
         }
       });
 
+  it("rejects a text-only terminal carrying tools, even when the arguments parse", async () => {
+    const transcript = Transcript.inMemory("contradictory");
+    const client = new OfflineClient(async () => ({
+      ...response(),
+      toolCalls: [{ id: "uncommitted", toolName: "Write", args: { path: "a" } }],
+    }));
+    await expect(
+      new ModelFacade(client, transcript).callWithoutStreaming("system", [], []),
+    ).rejects.toThrow("incompatible model termination");
+    expect(transcript.toMessages()).toEqual([]);
+  });
+
   it("retains reasoning and tool blocks while preserving plain reply shapes", async () => {
     const transcript = Transcript.inMemory("response-shapes");
     const client = new OfflineClient(async () => ({
       ...response(),
+      stopReason: "tool_calls",
       reasoningContent: "private reasoning",
       toolCalls: [{ id: "call", toolName: "Read", args: { path: "file" } }],
     }));

@@ -147,6 +147,8 @@ export interface EngineRunOptions {
   captureSessionV2Creation?: boolean;
   /** Private Host reservation linked to the canonical input record. */
   sessionInputToken?: string;
+  /** Trusted host limits for this invocation, including continuations and children. */
+  modelBudget?: import("../llm/model-attempt-budget.js").RunModelBudget;
   /** A trusted host may park between model rounds while the user owns a resource.
    * The tool result has already been recorded and its execution timer has ended. */
   pendingHostInput?: (
@@ -286,7 +288,7 @@ export interface ChildEngineRunner {
     task: string,
     options: Pick<
       EngineRunOptions,
-      "signal" | "onStream" | "sessionId" | "subAgentContinuation" | "toolAllowlist"
+      "signal" | "onStream" | "sessionId" | "subAgentContinuation" | "toolAllowlist" | "modelBudget"
     >,
   ): Promise<
     Pick<EngineResult, "text" | "sessionId" | "usage"> & Partial<Pick<EngineResult, "reason">>

@@ -1,9 +1,16 @@
 import { describe, test, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { drainBackgroundNotifications, hasRunningBackgroundWork } from "./drain-notifications.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { createConnection } from "node:net";
+import {
+  drainBackgroundNotifications,
+  hasRunningBackgroundWork,
+  waitForServices,
+} from "./drain-notifications.js";
 import {
   asyncAgentRegistry,
   backgroundJobRegistry,
+  backgroundShellManager,
   notificationQueue,
   type NotificationItem,
 } from "@cjhyy/code-shell-core/internal";
@@ -148,3 +155,132 @@ describe("drainBackgroundNotifications", () => {
     }
   });
 });
+
+test("handoff requires a single matching live service, owned by the requested session", async () => {
+  const notified: string[] = [];
+  const killed: string[] = [];
+  type Manager = NonNullable<Parameters<typeof waitForServices>[3]>;
+  const shell = (shellId: string, detectedPort: number, sessionId = "owned") =>
+    ({ shellId, sessionId, status: "running", detectedPort, startedAt: 100 }) as ReturnType<
+      Manager["listForSession"]
+    >[number];
+  const shells = [shell("one", 5000), shell("other", 5001), shell("foreign", 5000, "foreign")];
+  const manager: Manager = {
+    listForSession: () => shells,
+    wakePolicy: () => "explicit",
+    kill: async (id, sid) => {
+      killed.push(sid + "/" + id);
+      return { ok: true, status: "killed" };
+    },
+  };
+  const controller = new AbortController();
+  const recipient = {
+    port: 5000,
+    startedAfter: 90,
+    connected: () => true,
+    signal: controller.signal,
+    notify: (id: string) => {
+      notified.push(id);
+      controller.abort();
+    },
+  };
+  expect(await waitForServices("owned", 0, recipient, manager)).toBe(false);
+  expect(await waitForServices("different", 100, recipient, manager)).toBe(false);
+  expect(await waitForServices("owned", 100, { ...recipient, startedAfter: 101 }, manager)).toBe(
+    false,
+  );
+  expect(
+    await waitForServices("owned", 100, { ...recipient, connected: () => false }, manager),
+  ).toBe(false);
+  expect(
+    await waitForServices("owned", 100, recipient, { ...manager, wakePolicy: () => "automatic" }),
+  ).toBe(false);
+  shells.push(shell("ambiguous", 5000));
+  expect(await waitForServices("owned", 100, recipient, manager)).toBe(false);
+  shells.pop();
+  expect(killed).toEqual([]);
+  expect(await waitForServices("owned", 5000, recipient, manager)).toBe(true);
+  expect(notified).toEqual(["one"]);
+  expect(killed).toEqual(["owned/other", "owned/one"]);
+});
+
+test("service grace cannot keep a finished CLI alive beyond its deadline", async () => {
+  const removed: string[] = [];
+  const controller = new AbortController();
+  const result = await waitForServices(
+    "owned",
+    20,
+    {
+      port: 5050,
+      startedAfter: 10,
+      signal: controller.signal,
+      connected: () => true,
+      notify: () => {},
+    },
+    {
+      listForSession: () => [
+        {
+          sessionId: "owned",
+          shellId: "service",
+          detectedPort: 5050,
+          status: "running",
+          startedAt: 20,
+        } as any,
+      ],
+      wakePolicy: () => "none",
+      kill: async (id) => {
+        removed.push(id);
+        return { ok: true, status: "killed" };
+      },
+    },
+  );
+  expect(result).toBe(true);
+  expect(removed).toEqual(["service"]);
+});
+
+test("a loopback service is accessible only during its bounded handoff", async () => {
+  const sessionId = randomUUID();
+  const startedAfter = Date.now();
+  const run = backgroundShellManager.spawnBackground({
+    sessionId,
+    cwd: process.cwd(),
+    command: `node -e 'const s=require("node:net").createServer(c=>c.end());s.listen(0,"127.0.0.1",()=>console.log("http://127.0.0.1:"+s.address().port));setTimeout(()=>process.exit(1),10000)' `,
+  });
+  if (!run.ok) throw new Error(run.error);
+  try {
+    const detected = () => backgroundShellManager.get(run.shellId)?.detectedPort;
+    for (let n = 0; n < 100 && !detected(); n++) await delay(20);
+    const port = detected();
+    if (!port) throw new Error("No loopback port detected");
+    const probe = () =>
+      new Promise<boolean>((resolve) => {
+        const socket = createConnection({ port, host: "127.0.0.1" });
+        socket.once("connect", () => {
+          socket.destroy();
+          resolve(true);
+        });
+        socket.once("error", () => resolve(false));
+      });
+    const controller = new AbortController();
+    let notified = false;
+    const handoff = waitForServices(sessionId, 3000, {
+      port,
+      startedAfter,
+      connected: () => true,
+      notify: () => {
+        notified = true;
+      },
+      signal: controller.signal,
+    });
+    try {
+      expect(notified).toBe(true);
+      expect(await probe()).toBe(true);
+    } finally {
+      controller.abort();
+      await handoff;
+    }
+    expect(await probe()).toBe(false);
+  } finally {
+    await backgroundShellManager.kill(run.shellId, sessionId);
+  }
+}, 8000);

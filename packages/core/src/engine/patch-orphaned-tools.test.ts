@@ -51,6 +51,7 @@ describe("patchOrphanedToolUses", () => {
     const synth = toolResultsFor(messages).find((b) => b.tool_use_id === "x1");
     expect(synth).toBeDefined();
     expect(synth!.is_error).toBe(true);
+    expect(synth!.content).toContain("outcome unknown");
   });
 
   test("inserts the synthetic result immediately after its assistant message", () => {

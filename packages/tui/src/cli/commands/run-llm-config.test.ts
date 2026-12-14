@@ -16,6 +16,16 @@ describe("applyRunLlmOverrides", () => {
     dir = undefined;
   });
 
+  test("run selects the Chat Completions adapter with OpenRouter wire semantics", () => {
+    const llm = applyRunLlmOverrides(
+      { provider: "openai", model: "fixture", apiKey: "local" },
+      { provider: "openrouter", effort: "high" },
+    );
+    expect(llm.provider).toBe("openai");
+    expect(llm.providerKind).toBe("openrouter");
+    expect(llm.reasoning).toEqual({ mode: "effort", effort: "high" });
+  });
+
   test("explicit flags win over the seed Engine's catalog default", () => {
     dir = mkdtempSync(join(tmpdir(), "cs-run-llm-"));
     mkdirSync(join(dir, ".code-shell"));
