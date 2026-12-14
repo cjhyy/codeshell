@@ -181,13 +181,14 @@ import {
 } from "./prompt-cache-diagnostics.js";
 import { EngineRuntime } from "./runtime.js";
 import { buildRunUserMessageContent, prepareRunImageInput } from "./run-image-input.js";
+import { snapshotModelBudget } from "../llm/model-attempt-budget.js";
 import { type EngineRunOptions, type RunBehaviorProfile } from "./run-types.js";
 import { createSubAgentSpawner } from "./subagent-spawner.js";
 import { AuxiliaryPipeline, sameLlmIdentity } from "./auxiliary-pipeline.js";
 import { withMemoryClosureLease } from "../services/memory-closure.js";
 import { MemorySegments } from "./memory-segments.js";
 import { PermissionController } from "./permission-controller.js";
-import { buildPromptComposerConfig } from "./run-setup.js";
+import { buildPromptComposerConfig, compatFileNamesFrom } from "./run-setup.js";
 import { resolveActiveWorkspaceProfileSelection } from "../profile/resolve.js";
 import { resolveRunWorkspace } from "./run-workspace.js";
 import { openRunSession } from "./run-session-open.js";
@@ -244,22 +245,7 @@ import {
 import { join } from "node:path";
 import type { ArchiveAnchors, ArchiveRangeResult, InputAttachmentMeta } from "../types.js";
 
-/**
- * Build ScanOptions.compatFileNames from the user's instruction compat toggles.
- * Primary file name stays hard-wired to CODESHELL.md (not exposed). Turning a
- * compat flag off only drops the same-named .md (CLAUDE.md / AGENTS.md); the
- * .claude/ subdir, *.local.md and rules/ are intentionally NOT linked.
- * undefined (instructions omitted) means both stay on — backward compatible.
- */
-export function compatFileNamesFrom(instructions?: {
-  compatClaude?: boolean;
-  compatCodex?: boolean;
-}): string[] {
-  const names: string[] = [];
-  if (instructions?.compatClaude !== false) names.push("CLAUDE.md");
-  if (instructions?.compatCodex !== false) names.push("AGENTS.md");
-  return names;
-}
+export { compatFileNamesFrom } from "./run-setup.js";
 
 // EngineConfig / EngineHookConfig / EngineResult now live in engine/types.ts
 // so type-only consumers (protocol server, run factory, product layer,
@@ -1408,6 +1394,7 @@ export class Engine {
     if (this.runInProgress) {
       throw new Error("Engine.run() cannot start while another run is in progress");
     }
+    const modelBudget = snapshotModelBudget(options?.modelBudget);
     const previousModel = {
       llm: this.config.llm,
       binding: this.configuredModels.snapshot(this.pendingLlm),
@@ -1424,6 +1411,7 @@ export class Engine {
     });
     options = {
       ...options,
+      modelBudget,
       signal: options?.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal,
     };
     try {
@@ -2656,6 +2644,7 @@ export class Engine {
 
     const mode = runPermissionMode;
     const { permission, toolExecutor } = buildRunPermissionPipeline({
+      unresolvedToolUses: session.transcript.unresolvedToolUses(),
       permissionController: this.permissionController,
       mode,
       cwd,
@@ -2734,6 +2723,7 @@ export class Engine {
         ...(options?.allowBackgroundShells === false ? { allowBackgroundShells: false } : {}),
       },
       getParentSessionId: () => getSession().state.sessionId,
+      getModelBudget: () => this.activeTurnLoop?.currentModelBudget() ?? options?.modelBudget,
       parentSandbox: sandboxConfig,
       presetName: this.preset.name,
       cwd,
@@ -2911,9 +2901,12 @@ export class Engine {
       hiddenKinds: this.composition.protocol.hiddenSessionKinds, isProfileCurrent: toolCtx.isSourceProfileCurrent,
     }));
     const requestSubject = createModelRequestSubject(
-      requestOwner, this.sessionManager.getStorageDir(), isEphemeralSessionState(session.state),
+      requestOwner,
+      this.sessionManager.getStorageDir(),
+      isEphemeralSessionState(session.state),
     );
     const { modelFacade, getRunUsage } = wireRunModelFacade({
+      sessionId: session.state.sessionId,
       onPrimaryResponse: (startedAt) => toolCtx.runToolSurface?.recordRequest(startedAt),
       llmClient,
       auxSummaryClient,
@@ -3741,6 +3734,7 @@ export class Engine {
         // interactive default would silently truncate a long objective. The
         // real backstops are the goal token/time budgets + maxStopBlocks.
         pendingHostInput: options?.pendingHostInput,
+        modelBudget: options?.modelBudget,
         maxTurns: this.resolveRunMaxTurns(normalizedGoal, profileMaxTurns),
         // Consecutive stop-block cap: config override > goal.maxStopBlocks >
         // GOAL_DEFAULT_MAX_STOP_BLOCKS(25). The old hardcoded 8 was too tight

@@ -24,10 +24,21 @@ import type { RpcMessage } from "./types.js";
 /** Wrap a connected Duplex socket as a Transport (NDJSON framing). */
 export class SocketTransport implements Transport {
   private rl: ReadlineInterface;
+  private closed = false;
   private handlers: Array<(message: RpcMessage) => void> = [];
 
   constructor(private readonly socket: Duplex) {
     this.rl = createInterface({ input: socket });
+    // readline forwards input errors on its own emitter. A reset may also
+    // arrive after the reader has closed, while a final reply is flushing.
+    // Destroy only this connection so its owner receives the close event.
+    const fail = () => {
+      if (!socket.destroyed) socket.destroy();
+      this.close();
+    };
+    this.rl.on("error", fail);
+    socket.on("error", fail);
+    socket.once("close", () => this.close());
     this.rl.on("line", (line) => {
       if (!line.trim()) return;
       try {
@@ -40,17 +51,20 @@ export class SocketTransport implements Transport {
   }
 
   send(message: RpcMessage): void {
+    if (this.closed || !this.socket.writable) return;
     this.socket.write(JSON.stringify(message) + "\n");
   }
 
   onMessage(handler: (message: RpcMessage) => void): void {
-    this.handlers.push(handler);
+    if (!this.closed) this.handlers.push(handler);
   }
 
   close(): void {
-    this.rl.close();
+    if (this.closed) return;
+    this.closed = true;
     this.handlers = [];
-    this.socket.end();
+    this.rl.close();
+    if (this.socket.writable) this.socket.end();
   }
 }
 

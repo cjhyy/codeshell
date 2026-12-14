@@ -8,6 +8,7 @@
  * The link Message → event is kept outside the Message (a WeakMap) because
  * Message objects are serialized verbatim into provider requests.
  */
+import { withoutReplayContent } from "../logging/sanitize-messages.js";
 import type { Message, TranscriptEvent } from "../types.js";
 
 /** `data.contextLedger` of a ledger event. `state` is a serialized LedgerState. */
@@ -190,7 +191,15 @@ export function isContextEvent(event: unknown): boolean {
 
 /** `events` without engine context ({@link isContextEvent}), for remote clients and exports. */
 export function withoutContextEvents<T>(events: readonly T[]): T[] {
-  return events.filter((event) => !isContextEvent(event));
+  return events
+    .filter((event) => !isContextEvent(event))
+    .map((event) => {
+      if (!isRecord(event) || event.type !== "message" || !isRecord(event.data)) return event;
+      const content = withoutReplayContent(event.data.content);
+      return content === event.data.content
+        ? event
+        : { ...event, data: { ...event.data, content } };
+    });
 }
 
 /**

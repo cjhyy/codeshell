@@ -557,7 +557,8 @@ export function modelTraceFetch(underlying: typeof globalThis.fetch): typeof glo
         delta = choice?.delta ?? choice?.message;
       if (delta) {
         append("text", delta.content);
-        append("thinking", delta.reasoning_content ?? delta.reasoning);
+        // OpenRouter's reasoning alias can carry replay data. Keep it off diagnostic copies.
+        append("thinking", delta.reasoning_content);
         if (Array.isArray(delta.tool_calls))
           for (const tool of delta.tool_calls) {
             markToken();

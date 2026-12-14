@@ -67,13 +67,27 @@ function makeDeps(model: ReturnType<typeof scriptedModel>): {
   return { deps, hooks };
 }
 
-const noTool = (text: string): LLMResponse => ({ text, toolCalls: [] });
+const noTool = (text: string): LLMResponse => ({ text, toolCalls: [], stopReason: "stop" });
 
 function makeConfig(over: Partial<TurnLoopConfig> = {}): TurnLoopConfig {
   return { maxTurns: 20, maxToolCallsPerTurn: 10, ...over };
 }
 
 describe("TurnLoop on_stop seam", () => {
+  it("does not treat text without a terminal signal as a stop", async () => {
+    const model = scriptedModel([{ text: "partial", toolCalls: [] }]);
+    const { deps, hooks } = makeDeps(model);
+    let stops = 0;
+    hooks.register("on_stop", () => {
+      stops++;
+      return {};
+    });
+    const result = await new TurnLoop(deps, makeConfig()).run([{ role: "user", content: "go" }]);
+    expect(result.reason).toBe("model_error");
+    expect(stops).toBe(0);
+    expect(result.messages.some((message) => message.role === "assistant")).toBe(false);
+  });
+
   it("returns completed normally when no on_stop handler is registered", async () => {
     const model = scriptedModel([noTool("done")]);
     const { deps } = makeDeps(model);
@@ -141,6 +155,7 @@ describe("TurnLoop on_stop seam", () => {
     });
     const loop = new TurnLoop(deps, makeConfig({ goal: "ship the feature" }));
     const result = await loop.run([{ role: "user", content: "go" }]);
+    expect(result.reason).toBe("completed");
     expect(seenGoal).toMatchObject({ objective: "ship the feature" });
     expect((seenGoal as { goalId?: string }).goalId).toBeString();
   });
@@ -240,6 +255,7 @@ describe("TurnLoop goal_progress events", () => {
       }),
     );
     const result = await loop.run([{ role: "user", content: "go" }]);
+    expect(result.reason).toBe("completed");
     expect(events).toEqual([]);
   });
 

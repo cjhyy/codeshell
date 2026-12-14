@@ -253,6 +253,7 @@ describe("subagent spawner", () => {
     const spawner = createSubAgentSpawner({
       parentConfig: parent,
       getParentSessionId: () => "live-parent",
+      getModelBudget: () => ({ deadlineAt: 123456, cleanupReserveMs: 2000 }),
       parentSandbox: parentConfig().sandbox!,
       presetName: "general",
       cwd: "/repo",
@@ -262,6 +263,7 @@ describe("subagent spawner", () => {
       sessionExists: (sid) => sid === "existing",
       childRunner: {
         async runChild(config, task, options) {
+          expect(options.modelBudget).toEqual({ deadlineAt: 123456, cleanupReserveMs: 2000 });
           runs.push({ config, task, sessionId: options.sessionId });
           return {
             text: "child result",

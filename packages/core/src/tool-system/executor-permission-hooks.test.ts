@@ -15,11 +15,50 @@ import type {
 import type { ToolContext } from "./context.js";
 import { ToolExecutor } from "./executor.js";
 import type { ApprovalBackend } from "./permission.js";
-import { PermissionClassifier } from "./permission.js";
+import {
+  AutoApprovalBackend,
+  HeadlessApprovalBackend,
+  PermissionClassifier,
+} from "./permission.js";
 import { ToolRegistry } from "./registry.js";
 import { runPluginCommandHook } from "../plugins/pluginCommandHook.js";
 
 const PROBE_TOOL = "HookPermissionProbe";
+
+it("an interrupted write needs fresh explicit approval even with a new ID in full access", async () => {
+  const registry = new ToolRegistry({ builtinTools: [] });
+  const pending = [{ id: "before", toolName: PROBE_TOOL, args: { file_path: "a" } }];
+  let executed = 0;
+  registry.registerTool(makeProbeTool(), async () => {
+    executed++;
+    return "done";
+  });
+  const run = (backend: ApprovalBackend, path = "a") =>
+    new ToolExecutor(
+      registry,
+      new PermissionClassifier([], "bypassPermissions", backend),
+      new HookRegistry(),
+      pending,
+    ).executeSingle({ id: "after", toolName: PROBE_TOOL, args: { file_path: path } });
+  const automatic = new HeadlessApprovalBackend("approve-all");
+  expect((await run(automatic)).isError).toBe(true);
+  expect((await run(new AutoApprovalBackend(automatic))).isError).toBe(true);
+  expect(executed).toBe(0);
+  let reason = "";
+  expect(
+    (
+      await run(
+        backendWith({ approved: true }, (req) => {
+          reason = req.description;
+        }),
+      )
+    ).isError,
+  ).toBe(false);
+  expect(reason).toContain("outcome unknown");
+  expect(executed).toBe(1);
+  expect((await run(automatic, "a-different-file")).isError).toBe(false);
+  expect(executed).toBe(2);
+});
 
 function makeProbeTool(pathPolicy?: ToolPathPolicy[]): RegisteredTool {
   return {

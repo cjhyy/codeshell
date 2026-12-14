@@ -1,5 +1,8 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import type { LLMResponse, Message, StreamCallback, StreamEvent } from "../types.js";
+import { Transcript } from "../session/transcript.js";
+import { ModelFacade } from "./model-facade.js";
+import { OpenAIClient } from "../llm/providers/openai.js";
 import { ModelAttemptBudget } from "../llm/model-attempt-budget.js";
 import { LLMError } from "../exceptions.js";
 import { TurnLoop, type TurnLoopConfig, type TurnLoopDeps } from "./turn-loop.js";
@@ -368,4 +371,99 @@ for (const permanent of [false, true]) {
     expect(fallbacks).toBe(0);
     expect(events.some((event) => event.type === "tombstone")).toBe(true);
   });
+}
+
+it("preserves Goal time exhaustion when the model budget reserves the last milliseconds", async () => {
+  const deps = makeDeps([]);
+  let attempts = 0;
+  deps.model.createAttemptBudget = (run) =>
+    new ModelAttemptBudget(3, 5_000, 3_000, run!.deadlineAt! - run!.cleanupReserveMs!);
+  deps.model.call = async (_s, _m, _t, _on, _signal, opts) => {
+    opts!.attemptBudget!.consumeAttempt();
+    attempts++;
+    return finalResponse("unexpected");
+  };
+  const result = await new TurnLoop(deps, {
+    maxTurns: 2,
+    maxToolCallsPerTurn: 3,
+    modelBudget: { cleanupReserveMs: 10_000 },
+    goal: { goalId: "budget", objective: "finish", timeBudgetMs: 5_000 },
+  }).run([{ role: "user", content: "test" }]);
+  expect(attempts).toBe(0);
+  expect(result.reason).toBe("goal_budget_exhausted");
+  expect(result.goalTermination).toBe("time_budget_exhausted");
+});
+
+for (const terminal of [null, "tool_calls"]) {
+  it(
+    "commits only a verified OpenRouter fallback and dispatches it once, terminal=" + terminal,
+    async () => {
+      const deps = makeDeps([]);
+      const transcript = Transcript.inMemory("sol-local");
+      const wireCall = {
+        index: 0,
+        id: "same-id",
+        type: "function",
+        function: { name: "Read", arguments: '{"path":"file"}' },
+      };
+      const requests: boolean[] = [];
+      const client = new OpenAIClient(
+        {
+          provider: "openai",
+          providerKind: "openrouter",
+          model: "openai/gpt-6.2-sol",
+          apiKey: "local",
+          baseUrl: "https://fixture.invalid/v1",
+          reasoning: { mode: "effort", effort: "medium" },
+        },
+        {
+          retryMaxAttempts: 2,
+          fetch: async (_url, init) => {
+            const body = JSON.parse(String(init?.body));
+            requests.push(body.stream === true);
+            if (!body.stream)
+              return Response.json({
+                choices: [
+                  {
+                    message: { role: "assistant", tool_calls: [wireCall] },
+                    finish_reason: terminal,
+                  },
+                ],
+              });
+            const chunk =
+              requests.length === 1
+                ? { delta: { tool_calls: [wireCall] }, finish_reason: null }
+                : { delta: { content: "finished" }, finish_reason: "stop" };
+            return new Response(
+              "data: " + JSON.stringify({ choices: [chunk] }) + "\n\ndata: [DONE]\n\n",
+              { headers: { "Content-Type": "text/event-stream" } },
+            );
+          },
+        },
+        { dangerouslyAllowBrowser: true },
+      );
+      deps.transcript = transcript;
+      deps.model = new ModelFacade(client, transcript);
+      deps.tools = [{ name: "Read", description: "fixture", inputSchema: { type: "object" } }];
+      const executed: string[] = [];
+      deps.toolExecutor.executeSingle = async (call) => {
+        executed.push(call.id);
+        return { id: call.id, toolName: call.toolName, result: "fixture" };
+      };
+      const events: StreamEvent[] = [];
+      const result = await new TurnLoop(deps, {
+        maxTurns: 3,
+        maxToolCallsPerTurn: 2,
+        onStream: (e) => events.push(e),
+      }).run([{ role: "user", content: "test" }]);
+      expect(requests).toEqual(terminal ? [true, false, true] : [true, false]);
+      expect(executed).toEqual(terminal ? ["same-id"] : []);
+      expect(transcript.getEvents("tool_use")).toHaveLength(terminal ? 1 : 0);
+      expect(
+        transcript.getEvents("message").filter((e) => e.data.role === "assistant"),
+      ).toHaveLength(terminal ? 2 : 0);
+      expect(events.some((e) => e.type === "tombstone" && e.messageId === "same-id")).toBe(true);
+      expect(result.reason).toBe(terminal ? "completed" : "model_error");
+    },
+  );
 }

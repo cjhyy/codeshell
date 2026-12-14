@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, access, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -67,3 +69,35 @@ describe("safeSpawn process groups", () => {
     },
   );
 });
+
+test.skipIf(process.platform === "win32")(
+  "a detached descendant holding a pipe cannot keep the caller alive after forced settlement",
+  async () => {
+    // Run the caller in a separate event loop: a resolved promise alone was
+    // insufficient evidence that the headless process could exit.
+    const modulePath = new URL("./safe-spawn.ts", import.meta.url).href;
+    const childProgram =
+      "require('node:child_process').spawn('/bin/sleep',['6'],{detached:true,stdio:['ignore','inherit','ignore']}).unref()";
+    const program = `import { safeSpawn } from ${JSON.stringify(modulePath)};
+      const result = await safeSpawn(process.execPath,["-e",${JSON.stringify(childProgram)}],{
+        cwd:process.cwd(),env:process.env,timeoutMs:350,ioDrainGraceMs:20
+      });
+      console.log("settled",result.reason);`;
+    const worker = spawn(process.execPath, ["-e", program], {
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    let output = "";
+    worker.stdout.on("data", (chunk) => {
+      output += chunk;
+    });
+    const timer = setTimeout(() => worker.kill(), 4800);
+    try {
+      const [code] = await once(worker, "close");
+      expect(code).toBe(0);
+      expect(output).toContain("settled");
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+  8000,
+);

@@ -117,6 +117,7 @@ function wrapChildRuntimeStream(
 }
 
 export interface CreateSubAgentSpawnerDeps {
+  getModelBudget?: () => EngineRunOptions["modelBudget"];
   parentConfig: EngineConfig;
   parentSessionId?: string;
   /** Tool context is assembled before the run session is initialized. */
@@ -246,6 +247,7 @@ class ChildRunSupervisor implements LiveChildControl {
       | "sessionId"
       | "onAgentProgress"
       | "subAgentContinuation"
+      | "modelBudget"
       | "toolAllowlist"
     >,
   ): Promise<Awaited<ReturnType<ChildEngineRuntime["run"]>>> {
@@ -505,6 +507,7 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
           }
           host?.activate?.();
           const result = await supervisor.run(request.prompt, {
+            modelBudget: deps.getModelBudget?.(),
             signal: request.signal,
             onStream: wrapChildRuntimeStream(destination, request.agentId, request.onProgressEvent),
             sessionId: childSessionId,
@@ -516,6 +519,7 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
         }
         host?.activate?.();
         const result = await deps.childRunner.runChild(childConfig, request.prompt, {
+          modelBudget: deps.getModelBudget?.(),
           signal: request.signal,
           onStream: wrapChildRuntimeStream(destination, request.agentId, request.onProgressEvent),
           sessionId: childSessionId,

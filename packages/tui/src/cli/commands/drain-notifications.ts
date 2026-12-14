@@ -13,7 +13,9 @@
  * by the caller, not silently swallowed.
  */
 
+import { setTimeout as delay } from "node:timers/promises";
 import {
+  backgroundShellManager,
   notificationQueue,
   asyncAgentRegistry,
   backgroundJobRegistry,
@@ -96,4 +98,78 @@ export async function drainBackgroundNotifications(
 ): Promise<NotificationItem[]> {
   if (opts.wait ?? true) await waitForOwnedWork(sessionId, opts.timeoutMs ?? 5000);
   return notificationQueue.drainAll(sessionId);
+}
+
+/** A port is a selector, not a readiness check. The caller must probe the
+ * service itself. Pin the chosen shell so a replacement cannot inherit it. */
+export async function waitForServices(
+  sessionId: string,
+  graceMs: number,
+  recipient: {
+    port: number;
+    startedAfter: number;
+    connected: () => boolean;
+    notify: (shellId: string) => void;
+    signal: AbortSignal;
+  },
+  manager: Pick<
+    typeof backgroundShellManager,
+    "listForSession" | "wakePolicy" | "kill"
+  > = backgroundShellManager,
+): Promise<boolean> {
+  if (
+    !Number.isSafeInteger(graceMs) ||
+    graceMs <= 0 ||
+    !Number.isInteger(recipient.port) ||
+    recipient.port < 1 ||
+    recipient.port > 65535 ||
+    recipient.signal.aborted ||
+    !recipient.connected()
+  )
+    return false;
+  const running = () =>
+    manager
+      .listForSession(sessionId)
+      .filter(
+        (shell) =>
+          shell.sessionId === sessionId &&
+          shell.startedAt >= recipient.startedAfter &&
+          (shell.status === "running" || shell.status === "starting"),
+      );
+  const shells = running();
+  const matches = shells.filter(
+    (shell) =>
+      shell.status === "running" &&
+      shell.detectedPort === recipient.port &&
+      manager.wakePolicy(shell.shellId, sessionId) !== "automatic",
+  );
+  if (matches.length !== 1) return false;
+  const id = matches[0]!.shellId;
+  const deadline = performance.now() + graceMs;
+  try {
+    // Without a handoff, normal one-shot shutdown would reclaim these now.
+    for (const shell of shells)
+      if (shell.shellId !== id) await manager.kill(shell.shellId, sessionId);
+    let announced = false;
+    while (
+      !recipient.signal.aborted &&
+      recipient.connected() &&
+      running().some((shell) => shell.shellId === id && shell.status === "running")
+    ) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) break;
+      if (!announced) {
+        recipient.notify(id);
+        announced = true;
+      }
+      try {
+        await delay(Math.min(250, remaining), undefined, { signal: recipient.signal });
+      } catch (error) {
+        if (!recipient.signal.aborted) throw error;
+      }
+    }
+    return announced;
+  } finally {
+    await manager.kill(id, sessionId);
+  }
 }

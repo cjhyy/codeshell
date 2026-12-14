@@ -331,6 +331,12 @@ function runLifecycle({
     // orphaned grandchild still holds a stdio pipe. Uses whatever `exit` code
     // we saw (exit fires when the direct child dies, independent of stdio).
     const finishFromExit = () => {
+      if (settled) return;
+      // The kill grace elapsed without close. An escaped descendant may still
+      // hold a copy of stdout, stderr or the diagnostic fd. Settling the promise
+      // alone keeps those sockets referenced by Node until that process exits.
+      // Stop draining only on the forced timeout/abort path, never on normal exit.
+      for (const pipe of child.stdio) pipe?.destroy();
       const reason: SafeSpawnReason = timedOut ? "timeout" : aborted ? "aborted" : "ok";
       finish({
         reason,
