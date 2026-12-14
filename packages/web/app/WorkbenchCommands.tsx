@@ -1,3 +1,5 @@
+import { basename, projectForCwd } from "../src/lib/format.js";
+import type { WorkbenchController } from "./workbench-types.js";
 import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import React from "react";
 import type { SessionSummary } from "./protocol.js";
@@ -5,7 +7,7 @@ import { filterSessions } from "./SessionSidebarTools.js";
 import { isImeComposing } from "./composer-input.js";
 
 export type CommandView = "commands" | "sessions";
-export type WorkbenchCommand = { id: string; title: string; run: () => void };
+export type WorkbenchCommand = { id: string; title: string; detail?: string; run: () => void };
 
 export function useWorkbenchCommandKeys(
   root: React.RefObject<HTMLDivElement | null>,
@@ -13,6 +15,7 @@ export function useWorkbenchCommandKeys(
   toggleSidebar: () => void,
   sessions: SessionSummary[],
   openSession: (id: string) => void,
+  findInChat?: () => void,
 ) {
   const handle = React.useEffectEvent((event: KeyboardEvent) => {
     if (
@@ -29,7 +32,10 @@ export function useWorkbenchCommandKeys(
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest(".xterm, [role='dialog']:not(#workbench-sidebar)")) return;
     const key = event.key.toLowerCase();
-    if (key === "k" || key === "p") {
+    if (key === "f" && findInChat) {
+      event.preventDefault();
+      findInChat();
+    } else if (key === "k" || key === "p") {
       event.preventDefault();
       open(key === "k" ? "commands" : "sessions");
     } else if (key === "b") {
@@ -55,12 +61,14 @@ export function WorkbenchCommands({
   view,
   commands,
   sessions,
+  projects,
   onSession,
   onClose,
 }: {
   view: CommandView;
   commands: WorkbenchCommand[];
   sessions: SessionSummary[];
+  projects?: WorkbenchController["projects"];
   onSession: (id: string) => void;
   onClose: () => void;
 }) {
@@ -72,18 +80,22 @@ export function WorkbenchCommands({
     view === "commands" ? translate("commandPalette") : translate("searchConversations");
   const [query, setQuery] = React.useState("");
   const [selected, setSelected] = React.useState(0);
-  const options = React.useMemo(() => {
+  const options = React.useMemo<WorkbenchCommand[]>(() => {
     const search = query.trim().toLocaleLowerCase();
     if (view === "commands")
       return commands.filter((c) => c.title.toLocaleLowerCase().includes(search));
-    return filterSessions(sessions, query)
+    const catalog = projects ? [...projects] : undefined;
+    const folder = (row: SessionSummary) =>
+      catalog ? projectForCwd(row.cwd, catalog)?.name || basename(row.cwd) : undefined;
+    return filterSessions(sessions, query, folder)
       .slice(0, 50)
       .map((s) => ({
         id: s.sessionId,
         title: s.customTitle || s.title || s.preview || s.sessionId,
+        detail: folder(s),
         run: () => onSession(s.sessionId),
       }));
-  }, [view, query, commands, sessions, onSession]);
+  }, [view, query, commands, sessions, projects, onSession]);
   const index = Math.min(selected, options.length - 1);
   React.useLayoutEffect(() => {
     const node = dialog.current!;
@@ -125,7 +137,11 @@ export function WorkbenchCommands({
         aria-autocomplete="list"
         aria-activedescendant={index >= 0 ? listId + "-" + index : undefined}
         placeholder={
-          view === "commands" ? translate("findCommand") : translate("enterConversationTitle")
+          view === "commands"
+            ? translate("findCommand")
+            : projects
+              ? translate("webSearch")
+              : translate("enterConversationTitle")
         }
         value={query}
         onChange={(e) => {
@@ -156,7 +172,12 @@ export function WorkbenchCommands({
             key={option.id}
             onClick={() => choose(option)}
           >
-            {option.title}
+            <span>{option.title}</span>
+            {option.detail && (
+              <small className="quick-project" title={option.detail}>
+                {option.detail}
+              </small>
+            )}
           </button>
         ))}
       </div>

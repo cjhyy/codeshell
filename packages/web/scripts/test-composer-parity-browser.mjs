@@ -398,10 +398,11 @@ try {
   await page.getByRole("button", { name: "移除 pasted.txt", exact: true }).waitFor();
   reports.push("paste-file-attaches");
 
-  // Dropped files become attachments, with a visible drop target meanwhile.
+  // Dropped files over the conversation also use the composer attachment path.
   const composer = page.locator("footer.composer");
   const dragging = () => composer.evaluate((node) => node.classList.contains("composer-dragging"));
-  await composer.evaluate((node) => {
+  const messages = page.locator(".chat .messages");
+  await messages.evaluate((node) => {
     const data = new DataTransfer();
     data.items.add(new File(["owned"], "dropped.txt", { type: "text/plain" }));
     window.__ownedDrop = data;
@@ -410,7 +411,7 @@ try {
     );
   });
   assert.equal(await dragging(), true);
-  await composer.evaluate((node) =>
+  await messages.evaluate((node) =>
     node.dispatchEvent(
       new DragEvent("drop", { dataTransfer: window.__ownedDrop, bubbles: true, cancelable: true }),
     ),

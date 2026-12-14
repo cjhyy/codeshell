@@ -1,3 +1,5 @@
+import { SessionListRow } from "./SessionListRow";
+import { DuskBanner } from "./WorkspaceArt";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -149,37 +151,37 @@ function SessionList({ app, onOpen }: { app: PhoneApp; onOpen: (id?: string) => 
       const unread = app.unreadSessionIds.has(item.id);
       const active = item.id === app.activeSessionId;
       return (
-        <Pressable
-          style={[styles.sessionRow, active && { backgroundColor: colors.panelAlt }]}
+        <SessionListRow
+          title={item.title || t("untitledSession")}
+          avatarKey={item.cwd || item.id}
+          avatarName={projectName(item.cwd, t)}
+          preview={[projectName(item.cwd, t), item.model].filter(Boolean).join(" · ")}
+          time={relativeTime(item.updatedAt, t)}
+          source="codeshell"
+          unread={unread}
+          selected={active}
           disabled={app.status !== "online"}
           onPress={() => onOpen(item.id)}
-        >
-          <View style={ui.row}>
-            {unread ? <View style={[styles.dot, { backgroundColor: colors.accent }]} /> : null}
-            <Text style={[ui.text, { flex: 1, fontWeight: "500" }]} numberOfLines={1}>
-              {item.title || t("untitledSession")}
-            </Text>
-            <Text style={ui.muted}>{relativeTime(item.updatedAt, t)}</Text>
-          </View>
-          <Text style={[ui.muted, { marginTop: 2 }]} numberOfLines={1}>
-            {projectName(item.cwd, t)}
-            {item.model ? ` · ${item.model}` : ""}
-          </Text>
-        </Pressable>
+        />
       );
     },
-    [app.unreadSessionIds, app.activeSessionId, app.status, onOpen],
+    [app.unreadSessionIds, app.activeSessionId, app.status, onOpen, t],
   );
 
   return (
     <View style={{ flex: 1 }}>
-      <Pressable
-        style={[ui.button, { margin: 12 }]}
-        onPress={() => onOpen()}
-        disabled={app.status !== "online"}
-      >
-        <Text style={ui.buttonText}>{t("newChat")}</Text>
-      </Pressable>
+      <View style={{ margin: 16 }}>
+        <DuskBanner>
+          <Pressable
+            accessibilityRole="button"
+            style={[ui.button, { alignSelf: "flex-start" }]}
+            onPress={() => onOpen()}
+            disabled={app.status !== "online"}
+          >
+            <Text style={ui.buttonText}>{t("newChat")}</Text>
+          </Pressable>
+        </DuskBanner>
+      </View>
       <FlatList
         data={app.sessions}
         keyExtractor={(s) => s.id}
@@ -218,18 +220,11 @@ const styles = StyleSheet.create({
     borderBottomColor: colors.border,
   },
   headerAction: { color: colors.accent, fontSize: 15 },
-  dot: { width: 7, height: 7, borderRadius: 4, marginRight: 6 },
   notice: {
     color: colors.err,
     backgroundColor: "#3a1f24",
     paddingHorizontal: 14,
     paddingVertical: 8,
     fontSize: 13,
-  },
-  sessionRow: {
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
   },
 });

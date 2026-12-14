@@ -207,7 +207,7 @@ async function mount(width, theme) {
           turnCount: turns.length,
           model: "fixture-model",
           created: 1000,
-          updated: 1001,
+          updated: Date.now() - 600000,
         })),
       });
     if (isTask || pathname.startsWith("/api/v1/account/web/chat/dialogs/")) {
@@ -328,7 +328,7 @@ try {
     const prefix = `${width}-${theme}`;
     state.accountOffline = true;
     await page.goto(origin);
-    await page.getByRole("heading", { name: /在电脑上做/ }).waitFor();
+    await page.getByRole("heading", { name: /云端与桌面/ }).waitFor();
     assert.equal(await page.getByLabel("用户名", { exact: true }).count(), 0);
     assert.ok(
       !calls.some((call) => call.path.includes("cloud") || call.path.endsWith("/status")),
@@ -338,6 +338,16 @@ try {
     const filing = page.getByRole("link", { name: "沪公网安备31011502408442号", exact: true });
     await filing.locator("img").evaluate((img) => img.decode());
     await shot(page, `${prefix}-00-home`);
+    await page.screenshot({ path: path.join(output, `${prefix}-first-screen.png`) });
+    assert.equal(
+      await page.getByRole("link", { name: /桌面控制/ }).getAttribute("href"),
+      "/app?target=choose",
+    );
+    const preview = page.getByRole("figure", { name: "网页工作台预览" });
+    await preview.getByRole("button", { name: "云端对话" }).click();
+    await preview.getByText("整理季度产品计划").waitFor();
+    await preview.getByRole("button", { name: "桌面控制" }).click();
+    await preview.getByText("检查订单导出权限").waitFor();
     const migration = page.locator("#mac-upgrade");
     await migration.locator("summary").click();
     await migration.getByText(/Apple 芯片选 arm64/).waitFor();
@@ -386,6 +396,11 @@ try {
       "the model connection label fits on one line",
     );
     await shot(page, `${prefix}-workspace-free`);
+    const starter = page.getByRole("button", { name: "制定计划", exact: true });
+    await starter.click();
+    assert.match(await page.getByLabel("任务内容", { exact: true }).inputValue(), /每周计划/);
+    assert.equal(state.dialogsById.size, 0);
+    assert.equal(await starter.count(), 0);
     await page.getByLabel("任务内容", { exact: true }).fill("先问一个普通问题");
     assert.equal(new URL(page.url()).searchParams.has("target"), false);
     await page.getByRole("button", { name: "发送", exact: true }).click();
@@ -409,6 +424,23 @@ try {
       await rail.getByRole("button", { name: label, exact: true }).click();
     }
     await page.getByLabel("任务内容", { exact: true }).fill("保留在聊天里的草稿");
+    if (width > 760) {
+      await page.keyboard.press("Control+f");
+      const find = page.getByRole("search", { name: "在对话中查找" });
+      await find.getByRole("textbox").fill("普通");
+      await find.getByText("1 / 2").waitFor();
+      await page.keyboard.press("Enter");
+      await find.getByText("2 / 2").waitFor();
+      await page.keyboard.press("Shift+Enter");
+      await find.getByText("1 / 2").waitFor();
+      await find.getByRole("textbox").fill(".*");
+      await find.getByText("无匹配").waitFor();
+      await page.keyboard.press("Escape");
+      await find.waitFor({ state: "hidden" });
+      const composer = page.getByLabel("任务内容", { exact: true });
+      assert.equal(await composer.inputValue(), "保留在聊天里的草稿");
+      assert.ok(await composer.evaluate((node) => node === node.ownerDocument.activeElement));
+    }
     for (const label of ["文件", "Skills", "面板"]) {
       await openFromRail(label);
       await page.getByRole("heading", { name: label, exact: true }).waitFor();
@@ -534,7 +566,7 @@ try {
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
     await page.getByLabel("打开账号菜单", { exact: true }).click();
     await page.getByRole("button", { name: "返回官网", exact: true }).click();
-    await page.getByRole("heading", { name: /在电脑上做/ }).waitFor();
+    await page.getByRole("heading", { name: /云端与桌面/ }).waitFor();
     assert.equal(new URL(page.url()).pathname, "/");
     const homepageCalls = calls.length;
     await page
@@ -553,6 +585,11 @@ try {
       .getByRole("link", { name: "进入聊天", exact: true })
       .click();
     await page.getByLabel("任务内容", { exact: true }).waitFor();
+    const recent = page.locator(".cloud-recent").getByRole("button", { name: /先问一个普通问题/ });
+    await recent.waitFor();
+    await shot(page, `${prefix}-recent`);
+    await recent.click();
+    await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
     await page.getByRole("button", { name: "云端项目", exact: true }).click();
     await page.getByLabel("任务内容", { exact: true }).waitFor();

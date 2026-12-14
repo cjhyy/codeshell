@@ -239,7 +239,12 @@ export function SettingsPanel({
                 onSection(entry.id);
               }}
             >
-              <Feather name={entry.icon} size={21} color={entry.tint} />
+              <View style={[ui.row, { justifyContent: "space-between" }]}>
+                <View style={{ padding: 10, borderRadius: 13, backgroundColor: entry.tint + "1c" }}>
+                  <Feather name={entry.icon} size={20} color={entry.tint} />
+                </View>
+                <Feather name="chevron-right" size={16} color={colors.muted} />
+              </View>
               <Text style={[ui.text, { fontWeight: "600" }]}>{entry.title}</Text>
             </Pressable>
           ))}
@@ -755,7 +760,9 @@ const styles = StyleSheet.create({
   tile: {
     flexGrow: 1,
     flexBasis: "45%",
-    minHeight: 100,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    minHeight: 112,
     gap: 15,
     justifyContent: "center",
     padding: 16,

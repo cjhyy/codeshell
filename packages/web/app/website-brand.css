@@ -1,9 +1,9 @@
 :root {
-  --website-brand-paper: #f6f6ef;
-  --website-brand-ink: #242622;
-  --website-brand-muted: #64685f;
-  --website-brand-line: #d8dacf;
-  --website-brand-accent: #ad4d28;
+  --website-brand-paper: #fafbff;
+  --website-brand-ink: #1c2032;
+  --website-brand-muted: #636b81;
+  --website-brand-line: #e3e5ef;
+  --website-brand-accent: #5952db;
 }
 .site-wordmark {
   display: inline-flex;
@@ -28,9 +28,9 @@
   flex: 0 0 31px;
   width: 31px;
   height: 31px;
-  border: 1px solid currentColor;
+  background: var(--accent, var(--website-brand-accent));
   border-radius: 9px;
-  color: var(--accent, var(--website-brand-accent));
+  color: var(--accent-text, white);
 }
 .site-terminal-mark::before,
 .site-terminal-mark::after {
@@ -51,19 +51,29 @@
   background: currentColor;
 }
 .public-site .site-terminal-mark {
-  color: var(--website-brand-accent);
+  background: var(--site-accent);
 }
 @supports (color: light-dark(black, white)) {
+  .public-site,
+  .website-login,
+  .website-settings-shell,
+  .website-destinations,
+  .website-workbench-root,
+  dialog.workbench-dialog {
+    --accent: light-dark(var(--website-brand-accent), #aaa5ff);
+    --accent-text: light-dark(#fff, #17172e);
+    --hover: light-dark(#eff0f7, #282b38);
+  }
   .website-login,
   .website-settings-shell,
   .website-destinations {
-    --bg: light-dark(var(--website-brand-paper), #191b18);
-    --surface: light-dark(#fffefa, #252723);
-    --panel: light-dark(#eeefe6, #20221e);
-    --text: light-dark(var(--website-brand-ink), #eeefe7);
-    --muted: light-dark(var(--website-brand-muted), #b4b8ac);
-    --border: light-dark(var(--website-brand-line), #464940);
-    --subtle: light-dark(#e0e2d7, #363932);
+    --bg: light-dark(var(--website-brand-paper), #171821);
+    --surface: light-dark(#fff, #1c1d26);
+    --panel: light-dark(#f4f5fb, #242531);
+    --text: light-dark(var(--website-brand-ink), #f5f5fe);
+    --muted: light-dark(var(--website-brand-muted), #aeb3ca);
+    --border: light-dark(var(--website-brand-line), #414356);
+    --subtle: light-dark(#eaecf3, #313341);
     color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   }

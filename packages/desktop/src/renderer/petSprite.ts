@@ -113,7 +113,12 @@ export function useActiveThemePack(
     // The initial async load of installed packs (initTheme → refreshInstalledThemes)
     // fires no window event; subscribe so an active *installed* pack's sprites
     // replace the first-frame builtin fallback once the cache populates.
-    const offInstalled = subscribeInstalledThemes(() => bump((n) => n + 1));
+    const offInstalled = subscribeInstalledThemes(() => {
+      reread();
+      bump((n) => n + 1);
+    });
+    // The first cache load may have finished between render and subscription.
+    reread();
     return () => {
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("codeshell:theme-pack-changed", reread);

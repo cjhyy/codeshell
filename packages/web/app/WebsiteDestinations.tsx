@@ -51,6 +51,7 @@ function DestinationIcon({
 
 export function WebsiteDestinations({
   onCloud,
+  onCloudChat,
   accountControl,
   embedded = false,
   onSecurity,
@@ -58,6 +59,7 @@ export function WebsiteDestinations({
   requestedComputer,
 }: {
   onCloud: () => void;
+  onCloudChat?: () => void;
   accountControl: React.ReactNode;
   embedded?: boolean;
   onSecurity?: () => void;
@@ -107,7 +109,9 @@ export function WebsiteDestinations({
         const value = await account.request("/remote-hosts", "GET", undefined, controller.signal);
         const next = parseWebsiteComputers(value, window.location.origin);
         if (!controller.signal.aborted && epoch === generation.current) {
-          const available = next.filter((host) => !host.revoked);
+          const available = next
+            .filter((host) => !host.revoked)
+            .sort((a, b) => Number(b.online) - Number(a.online));
           availableComputers.current = available;
           setComputers(available);
           setDirectoryError("");
@@ -406,10 +410,26 @@ export function WebsiteDestinations({
       >
         {!embedded && <h1 id="destination-heading">选择云端或电脑</h1>}
         {!embedded && <p className="website-muted">在云端开始工作，或连接你已登录的电脑。</p>}
-        {(!embedded || directory.state === "ready") && (
-          <p className="website-hint">
-            连接电脑时，{PASSKEY_EXPLANATION} {securityLink}
-          </p>
+        {embedded && onCloudChat && (
+          <article className="website-destination-card cloud-choice">
+            <span className="website-destination-icon">
+              <DestinationIcon kind="cloud" size={22} />
+            </span>
+            <div>
+              <h2>云端工作区</h2>
+              <p>电脑离线时也能继续对话和任务。</p>
+            </div>
+            <div className="website-computer-card-actions">
+              <button className="website-button" disabled={!!opening} onClick={onCloudChat}>
+                云端对话
+              </button>
+              {cloud.state === "ready" && (
+                <button className="website-button" disabled={!!opening} onClick={onCloud}>
+                  云端项目
+                </button>
+              )}
+            </div>
+          </article>
         )}
         {!embedded && (
           <article className="website-destination-card website-cloud-destination">
@@ -436,9 +456,11 @@ export function WebsiteDestinations({
         {(!embedded || directory.state === "ready") && (
           <div className="website-computers-heading">
             <div>
-              {!embedded && <h2>我的电脑</h2>}
+              <h2>我的电脑</h2>
               <p className="website-muted">
-                在这台电脑的 CodeShell 桌面端登录同一账号，即可在这里看到它。
+                {computers.length
+                  ? `${computers.filter((host) => host.online).length} 台在线 · 共 ${computers.length} 台`
+                  : "在桌面端登录同一账号后，电脑会显示在这里。"}
               </p>
             </div>
             <button
@@ -503,7 +525,7 @@ export function WebsiteDestinations({
                 </div>
                 <div className="website-computer-card-actions">
                   <button
-                    className="website-button"
+                    className={host.online ? "website-button primary" : "website-button"}
                     disabled={!host.online || host.revoked || !!opening || phone.state !== "ready"}
                     aria-label={`连接 ${host.name}`}
                     onClick={() => void openComputer(host)}
@@ -524,6 +546,11 @@ export function WebsiteDestinations({
         )}
         {nativeClaimControl}
         {copyStatus ? <p role="status">{copyStatus}</p> : null}
+        {directory.state === "ready" && (
+          <p className="website-hint">
+            连接电脑时，{PASSKEY_EXPLANATION} {securityLink}
+          </p>
+        )}
         {!embedded && (
           <p className="website-hint">
             连接电脑前，请在桌面端打开“允许远程访问这台电脑”。连接时在当前设备用 Passkey

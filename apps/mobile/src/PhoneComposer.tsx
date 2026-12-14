@@ -47,6 +47,7 @@ export function PhoneComposer({
 }) {
   const { t } = usePhoneLanguage();
   const keyboardVisible = useKeyboardVisible();
+  const [focused, setFocused] = useState(false);
   const [sources, setSources] = useState(false);
   const mounted = useRef(false);
   const busy = useRef(false);
@@ -194,7 +195,7 @@ export function PhoneComposer({
           {error}
         </Text>
       )}
-      <View style={styles.box}>
+      <View style={[ui.composer, focused && { borderColor: colors.accent }]}>
         {attachments && (
           <Pressable
             accessibilityRole="button"
@@ -223,8 +224,17 @@ export function PhoneComposer({
           accessibilityLabel={t("messageInput")}
           editable={editable}
           multiline
-          style={[styles.input, !draft.text && { height: 40 }, !attachments && { marginLeft: 10 }]}
-          onFocus={() => setSources(false)}
+          style={[
+            ui.messageInput,
+            { outlineWidth: 0 },
+            !draft.text && { height: 44 },
+            !attachments && { marginLeft: 10 },
+          ]}
+          onFocus={() => {
+            setSources(false);
+            setFocused(true);
+          }}
+          onBlur={() => setFocused(false)}
           placeholder={canStop ? t("followUp") : placeholder}
           placeholderTextColor={colors.muted}
           value={draft.text}
@@ -239,7 +249,7 @@ export function PhoneComposer({
             accessibilityLabel={t("send")}
             disabled={sendDisabled}
             onPress={onSend}
-            style={[styles.send, sendDisabled && { backgroundColor: colors.panelAlt }]}
+            style={[ui.send, sendDisabled && { backgroundColor: colors.panelAlt }]}
           >
             {draft.sending ? (
               <ActivityIndicator size="small" color={colors.muted} />
@@ -257,7 +267,7 @@ export function PhoneComposer({
             accessibilityRole="button"
             accessibilityLabel={t("stop")}
             onPress={onStop}
-            style={[styles.send, { backgroundColor: colors.chatAccent }]}
+            style={[ui.send, { backgroundColor: colors.chatAccent }]}
           >
             <View style={styles.square} />
           </Pressable>
@@ -268,37 +278,7 @@ export function PhoneComposer({
 }
 const styles = StyleSheet.create({
   container: { paddingHorizontal: 12, paddingTop: 4, gap: 5 },
-  box: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    gap: 3,
-    padding: 4,
-    borderRadius: 24,
-    backgroundColor: colors.panel,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  attach: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
-  input: {
-    flex: 1,
-    minWidth: 0,
-    maxHeight: 140,
-    minHeight: 40,
-    paddingTop: 9,
-    paddingBottom: 9,
-    fontSize: 16,
-    lineHeight: 22,
-    color: colors.text,
-  },
-  send: {
-    width: 36,
-    height: 36,
-    margin: 2,
-    borderRadius: 18,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.accent,
-  },
+  attach: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   square: { width: 12, height: 12, borderRadius: 2, backgroundColor: colors.bg },
   menu: {
     ...ui.row,

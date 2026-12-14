@@ -386,7 +386,7 @@ export function Sidebar({
         tabIndex={0}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
       >
-        <nav className="flex flex-col gap-1 px-2 pb-2 pt-2">
+        <nav className="flex flex-col gap-1 px-3 pb-2 pt-3">
           <div className="[&>button]:rounded-lg [&>button]:px-2 [&>button]:text-[13px]">
             <PetSidebarEntry
               active={
@@ -802,17 +802,17 @@ function SidebarItem({
       variant="ghost"
       size="sm"
       className={cn(
-        "h-8 w-full justify-start gap-2 rounded-lg px-2 text-[13px] font-normal transition-colors",
+        "h-8 w-full justify-start gap-2.5 rounded-lg px-2.5 text-[13px] font-normal transition-colors",
         prominent
-          ? "mb-1 h-9 bg-primary font-medium text-primary-foreground shadow-sm hover:bg-primary/90 hover:text-primary-foreground"
+          ? "cs-sidebar-create mb-1 h-9 bg-primary font-medium text-primary-foreground shadow-sm hover:bg-primary/90 hover:text-primary-foreground"
           : active
             ? "bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary"
-            : "text-muted-foreground hover:bg-accent/70 hover:text-foreground",
+            : "text-foreground/80 hover:bg-accent/70 hover:text-foreground",
       )}
       aria-current={active ? "page" : undefined}
       onClick={onClick}
     >
-      <Icon size={14} />
+      <Icon size={16} />
       <span className="min-w-0 flex-1 truncate text-left">{label}</span>
       {badge !== undefined && badge > 0 && <Badge count={badge} />}
     </Button>
@@ -1072,7 +1072,7 @@ export function ProjectGroup({
       <div
         className={cn(
           "group flex items-center gap-1 rounded-lg px-1 text-[13px] transition-colors",
-          isActiveProject ? "bg-accent/70" : "hover:bg-accent/60",
+          isActiveProject ? "bg-primary/5" : "hover:bg-accent/60",
         )}
         onContextMenu={localRuntime ? onProjectContextMenu : (event) => event.preventDefault()}
       >
@@ -1090,9 +1090,9 @@ export function ProjectGroup({
           }}
         >
           {collapsed ? (
-            <Folder size={14} className="shrink-0 text-muted-foreground" />
+            <Folder size={16} className="shrink-0 fill-primary/10 text-primary/80" />
           ) : (
-            <FolderOpen size={14} className="shrink-0 text-muted-foreground" />
+            <FolderOpen size={16} className="shrink-0 fill-primary/15 text-primary" />
           )}
           <span className="flex-1 truncate text-left font-medium">{projectLabel(project)}</span>
           {project.pinned && (
@@ -1475,7 +1475,7 @@ const SessionRowView = React.memo(
           className={cn(
             "group flex items-center gap-1 rounded-lg px-1 text-[13px] transition-colors",
             isActive
-              ? "bg-primary/10 text-foreground shadow-[inset_2px_0_0_0_hsl(var(--cs-primary))]"
+              ? "bg-primary/10 font-medium text-primary"
               : "text-muted-foreground hover:bg-accent/60",
             s.archived && "opacity-60",
           )}

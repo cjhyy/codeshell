@@ -1,5 +1,8 @@
+import { WorkspaceLandscape } from "./WorkspaceLandscape.js";
 import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import React from "react";
+import { WorkbenchIcon } from "./workbench-icons.js";
+import { ThemeToggle } from "./ThemeToggle.js";
 import { parseAccountSession } from "./account-api.js";
 import "./website-home.css";
 
@@ -69,37 +72,39 @@ export function WebsiteHome() {
           <WebsiteWordmark />
         </a>
         <nav aria-label="官网导航">
-          <a href="#workspace">工作区</a>
+          <a href="#workspace">工作区示例</a>
           <a href="#mobile">手机连接</a>
           <a href="#start">开始使用</a>
           <a href={`${repository}#readme`} target="_blank" rel="noreferrer">
             文档 <span aria-hidden="true">↗</span>
           </a>
         </nav>
-        <a className="public-nav-action" href={signedIn ? "/app" : "/login"}>
-          {signedIn ? "进入聊天" : "登录"}
-          <span aria-hidden="true">↗</span>
-        </a>
+        <div className="public-tools">
+          <ThemeToggle />
+          <a className="public-nav-action" href={signedIn ? "/app" : "/login"}>
+            {signedIn ? "进入聊天" : "登录"}
+            <span aria-hidden="true">↗</span>
+          </a>
+        </div>
       </header>
       <main id="main">
         <section className="public-hero" aria-labelledby="public-title">
           <div className="public-hero-copy">
             <p className="public-eyebrow">
-              <span /> 开源 AI Agent 工作空间
+              <span /> 开源 AI 工作台
             </p>
             <h1 id="public-title">
-              在电脑上做，
+              云端与桌面，
               <br />
-              <em>用手机继续。</em>
+              <em>一个工作台。</em>
             </h1>
             <p className="public-lead">
-              登录后就能聊天。需要执行计算时，切换到云端任务。
-              <br className="public-desktop-break" />
-              要接着处理电脑上的文件，从「我的电脑」连接桌面端。
+              在浏览器里和 AI
+              聊天、运行云端任务，或连接自己的电脑，查看项目进度、处理审批、继续上次的对话。
             </p>
             <div className="public-actions">
-              <a className="public-button primary" href={signedIn ? "/app" : "/signup"}>
-                {signedIn ? "进入聊天" : "使用邀请码注册"}
+              <a className="public-button primary" href="/app">
+                {signedIn ? "进入工作台" : "打开工作台"}
                 <span aria-hidden="true">→</span>
               </a>
               <a
@@ -112,79 +117,34 @@ export function WebsiteHome() {
               </a>
             </div>
           </div>
-          <figure className="public-studio">
-            <img
-              src="/assets/codeshell-studio-1.webp"
-              alt="并排放置的电脑和手机"
-              width={1536}
-              height={1024}
-              fetchPriority="high"
-            />
-            <figcaption>
-              <a href="#mobile">
-                从手机连接电脑 <span aria-hidden="true">↗</span>
-              </a>
-            </figcaption>
-          </figure>
+          <WorkspacePreview />
         </section>
 
-        <section className="public-surfaces" aria-labelledby="surfaces-title">
-          <div className="public-section-heading">
+        <section className="public-surfaces" aria-label="选择工作区">
+          <a href="/app">
+            <WorkbenchIcon name="cloud" />
             <div>
-              <p className="public-eyebrow">使用方式</p>
-              <h2 id="surfaces-title">
-                你的项目，
-                <br />
-                在哪里运行？
-              </h2>
+              <h2>云端工作区</h2>
+              <p>用自己的模型聊天，查看历史任务</p>
             </div>
-            <p>
-              云端项目在浏览器中打开，本地项目留在自己的电脑上。
-              <br />
-              在手机上可以连接已经配对或开启中继的电脑。
-            </p>
-          </div>
-          <div className="public-surface-list">
-            <article>
-              <span>Web</span>
-              <h3>在浏览器里聊天</h3>
-              <p>
-                登录后直接输入消息。普通聊天使用账号的个人模型，需要处理项目文件时再打开云端项目。
-              </p>
-              <a href={signedIn ? "/app" : "/signup"}>
-                {signedIn ? "进入聊天" : "持邀请码注册"} <span aria-hidden="true">→</span>
-              </a>
-            </article>
-            <article>
-              <span>Desktop</span>
-              <h3>把工作带回桌面</h3>
-              <p>
-                围绕本地项目展开工作，使用模型管理、扩展、面板与自动化。按设备系统选择发布版本。
-              </p>
-              <a href={`${repository}/releases`} target="_blank" rel="noreferrer">
-                查看桌面端下载 <span aria-hidden="true">↗</span>
-              </a>
-            </article>
-            <article id="mobile">
-              <span>Mobile</span>
-              <h3>从手机连接自己的电脑</h3>
-              <p>
-                同一 Wi-Fi 下，用 App
-                扫描桌面端「手机遥控」配对码。外出时，用手机浏览器登录同一账号，选择已开启中继的电脑并完成
-                Passkey 验证。
-              </p>
-              <a href="/app?target=choose">打开电脑列表</a>
-            </article>
-            <article>
-              <span>CLI & SDK</span>
-              <h3>融入现有开发流程</h3>
-              <p>在终端交互运行或执行单次任务，也可以通过 SDK 将 Agent 引擎接入自己的产品。</p>
-              <code>npx @cjhyy/code-shell</code>
-              <a href={`${repository}#quick-start`} target="_blank" rel="noreferrer">
-                阅读快速开始 <span aria-hidden="true">↗</span>
-              </a>
-            </article>
-          </div>
+            <WorkbenchIcon name="chevron" />
+          </a>
+          <a href="/app?target=choose">
+            <WorkbenchIcon name="computer" />
+            <div>
+              <h2>桌面控制</h2>
+              <p>选择在线电脑，继续会话和处理审批</p>
+            </div>
+            <WorkbenchIcon name="chevron" />
+          </a>
+          <a href="/app?target=projects">
+            <WorkbenchIcon name="folder" />
+            <div>
+              <h2>云端项目</h2>
+              <p>管理项目文件、模型和技能</p>
+            </div>
+            <WorkbenchIcon name="chevron" />
+          </a>
         </section>
 
         <section id="workspace" className="public-workspace" aria-labelledby="workspace-title">
@@ -296,61 +256,44 @@ export function WebsiteHome() {
           </div>
         </section>
 
-        <section
-          id="capabilities"
-          className="public-capabilities"
-          aria-labelledby="capabilities-title"
-        >
+        <section id="mobile" className="public-capabilities" aria-labelledby="mobile-title">
           <div className="public-capabilities-intro">
-            <p className="public-eyebrow">模型与工具</p>
-            <h2 id="capabilities-title">
-              接入你的模型，
+            <p className="public-eyebrow">手机连接</p>
+            <h2 id="mobile-title">
+              离开电脑，
               <br />
-              选用项目需要的工具。
+              也能接着做。
             </h2>
-            <p>用你需要的模型和工具，构建适合当前任务的工作环境。从简单对话开始，按需扩展。</p>
-            <a
-              className="public-text-link"
-              href={`${repository}#features`}
-              target="_blank"
-              rel="noreferrer"
-            >
-              查看完整能力说明 ↗
+            <p>电脑上的文件和会话仍留在原来的工作区。需要远程使用时，请让电脑保持在线。</p>
+            <a className="public-text-link" href="/app?target=choose">
+              打开电脑列表 →
             </a>
           </div>
           <dl className="public-capability-list">
             <div>
               <dt>
-                <span>01</span>模型由你选择
+                <span>01</span>同一 Wi-Fi 下扫码配对
               </dt>
               <dd>
-                添加服务商、模型名称和 API Key，设置默认对话模型。凭据与设置由当前运行环境管理。
+                在桌面端打开「手机遥控」，生成配对码。用 CodeShell 手机 App
+                扫码，即可进入这台电脑的工作台。
               </dd>
             </div>
             <div>
               <dt>
-                <span>02</span>工具按需接入
+                <span>02</span>外出时用账号连接
               </dt>
               <dd>
-                通过 Skills、MCP
-                与插件扩展能力，使用文件、浏览器和其他工具。执行遵循所在环境的权限设置。
+                在桌面端登录同一账号并开启远程访问。在网页点「切换工作区」，选择在线电脑，用 Passkey
+                验证身份。也可以生成一次性链接，粘贴到手机 App。
               </dd>
             </div>
             <div>
               <dt>
-                <span>03</span>对话之外，还有工作面板
+                <span>03</span>从工作台继续会话
               </dt>
               <dd>
-                在工作台里查看文件、使用面板、回看历史。桌面端还提供终端、浏览器与代码审阅等工作界面。
-              </dd>
-            </div>
-            <div>
-              <dt>
-                <span>04</span>从一次任务，到持续推进
-              </dt>
-              <dd>
-                底层引擎提供任务、子
-                Agent、定时任务与持久目标；桌面端和终端可承接需要多步骤推进的工作。
+                先看「待我处理」里的审批，再打开上次的会话。想开始新任务时，点最近项目旁的加号。
               </dd>
             </div>
           </dl>
@@ -433,6 +376,36 @@ export function WebsiteHome() {
               </p>
             </details>
             <details>
+              <summary>能给项目添加哪些工具？</summary>
+              <p>
+                可以在项目里配置 Skills、MCP
+                和插件，或用面板查看和编辑文件。可用工具取决于工作区和授权。
+                <a
+                  className="public-text-link"
+                  href={`${repository}#features`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  查看能力说明 ↗
+                </a>
+              </p>
+            </details>
+            <details>
+              <summary>如何从终端或 SDK 使用 CodeShell？</summary>
+              <p>
+                在终端运行 <code>npx @cjhyy/code-shell</code>，或阅读{" "}
+                <a
+                  className="public-text-link"
+                  href={`${repository}#quick-start`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  快速开始 ↗
+                </a>
+                ，了解如何在自己的项目里接入 Agent 引擎。
+              </p>
+            </details>
+            <details>
               <summary>可以阅读源码或自行运行吗？</summary>
               <p>
                 可以。CodeShell 采用 MIT 许可证，源码、快速开始和发布版本均在
@@ -448,6 +421,7 @@ export function WebsiteHome() {
             <WebsiteWordmark />
           </a>
           <p>网页聊天、云端任务与个人电脑远程连接。</p>
+          <ThemeToggle className="public-footer-theme" />
         </div>
         <nav aria-label="页脚导航">
           <a href={signedIn ? "/app" : "/login"}>{signedIn ? "进入聊天" : "登录"}</a>
@@ -482,5 +456,65 @@ export function WebsiteHome() {
         </div>
       </footer>
     </div>
+  );
+}
+
+function WorkspacePreview() {
+  const [desktop, setDesktop] = React.useState(true);
+  const rows = desktop
+    ? [
+        ["检查订单导出权限", "等待确认"],
+        ["调整结算页布局", "可继续"],
+        ["汇总本周用户反馈", "可继续"],
+        ["梳理组件使用规范", "可继续"],
+      ]
+    : [
+        ["整理季度产品计划", "12 分钟前"],
+        ["对比两份研究报告", "1 小时前"],
+        ["起草新版本说明", "昨天"],
+      ];
+  return (
+    <figure className="public-studio" aria-label="网页工作台预览">
+      <WorkspaceLandscape />
+      <div className="studio-window">
+        <div className="studio-dock" aria-hidden="true">
+          {(["brand", "home", "search", "chat", "folder", "settings"] as const).map((icon) => (
+            <WorkbenchIcon key={icon} name={icon} />
+          ))}
+        </div>
+        <div className="studio-main">
+          <div className="studio-controls">
+            <strong>CodeShell</strong>
+            <button aria-pressed={!desktop} onClick={() => setDesktop(false)}>
+              云端对话
+            </button>
+            <button aria-pressed={desktop} onClick={() => setDesktop(true)}>
+              桌面控制
+            </button>
+          </div>
+          <div className="studio-content" aria-live="polite">
+            <strong>{desktop ? "会话总览" : "今天想做点什么？"}</strong>
+            {desktop ? (
+              <div className="studio-filter">
+                <WorkbenchIcon name="search" />
+                搜索会话或项目
+              </div>
+            ) : (
+              <div className="studio-draft">
+                把这份访谈记录整理成产品需求
+                <WorkbenchIcon name="send" />
+              </div>
+            )}
+            {rows.map(([title, detail], index) => (
+              <div key={title} className="studio-row" data-pending={desktop && !index}>
+                <WorkbenchIcon name={desktop && !index ? "shield" : "chat"} />
+                {title}
+                <small>{detail}</small>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </figure>
   );
 }

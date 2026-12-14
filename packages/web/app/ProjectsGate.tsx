@@ -3,6 +3,7 @@ import { EnvironmentMenu } from "./EnvironmentMenu.js";
 import React from "react";
 import { api, ApiError } from "./auth.js";
 import { setApiProject, setApiWorkspace } from "./api-context.js";
+import { WorkbenchIcon } from "./workbench-icons.js";
 import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import { WebsiteSetupSteps } from "./WebsiteSetupSteps.js";
 import "./projects.css";
@@ -437,11 +438,11 @@ export function ProjectsGate({
             {firstWorkspace ? (
               <div className="project-first-heading">
                 <span className="project-first-icon" aria-hidden="true">
-                  ＋
+                  <WorkbenchIcon name="folder" />
                 </span>
                 <div>
                   <h2>{onSkipSetup ? "创建云端项目" : "从一个小目标开始"}</h2>
-                  <p>例如整理学习资料、规划一个产品，或完成一项日常任务。</p>
+                  <p>给项目起个名字，创建后就能打开工作台。</p>
                 </div>
               </div>
             ) : null}

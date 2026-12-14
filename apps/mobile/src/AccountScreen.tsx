@@ -1,3 +1,4 @@
+import { Brand, DuskBanner } from "./WorkspaceArt";
 import { ComputerListHeader } from "./ConnectScreen";
 import { usePhoneLanguage } from "./phone-language";
 import Feather from "@expo/vector-icons/Feather";
@@ -491,10 +492,17 @@ export function AccountScreen({
               width: "100%",
               maxWidth: 600,
               alignSelf: "center",
-              padding: directory ? 16 : 24,
+              padding: directory ? 16 : 20,
               gap: 14,
             }}
           >
+            {entry && !session?.authenticated && !managing && (
+              <DuskBanner>
+                <View style={{ minHeight: 100, justifyContent: "center" }}>
+                  <Brand />
+                </View>
+              </DuskBanner>
+            )}
             {directory && !managing && onAddDirect && (
               <ComputerListHeader onBack={back} onAdd={onAddDirect} />
             )}
@@ -513,7 +521,7 @@ export function AccountScreen({
             {(!directory || managing) && (
               <Text
                 accessibilityRole="header"
-                style={{ color: colors.text, fontWeight: "700", fontSize: 28 }}
+                style={{ color: colors.text, fontWeight: "700", fontSize: 25, marginVertical: 6 }}
               >
                 {deletion
                   ? "注销账号"
@@ -825,31 +833,37 @@ export function AccountScreen({
               </>
             ) : (
               <>
-                <TextInput
-                  style={ui.input}
-                  accessibilityLabel="用户名"
-                  placeholder="用户名"
-                  placeholderTextColor={colors.muted}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  autoComplete="username"
-                  value={username}
-                  maxLength={64}
-                  onChangeText={setUsername}
-                />
-                <TextInput
-                  style={ui.input}
-                  accessibilityLabel="密码"
-                  placeholder={register ? "设置密码（至少 12 位）" : "密码"}
-                  placeholderTextColor={colors.muted}
-                  secureTextEntry
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  autoComplete={register ? "new-password" : "current-password"}
-                  value={password}
-                  maxLength={1024}
-                  onChangeText={setPassword}
-                />
+                <View style={loginStyles.field}>
+                  <Feather name="user" color={colors.accent} size={17} />
+                  <TextInput
+                    style={loginStyles.input}
+                    accessibilityLabel="用户名"
+                    placeholder="用户名"
+                    placeholderTextColor={colors.muted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    autoComplete="username"
+                    value={username}
+                    maxLength={64}
+                    onChangeText={setUsername}
+                  />
+                </View>
+                <View style={loginStyles.field}>
+                  <Feather name="lock" color={colors.accent} size={17} />
+                  <TextInput
+                    style={loginStyles.input}
+                    accessibilityLabel="密码"
+                    placeholder={register ? "设置密码（至少 12 位）" : "密码"}
+                    placeholderTextColor={colors.muted}
+                    secureTextEntry
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    autoComplete={register ? "new-password" : "current-password"}
+                    value={password}
+                    maxLength={1024}
+                    onChangeText={setPassword}
+                  />
+                </View>
                 {register && policy?.invitation && (
                   <TextInput
                     style={ui.input}
@@ -899,10 +913,11 @@ export function AccountScreen({
             {entry && !session?.authenticated && (
               <Pressable
                 accessibilityRole="button"
-                style={ui.ghostButton}
+                style={[ui.ghostButton, ui.row, { gap: 8 }]}
                 disabled={busy}
                 onPress={onGuest}
               >
+                <Feather name="maximize" size={17} color={colors.accent} />
                 <Text style={ui.ghostText}>{t("skipLogin")}</Text>
               </Pressable>
             )}
@@ -911,7 +926,7 @@ export function AccountScreen({
                 accessibilityRole="button"
                 accessibilityLabel={t("demoStart")}
                 onPress={onDemo}
-                style={[ui.ghostButton, ui.row, { justifyContent: "center", gap: 6 }]}
+                style={[ui.row, { minHeight: 44, justifyContent: "center", gap: 6 }]}
               >
                 <Feather name="play-circle" size={16} color={colors.muted} />
                 <Text style={ui.muted}>{t("demoStart")}</Text>
@@ -929,3 +944,16 @@ export function AccountScreen({
     </View>
   );
 }
+
+const loginStyles = StyleSheet.create({
+  field: {
+    ...ui.row,
+    minHeight: 48,
+    paddingLeft: 14,
+    backgroundColor: colors.panel,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  input: { flex: 1, minHeight: 46, paddingHorizontal: 10, color: colors.text, fontSize: 16 },
+});

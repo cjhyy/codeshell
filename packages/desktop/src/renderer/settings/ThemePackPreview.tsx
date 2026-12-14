@@ -23,12 +23,12 @@ function PreviewMode({
 }) {
   const colors = pack.colors[mode];
   const basePalette: ThemeVars = {
-    "--cs-background": mode === "light" ? "240 20% 99%" : "240 9% 5.5%",
-    "--cs-muted": mode === "light" ? "240 6% 95.5%" : "240 4% 15%",
-    "--cs-card": mode === "light" ? "0 0% 100%" : "240 7% 8.5%",
+    "--cs-background": mode === "light" ? "0 0% 100%" : "234 18% 11%",
+    "--cs-muted": mode === "light" ? "232 40% 91%" : "231 19% 21%",
+    "--cs-card": mode === "light" ? "0 0% 100%" : "234 18% 14%",
     ...colors,
   };
-  const foreground = colors["--cs-foreground"] ?? (mode === "light" ? "240 6% 18%" : "0 0% 92%");
+  const foreground = colors["--cs-foreground"] ?? (mode === "light" ? "231 28% 15%" : "0 0% 92%");
   const accent = colors["--cs-primary"] ?? pack.swatch;
   const surface = (name: ThemeSurfaceName) => {
     const resolved = resolveThemeSurface(pack, name, mode, basePalette);

@@ -156,3 +156,94 @@
   color: var(--muted);
   font-size: 13px;
 }
+
+.workbench-dialog .website-destination-card.cloud-choice {
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
+  border-radius: 14px;
+  padding: 16px;
+  margin-bottom: 22px;
+}
+.cloud-choice .website-destination-icon {
+  color: var(--accent);
+}
+.website-computer-online::before {
+  content: "";
+  display: inline-block;
+  margin-right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.website-destinations .website-hint {
+  font-size: 12px;
+  margin: 18px 0 0;
+}
+.website-computer-entry-actions input {
+  min-width: 0;
+  flex: 1 1 100%;
+}
+@media (max-width: 600px) {
+  .website-destinations .website-button {
+    min-height: 44px;
+  }
+  .website-computer-card-actions > .website-button {
+    padding-inline: 8px;
+  }
+}
+@media (min-width: 860px) {
+  dialog.workbench-dialog:has(.cloud-choice) {
+    width: min(920px, calc(100vw - 52px));
+  }
+  .workbench-dialog .website-destinations-content:has(.cloud-choice) {
+    display: grid;
+    grid-template-columns: 30% minmax(0, 1fr);
+    column-gap: 30px;
+    max-width: none;
+  }
+  .workbench-dialog .website-destinations-content:has(.cloud-choice) > * {
+    grid-column: 2;
+    min-width: 0;
+  }
+  .workbench-dialog .website-destinations-content .website-destination-card.cloud-choice {
+    grid-column: 1;
+    grid-row: 1/8;
+    flex-direction: column;
+    align-items: flex-start;
+    background: linear-gradient(155deg, #353263, #242442);
+    color: white;
+    min-height: 306px;
+    padding: 24px;
+    gap: 24px;
+    margin: 0;
+  }
+  .workbench-dialog .cloud-choice .website-destination-icon {
+    background: #ffffff16;
+    color: #bfbcff;
+    width: 44px;
+    height: 44px;
+  }
+  .workbench-dialog .cloud-choice p {
+    color: #d5d5ee;
+    line-height: 1.8;
+  }
+  .workbench-dialog .cloud-choice .website-computer-card-actions {
+    width: 100%;
+    flex-direction: column;
+  }
+  .workbench-dialog .cloud-choice .website-button {
+    border: 1px solid #ffffff36;
+    background: none;
+    color: white;
+    justify-content: center;
+    min-height: 37px;
+  }
+  .workbench-dialog .cloud-choice .website-button:first-child {
+    background: #fff;
+    color: #292950;
+  }
+  .workbench-dialog .cloud-choice .website-button:hover {
+    border-color: #bfbcff;
+  }
+}

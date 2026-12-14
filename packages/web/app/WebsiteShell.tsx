@@ -742,6 +742,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
     <EnvironmentApiContext.Provider value="/api/v1/cloud-browser/environment">
       {publicWebsite && (!cloudSelected || (settings && !cloudSession)) ? (
         <div
+          hidden={computersOpen && !chatMounted}
           inert={computersOpen || settings ? true : undefined}
           className="website-workbench-root"
         >
@@ -886,11 +887,22 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
         </main>
       ) : null}
       {computersOpen && !settings && (
-        <WebsiteDialog title="我的电脑" onDismiss={closeComputers}>
+        <WebsiteDialog
+          title={computerTarget === undefined ? "切换工作区" : "我的电脑"}
+          onDismiss={closeComputers}
+        >
           <WebsiteDestinations
             key={identity}
             embedded
-            onCloud={() => selectDestination("cloud")}
+            onCloudChat={() => {
+              if (!cloudSelected && !taskMode) closeComputers();
+              else leaveWorkspace(() => selectDestination("chat"));
+            }}
+            onCloud={
+              cloudSelected
+                ? closeComputers
+                : () => leaveWorkspace(() => selectDestination("cloud"))
+            }
             accountControl={null}
             requestedComputer={computerTarget}
             onSecurity={() => go({ kind: "account", section: "security" })}

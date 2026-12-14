@@ -1,3 +1,4 @@
+import { Brand } from "./WorkspaceArt";
 import { ChatImage } from "./ChatImage";
 import type { PhoneMessageKey } from "./phone-messages";
 import { usePhoneLanguage } from "./phone-language";
@@ -513,7 +514,13 @@ export const ChatItemView = memo(function ChatItemView({
       }
       return (
         <View style={styles.block}>
-          {item.agentId ? <Text style={styles.agentTag}>{t("subtask")}</Text> : null}
+          {item.agentId ? (
+            <Text style={styles.agentTag}>{t("subtask")}</Text>
+          ) : (
+            <View style={{ marginBottom: 8 }}>
+              <Brand compact />
+            </View>
+          )}
           {item.reasoning || item.reasoningDetailRef ? (
             <CollapsedText
               reasoning
@@ -568,8 +575,9 @@ const styles = StyleSheet.create({
   userWrap: { alignItems: "flex-end", paddingHorizontal: 14, paddingVertical: 8 },
   userBubble: {
     backgroundColor: colors.userBubble,
-    borderRadius: 20,
-    paddingHorizontal: 14,
+    borderRadius: 18,
+    borderBottomRightRadius: 6,
+    paddingHorizontal: 15,
     paddingVertical: 10,
     maxWidth: "85%",
     gap: 6,

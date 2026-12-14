@@ -71,6 +71,60 @@ const messages = {
     "当前对话暂时无法接收任务，请稍后重新发送。",
     "This conversation cannot receive a task right now. Try again in a moment.",
   ],
+  switchWorkspace: ["切换工作区", "Switch workspace"],
+  cloudWorkspace: ["云端工作区", "Cloud workspace"],
+  workspaceHome: ["工作台", "Home"],
+  allSessions: ["全部会话", "All sessions"],
+  sessionInspector: ["会话详情", "Session details"],
+  messageOutline: ["对话目录", "Conversation outline"],
+  webModel: ["模型", "Model"],
+  webTools: ["会话操作与 CLI", "Session and CLI actions"],
+  webProject: ["所属项目", "Project"],
+  webUpdated: ["最近活动", "Last activity"],
+  webStatus: ["状态", "Status"],
+  webOverview: ["会话总览", "Sessions"],
+  findInChat: ["在对话中查找", "Find in conversation"],
+  findVisibleMessages: ["查找已显示的消息", "Find in displayed messages"],
+  noTextMatch: ["无匹配", "No matches"],
+  previousMatch: ["上一个匹配项", "Previous match"],
+  nextMatch: ["下一个匹配项", "Next match"],
+  dropInChat: ["松开以添加附件", "Drop files to attach"],
+  webSearch: ["搜索会话或项目", "Search sessions or projects"],
+  webNext: ["下一页", "Next page"],
+  webPrev: ["上一页", "Previous page"],
+  webSort: ["按时间排序", "Sort by activity"],
+  webNoMatch: ["没有符合条件的会话。", "No matching sessions."],
+  webReset: ["清除筛选", "Reset filters"],
+  webActive: ["可继续", "Available"],
+  webOpen: ["打开会话", "Open conversation"],
+  webPreview: ["最近消息", "Last message"],
+  webRemote: ["桌面控制", "Remote desktop"],
+  webMore: ["读取更早的会话", "Load older sessions"],
+  webPending: ["查看审批", "Review request"],
+  webThread: ["会话名称", "Conversation"],
+  webEntry: ["打开 {name}", "Open {name}"],
+  webAssistant: ["消息", "Message"],
+  needsAttention: ["待我处理", "Needs attention"],
+  continueSession: ["继续会话", "Resume conversation"],
+  recentProjects: ["最近项目", "Recent projects"],
+  allProjects: ["全部项目", "All projects"],
+  noProjectsYet: ["这台电脑还没有项目。", "No projects on this computer yet."],
+  unnamedSession: ["未命名会话", "Untitled conversation"],
+  planStarter: ["制定计划", "Plan"],
+  planDraft: [
+    "帮我把下面的目标拆成每周计划，列出今天就能开始的第一步。",
+    "Break this goal into a weekly plan and suggest a first step for today.",
+  ],
+  outlineStarter: ["整理笔记", "Organize notes"],
+  outlineDraft: [
+    "请整理以下笔记，分别列出关键结论、待办事项和需要确认的问题。",
+    "Organize these notes into conclusions, action items, and open questions.",
+  ],
+  compareStarter: ["比较方案", "Compare options"],
+  compareDraft: [
+    "从成本、时间和风险三个角度比较以下方案，给出建议和理由。",
+    "Compare these options by cost, time and risk. Explain your recommendation.",
+  ],
   cloud: ["云端", "Cloud"],
   desktop: ["桌面", "Desktop"],
   server: ["服务端", "Server"],
@@ -478,4 +532,29 @@ export function useWorkbenchLanguage() {
     [language],
   );
   return { language, translate };
+}
+
+export function sessionStatusLabel(
+  status: string,
+  translate: WorkbenchText = currentWorkbenchText,
+): string {
+  switch (status) {
+    case "running":
+      return translate("running");
+    case "waiting":
+    case "waiting_approval":
+      return translate("waitingApproval");
+    case "completed":
+      return translate("complete");
+    case "cancelled":
+    case "canceled":
+      return translate("stopped");
+    case "failed":
+    case "error":
+      return translate("failed");
+    case "idle":
+      return translate("canContinue");
+    default:
+      return translate("conversation");
+  }
 }

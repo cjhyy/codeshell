@@ -79,7 +79,7 @@ export function PanelTabStrip({
             className={cn(
               "group flex h-8 min-w-0 shrink-0 items-center rounded-lg border transition-colors",
               active
-                ? "border-border/80 bg-background text-foreground shadow-sm"
+                ? "border-primary/15 bg-primary/10 font-medium text-primary"
                 : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground",
             )}
           >

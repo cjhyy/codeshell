@@ -1,3 +1,4 @@
+import { DuskBanner } from "./WorkspaceArt";
 import { usePhoneLanguage } from "./phone-language";
 import { EdgeBack } from "./EdgeBack";
 import Feather from "@expo/vector-icons/Feather";
@@ -150,21 +151,23 @@ export function ConnectScreen({
         automaticallyAdjustKeyboardInsets
         contentContainerStyle={styles.container}
       >
-        <View style={styles.heading}>
-          <Text accessibilityRole="header" style={styles.title}>
-            {current ? t("changeHost") : t("myComputer")}
-          </Text>
-          {onBack && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("closePicker")}
-              onPress={onBack}
-              style={styles.close}
-            >
-              <Feather name="x" size={21} color={colors.text} />
-            </Pressable>
-          )}
-        </View>
+        <DuskBanner>
+          <View style={styles.heading}>
+            <Text accessibilityRole="header" style={[styles.title, { flex: 1 }]}>
+              {current ? t("changeHost") : t("myComputer")}
+            </Text>
+            {onBack && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("closePicker")}
+                onPress={onBack}
+                style={styles.close}
+              >
+                <Feather name="x" size={21} color={colors.text} />
+              </Pressable>
+            )}
+          </View>
+        </DuskBanner>
         <DirectComputers
           onForget={onForget}
           current={current}
@@ -494,7 +497,7 @@ function Choice({
         <Feather
           name={icon}
           size={featured ? 24 : 19}
-          color={featured ? colors.accentText : colors.text}
+          color={featured ? colors.accentText : colors.accent}
         />
       </View>
       <View style={{ flex: 1, gap: 4 }}>
@@ -534,7 +537,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginBottom: 6,
   },
-  title: { color: colors.text, fontSize: 30, fontWeight: "700" },
+  title: { color: colors.text, fontSize: 26, fontWeight: "700" },
   close: {
     width: 44,
     height: 44,
@@ -573,11 +576,11 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 12,
-    backgroundColor: colors.panelAlt,
+    backgroundColor: colors.userBubble,
     alignItems: "center",
     justifyContent: "center",
   },
-  featured: { width: 46, height: 46, borderRadius: 14, backgroundColor: colors.accent },
+  featured: { width: 46, height: 46, borderRadius: 14, backgroundColor: colors.primary },
   rowTitle: { color: colors.text, fontSize: 16, fontWeight: "600" },
   detail: { color: colors.muted, fontSize: 13, lineHeight: 19 },
   form: { gap: 10, paddingHorizontal: 16, paddingBottom: 16 },

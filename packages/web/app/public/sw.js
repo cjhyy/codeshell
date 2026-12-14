@@ -3,7 +3,7 @@
 // pages, chat data, API responses, uploads, or WebSocket credentials.
 const BASE = new URL("./", self.location.href ?? `${self.location.origin}/sw.js`).pathname;
 const CACHE_PREFIX = `codeshell-public-${encodeURIComponent(BASE)}-`;
-const STATIC_CACHE = `${CACHE_PREFIX}v2`;
+const STATIC_CACHE = `${CACHE_PREFIX}v3`;
 const PUBLIC_FILES = ["offline.html", "icon.svg", "manifest.webmanifest"].map(
   (file) => BASE + file,
 );

@@ -8,7 +8,7 @@ export interface WorkbenchFileLocation {
   reveal?: boolean;
 }
 export interface WorkbenchLocation {
-  view: ReturnType<typeof parseWorkbenchLocation>["view"] | "panel";
+  view: ReturnType<typeof parseWorkbenchLocation>["view"] | "panel" | "home";
   section?: WorkspaceSettingsSection;
   panel?: ManagedPanel;
   preview?: string;
@@ -18,10 +18,13 @@ export interface WorkbenchLocation {
 }
 const marker = "codeshellWorkbench";
 const chat: WorkbenchLocation = { view: "chat" };
-const initialLocation = (): WorkbenchLocation =>
-  typeof window !== "undefined" && window.location?.href
-    ? parseWorkbenchLocation(new URL(window.location.href))
-    : chat;
+function initialLocation(desktopHome: boolean): WorkbenchLocation {
+  if (typeof window === "undefined" || !window.location?.href) return chat;
+  const url = new URL(window.location.href);
+  if (desktopHome && !url.searchParams.has("view") && !url.searchParams.has("session"))
+    return { view: "home" };
+  return parseWorkbenchLocation(url);
+}
 
 interface PublicSelection {
   projectId: string | null;
@@ -79,7 +82,11 @@ const keepsPanel = (from: WorkbenchLocation, to: WorkbenchLocation) =>
   from.panel.revision === to.panel.revision;
 
 /** History holds opaque entry IDs only. Panel grants and file data stay in this mounted scope. */
-export function useWorkbenchNavigation(workspace: string, selection?: PublicSelection) {
+export function useWorkbenchNavigation(
+  workspace: string,
+  selection?: PublicSelection,
+  desktopHome = false,
+) {
   // A reload/remount must not mistake a previous instance's indexes for its own.
   // This is a navigation marker, not an authorization token (plain HTTP Hub is supported).
   const [mountId] = React.useState(
@@ -91,7 +98,7 @@ export function useWorkbenchNavigation(workspace: string, selection?: PublicSele
     typeof window !== "undefined" ? window.location?.pathname : undefined,
   );
   const epoch = React.useRef(0);
-  const [route, setRoute] = React.useState(initialLocation);
+  const [route, setRoute] = React.useState(() => initialLocation(desktopHome));
   const [dirty, setDirty] = React.useState(false);
   const [pending, setPending] = React.useState<(() => void) | null>(null);
   const current = React.useRef({ workspace, route, dirty, selection });
@@ -105,39 +112,43 @@ export function useWorkbenchNavigation(workspace: string, selection?: PublicSele
     entries: Map<number, WorkbenchLocation>;
   } | null>(null);
 
-  const write = React.useCallback((next: WorkbenchLocation, replace = false, force = false) => {
-    const state = history.current;
-    if (!state || state.workspace !== current.current.workspace) return;
-    if (!replace && !force && identity(next) === identity(current.current.route)) return;
-    if (!replace) {
-      for (const key of state.entries.keys()) if (key > state.index) state.entries.delete(key);
-      state.index++;
-    }
-    state.entries.set(state.index, next);
-    // Old entries can still return to their safe URL-level page, never stale capabilities.
-    if (state.entries.size > 100) state.entries.delete(Math.min(...state.entries.keys()));
-    const url = new URL(window.location.href);
-    // Views never select a project or conversation. Their URL must describe the
-    // authority and activeId already held by ProjectsGate/useHubController.
-    const selected = current.current.selection;
-    if (selected) {
-      if (selected.projectId) url.searchParams.set("project", selected.projectId);
-      else url.searchParams.delete("project");
-      url.searchParams.set("session", selected.sessionId);
-    }
-    if (next.view === "chat") url.searchParams.delete("view");
-    else url.searchParams.set("view", next.view === "panel" ? "panels" : next.view);
-    if (next.view === "settings" && next.section && next.section !== "overview")
-      url.searchParams.set("section", next.section);
-    else url.searchParams.delete("section");
-    window.history[replace ? "replaceState" : "pushState"](
-      { ...window.history.state, [marker]: { owner: state.owner, index: state.index } },
-      "",
-      url.pathname + url.search + url.hash,
-    );
-    current.current.route = next;
-    setRoute(next);
-  }, []);
+  const write = React.useCallback(
+    (next: WorkbenchLocation, replace = false, force = false) => {
+      const state = history.current;
+      if (!state || state.workspace !== current.current.workspace) return;
+      if (!replace && !force && identity(next) === identity(current.current.route)) return;
+      if (!replace) {
+        for (const key of state.entries.keys()) if (key > state.index) state.entries.delete(key);
+        state.index++;
+      }
+      state.entries.set(state.index, next);
+      // Old entries can still return to their safe URL-level page, never stale capabilities.
+      if (state.entries.size > 100) state.entries.delete(Math.min(...state.entries.keys()));
+      const url = new URL(window.location.href);
+      // Views never select a project or conversation. Their URL must describe the
+      // authority and activeId already held by ProjectsGate/useHubController.
+      const selected = current.current.selection;
+      if (selected) {
+        if (selected.projectId) url.searchParams.set("project", selected.projectId);
+        else url.searchParams.delete("project");
+        url.searchParams.set("session", selected.sessionId);
+      }
+      if (next.view === "home" || (next.view === "chat" && !desktopHome))
+        url.searchParams.delete("view");
+      else url.searchParams.set("view", next.view === "panel" ? "panels" : next.view);
+      if (next.view === "settings" && next.section && next.section !== "overview")
+        url.searchParams.set("section", next.section);
+      else url.searchParams.delete("section");
+      window.history[replace ? "replaceState" : "pushState"](
+        { ...window.history.state, [marker]: { owner: state.owner, index: state.index } },
+        "",
+        url.pathname + url.search + url.hash,
+      );
+      current.current.route = next;
+      setRoute(next);
+    },
+    [desktopHome],
+  );
   React.useLayoutEffect(() => {
     if (history.current) retiredOwners.current.add(history.current.owner);
     const next = history.current
@@ -186,19 +197,19 @@ export function useWorkbenchNavigation(workspace: string, selection?: PublicSele
           // A prior Workbench mount is not the outer router. Its opaque Panel
           // and file entities are gone; only its public page/section can be used.
           // Restore the current selection before asking whether to leave it.
-          const next = initialLocation();
+          const next = initialLocation(desktopHome);
           write(current.current.route, true);
           guard(() => write(next, true));
           return;
         }
         // An unowned entry belongs to the outer router/browser. Never push a trap entry.
         setPending(null);
-        current.current.route = initialLocation();
+        current.current.route = initialLocation(desktopHome);
         setRoute(current.current.route);
         return;
       }
       const target = destination.index as number;
-      const next = state.entries.get(target) ?? initialLocation();
+      const next = state.entries.get(target) ?? initialLocation(desktopHome);
       if (target === state.index) {
         // A restored old-owner entry can share this marker with another native
         // entry. Keep the view, but never restore an older public selection.
@@ -225,7 +236,7 @@ export function useWorkbenchNavigation(workspace: string, selection?: PublicSele
     };
     window.addEventListener("popstate", pop);
     return () => window.removeEventListener("popstate", pop);
-  }, [guard, write]);
+  }, [desktopHome, guard, write]);
   const navigate = React.useCallback(
     (next: WorkbenchLocation) =>
       keepsPanel(current.current.route, next) ? write(next) : guard(() => write(next)),

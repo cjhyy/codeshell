@@ -120,6 +120,18 @@ function wallpaperVars(pack: ThemePack, mode: "light" | "dark"): Record<string, 
 /** Emit every slot on every apply so switching packs cannot retain decoration. */
 function decorationVars(pack: ThemePack, mode: "light" | "dark"): Record<string, string> {
   const vars = wallpaperVars(pack, mode);
+  // Let a skin own the new-chat background, including an intentionally blank surface.
+  // Plain built-in accent packs tint the default landscape with their own primary.
+  if (
+    pack.source === "installed" ||
+    pack.wallpaper ||
+    pack.surfaces?.window ||
+    pack.surfaces?.chat
+  ) {
+    vars["--cs-welcome-art"] = "none";
+    vars["--cs-welcome-background"] = "transparent";
+    vars["--cs-welcome-width"] = "100%";
+  }
   for (const name of THEME_SURFACE_NAMES) {
     const surface = resolveThemeSurface(pack, name, mode);
     const prefix = `--cs-surface-${name}`;
