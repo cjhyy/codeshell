@@ -97,7 +97,7 @@ const server = createServer((request, response) => {
   if (url.pathname === "/") {
     response.writeHead(200, { "Content-Type": "text/html" });
     return response.end(
-      `<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" media="(prefers-color-scheme: light)" content="#fcfcfd"><meta name="theme-color" media="(prefers-color-scheme: dark)" content="#151517"><style>${styles}</style><div id="root"></div><script>${scripts}</script></html>`,
+      `<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafbff"><meta name="theme-color" media="(prefers-color-scheme: dark)" content="#171821"><style>${styles}</style><div id="root"></div><script>${scripts}</script></html>`,
     );
   }
   if (url.pathname === "/api/v1/environment") return json({}, 404);
@@ -247,7 +247,7 @@ try {
         [...document.querySelectorAll('meta[name="theme-color"]')].map((meta) => meta.content),
       )
       .then((values) => values.join()),
-    "#151517,#151517",
+    "#171821,#171821",
   );
   await page.reload();
   await page.getByText("Owned paragraph 24", { exact: true }).waitFor();

@@ -389,17 +389,17 @@ export async function runServiceWorkerBrowser(args = process.argv.slice(2)) {
         }
         window.registerProductionWorker("/");
       },
-      { rootOld: cacheName("/", "v0"), mobileOld: cacheName("/mobile/", "v0") },
+      { rootOld: cacheName("/", "v2"), mobileOld: cacheName("/mobile/", "v2") },
     );
     await controlled("/");
     let snapshot = await cacheSnapshot();
     assert.deepEqual(
-      snapshot[cacheName("/", "v2")].sort(),
+      snapshot[cacheName("/", "v3")].sort(),
       ["/offline.html", "/icon.svg", "/manifest.webmanifest"].sort(),
     );
-    assert.equal(snapshot[cacheName("/", "v0")], undefined);
+    assert.equal(snapshot[cacheName("/", "v2")], undefined);
     assert.equal(snapshot["codeshell-public-v1"], undefined);
-    assert.ok(snapshot[cacheName("/mobile/", "v0")]);
+    assert.ok(snapshot[cacheName("/mobile/", "v2")]);
     assert.ok(snapshot["unrelated-owned-cache"]);
     report.cases.push(
       "root installation caches only three public assets and cleans only own legacy caches",
@@ -428,11 +428,11 @@ export async function runServiceWorkerBrowser(args = process.argv.slice(2)) {
     await controlled("/mobile/");
     snapshot = await cacheSnapshot();
     assert.deepEqual(
-      snapshot[cacheName("/mobile/", "v2")].sort(),
+      snapshot[cacheName("/mobile/", "v3")].sort(),
       ["/mobile/offline.html", "/mobile/icon.svg", "/mobile/manifest.webmanifest"].sort(),
     );
-    assert.equal(snapshot[cacheName("/mobile/", "v0")], undefined);
-    assert.ok(snapshot[cacheName("/", "v2")]);
+    assert.equal(snapshot[cacheName("/mobile/", "v2")], undefined);
+    assert.ok(snapshot[cacheName("/", "v3")]);
     assert.ok(snapshot["unrelated-owned-cache"]);
     report.cases.push("mobile installation owns its cache and preserves root and unrelated caches");
 
