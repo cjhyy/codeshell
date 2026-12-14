@@ -101,22 +101,15 @@ export function createOwnedRooms(
       return new ClaudeSessionRoomAgent(
         room,
         options.claudeRoomLaunch,
-        {
-          ...claudeProcessOwner(
-            processDirectory,
-            {
-              id: room.id,
-              currentId: () => currentRoom().claudeSessionId,
-            },
-            { launch },
-          ),
-          bindSession(sessionId) {
-            const target = currentRoom();
-            if (target.claudeSessionId && target.claudeSessionId !== sessionId)
-              throw new RoomStateChangedError();
-            manager.setRoomSessionId(room.id, sessionId);
+        // A first confirmed session id is saved by the room with its accepted input.
+        claudeProcessOwner(
+          processDirectory,
+          {
+            id: room.id,
+            currentId: () => currentRoom().claudeSessionId,
           },
-        },
+          { launch },
+        ),
         approvals,
         onEvent,
       );

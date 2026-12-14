@@ -65,11 +65,12 @@ interface PendingPrompt {
 }
 type BackgroundTasks = Extract<StreamEvent, { type: "runtime_background_tasks" }>;
 
-/** The room's process ownership, supplied by the Host composition. */
-export interface ClaudeRoomProcess extends ClaudeProcessOwner {
-  /** Record a Claude session id first confirmed by this room's provider. */
-  bindSession(sessionId: string): void;
-}
+/**
+ * The room's process ownership, supplied by the Host composition. A session id
+ * first confirmed by this room's provider is recorded through the turn context
+ * (`RoomTurnContext.confirmThread`), together with the input it accepted.
+ */
+export type ClaudeRoomProcess = ClaudeProcessOwner;
 
 const MAX_PENDING_PROMPTS = 16;
 const SUMMARY_KEYS = ["command", "file_path", "path", "url", "pattern", "query"];
@@ -182,14 +183,35 @@ export class ClaudeSessionRoomAgent implements RoomAgent {
       await context.authorize();
       this.lease?.assertCurrent();
       writer.assertAvailable();
-      context.handoff(session.runtimeSessionId);
+      const resumed = session.runtimeSessionId;
+      context.handoff(resumed);
       handedOff = true;
       const output = sessionRoomOutput(context, claudeRoomToolResult);
       let decide!: (delivery: RoomTurnDelivery) => void;
       const decided = new Promise<RoomTurnDelivery>((resolve) => (decide = resolve));
       let decision: RoomTurnDelivery | undefined;
+      let confirmedThread = resumed !== undefined;
+      /**
+       * A new room's native id, once its writer claimed it and the provider
+       * accepted this input. The Host saves it with the accepted receipt, so a
+       * room closed while the process still runs (for example waiting on
+       * background work) resumes the same native conversation.
+       */
+      const confirmThread = (): boolean => {
+        const confirmed = session.runtimeSessionId;
+        if (confirmedThread || !confirmed || this.active !== context) return true;
+        try {
+          context.confirmThread(confirmed);
+          confirmedThread = true;
+          return true;
+        } catch {
+          return false;
+        }
+      };
       const settle = (delivery: RoomTurnDelivery) => {
         if (decision) return;
+        // An identity the room refuses makes this input's session unknown.
+        if (delivery === "accepted" && !confirmThread()) delivery = "unknown";
         decision = delivery;
         if (delivery === "accepted" && this.active === context) this.acceptedTurn = context;
         decide(delivery);
@@ -209,6 +231,8 @@ export class ClaudeSessionRoomAgent implements RoomAgent {
               (event.type === "turn_complete" && event.reason === "completed")
             )
               settle("accepted");
+            // The provider may confirm its id after the request started.
+            else if (decision === "accepted" && !confirmThread()) this.stop();
             if (event.type === "text_delta" && !event.agentId && event.text) hasReply = true;
             if (
               event.type === "runtime_background_tasks" &&
@@ -239,19 +263,7 @@ export class ClaudeSessionRoomAgent implements RoomAgent {
         if (failure instanceof UnknownExternalRuntimeDelivery)
           output.observe({ type: "error", error: failure.message });
         const incomplete = output.finish();
-        const confirmed = session.runtimeSessionId;
-        if (decision === "accepted" && confirmed && !this.room.claudeSessionId) {
-          // Allow the accepted receipt to commit before changing the room identity.
-          queueMicrotask(() => {
-            try {
-              if (this.running && this.writer === writer && !this.active && !context.signal.aborted)
-                this.ownership.bindSession(confirmed);
-            } catch {
-              this.stop();
-            }
-          });
-        }
-        if (incomplete || (this.room.claudeSessionId && confirmed !== this.room.claudeSessionId))
+        if (incomplete || (resumed !== undefined && session.runtimeSessionId !== resumed))
           this.stop();
       };
       void turn.done.then(finish, finish).catch(() => this.stop());

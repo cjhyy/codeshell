@@ -51,6 +51,7 @@ async function launchOptions(
     signal: new AbortController().signal,
     authorize: async () => {},
     handoff: () => {},
+    confirmThread: () => {},
     emit: () => {},
   };
   await agent
