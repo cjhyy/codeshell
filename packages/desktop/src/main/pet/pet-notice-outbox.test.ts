@@ -318,7 +318,13 @@ describe("owner notices through the gateway outbox", () => {
       generation: 1,
       observedAt: env.clock,
     });
-    await settle(() => current!.outbox.revoked.length > 0);
+    // The router withdraws the outbox copy first and records "revoked" after that
+    // resolves, so wait for both before checking either.
+    await settle(
+      () =>
+        current!.outbox.revoked.length > 0 &&
+        current!.wiring.ledger.prompts()[0]?.delivery?.status === "revoked",
+    );
     expect(current.outbox.revoked).toEqual([prompt!.deliveryKey]);
     expect(current.outbox.state(prompt!.deliveryKey!)).toEqual({ outcome: "revoked" });
     const record = current.wiring.ledger.prompts()[0]!;
