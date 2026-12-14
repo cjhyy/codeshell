@@ -1227,3 +1227,236 @@ describe("useRemoteApp approval badges when a counted request's deadline passes"
     }
   });
 });
+
+describe("useRemoteApp approval badges when an expired copy arrives before the deadline timer", () => {
+  const sleep = (ms: number) =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      await flushMicrotasks();
+    });
+  const refresh = (f: Awaited<ReturnType<typeof mount>>) =>
+    act(async () => {
+      f.hook.result.current.refreshSessions();
+      await flushMicrotasks();
+    });
+  /** Blocks the event loop past `due`, so no deadline timer can run before the next frame. */
+  const stall = (due: number) => Bun.sleepSync(Math.max(5, due - Date.now() + 20));
+  const rows = [legacyRow("old-a")];
+  /** Each request waits until `due`, and a waiting set requested after them counts `ids`. */
+  async function counted(requests: unknown[], ids = ["v2-b"], sessions = [workRow("v2-b")]) {
+    const f = await mount();
+    await f.authenticate();
+    await f.directory(sessions);
+    await f.send(f.listReply(rows, [], { activeSessionId: "old-a" }));
+    await f.send(...requests);
+    await refresh(f);
+    await f.send(f.listReply(rows, ids));
+    for (const id of ids) expect(f.badge(id)).toBe(true);
+    return f;
+  }
+
+  test("repeated expired copies retire the counted request and ask the Host once", async () => {
+    const due = Date.now() + 60;
+    const copy = request("v2-b", "due", "Bash", { expiresAt: due });
+    const f = await counted([copy]);
+    try {
+      const before = f.lists().length;
+      stall(due);
+      await f.send(copy, copy, copy);
+      expect(f.lists().length).toBe(before + 1);
+      expect(f.badge("v2-b")).toBe(true);
+      await f.send(f.listReply(rows, []));
+      expect(f.badge("v2-b")).toBe(false);
+      await sleep(80);
+      expect(f.lists().length).toBe(before + 1);
+      expect(f.hook.result.current.approvals).toEqual([]);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("another waiting request in the session keeps B after the single check", async () => {
+    const due = Date.now() + 60;
+    const copy = request("v2-b", "due", "Bash", { expiresAt: due });
+    const f = await counted([copy, request("v2-b", "two", "Bash", { expiresAt: due + 15_000 })]);
+    try {
+      const before = f.lists().length;
+      stall(due);
+      await f.send(copy, copy);
+      expect(f.lists().length).toBe(before + 1);
+      await f.send(f.listReply(rows, ["v2-b"]));
+      expect(f.badge("v2-b")).toBe(true);
+      await sleep(80);
+      expect(f.lists().length).toBe(before + 1);
+      expect(f.hook.result.current.approvals).toEqual([]);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("a list in flight is not replaced; its older reply asks once more", async () => {
+    const due = Date.now() + 60;
+    const copy = request("v2-b", "due", "Bash", { expiresAt: due });
+    const f = await counted([copy]);
+    try {
+      await refresh(f);
+      const inFlight = f.lists().length;
+      stall(due);
+      await f.send(copy, copy);
+      expect(f.lists().length).toBe(inFlight);
+      await f.send(f.listReply(rows, ["v2-b"]));
+      expect(f.lists().length).toBe(inFlight + 1);
+      await f.send(f.listReply(rows, []));
+      expect(f.badge("v2-b")).toBe(false);
+      await sleep(80);
+      expect(f.lists().length).toBe(inFlight + 1);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("copies after the timer already retired the request ask nothing more", async () => {
+    const due = Date.now() + 60;
+    const copy = request("v2-b", "due", "Bash", { expiresAt: due });
+    const f = await counted([copy]);
+    try {
+      const before = f.lists().length;
+      await sleep(110);
+      expect(f.lists().length).toBe(before + 1);
+      await f.send(copy, copy);
+      // Another request still waits, so the Host's answer reports B.
+      await f.send(f.listReply(rows, ["v2-b"]));
+      await f.send(copy);
+      await sleep(60);
+      expect(f.lists().length).toBe(before + 1);
+      expect(f.badge("v2-b")).toBe(true);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("an old expired copy of a renewed or unlimited request changes nothing", async () => {
+    for (const renewal of [{ expiresAt: Date.now() + 60_000 }, {}]) {
+      const due = Date.now() + 60;
+      const copy = request("v2-b", "due", "Bash", { expiresAt: due });
+      const f = await counted([copy]);
+      try {
+        await f.send(request("v2-b", "due", "Bash", renewal));
+        const before = f.lists().length;
+        stall(due);
+        await f.send(copy, copy);
+        await sleep(80);
+        expect(f.lists().length).toBe(before);
+        expect(f.badge("v2-b")).toBe(true);
+      } finally {
+        await f.hook.unmount();
+      }
+    }
+  });
+
+  test("a copy of an already resolved request asks nothing more", async () => {
+    const due = Date.now() + 60;
+    const copy = request("v2-b", "due", "Bash", { expiresAt: due });
+    const f = await counted([copy]);
+    try {
+      await f.send({ type: "approval.resolved", approvalId: "due", sessionId: "v2-b" });
+      await f.send(f.listReply(rows, []));
+      const before = f.lists().length;
+      stall(due);
+      await f.send(copy);
+      await sleep(80);
+      expect(f.lists().length).toBe(before);
+      expect(f.badge("v2-b")).toBe(false);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("copies of requests in several sessions expiring together ask once", async () => {
+    const due = Date.now() + 60;
+    const b = request("v2-b", "one", "Bash", { expiresAt: due });
+    const c = request("v2-c", "two", "Bash", { expiresAt: due });
+    const f = await counted([b, c], ["v2-b", "v2-c"], [workRow("v2-b"), workRow("v2-c")]);
+    try {
+      const before = f.lists().length;
+      stall(due);
+      await f.send(b, c, b, c);
+      expect(f.lists().length).toBe(before + 1);
+      await f.send(f.listReply(rows, ["v2-c"]));
+      expect(f.badge("v2-b")).toBe(false);
+      expect(f.badge("v2-c")).toBe(true);
+      await sleep(80);
+      expect(f.lists().length).toBe(before + 1);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("a new worker generation reusing the id keeps its own request", async () => {
+    const due = Date.now() + 60;
+    const gen1 = request("v2-b", "same", "Bash", {
+      connectionId: "worker-1",
+      generation: 1,
+      expiresAt: due,
+    });
+    const f = await counted([gen1]);
+    try {
+      await f.send(request("v2-b", "same", "Bash", { connectionId: "worker-1", generation: 2 }));
+      const before = f.lists().length;
+      stall(due);
+      await f.send(gen1, gen1);
+      expect(f.lists().length).toBe(before + 1);
+      // Only the old generation's request was retired; the Host still counts the new one.
+      expect(f.badge("v2-b")).toBe(true);
+      await f.send(f.listReply(rows, ["v2-b"]));
+      expect(f.badge("v2-b")).toBe(true);
+      await sleep(80);
+      expect(f.lists().length).toBe(before + 1);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("a copy on the lost connection affects neither it nor the next connection", async () => {
+    const due = Date.now() + 60;
+    const copy = request("v2-b", "due", "Bash", { expiresAt: due });
+    const f = await counted([copy]);
+    const lost = FakeWebSocket.instances.at(-1)!;
+    try {
+      await f.reconnect();
+      stall(due);
+      await act(async () => {
+        lost.message(copy);
+        await flushMicrotasks();
+      });
+      expect(f.lists()).toEqual([]);
+      await f.authenticate();
+      await f.directory([workRow("v2-b")]);
+      const after = f.lists().length;
+      await f.send(f.listReply(rows, ["v2-b"]));
+      await sleep(80);
+      expect(f.lists().length).toBe(after);
+      expect(f.badge("v2-b")).toBe(true);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+});
+
+describe("SessionApprovalBadges expired copies", () => {
+  test("a copy retires a counted request like its timer, once per connection", () => {
+    const tracker = new SessionApprovalBadges();
+    tracker.connect();
+    const route = { requestId: "r", sessionId: "B", expiresAt: 1_000 };
+    tracker.observeRequest(route, 500);
+    expect(tracker.applySnapshot(["B"], tracker.mark(), 600)).toBe(false);
+    expect(tracker.observeRequest(route, 1_100)).toEqual({ changed: true, recheck: true });
+    expect(tracker.nextDeadline()).toBeUndefined();
+    expect(tracker.retire(1_200)).toEqual({ changed: false, recheck: false });
+    expect(tracker.observeRequest(route, 1_300)).toEqual({ changed: false, recheck: false });
+    // The connection's next set is newer than the expiry: nothing to ask again.
+    expect(tracker.applySnapshot(["B"], tracker.mark(), 1_400)).toBe(false);
+    tracker.connect();
+    expect(tracker.observeRequest(route, 1_500)).toEqual({ changed: false, recheck: false });
+  });
+});

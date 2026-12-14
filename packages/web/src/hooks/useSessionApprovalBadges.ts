@@ -42,6 +42,13 @@ interface ApprovalResolution extends ApprovalRoute {
 /** Announcements remembered per connection to recognise a repeated resolution. */
 const RESOLUTION_HISTORY = 512;
 
+/** What retiring passed deadlines changed, and whether the waiting set must be asked again. */
+interface Retirement {
+  changed: boolean;
+  recheck: boolean;
+}
+const KEPT: Retirement = { changed: false, recheck: false };
+
 /** Host timers clamp longer delays to 1 ms; re-arm instead. */
 const MAX_TIMER_DELAY = 2_147_483_647;
 
@@ -79,6 +86,8 @@ export class SessionApprovalBadges {
   private readonly live = new Map<string, LiveApprovalBadge>();
   /** Requests with a deadline that a waiting set reporting their session superseded. */
   private readonly counted = new Map<string, LiveApprovalBadge>();
+  /** Routes whose expiry this connection recorded; a repeated copy must not reorder it. */
+  private retired: string[] = [];
   /** Resolutions newer than some catalog reply still to arrive. */
   private resolutions: ApprovalResolution[] = [];
   private announced: ApprovalRoute[] = [];
@@ -130,19 +139,28 @@ export class SessionApprovalBadges {
     );
   }
 
-  /** The same route republished (for example without a deadline) replaces its entry. */
-  observeRequest(request: Omit<LiveApprovalBadge, "observed">, now: number): boolean {
-    if (!this.connected) return false;
+  /**
+   * The same route republished (for example without a deadline) replaces its
+   * entry. An expired copy retires it exactly as its deadline timer would, so
+   * `recheck` asks for a fresh waiting set when the current one counts it.
+   */
+  observeRequest(request: Omit<LiveApprovalBadge, "observed">, now: number): Retirement {
+    if (!this.connected) return KEPT;
     const key = approvalRouteKey(request);
-    // Renewed, cancelled or expired: its old deadline no longer applies.
-    this.counted.delete(key);
-    if (request.expiresAt !== undefined && request.expiresAt <= now) {
-      // An older reply may still count it; a later one is requested after this.
-      this.recordExpiry(request);
-      return this.live.delete(key);
+    if (request.expiresAt === undefined || request.expiresAt > now) {
+      // Renewed or no longer limited: its old deadline no longer applies.
+      this.counted.delete(key);
+      this.retired = this.retired.filter((seen) => seen !== key);
+      this.live.set(key, { ...request, observed: ++this.clock });
+      return { changed: true, recheck: false };
     }
-    this.live.set(key, { ...request, observed: ++this.clock });
-    return true;
+    const known = this.live.get(key) ?? this.counted.get(key);
+    // An older copy cannot end a request renewed since, or now waiting without a deadline.
+    if (known && (known.expiresAt === undefined || known.expiresAt > now)) return KEPT;
+    if (known) return { changed: true, recheck: this.retireRoute(key, known) };
+    // Never seen here: an older reply may still count it. Already retired: nothing new.
+    if (!this.retired.includes(key)) this.recordExpiry(key, request);
+    return KEPT;
   }
 
   /** Returns true when the current waiting set may be stale and must be requested again. */
@@ -179,25 +197,34 @@ export class SessionApprovalBadges {
    * reports a session whose request expired, so only a fresh set can tell
    * whether anything else in it waits.
    */
-  retire(now: number): { changed: boolean; recheck: boolean } {
+  retire(now: number): Retirement {
     let changed = false;
     let recheck = false;
     for (const known of [this.live, this.counted])
       for (const [key, entry] of known)
         if (entry.expiresAt !== undefined && entry.expiresAt <= now) {
-          known.delete(key);
-          this.recordExpiry(entry);
           changed = true;
-          recheck ||= !!this.snapshot?.has(entry.sessionId);
+          recheck = this.retireRoute(key, entry) || recheck;
         }
     return { changed, recheck };
   }
 
+  /** The one retirement of a known request: by its timer, a late timer or an expired copy. */
+  private retireRoute(key: string, entry: LiveApprovalBadge): boolean {
+    this.live.delete(key);
+    this.counted.delete(key);
+    this.recordExpiry(key, entry);
+    return !!this.snapshot?.has(entry.sessionId);
+  }
+
   /** Not an announcement: a later resolution or a reused request id stays unaffected. */
-  private recordExpiry(entry: ApprovalRoute & { sessionId: string }) {
+  private recordExpiry(key: string, entry: ApprovalRoute & { sessionId: string }) {
     const { requestId, roomId, sessionId, connectionId, generation } = entry;
     const route = { requestId, roomId, sessionId, connectionId, generation };
-    const key = approvalRouteKey(route);
+    this.retired = [
+      ...this.retired.filter((seen) => seen !== key).slice(1 - RESOLUTION_HISTORY),
+      key,
+    ];
     this.resolutions = this.resolutions.filter((r) => !r.expired || approvalRouteKey(r) !== key);
     this.resolutions.push({
       ...route,
@@ -230,6 +257,7 @@ export class SessionApprovalBadges {
     this.rowFlags = false;
     this.live.clear();
     this.counted.clear();
+    this.retired = [];
     this.resolutions = [];
     this.announced = [];
   }
@@ -265,11 +293,14 @@ export function useSessionApprovalBadges(enabled: boolean) {
       recheck: () => recheck?.(),
       snapshot: (ids: readonly string[] | undefined, mark: number) =>
         enabled && changed(tracker.applySnapshot(ids, mark, Date.now())),
-      request: (route: ApprovalRoute & { expiresAt?: number }) =>
-        enabled &&
-        route.sessionId !== undefined &&
-        tracker.observeRequest({ ...route, sessionId: route.sessionId }, Date.now()) &&
-        changed(true),
+      request: (route: ApprovalRoute & { expiresAt?: number }) => {
+        if (!enabled || route.sessionId === undefined) return false;
+        const sessionId = route.sessionId;
+        const result = tracker.observeRequest({ ...route, sessionId }, Date.now());
+        // An expired copy may arrive before the deadline timer: the same single check.
+        if (result.recheck) recheck?.();
+        return result.changed && changed(true);
+      },
       /** True when the Host must be asked for a fresh waiting set. */
       resolve: (route: ApprovalRoute) => enabled && changed(tracker.observeResolution(route)),
       project: <T extends { id: string; awaitingApproval?: boolean }>(rows: T[]): T[] => {
