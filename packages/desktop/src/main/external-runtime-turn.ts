@@ -125,7 +125,14 @@ export async function runTurnExclusive({
   awaitsBackground,
 }: ExternalRuntimeTurnAdmission): Promise<ExternalRuntimeTurnOutcome> {
   let turnInput: ExternalRuntimeInputWithHistory;
-  const target = bindingTarget(entry.kind, entry.cwd, entry.model, entry.admission);
+  // Re-confirming after a completed turn must keep the persona evidence the
+  // thread was started with; described runtimes record none (see start).
+  const target = {
+    ...bindingTarget(entry.kind, entry.cwd, entry.model, entry.admission),
+    ...(entry.admission || entry.profileBasis === undefined
+      ? {}
+      : { profileBasis: entry.profileBasis }),
+  };
   // A delegated stop only targets the preceding captured run.
   const stopGeneration = entry.lifecycle.delegatedStopGeneration;
   const interrupted = () =>
