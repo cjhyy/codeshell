@@ -35,6 +35,8 @@ interface ApprovalResolution extends ApprovalRoute {
   /** Sessions it resolved; `undefined` when the route names none. */
   sessions: (string | undefined)[];
   observed: number;
+  /** A local deadline, not an announcement; a repeat replaces the earlier one. */
+  expired?: true;
 }
 
 /** Announcements remembered per connection to recognise a repeated resolution. */
@@ -64,7 +66,8 @@ function sameResolution(a: ApprovalRoute, b: ApprovalRoute): boolean {
  * or expire. The waiting set is per session, so a resolution cannot prove its
  * session has nothing else waiting: when the set reports that session, or a
  * reply requested before the resolution reports it, the Host is asked again.
- * Nothing from an earlier connection is shown.
+ * A request whose deadline passes is treated the same way, because the Host
+ * may announce no resolution for it. Nothing from an earlier connection is shown.
  */
 export class SessionApprovalBadges {
   private connected = false;
@@ -96,8 +99,10 @@ export class SessionApprovalBadges {
    * Returns true when a session the reply reports was resolved after `mark`:
    * the reply may predate that resolution, so a fresh one is needed.
    */
-  applySnapshot(ids: readonly string[] | undefined, mark: number): boolean {
+  applySnapshot(ids: readonly string[] | undefined, mark: number, now: number): boolean {
     if (!this.connected) return false;
+    // A deadline that passed before this reply, even if no timer ran yet, is newer than it.
+    this.expire(now);
     if (!ids) {
       // An older Host only flags the rows of each page it sends.
       this.rowFlags = true;
@@ -116,7 +121,11 @@ export class SessionApprovalBadges {
   observeRequest(request: Omit<LiveApprovalBadge, "observed">, now: number): boolean {
     if (!this.connected) return false;
     const key = approvalRouteKey(request);
-    if (request.expiresAt !== undefined && request.expiresAt <= now) return this.live.delete(key);
+    if (request.expiresAt !== undefined && request.expiresAt <= now) {
+      // An older reply may still count it; a later one is requested after this.
+      this.recordExpiry(request);
+      return this.live.delete(key);
+    }
     this.live.set(key, { ...request, observed: ++this.clock });
     return true;
   }
@@ -140,13 +149,34 @@ export class SessionApprovalBadges {
     );
   }
 
-  /** Drops requests whose deadline has passed; true when any was dropped. */
+  /**
+   * Drops requests whose deadline has passed; true when any was dropped. Like a
+   * resolution, each expiry is newer than the catalog requests already sent, so a
+   * reply to one of them that still reports its session asks the Host again once.
+   */
   expire(now: number): boolean {
     let changed = false;
     for (const [key, entry] of this.live)
-      if (entry.expiresAt !== undefined && entry.expiresAt <= now)
-        changed = this.live.delete(key) || changed;
+      if (entry.expiresAt !== undefined && entry.expiresAt <= now) {
+        this.live.delete(key);
+        this.recordExpiry(entry);
+        changed = true;
+      }
     return changed;
+  }
+
+  /** Not an announcement: a later resolution or a reused request id stays unaffected. */
+  private recordExpiry(entry: ApprovalRoute & { sessionId: string }) {
+    const { requestId, roomId, sessionId, connectionId, generation } = entry;
+    const route = { requestId, roomId, sessionId, connectionId, generation };
+    const key = approvalRouteKey(route);
+    this.resolutions = this.resolutions.filter((r) => !r.expired || approvalRouteKey(r) !== key);
+    this.resolutions.push({
+      ...route,
+      sessions: [sessionId],
+      observed: ++this.clock,
+      expired: true,
+    });
   }
 
   /** Badge for one listed row; `rowFlag` is the row's own catalog flag. */
@@ -186,11 +216,15 @@ export function useSessionApprovalBadges(enabled: boolean) {
     };
     return {
       tracker,
-      mark: () => tracker.mark(),
+      /** Expires passed deadlines first: a request sent after them needs no second check. */
+      mark: () => {
+        if (enabled && tracker.expire(Date.now())) changed(true);
+        return tracker.mark();
+      },
       connect: () => enabled && changed(tracker.connect()),
       disconnect: () => enabled && changed(tracker.disconnect()),
       snapshot: (ids: readonly string[] | undefined, mark: number) =>
-        enabled && changed(tracker.applySnapshot(ids, mark)),
+        enabled && changed(tracker.applySnapshot(ids, mark, Date.now())),
       request: (route: ApprovalRoute & { expiresAt?: number }) =>
         enabled &&
         route.sessionId !== undefined &&

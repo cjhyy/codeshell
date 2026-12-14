@@ -3,7 +3,7 @@ import { act } from "react";
 import { sessionReadMethods, sessionVersion } from "@cjhyy/code-shell-core/session-v2";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { useRemoteApp } from "./useRemoteApp";
-import { useSessionApprovalBadges } from "./useSessionApprovalBadges";
+import { SessionApprovalBadges, useSessionApprovalBadges } from "./useSessionApprovalBadges";
 
 class MemoryStorage {
   private readonly values = new Map<string, string>();
@@ -816,5 +816,200 @@ describe("useSessionApprovalBadges deadlines", () => {
       b.restore();
       await b.hook.unmount();
     }
+  });
+});
+
+describe("useRemoteApp approval badges when a deadline passes during a list request", () => {
+  const sleep = (ms: number) =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      await flushMicrotasks();
+    });
+  const refresh = (f: Awaited<ReturnType<typeof mount>>) =>
+    act(async () => {
+      f.hook.result.current.refreshSessions();
+      await flushMicrotasks();
+    });
+
+  test("a reply that still reports an expired request asks the Host once more", async () => {
+    const f = await mount();
+    try {
+      await f.authenticate();
+      await f.directory([workRow("v2-b")]);
+      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(request("v2-b", "due", "Bash", { expiresAt: Date.now() + 40 }));
+      expect(f.badge("v2-b")).toBe(true);
+      await refresh(f);
+      const inFlight = f.lists().length;
+      const stale = f.listReply([legacyRow("old-a")], ["v2-b"]);
+      await sleep(90);
+      expect(f.badge("v2-b")).toBe(false);
+      // Computed before the deadline, delivered after it, with no resolution announced.
+      await f.send(stale);
+      expect(f.lists().length).toBe(inFlight + 1);
+      expect(f.hook.result.current.approvals).toEqual([]);
+      await f.send(f.listReply([legacyRow("old-a")], []));
+      expect(f.badge("v2-b")).toBe(false);
+      await sleep(60);
+      expect(f.lists().length).toBe(inFlight + 1);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("another request in the same session keeps its badge through the second check", async () => {
+    const f = await mount();
+    try {
+      await f.authenticate();
+      await f.directory([workRow("v2-b")]);
+      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(
+        request("v2-b", "due", "Bash", { expiresAt: Date.now() + 40 }),
+        request("v2-b", "stay"),
+      );
+      await refresh(f);
+      const inFlight = f.lists().length;
+      const stale = f.listReply([legacyRow("old-a")], ["v2-b"]);
+      await sleep(90);
+      expect(f.badge("v2-b")).toBe(true);
+      await f.send(stale);
+      expect(f.lists().length).toBe(inFlight + 1);
+      expect(f.badge("v2-b")).toBe(true);
+      // The Host still counts "stay": the answer is final, nothing more is asked.
+      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      expect(f.badge("v2-b")).toBe(true);
+      expect(f.lists().length).toBe(inFlight + 1);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("repeated broadcasts of the expired request still ask only once", async () => {
+    const f = await mount();
+    try {
+      await f.authenticate();
+      await f.directory([workRow("v2-b")]);
+      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      const deadline = Date.now() + 40;
+      await f.send(request("v2-b", "due", "Bash", { expiresAt: deadline }));
+      await refresh(f);
+      const inFlight = f.lists().length;
+      const stale = f.listReply([legacyRow("old-a")], ["v2-b"]);
+      await sleep(90);
+      const replay = request("v2-b", "due", "Bash", { expiresAt: deadline });
+      await f.send(replay, replay);
+      expect(f.badge("v2-b")).toBe(false);
+      expect(f.lists().length).toBe(inFlight);
+      await f.send(stale);
+      expect(f.lists().length).toBe(inFlight + 1);
+      await f.send(f.listReply([legacyRow("old-a")], []));
+      expect(f.badge("v2-b")).toBe(false);
+      expect(f.lists().length).toBe(inFlight + 1);
+      expect(f.hook.result.current.approvals).toEqual([]);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("a renewed deadline or a new generation reusing the id is not treated as expired", async () => {
+    const f = await mount();
+    try {
+      await f.authenticate();
+      await f.directory([workRow("v2-b"), workRow("v2-c")]);
+      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      const gen1 = { connectionId: "worker-1", generation: 1 };
+      const gen2 = { connectionId: "worker-1", generation: 2 };
+      await f.send(
+        request("v2-b", "kept", "Bash", { expiresAt: Date.now() + 40 }),
+        request("v2-c", "same", "Bash", { ...gen1, expiresAt: Date.now() + 40 }),
+      );
+      await refresh(f);
+      const inFlight = f.lists().length;
+      // Someone chose to keep waiting on B before its first deadline.
+      await f.send(request("v2-b", "kept", "Bash", { expiresAt: Date.now() + 60_000 }));
+      await sleep(90);
+      expect(f.badge("v2-b")).toBe(true);
+      expect(f.badge("v2-c")).toBe(false);
+      await f.send(request("v2-c", "same", "Bash", gen2));
+      expect(f.badge("v2-c")).toBe(true);
+      // Reports B, whose request was renewed rather than expired, and C's new generation.
+      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      expect(f.badge("v2-b")).toBe(true);
+      expect(f.badge("v2-c")).toBe(true);
+      expect(f.lists().length).toBe(inFlight);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("a deadline that passed before the list was requested asks nothing more", async () => {
+    const f = await mount();
+    try {
+      await f.authenticate();
+      await f.directory([workRow("v2-b")]);
+      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(request("v2-b", "due", "Bash", { expiresAt: Date.now() + 30 }));
+      await sleep(70);
+      await refresh(f);
+      const inFlight = f.lists().length;
+      // Newer than the expiry: the Host's answer for B stands.
+      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      expect(f.badge("v2-b")).toBe(true);
+      expect(f.lists().length).toBe(inFlight);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("an expiry on a lost connection does not make another Host ask again", async () => {
+    const f = await mount();
+    try {
+      await f.authenticate();
+      await f.directory([workRow("v2-b")]);
+      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(request("v2-b", "due", "Bash", { expiresAt: Date.now() + 40 }));
+      await refresh(f);
+      await sleep(90);
+      await f.reconnect();
+      await f.authenticate(otherHostId, "device-2");
+      await f.directory([workRow("v2-b", otherHostId)], otherHostId);
+      const after = f.lists().length;
+      await f.send(f.listReply([legacyRow("other-x")], ["v2-b"]));
+      expect(f.badge("v2-b")).toBe(true);
+      expect(f.lists().length).toBe(after);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+});
+
+describe("SessionApprovalBadges expiry ordering", () => {
+  test("a deadline already passed when the reply arrives counts even before its timer ran", () => {
+    const tracker = new SessionApprovalBadges();
+    tracker.connect();
+    const mark = tracker.mark();
+    tracker.observeRequest({ requestId: "r", sessionId: "B", expiresAt: 1_000 }, 500);
+    // No timer has run; the reply is applied at 2_000, after the deadline.
+    expect(tracker.applySnapshot(["B"], mark, 2_000)).toBe(true);
+    expect(tracker.badges(2_000)("B")).toBe(true);
+    expect(tracker.applySnapshot(["B"], tracker.mark(), 2_100)).toBe(false);
+    expect(tracker.nextDeadline()).toBeUndefined();
+  });
+
+  test("only replies requested before the expiry ask again, and a reconnect forgets it", () => {
+    const tracker = new SessionApprovalBadges();
+    tracker.connect();
+    tracker.observeRequest({ requestId: "r", sessionId: "B", expiresAt: 1_000 }, 500);
+    const before = tracker.mark();
+    expect(tracker.expire(1_000)).toBe(true);
+    expect(tracker.expire(1_000)).toBe(false);
+    const after = tracker.mark();
+    expect(tracker.applySnapshot(["C"], before, 1_100)).toBe(false);
+    expect(tracker.applySnapshot(["B"], after, 1_200)).toBe(false);
+    tracker.observeRequest({ requestId: "r", sessionId: "B", expiresAt: 1_000 }, 500);
+    const stale = tracker.mark();
+    tracker.expire(1_000);
+    tracker.connect();
+    expect(tracker.applySnapshot(["B"], stale, 1_300)).toBe(false);
   });
 });
