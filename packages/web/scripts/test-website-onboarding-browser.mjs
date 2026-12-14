@@ -18,18 +18,32 @@ const output = await mkdtemp(path.join(tmpdir(), "codeshell-website-onboarding-"
 const bundle = await build({
   stdin: {
     contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {WebsiteEntry} from './WebsiteShell.js';
-      window.fixtureRuns=[];
+      window.fixtureRuns=[];window.fixtureReceipts=[];window.fixtureUnexpected=[];
+      // Mirrors the cloud Hub (packages/server/src/serve/hub-session-input.ts):
+      // ordinary input is a session-v2 submission; the Hub answers once the run
+      // is dispatched with an unknown receipt, then confirms it from the transcript.
+      // This Hub advertises no shared output reads, so the reply arrives as stream events.
+      const hostId='fixture-hub-host',projectId='fixture-hub-project',accepted=new Map();
       class OwnedSocket {
         static OPEN=1;readyState=0;
         constructor(url){if(new URL(url).hostname!=='codeshell.site')throw Error('Unexpected socket origin');this.timer=setTimeout(()=>{if(this.readyState===3)return;this.readyState=1;this.onopen?.()},0)}
         close(){clearTimeout(this.timer);this.readyState=3}
-        send(raw){const m=JSON.parse(raw);let result;
+        send(raw){const m=JSON.parse(raw),p=m.params||{};let result,events=[];
+          const key=({hostId,projectId,sessionId,operationId,inputId})=>({hostId,projectId,sessionId,operationId,inputId});
           if(m.method==='agent/query')result={type:'sessions',data:[]};
           else if(m.method==='serve/approval.snapshot')result={approvals:[],leases:[]};
-          else if(m.method==='agent/run'){window.fixtureRuns.push(m.params);result={sessionId:m.params.sessionId};}
-          else throw Error('Unexpected RPC '+m.method);
+          else if(m.method==='initialize'&&p.sessionVersions?.includes(2)&&p.inputReceipts&&p.ordinaryInput)
+            result={sessionVersion:2,hostId,capabilities:{methods:['session-v2/projects/list'],maxPageFrames:64,inputReceipts:true,ordinaryInput:true}};
+          else if(m.method==='session-v2/resolve'&&p.hostId===hostId&&p.allowFresh===true)
+            result=accepted.has(p.sessionId)?{kind:'v2',projectId}:{kind:'fresh',projectId};
+          else if(m.method==='session-v2/sessions/submitInput'&&p.hostId===hostId&&p.projectId===projectId&&p.channel==='native'&&typeof p.input?.task==='string'){
+            window.fixtureRuns.push(p);accepted.set(p.sessionId,key(p));result={receipt:{...key(p),status:'unknown'}};
+            events=[{type:'text_delta',text:'这是隔离测试的回复。'},{type:'turn_complete',reason:'completed'}];}
+          else if(m.method==='session-v2/sessions/getInputReceipt'&&JSON.stringify(accepted.get(p.sessionId))===JSON.stringify(key(p))){
+            window.fixtureReceipts.push(p.inputId);result={...key(p),status:'accepted',turnId:'fixture-turn'};}
+          else{window.fixtureUnexpected.push(m.method);throw Error('Unexpected RPC '+m.method);}
           queueMicrotask(()=>{this.onmessage?.({data:JSON.stringify({jsonrpc:'2.0',id:m.id,result})});
-            if(m.method==='agent/run')for(const event of [{type:'text_delta',text:'这是隔离测试的回复。'},{type:'turn_complete',reason:'completed'}])this.onmessage?.({data:JSON.stringify({jsonrpc:'2.0',method:'agent/streamEvent',params:{sessionId:m.params.sessionId,event}})});
+            for(const event of events)this.onmessage?.({data:JSON.stringify({jsonrpc:'2.0',method:'agent/streamEvent',params:{sessionId:p.sessionId,event}})});
           });
         }
       }
@@ -562,6 +576,20 @@ try {
     await shot(page, `${prefix}-05-ready`);
     await page.getByRole("button", { name: "发送", exact: true }).click();
     await page.getByText("这是隔离测试的回复。", { exact: true }).waitFor();
+    const delivered = await page.evaluate(() => ({
+      runs: globalThis.fixtureRuns,
+      receipts: globalThis.fixtureReceipts,
+      unexpected: globalThis.fixtureUnexpected,
+    }));
+    assert.equal(delivered.runs.length, 1, "The user input is submitted exactly once");
+    assert.equal(delivered.runs[0].input.task, "帮我整理一个学习计划");
+    assert.deepEqual(delivered.unexpected, []);
+    await page.waitForFunction(() => globalThis.fixtureReceipts.length > 0);
+    assert.ok(
+      (await page.evaluate(() => globalThis.fixtureReceipts)).every(
+        (id) => id === delivered.runs[0].inputId,
+      ),
+    );
     assert.equal(await page.evaluate(() => globalThis.fixtureRuns.length), 1);
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
     await page.getByLabel("打开账号菜单", { exact: true }).click();
