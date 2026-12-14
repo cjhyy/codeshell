@@ -25,6 +25,9 @@ const source = `
   import {I18nProvider} from './i18n/I18nProvider';
   import {translate} from './i18n/translate';
   import {saveUILanguage} from './uiLanguage';
+  // The clipping, scrolling popup surface of a listbox: the listbox itself (permission)
+  // or the menu that wraps it (model).
+  window.menuSurface=node=>{for(let e=node.closest('[role=listbox]');e;e=e.parentElement)if(/(auto|scroll)/.test(getComputedStyle(e).overflowY))return e;throw new Error('Menu has no scrolling surface');};
   window.codeshell={
     sttAvailable:async()=>({available:false}),
     listPluginCommands:async()=>[],onPluginCommandsChanged:()=>()=>{},
@@ -212,7 +215,7 @@ async function menuWorks(page, opener, kind, label) {
   await menu.waitFor();
   await page.waitForFunction(() => {
     const node = document.querySelector('[role="listbox"]');
-    const box = node?.getBoundingClientRect();
+    const box = node && window.menuSurface(node).getBoundingClientRect();
     return (
       box &&
       box.left >= 9 &&
@@ -222,23 +225,43 @@ async function menuWorks(page, opener, kind, label) {
     );
   });
   assert.ok(
-    await menu.evaluate((node) => node.parentElement === document.body),
+    await menu.evaluate((node) => window.menuSurface(node).parentElement === document.body),
     `${label}/${kind}: menu escapes transformed clipping ancestor`,
   );
   assert.ok(
-    await menu.evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
+    await menu.evaluate((node) => {
+      const surface = window.menuSurface(node);
+      return (
+        surface.scrollWidth <= surface.clientWidth + 1 && node.scrollWidth <= node.clientWidth + 1
+      );
+    }),
     `${label}/${kind}: menu has no horizontal overflow`,
   );
   if (label === "zh/light/260x280/empty") {
     await page.screenshot({ path: path.join(output, `zh-light-260x280-${kind}-menu.png`) });
+  }
+  if (kind === "model") {
+    // Eighteen fixture models exceed the menu's height, so its surface must scroll.
+    assert.ok(
+      await menu.evaluate((node) => {
+        const surface = window.menuSurface(node);
+        return surface.scrollHeight > surface.clientHeight + 1;
+      }),
+      `${label}/${kind}: long menu scrolls inside its surface`,
+    );
   }
   const option = menu.getByRole("option").last();
   await option.scrollIntoViewIfNeeded();
   assert.ok(
     await option.evaluate((node) => {
       const box = node.getBoundingClientRect();
+      const clip = window.menuSurface(node).getBoundingClientRect();
       const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-      return hit === node || node.contains(hit);
+      return (
+        box.top >= clip.top - 1 &&
+        box.bottom <= clip.bottom + 1 &&
+        (hit === node || node.contains(hit))
+      );
     }),
     `${label}/${kind}: final option is reachable`,
   );
