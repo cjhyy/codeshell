@@ -316,6 +316,9 @@ export function useHubController({
     confirmSession(id);
     if (uncertain) setError("", id);
     if (activeIdRef.current === id) setChat((current) => showSubmission(current, submission));
+    // While unverified the input kept its replayed run visible. Ask the Host
+    // again now: a newer start or end still wins by revision and by local sends.
+    if (uncertain) reconcileRuns.current([id]);
     setDraftsRevision((value) => value + 1);
   }, [confirmSession, setError]);
 

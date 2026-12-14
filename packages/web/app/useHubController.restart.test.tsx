@@ -217,3 +217,186 @@ for (const cold of [true, false])
       expect(await f.attempt()).toBe(false);
       expect(f.writes).toEqual([submit]);
     });
+
+type ReceiptMode = "held" | "failFirst" | "unknown";
+
+/** Input A sent from this page stays unverified across a real Hub restart. */
+async function unverifiedInput(terminal: boolean, mode: ReceiptMode, hostRunning = false) {
+  environment();
+  const root = mkdtempSync(join(tmpdir(), "hub-receipt-"));
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, "work");
+  const data = join(root, "data");
+  const storage = join(root, "sessions");
+  mkdirSync(cwd);
+  let sessions = new SessionManager(storage);
+  let hub = createHubSessionInput(data, cwd, hubProject, sessions);
+  cleanups.push(() => hub.close());
+  const ask = (method: string, params: unknown) => hub.handle(method, params, "fixture") as Reply;
+  let restarted = false;
+  const writes: Array<{ params: Record<string, unknown>; run: unknown }> = [];
+  const held: unknown[] = [];
+  let receiptReads = 0;
+  Socket.respond = ({ id, method, params }) => {
+    if (method === "serve/sessionRunStatus")
+      return { id, result: { revision: 0, sessions: (params.sessionIds as string[]).map((item) => ({
+        sessionId: item, running: restarted && hostRunning,
+      })) } };
+    if (method === "serve/approval.snapshot") return { id, result: { approvals: [], leases: [] } };
+    if (method === "agent/query") return { id, result: { type: "sessions", data: [] } };
+    const reply = ask(method, params);
+    if (method === submit) writes.push({ params, run: reply?.run });
+    if (reply?.run) return { id, result: reply.run.finish() };
+    if (method === "session-v2/sessions/getInputReceipt" && restarted) {
+      receiptReads++;
+      if (mode === "unknown")
+        return { id, result: { ...(reply!.result as object), status: "unknown", turnId: undefined } };
+      if (mode === "failFirst" && receiptReads === 1)
+        return { id, error: { code: -32000, message: "Hub session request could not be verified" } };
+      if (mode === "held") {
+        held.push({ id, ...reply });
+        return undefined;
+      }
+    }
+    return { id, ...reply };
+  };
+  const hook = await renderHook(() => useHubController({ hub: true }));
+  cleanups.push(() => hook.unmount());
+  const app = () => hook.result.current;
+  const step = (fn: () => unknown) => act(async () => {
+    await fn();
+    for (let i = 0; i < 16; i++) await flushMicrotasks();
+  });
+  const socket = () => Socket.instances.at(-1)!;
+  const connect = () => step(() => {
+    socket().readyState = 1;
+    socket().onopen?.();
+  });
+  const attempt = async (text: string) => {
+    await step(() => app().setDraft(text));
+    let sent = false;
+    await step(() => {
+      sent = app().send();
+    });
+    return sent;
+  };
+  await connect();
+  const id = app().activeId;
+  expect(await attempt("A")).toBe(true);
+  expect(app().uncertain).toBe(true);
+  // The worker records A and streams part of a reply before the Hub stops.
+  const { params, run } = writes[0]!;
+  const { workerParams } = run as {
+    workerParams: { workspaceContext: { sessionMainRootId: string }; sessionInputToken: string };
+  };
+  const bundle = sessions.create(cwd, "fixture", "openai", id);
+  sessions.saveStateOrUpdateFields(bundle.state, {
+    project: { projectId: hubProject, mainRootId: workerParams.workspaceContext.sessionMainRootId },
+    sessionV2CreatedAt: bundle.state.startedAt,
+  });
+  const anchor = bundle.transcript.append("message", {
+    role: "user", content: "A", clientMessageId: params.inputId,
+    sessionInputToken: workerParams.sessionInputToken,
+  });
+  sessions.startSessionRun(bundle.state, anchor.id, String(params.inputId));
+  const stream = buildWrappedOnStream({
+    getSession: () => bundle,
+    setLatestTodos: () => {},
+    userOnStream: () => {},
+    outputJournal: { ...createRunOutputJournalPolicy(sessions, () => bundle, () => anchor.id), deltaFlushMs: 15 },
+  });
+  await step(() => socket().deliver({ method: "serve/sessionStatus", params: { sessionId: id, running: true, revision: 7 } }));
+  stream({ type: "session_started", sessionId: id, promptTokens: 1 });
+  stream({ type: "stream_request_start", turnNumber: 1 });
+  stream({ type: "text_delta", text: "part one" });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  if (terminal) {
+    stream({ type: "turn_complete", reason: "completed" });
+    stream.finish();
+  }
+  await step(() => socket().close());
+  hub.close();
+  sessions = new SessionManager(storage);
+  hub = createHubSessionInput(data, cwd, hubProject, sessions);
+  restarted = true;
+  globalThis.fetch = (async () => Response.json({ sessions: [{ sessionId: id, running: false, cwd, startedAt: 1 }] })) as typeof fetch;
+  await step(() => app().retryConnection());
+  await connect();
+  return {
+    app, step, attempt, socket, id,
+    tasks: () => writes.map((write) => (write.params.input as { task: string }).task),
+    rows: () => app().chat.items.map((item) => ("text" in item ? item.text : "")),
+    releaseReceipts: () => step(() => {
+      for (const answer of held.splice(0)) socket().deliver(answer);
+    }),
+    status: (running: boolean, revision: number) =>
+      step(() => socket().deliver({ method: "serve/sessionStatus", params: { sessionId: id, running, revision } })),
+  };
+}
+
+for (const terminal of [false, true])
+  test(`a late accepted receipt after restart unlocks one follow-up (${terminal ? "completed" : "interrupted"})`, async () => {
+    const f = await unverifiedInput(terminal, "held");
+    expect(f.rows()).toEqual(["A", "part one"]);
+    // Until the receipt is verified the replayed run and the input stay protected.
+    expect(f.app().uncertain).toBe(true);
+    expect(await f.attempt("follow")).toBe(false);
+    await f.releaseReceipts();
+    expect(f.app().uncertain).toBe(false);
+    expect(f.app().chat.run).toBe(terminal ? "completed" : "idle");
+    expect(f.rows()).toEqual(["A", "part one"]);
+    expect(await f.attempt("follow")).toBe(true);
+    expect(f.tasks()).toEqual(["A", "follow"]);
+  });
+
+test("a receipt verified only by the periodic retry after restart unlocks one follow-up", async () => {
+  const f = await unverifiedInput(false, "failFirst");
+  expect(f.app().uncertain).toBe(true);
+  expect(await f.attempt("follow")).toBe(false);
+  await f.step(() => new Promise((resolve) => setTimeout(resolve, 2_700)));
+  expect(f.app().uncertain).toBe(false);
+  expect(f.app().chat.run).toBe("idle");
+  expect(await f.attempt("follow")).toBe(true);
+  expect(f.tasks()).toEqual(["A", "follow"]);
+});
+
+test("an accepted receipt does not unlock a Session the Host still runs", async () => {
+  const f = await unverifiedInput(false, "held", true);
+  await f.releaseReceipts();
+  expect(f.app().uncertain).toBe(false);
+  expect(f.app().chat.run).toBe("running");
+  expect(await f.attempt("follow")).toBe(false);
+  expect(f.tasks()).toEqual(["A"]);
+});
+
+test("an accepted receipt does not undo a newer run start", async () => {
+  const f = await unverifiedInput(false, "held");
+  await f.status(true, 5);
+  await f.releaseReceipts();
+  expect(f.app().chat.run).toBe("running");
+  expect(await f.attempt("follow")).toBe(false);
+  // The newer run ends: input opens again, once.
+  await f.status(false, 6);
+  expect(f.app().chat.run).toBe("idle");
+  expect(await f.attempt("follow")).toBe(true);
+  expect(f.tasks()).toEqual(["A", "follow"]);
+});
+
+test("an unknown receipt after restart keeps the input protected", async () => {
+  const f = await unverifiedInput(false, "unknown");
+  expect(f.app().uncertain).toBe(true);
+  expect(f.app().running).toBe(true);
+  expect(await f.attempt("follow")).toBe(false);
+  expect(f.tasks()).toEqual(["A"]);
+});
+
+test("a receipt accepted while another Session is shown applies when it is selected again", async () => {
+  const f = await unverifiedInput(false, "held");
+  await f.step(() => f.app().newSession());
+  await f.releaseReceipts();
+  await f.step(() => f.app().selectSession(f.id));
+  expect(f.app().uncertain).toBe(false);
+  expect(f.app().chat.run).toBe("idle");
+  expect(await f.attempt("follow")).toBe(true);
+  expect(f.tasks()).toEqual(["A", "follow"]);
+});
