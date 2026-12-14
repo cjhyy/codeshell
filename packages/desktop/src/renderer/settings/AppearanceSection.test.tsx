@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
+import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { I18nProvider } from "../i18n";
 import { DialogProvider } from "../ui/DialogProvider";
-import { loadThemePackId } from "../theme";
+import { loadThemePackId, saveThemePackId } from "../theme";
+import { DEFAULT_PET_SPRITE, usePetSprite } from "../petSprite";
 import { __setInstalledThemes } from "../installedThemes";
 import { AppearanceSection } from "./AppearanceSection";
 
@@ -76,6 +77,33 @@ afterEach(async () => {
 });
 
 describe("AppearanceSection theme packs", () => {
+  test("restores a saved custom pet when installed themes finish loading after mount", async () => {
+    saveThemePackId("custom");
+    const hook = await renderHook(() => usePetSprite());
+    try {
+      expect(hook.result.current).toBe(DEFAULT_PET_SPRITE);
+      const idle = "cstheme://custom/idle.png";
+      await act(async () => {
+        __setInstalledThemes([
+          {
+            id: "custom",
+            name: "Custom",
+            source: "installed",
+            swatch: "120 50% 40%",
+            colors: { light: {}, dark: {} },
+            pet: { idle },
+          },
+        ]);
+      });
+      expect(hook.result.current).toBe(idle);
+      await act(async () => __setInstalledThemes([]));
+      expect(hook.result.current).toBe(DEFAULT_PET_SPRITE);
+    } finally {
+      await hook.unmount();
+      __setInstalledThemes([]);
+    }
+  });
+
   test("renders a card per built-in pack and selecting one persists + applies it", async () => {
     const container = document.createElement("div") as unknown as HTMLElement;
     root = createRoot(container);

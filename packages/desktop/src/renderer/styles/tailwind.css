@@ -529,10 +529,14 @@
     align-items: center;
     border-radius: 1.25rem;
     overflow: hidden;
-    background: color-mix(in srgb, hsl(var(--cs-primary)) 10%, hsl(var(--cs-card)));
+    background: var(
+      --cs-welcome-background,
+      color-mix(in srgb, hsl(var(--cs-primary)) 10%, hsl(var(--cs-card)))
+    );
   }
 
   .cs-lake {
+    display: var(--cs-welcome-art, block);
     --cs-bank: color-mix(in srgb, currentColor 58%, #121535);
     color: hsl(var(--cs-primary));
     position: absolute;
@@ -545,7 +549,7 @@
 
   .cs-welcome-copy {
     padding: 1.25rem 1.625rem;
-    width: 58%;
+    width: var(--cs-welcome-width, 58%);
     overflow-wrap: anywhere;
   }
 
