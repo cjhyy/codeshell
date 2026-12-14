@@ -27,6 +27,7 @@ import {
   parsePetWidgetReceiptState,
 } from "./pet/petWidgetActivity";
 import { TopBar } from "./TopBar";
+import { WorkspaceWelcome } from "./chat/WorkspaceWelcome";
 import { usePetSprite } from "./app/useAppPetSprite";
 import { summarizeLiveActivity } from "./topbar/liveActivity";
 import { notifyAgentDone } from "./topbar/SessionNoticeBell";
@@ -2929,26 +2930,7 @@ function App() {
                     }
                     welcomeNode={
                       showWelcome ? (
-                        <div className="cs-chat-welcome flex w-full min-w-0 max-w-xl flex-col items-center gap-3 text-center">
-                          <img
-                            src={dogIcon}
-                            alt="CodeShell"
-                            draggable={false}
-                            className="size-16 select-none rounded-2xl object-contain"
-                          />
-                          <h1 className="w-full text-balance break-words text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
-                            {activeProject
-                              ? t("misc.app.welcomeTitleRepo", { name: activeProject.name })
-                              : t("misc.app.welcomeTitleNoRepo")}
-                          </h1>
-                          <p className="max-w-md text-balance text-sm leading-6 text-muted-foreground">
-                            {t(
-                              activeProject
-                                ? "misc.app.welcomeHintRepo"
-                                : "misc.app.welcomeHintNoRepo",
-                            )}
-                          </p>
-                        </div>
+                        <WorkspaceWelcome projectName={activeProject?.name} pet={dogIcon} />
                       ) : null
                     }
                   />

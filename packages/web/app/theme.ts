@@ -13,8 +13,8 @@ export const THEME_STORAGE_KEY = "codeshell.web.theme";
 export const THEME_CHANGE_EVENT = "codeshell:theme-change";
 /** Browser chrome colours, equal to `--bg` in app.css for each mode. */
 export const THEME_COLORS: Record<ResolvedTheme, string> = {
-  light: "#fcfcfd",
-  dark: "#151517",
+  light: "#fafbff",
+  dark: "#171821",
 };
 
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;

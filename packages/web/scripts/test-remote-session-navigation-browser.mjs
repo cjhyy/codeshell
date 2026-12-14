@@ -50,13 +50,14 @@ const rows = [
     id: `a-${index + 1}`,
     title: `甲会话 ${index + 1} · 已有内容`,
     cwd: index === 11 ? "/owned/A-extra" : "/owned/A",
-    updatedAt: 1000 - index,
+    updatedAt: Date.now() - (index + 1) * 600000,
+    awaitingApproval: index === 1,
   })),
   ...projects.slice(1).map((project, index) => ({
     id: `${String.fromCharCode(98 + index)}-1`,
     title: `${project.name} 已有会话`,
     cwd: project.path,
-    updatedAt: 800 - index,
+    updatedAt: Date.now() - (index + 1) * 86400000,
   })),
   { id: "unbound-existing", title: "已有无项目对话", cwd: "", updatedAt: 100 },
 ];
@@ -109,7 +110,7 @@ function Fixture(){
     scopedIds:controller.sessions.map(row=>row.sessionId),
     navigationIds:controller.navigationSessions?.map(row=>row.sessionId),loading:controller.loading});
   window.fixture.associate=async id=>{try{await controller.selectPanelSession(id);return 'accepted'}catch(error){return error.message}};
-  return <Workbench controller={controller}/>;
+  return <Workbench controller={controller} desktopHome/>;
 }
 createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/></React.StrictMode>);
 `;
@@ -249,6 +250,94 @@ async function noHorizontalOverflow(page) {
 }
 
 try {
+  for (const width of [320, 390, 1440]) {
+    const homePage = await mount(width, 844);
+    if (width <= 760) await homePage.keyboard.press("Escape");
+    await homePage.mouse.move(0, 0);
+    await homePage.evaluate(() => document.activeElement?.blur());
+    const home = homePage.getByRole("region", { name: "工作台", exact: true });
+    await home.getByRole("heading", { name: width > 760 ? "会话总览" : "待我处理" }).waitFor();
+    await homePage.getByRole("button", { name: "切换工作区" }).waitFor();
+    if (width <= 760) assert.equal(await home.locator(".home-project").count(), 4);
+    await noHorizontalOverflow(homePage);
+    await homePage.screenshot({ path: path.join(output, "workbench-" + width + ".png") });
+    if (width > 760) {
+      await rowButton(homePage, "a-2").hover();
+      const tip = homePage.getByRole("tooltip");
+      await tip.getByText(/甲会话 2 /).waitFor();
+      await homePage.keyboard.press("Escape");
+      await tip.waitFor({ state: "hidden" });
+      assert.deepEqual(await homePage.evaluate(() => window.fixture.selections), []);
+      const rows = home.locator("tbody tr");
+      await home.getByRole("button", { name: "下一页" }).click();
+      assert.match(await rows.first().innerText(), /项目 B/);
+      await home.getByRole("button", { name: "上一页" }).click();
+      const search = home.getByRole("searchbox");
+      await search.fill("甲会话 12");
+      assert.equal(await rows.count(), 1);
+      await search.fill("");
+      await home.getByRole("button", { name: "按时间排序" }).click();
+      assert.match(await rows.first().innerText(), /已有无项目对话/);
+      await home.getByRole("button", { name: "按时间排序" }).click();
+      await rows.nth(1).locator(".web-record").click();
+      await home.getByRole("heading", { name: /甲会话 2 / }).waitFor();
+      assert.deepEqual(await homePage.evaluate(() => window.fixture.selections), []);
+      await rows.first().locator(".web-record").click();
+      await home.getByRole("button", { name: "继续会话" }).click();
+    } else {
+      await home.locator(".project-session-more").first().click();
+      await home.getByRole("button", { name: /甲会话 12/ }).waitFor();
+      await home.getByRole("button", { name: "全部项目" }).click();
+      assert.equal(await home.locator(".home-project").count(), projects.length);
+      await home.getByRole("button", { name: /继续会话.*甲会话 1 / }).click();
+    }
+    await homePage.waitForFunction(() => window.fixture.current().activeId === "a-1");
+    await homePage.evaluate(() => window.fixture.releaseHistory());
+    if (width > 760) {
+      await homePage.keyboard.press("Control+p");
+      const quick = homePage.getByRole("dialog", { name: "搜索对话" });
+      await quick.getByRole("combobox").fill("远程目录");
+      assert.equal(await quick.getByRole("option").count(), 12);
+      await quick.getByRole("combobox").fill("项目 B");
+      await quick.getByRole("option", { name: /项目 B 已有会话/ }).waitFor();
+      await homePage.keyboard.press("Escape");
+      assert.equal((await current(homePage)).activeId, "a-1");
+      const outline = homePage.getByRole("complementary", { name: "对话目录" });
+      await outline.getByRole("button", { name: /已读取 a-1/ }).click();
+      const toggle = homePage.getByRole("button", { name: "对话目录", exact: true });
+      await toggle.click();
+      await outline.waitFor({ state: "hidden" });
+      await toggle.click();
+      await outline.waitFor({ state: "visible" });
+    }
+    const backHome = homePage
+      .locator(".workbench-topbar")
+      .getByRole("button", { name: "工作台", exact: true });
+    await backHome.click();
+    if (width > 760) {
+      await home.getByRole("button", { name: /待我处理/ }).click();
+      assert.equal(await home.locator("tbody tr").count(), 1);
+      await home.getByRole("button", { name: "查看审批" }).click();
+    } else await home.locator(".home-inbox button").click();
+    await homePage.waitForFunction(() => window.fixture.current().activeId === "a-2");
+    assert.deepEqual(await homePage.evaluate(() => window.fixture.creates), []);
+    await backHome.click();
+    if (width > 760) {
+      assert.equal(
+        await home.getByRole("button", { name: /待我处理/ }).getAttribute("aria-pressed"),
+        "true",
+      );
+      await home.getByRole("button", { name: /全部会话/ }).click();
+      await home.getByRole("combobox", { name: "全部项目" }).selectOption("project-B");
+      await home.getByRole("button", { name: "新建对话", exact: true }).click();
+    } else await home.getByRole("button", { name: "在 项目 B 中新建对话", exact: true }).click();
+    await homePage.waitForFunction(() => window.fixture.current().workspaceCwd === "/owned/B");
+    assert.equal(await homePage.evaluate(() => window.fixture.creates.length), 1);
+    check(
+      "home resumes existing sessions, opens pending approvals and creates in a chosen project at " +
+        width,
+    );
+  }
   const page = await mount(1440, 1000);
   assert.equal(
     await catalog(page)
@@ -362,6 +451,7 @@ try {
   );
 
   await page.evaluate(() => window.fixture.releaseHistory());
+  await page.getByText("会话操作与 CLI", { exact: true }).click();
   await page.getByRole("button", { name: "无项目对话", exact: true }).click();
   await page.waitForFunction(
     () => window.fixture.current().workspaceCwd === null && !window.fixture.current().loading,

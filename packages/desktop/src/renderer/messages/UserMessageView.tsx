@@ -47,10 +47,10 @@ export const UserMessageView = memo(function UserMessageView({
       )}
       <div
         className={
-          "min-w-0 max-w-[80%] rounded-xl border px-3 py-2 text-sm " +
+          "min-w-0 max-w-[80%] rounded-2xl rounded-br-md border px-4 py-2.5 text-sm " +
           (message.isGoal
             ? "border-status-running/50 bg-status-running/10"
-            : "border-border bg-muted/40")
+            : "border-primary/5 bg-primary/[0.07]")
         }
       >
         {annotations && <AnnotationsBlock block={annotations} />}

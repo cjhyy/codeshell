@@ -64,6 +64,24 @@ describe("theme packs (theme.ts)", () => {
     expect(text).toContain("--cs-wallpaper-opacity: 0;");
   });
 
+  test("new chats respect installed skins and bundled artwork, then restore the landscape", () => {
+    applyThemePack("maki");
+    expect(packStyleText().match(/--cs-welcome-art: none;/g)).toHaveLength(2);
+    applyThemePack("imported", () => ({
+      id: "imported",
+      name: "Imported",
+      source: "installed",
+      swatch: "200 70% 50%",
+      colors: { light: {}, dark: {} },
+    }));
+    expect(packStyleText()).toContain("--cs-welcome-background: transparent;");
+    expect(packStyleText()).toContain("--cs-welcome-width: 100%;");
+    for (const id of ["ocean", "default"]) {
+      applyThemePack(id);
+      expect(packStyleText()).not.toContain("--cs-welcome-");
+    }
+  });
+
   test("a pack with no wallpaper writes the cleared form in both selectors", () => {
     applyThemePack("ocean");
     expect(packStyleText().match(/--cs-wallpaper: none;/g)?.length).toBe(2);

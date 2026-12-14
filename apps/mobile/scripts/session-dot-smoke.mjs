@@ -179,16 +179,17 @@ try {
   assert.deepEqual(cliRequests[0], { type: "room.list", includePendingApprovals: true });
   const openRequests = cliRequests.filter((e) => e.type === "ccRoom.openSession");
   assert.equal(openRequests.length, 1);
-  const { requestId, type, sessionId, cwd, mode, kind } = openRequests[0];
+  const { requestId, type, sessionId, cwd, view, kind } = openRequests[0];
   assert.ok(requestId);
-  // Extra view/backlog hints may ride along; the target and mode must not change.
+  // Opening history must preserve the running CLI room’s permission mode.
+  assert.equal("mode" in openRequests[0], false);
   assert.deepEqual(
-    { type, sessionId, cwd, mode, kind },
+    { type, sessionId, cwd, view, kind },
     {
       type: "ccRoom.openSession",
       sessionId: "external",
       cwd: "/repo",
-      mode: "default",
+      view: true,
       kind: "claude-code",
     },
   );

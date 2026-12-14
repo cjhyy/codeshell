@@ -1,0 +1,279 @@
+/* Keep the website and paired computer on the same palette. The appearance
+   preference on :root controls both, including the native modal surfaces. */
+@supports (color: light-dark(black, white)) {
+  .website-workbench-root,
+  .shell[data-host="desktop"],
+  .desktop-connection,
+  .workbench-dialog {
+    --bg: light-dark(#fafbff, #171821);
+    --surface: light-dark(#fff, #1c1d26);
+    --panel: light-dark(#f7f8fc, #171821);
+    --hover: light-dark(#eff0f7, #282b38);
+    --subtle: light-dark(#eaecf3, #313341);
+    --border: light-dark(#dfe2ed, #414356);
+    --muted: light-dark(#686f82, #aeb3ca);
+    --text: light-dark(#1c2032, #f5f5fe);
+    color: var(--text);
+    background-color: var(--bg);
+  }
+}
+.shell:is([data-host="desktop"], .website-workbench-root .shell) .brand-mark,
+.cloud-welcome .welcome-mark {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: transparent;
+}
+.shell:is([data-host="desktop"], .website-workbench-root .shell) .nav-button.active {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  color: var(--accent);
+}
+.shell:is([data-host="desktop"], .website-workbench-root .shell) .nav-button.new-chat-button {
+  border-radius: 10px;
+  min-height: 40px;
+  font-weight: 550;
+}
+.shell:is([data-host="desktop"], .website-workbench-root .shell) .composer:not(:focus-within) {
+  box-shadow:
+    0 4px 20px #211a0f09,
+    0 1px 3px #211a0f08;
+}
+.workbench-topbar .environment-switcher {
+  min-width: 0;
+  max-width: 28%;
+}
+.workspace-switch {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  justify-self: end;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 6px 11px;
+  font-size: 13px;
+  white-space: nowrap;
+  border: 1px solid var(--subtle);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+.workspace-switch span,
+.home-row span,
+.home-resume strong,
+.home-project strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.workspace-switch svg:first-child,
+.home-project header > svg,
+.home-resume > svg {
+  color: var(--accent);
+}
+.workspace-switch svg:last-child {
+  color: var(--muted);
+  width: 15px;
+}
+.workspace-switch:hover,
+.starter-prompts button:hover,
+.home-row:hover:not(:disabled) {
+  background: var(--hover);
+}
+.conversation-modes button {
+  cursor: pointer;
+  font-size: 13px;
+}
+.cloud-welcome .welcome-mark {
+  width: 50px;
+  height: 50px;
+  border-radius: 16px;
+  box-shadow: 0 5px 14px color-mix(in srgb, var(--accent) 15%, transparent);
+}
+.starter-prompts {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin-top: 24px;
+}
+.starter-prompts button {
+  padding: 9px 15px;
+  font-size: 13px;
+  background: var(--surface);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  cursor: pointer;
+}
+.chat-empty:has(.cloud-welcome) .transcript {
+  justify-content: safe center;
+}
+.cloud-recent {
+  max-width: 520px;
+  margin: 28px auto 0;
+  text-align: left;
+}
+.desktop-home {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: clamp(24px, 5vw, 64px) 24px max(36px, env(safe-area-inset-bottom));
+}
+.desktop-home-inner {
+  max-width: 736px;
+  margin: 0 auto;
+}
+.desktop-home header,
+.cloud-recent header,
+.cloud-recent .ghost {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+.desktop-home h1 {
+  font-size: clamp(24px, 3vw, 32px);
+  font-weight: 600;
+  margin: 0;
+}
+.desktop-home h2,
+.cloud-recent h2 {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 550;
+}
+.desktop-home-inner > header:not(:first-child) {
+  margin: 32px 0 12px;
+}
+.home-inbox,
+.home-resume,
+.home-project {
+  border: 1px solid var(--subtle);
+  border-radius: 16px;
+  background: var(--surface);
+  margin-top: 12px;
+  padding: 10px 14px;
+}
+.home-inbox h2 {
+  color: var(--accent);
+  padding: 6px 10px;
+}
+.home-project header {
+  padding-left: 10px;
+}
+.home-project strong,
+.home-resume span,
+.home-row span {
+  min-width: 0;
+  flex: 1;
+}
+.home-project strong {
+  font-weight: 600;
+}
+.home-row,
+.home-resume {
+  display: flex;
+  width: 100%;
+  text-align: left;
+  align-items: center;
+  gap: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+.home-row {
+  padding: 8px 10px;
+  min-height: 44px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+}
+.home-project .home-row {
+  padding-left: 36px;
+}
+.home-row svg,
+.home-row small,
+.desktop-home p {
+  color: var(--muted);
+}
+.home-resume {
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 20%, transparent);
+  margin: 22px 0;
+  padding: 20px 24px;
+  gap: 16px;
+}
+.home-resume:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.home-resume strong {
+  display: block;
+  margin-top: 5px;
+  font-size: 18px;
+  font-weight: 550;
+}
+.home-resume small {
+  color: var(--accent);
+}
+@media (max-width: 760px) {
+  .shell[data-host="cloud-chat"] .with-composer-controls {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .shell[data-host="cloud-chat"] .with-composer-controls .composer-controls {
+    grid-column: 1;
+  }
+  .shell[data-host="cloud-chat"] .with-composer-controls .composer-submit-group {
+    grid-row: 1;
+  }
+  .shell[data-host="cloud-chat"] .with-composer-controls .composer-run-status {
+    grid-row: 2;
+  }
+  .workspace-switch {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    flex-shrink: 0;
+  }
+  .workbench-topbar .environment-switcher {
+    flex: 0 0 44px;
+  }
+  .workspace-switch span,
+  .workspace-switch svg:first-child {
+    display: none;
+  }
+  .workspace-switch svg:last-child {
+    width: 21px;
+    height: 21px;
+    color: var(--text);
+  }
+  .conversation-modes button {
+    padding-inline: 10px;
+  }
+  .starter-prompts button {
+    padding: 8px 10px;
+    min-height: 44px;
+  }
+  .desktop-home {
+    padding-inline: 16px;
+  }
+  .home-resume {
+    padding: 16px;
+  }
+  .home-project {
+    padding: 6px;
+  }
+  .home-project button.icon-button,
+  .desktop-home header button,
+  .cloud-recent header button {
+    min-height: 44px;
+  }
+  .home-project button.icon-button {
+    width: 44px;
+  }
+  .cloud-welcome {
+    margin: auto 0;
+  }
+}

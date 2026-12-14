@@ -3,46 +3,90 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#151517" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafbff" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#171821" />
     <title>CodeShell · 暂时离线</title>
     <style>
       :root {
-        color-scheme: dark;
+        color-scheme: light dark;
+        background: #fafbff;
+        color: #1c2032;
+        --muted: #636b81;
+        --surface: #fff;
+        --line: #e3e5ef;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          background: #171821;
+          color: #f5f5fe;
+          --muted: #aeb3ca;
+          --surface: #1c1d26;
+          --line: #313341;
+        }
       }
       body {
         margin: 0;
         min-height: 100vh;
+        min-height: 100dvh;
         display: grid;
         place-items: center;
-        background: #0b0b0c;
-        color: #e7e7e9;
         font:
           16px system-ui,
           sans-serif;
       }
       main {
-        max-width: 28rem;
-        padding: 2rem;
+        margin: 1rem;
+        max-width: 23rem;
+        padding: clamp(1.25rem, 5vw, 2rem);
+        background: var(--surface);
+        box-shadow: 0 10px 40px #3933700c;
+        border: 1px solid var(--line);
+        border-radius: 1.5rem;
+      }
+      strong {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        letter-spacing: -0.03em;
       }
       h1 {
+        margin: 1.5rem 0 0;
         font-size: 1.5rem;
       }
       p {
-        color: #a1a1aa;
+        margin: 0.5rem 0 1.5rem;
+        color: var(--muted);
         line-height: 1.7;
       }
       a {
         display: inline-block;
-        background: #3b82f6;
+        background: #5952db;
         color: white;
         text-decoration: none;
-        padding: 0.7rem 1.2rem;
-        border-radius: 0.6rem;
+        padding: 0.75rem 1.25rem;
+        border-radius: 0.75rem;
+      }
+      a:focus-visible {
+        outline-offset: 4px;
       }
     </style>
   </head>
   <body>
     <main>
+      <strong>
+        <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="8" fill="#6053df" />
+          <path
+            d="m8 10 6 6-6 6m8 0h8"
+            fill="none"
+            stroke="white"
+            stroke-width="2.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        CodeShell
+      </strong>
       <h1>工作空间暂时离线</h1>
       <p>检查网络与服务端连接后重试。会话保存在服务端，重新连接后即可继续。</p>
       <a href="">重新连接</a>

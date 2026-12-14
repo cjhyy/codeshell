@@ -166,7 +166,7 @@ export const DEFAULT_PACK_ID = "default";
 
 /**
  * Built-in packs. `default` overrides nothing (falls through to the base sheet,
- * i.e. the current brand orange). Accent packs recolor the primary + focus ring
+ * i.e. the default indigo palette). Accent packs recolor the primary + focus ring
  * (and its foreground for contrast) in both modes; everything else inherits the
  * neutral base so density/contrast tuning is preserved. Character themes also
  * provide their full palette, bundled surface artwork and window frame.
@@ -176,7 +176,7 @@ export const THEME_PACKS: ThemePack[] = [
     id: "default",
     source: "builtin",
     name: "settingsX.appearance.pack.default",
-    swatch: "19 63% 45%",
+    swatch: "244 64% 58%",
     colors: { light: {}, dark: {} },
   },
   {

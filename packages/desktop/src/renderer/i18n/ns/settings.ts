@@ -240,7 +240,7 @@ export const settingsNs = {
         packDesc:
           "选择或导入主题包，替换聊天背景、侧栏、标题栏、输入框、面板和窗口边框，也可搭配 mimi 形象。支持 ZIP 文件或已解压的主题目录。",
         pack: {
-          default: "默认橙",
+          default: "默认靛蓝",
           ocean: "海洋蓝",
           forest: "森林绿",
           grape: "葡萄紫",
@@ -1543,7 +1543,7 @@ export const settingsNs = {
         packDesc:
           "Choose or import a theme for chat, sidebar, title bar, composer, panels and window frame, with optional Mimi sprites. Import a ZIP file or an extracted theme folder.",
         pack: {
-          default: "Classic orange",
+          default: "Default indigo",
           ocean: "Ocean blue",
           forest: "Forest green",
           grape: "Grape purple",

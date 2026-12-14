@@ -1,5 +1,6 @@
 import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import React from "react";
+import { WorkbenchIcon } from "./workbench-icons.js";
 import { useAccountSession } from "./AccountSessionProvider.js";
 import { ThemeToggle } from "./ThemeToggle.js";
 import { isPublicWebsiteOrigin, websiteAuthUrl } from "./website-routes.js";
@@ -113,7 +114,7 @@ export function WebsiteLogin({
                   ? "创建账号后，返回 CodeShell 客户端登录。"
                   : register
                     ? "创建账号后即可进入聊天，第一次发送时连接你自己的模型。"
-                    : "登录后继续上次的工作。首次使用？创建账号即可开始。"}
+                    : "登录后可在云端聊天，或连接自己的电脑。"}
           </p>
           {(registration || websiteAuth === "signup") &&
           account.ready &&
@@ -180,9 +181,10 @@ export function WebsiteLogin({
                 </small>
               ) : null}
             </label>
-            <label>
-              密码
+            <div className="website-password">
+              <label htmlFor="website-password">密码</label>
               <input
+                id="website-password"
                 type={showPassword ? "text" : "password"}
                 aria-label="密码"
                 aria-describedby={register ? "website-password-help" : undefined}
@@ -193,21 +195,21 @@ export function WebsiteLogin({
                 onChange={(event) => setPassword(event.target.value)}
                 required
               />
+              <button
+                type="button"
+                className="ghost website-password-toggle"
+                aria-pressed={showPassword}
+                aria-label="显示密码"
+                onClick={() => setShowPassword(!showPassword)}
+              >
+                {showPassword ? "隐藏密码" : "显示密码"}
+              </button>
               {register ? (
                 <small id="website-password-help">
                   至少 12 个字符，可以使用一段容易记住的短句。
                 </small>
               ) : null}
-            </label>
-            <button
-              type="button"
-              className="ghost website-password-toggle"
-              aria-pressed={showPassword}
-              aria-label="显示密码"
-              onClick={() => setShowPassword(!showPassword)}
-            >
-              {showPassword ? "隐藏密码" : "显示密码"}
-            </button>
+            </div>
             <button
               className="send website-wide"
               disabled={
@@ -289,22 +291,31 @@ export function WebsiteLogin({
           ) : null}
         </section>
         <aside className="website-introduction" aria-label="账号使用指南">
-          <h2>开始使用 CodeShell</h2>
+          <h2>选择工作区</h2>
           <dl className="website-access-guide">
             <div>
-              <dt>{officialWebsite ? "网页聊天" : "云端项目"}</dt>
+              <dt>
+                <WorkbenchIcon name="cloud" />
+                {officialWebsite ? "云端工作区" : "云端项目"}
+              </dt>
               <dd>
                 {officialWebsite
-                  ? "登录后直接输入消息，在输入框旁连接个人模型。"
+                  ? "在输入框旁连接个人模型，开始对话或运行云端任务。"
                   : "在项目中管理文件、模型和对话。"}
               </dd>
             </div>
             <div>
-              <dt>自己的电脑</dt>
-              <dd>在桌面端登录同一账号，开启中继后可用 Passkey 远程访问。</dd>
+              <dt>
+                <WorkbenchIcon name="computer" />
+                桌面控制
+              </dt>
+              <dd>在桌面端登录同一账号并开启远程访问，选择在线电脑后用 Passkey 连接。</dd>
             </div>
             <div>
-              <dt>手机连接</dt>
+              <dt>
+                <WorkbenchIcon name="phone" />
+                手机连接
+              </dt>
               <dd>在同一 Wi-Fi 下扫码配对，外出时用浏览器打开已登记的电脑。</dd>
             </div>
           </dl>

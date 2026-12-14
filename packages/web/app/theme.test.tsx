@@ -97,10 +97,19 @@ describe("theme preference", () => {
     const css = readFileSync(new URL("./app.css", import.meta.url), "utf8");
     expect(css).toContain(':root[data-theme="dark"] {');
     expect(css).toContain(':root:not([data-theme="light"]) {');
-    const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
-    // index.html's media-scoped colours must equal THEME_COLORS so "system" restores them.
-    expect(html).toContain(`content="${THEME_COLORS.light}"`);
-    expect(html).toContain(`content="${THEME_COLORS.dark}"`);
+    for (const file of ["./index.html", "./public/offline.html", "../../desktop/src/mobile/index.html"]) {
+      const html = readFileSync(new URL(file, import.meta.url), "utf8");
+      for (const mode of ["light", "dark"] as const) {
+        expect(html).toContain(
+          `media="(prefers-color-scheme: ${mode})" content="${THEME_COLORS[mode]}"`,
+        );
+      }
+    }
+    const manifest = JSON.parse(
+      readFileSync(new URL("./public/manifest.webmanifest", import.meta.url), "utf8"),
+    );
+    expect(manifest.theme_color).toBe(THEME_COLORS.dark);
+    expect(manifest.background_color).toBe(manifest.theme_color);
   });
 
   test("the toggle offers system, light and dark with the stored choice pressed", () => {

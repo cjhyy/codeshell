@@ -333,16 +333,29 @@ async function assertCornerPixels(page, label, expected) {
     context.fillStyle = window.getComputedStyle(window.document.body).backgroundColor;
     context.fillRect(0, 0, 1, 1);
     const body = [...context.getImageData(0, 0, 1, 1).data];
-    return { pixels, frame, body };
+    // A reset removes the radius, so the sidebar and its translucent footer
+    // reach the bottom-left corner. The other corners show the body color.
+    const sidebar = window.document.querySelector('[data-theme-surface="sidebar"]');
+    if (sidebar) {
+      for (const layer of [sidebar, sidebar.lastElementChild]) {
+        context.fillStyle = window.getComputedStyle(layer).backgroundColor;
+        context.fillRect(0, 0, 1, 1);
+      }
+    }
+    const footer = [...context.getImageData(0, 0, 1, 1).data];
+    return { pixels, frame, body, footer };
   }, screenshot.toString("base64"));
-  for (const pixel of result.pixels) {
-    const color = expected === "body" ? result.body : result.frame;
+  const resetSurfaces = ["body", "body", "footer", "body"];
+  for (const [index, pixel] of result.pixels.entries()) {
+    const surface =
+      expected === "default" ? resetSurfaces[index] : expected === "body" ? "body" : "frame";
+    const color = result[surface];
     const difference = Math.max(
       ...pixel.color.map((channel, index) => Math.abs(channel - color[index])),
     );
     assert.ok(
       expected === "not-frame" ? difference > 10 : difference <= 2,
-      `${label} corner (${pixel.x},${pixel.y}) ${JSON.stringify(pixel.color)} should ${expected === "not-frame" ? "differ from" : "match"} ${expected === "body" ? "body" : "frame"} ${JSON.stringify(color)}`,
+      `${label} corner (${pixel.x},${pixel.y}) ${JSON.stringify(pixel.color)} should ${expected === "not-frame" ? "differ from" : "match"} ${surface} ${JSON.stringify(color)}`,
     );
   }
 }
@@ -712,7 +725,7 @@ try {
         { name: "dark", dark: true, frame: 1, expected: "frame" },
         { name: "zero-width", dark: true, frame: 0, expected: "body" },
         { name: "restored", dark: false, frame: 1, expected: "frame" },
-        { name: "default-reset", dark: false, resetTheme: true, expected: "body" },
+        { name: "default-reset", dark: false, resetTheme: true, expected: "default" },
       ]) {
         await page.evaluate((props) => window.applyFixtureTheme(props), {
           ...fixtureConfig,

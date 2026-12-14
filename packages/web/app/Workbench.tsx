@@ -1,6 +1,7 @@
+import { WorkbenchTranscript, WorkbenchWelcome } from "./WorkbenchTranscript.js";
 import { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
 import { localizedPanelTitle } from "./panel-title.js";
-import { useWorkbenchLanguage } from "./workbench-i18n.js";
+import { sessionStatusLabel, useWorkbenchLanguage } from "./workbench-i18n.js";
 import {
   WorkbenchCommands,
   useWorkbenchCommandKeys,
@@ -22,33 +23,22 @@ import { HubLinks } from "./HubLinks.js";
 import { HubPanels } from "./HubPanels.js";
 import { PanelHost } from "./PanelHost.js";
 import { usePanelDock } from "./usePanelDock.js";
+import { WebConversationFind } from "./WebConversationFind.js";
 import { WorkbenchNav } from "./WorkbenchNav.js";
 import { loadPage } from "./deferred-page.js";
 import { PanelSessionBar } from "./PanelSessionBar.js";
 import type { ManagedPanel } from "../src/panels.js";
-import { OutputHistoryRecoveryExit } from "../src/components/OutputHistoryRecovery.js";
 import { isCompactInvocation } from "./useSessionCompaction.js";
 import { ComposerInput } from "./ComposerInput.js";
 import { connectionModelLabel } from "./configuration.js";
-import { MessageContent } from "./MessageContent.js";
-import { SubagentRowButton } from "./SubagentView.js";
-import { AnswerContent } from "./AnswerContent.js";
-import { BrowserActivity } from "./BrowserActivity.js";
-import { ProcessActivity } from "./ProcessActivity.js";
-import { projectProcessActivity } from "./processActivityProjection.js";
 import { sessionTitle } from "./chat.js";
 import type { WorkbenchController, WorkbenchNavigation } from "./workbench-types.js";
 import { useWorkbenchNavigation } from "./useWorkbenchNavigation.js";
 import { getApiProject } from "./api-context.js";
 import { useLatestMessages } from "./useLatestMessages.js";
 import { useTranscriptWindow } from "./useTranscriptWindow.js";
-import { isInvisibleAssistant } from "./toolDisplayRecords.js";
-import { ToolActivity } from "./ToolActivity.js";
-import { ExpandedHistoryText } from "./ExpandedHistoryText.js";
 import { TurnQueueList } from "./TurnQueueList.js";
-import { WebsiteSetupSteps } from "./WebsiteSetupSteps.js";
 import { ProjectSessionNavigation } from "./ProjectSessionNavigation.js";
-import { SessionLoadingState } from "./SessionLoadingState.js";
 import {
   ConnectionBanner,
   submitsOnEnter,
@@ -56,16 +46,21 @@ import {
   useComposerHistory,
 } from "./composer-input.js";
 import type { SessionSummary } from "./protocol.js";
-import { sessionStatusLabel, WorkbenchIcon } from "./workbench-icons.js";
+import { WorkbenchIcon } from "./workbench-icons.js";
 import { ThemeToggle } from "./ThemeToggle.js";
 import { ApprovalJumpBar, useApprovalOffscreen } from "./ApprovalJumpBar.js";
 import {
+  WebSessionRow,
   SessionPinButton,
   SessionSidebarHeader,
   useSessionSidebar,
 } from "./SessionSidebarTools.js";
+import { DesktopHome, CloudWelcome } from "./WorkspaceHome.js";
 import "./app.css";
 import "./workbench-desktop.css";
+import "./workspace-home.css";
+import { WebSessionBrowser, ConversationOutline } from "./WebSessionBrowser.js";
+import "./web-workspace.css";
 
 export { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
 
@@ -75,6 +70,7 @@ const RemoteTerminal = loadPage(() =>
 
 export function Workbench({
   controller,
+  desktopHome = false,
   onBackToProjects,
   onAccountSettings,
   onCloudTasks,
@@ -87,6 +83,7 @@ export function Workbench({
   renderAccountControl,
 }: {
   controller: WorkbenchController;
+  desktopHome?: boolean;
   onBackToProjects?: (tool?: CloudProjectTool) => void;
   onAccountSettings?: () => void;
   showConnectionStatus?: boolean;
@@ -165,6 +162,7 @@ export function Workbench({
     controller.host === "desktop" || plainChat
       ? undefined
       : { projectId: getApiProject(), sessionId: activeId },
+    desktopHome,
   );
   const {
     route,
@@ -231,6 +229,7 @@ export function Workbench({
   }, [view, panelVisible]);
   const setView = (view: typeof route.view) => navigation.navigate({ view });
   const [narrow, setNarrow] = React.useState(() => window.matchMedia("(max-width: 760px)").matches);
+  const web = !narrow && (desktopHome || !!onComputers);
   const [sidebarOpen, setSidebarOpen] = React.useState(
     () => !window.matchMedia("(max-width: 760px)").matches,
   );
@@ -491,40 +490,59 @@ export function Workbench({
       cwd !== undefined ? cwd : navigationSessions.find((item) => item.sessionId === id)?.cwd,
     );
   };
-  const renderNavigationSession = (item: SessionSummary) => (
-    <li key={item.sessionId}>
-      <button
-        className={item.sessionId === activeId && view === "chat" ? "session active" : "session"}
-        onClick={() => void openSession(item.sessionId)}
-        aria-current={item.sessionId === activeId && view === "chat" ? "page" : undefined}
-      >
-        <span className="session-title">
-          {item.sessionId === activeId
-            ? item.customTitle || chat.title || item.title || sessionTitle(chat, item.sessionId)
-            : item.title || item.preview?.trim() || item.sessionId.slice(0, 8)}
-        </span>
-        <span className="session-meta">
-          {controller.unreadSessionIds?.has(item.sessionId) && item.sessionId !== activeId ? (
-            <span className="session-unread" aria-label={translate("unread")}>
-              ●{" "}
-            </span>
-          ) : null}
-          {approvalCount(item.sessionId)
-            ? translate("pendingApprovals", { count: approvalCount(item.sessionId) })
-            : item.running
-              ? translate("running")
-              : sessionStatusLabel(item.status, translate)}
-          {controller.showTurnCounts !== false ? (
-            <span>{translate("turns", { count: item.turnCount })}</span>
-          ) : null}
-        </span>
-      </button>
-      <SessionPinButton
-        pinned={sessionSidebar.isPinned(item.sessionId)}
-        onToggle={() => sessionSidebar.toggle(item.sessionId)}
-      />
-    </li>
-  );
+  const renderNavigationSession = (item: SessionSummary) => {
+    const active = item.sessionId === activeId;
+    const label = active
+      ? item.customTitle || chat.title || item.title || sessionTitle(chat, item.sessionId)
+      : item.customTitle || item.title || item.preview?.trim() || item.sessionId.slice(0, 8);
+    const pending = approvalCount(item.sessionId);
+    const status = pending
+      ? translate("pendingApprovals", { count: pending })
+      : item.running
+        ? translate("running")
+        : sessionStatusLabel(item.status, translate);
+    if (web)
+      return (
+        <WebSessionRow
+          key={item.sessionId}
+          item={item}
+          title={label}
+          active={active && view === "chat"}
+          status={status}
+          waiting={!!pending || item.status === "waiting_approval" || item.status === "waiting"}
+          unread={!active && !!controller.unreadSessionIds?.has(item.sessionId)}
+          pinned={sessionSidebar.isPinned(item.sessionId)}
+          onPin={() => sessionSidebar.toggle(item.sessionId)}
+          onOpen={() => void openSession(item.sessionId)}
+        />
+      );
+    return (
+      <li key={item.sessionId}>
+        <button
+          className={item.sessionId === activeId && view === "chat" ? "session active" : "session"}
+          onClick={() => void openSession(item.sessionId)}
+          aria-current={item.sessionId === activeId && view === "chat" ? "page" : undefined}
+        >
+          <span className="session-title">{label}</span>
+          <span className="session-meta">
+            {controller.unreadSessionIds?.has(item.sessionId) && item.sessionId !== activeId ? (
+              <span className="session-unread" aria-label={translate("unread")}>
+                ●{" "}
+              </span>
+            ) : null}
+            {status}
+            {controller.showTurnCounts !== false ? (
+              <span>{translate("turns", { count: item.turnCount })}</span>
+            ) : null}
+          </span>
+        </button>
+        <SessionPinButton
+          pinned={sessionSidebar.isPinned(item.sessionId)}
+          onToggle={() => sessionSidebar.toggle(item.sessionId)}
+        />
+      </li>
+    );
+  };
   const startNewSession = () => openConversation(controller.newSession);
   const confirmPanelReplacement = () =>
     !openedPanelRef.current || window.confirm(translate("reloadPanel"));
@@ -687,12 +705,28 @@ export function Workbench({
     view === "links" ||
     (view === "settings" && settingsSection !== "skills");
   const toggleWorkbenchSidebar = () => setSidebarOpen((open) => !open);
+  const findInput = React.useRef<HTMLInputElement>(null);
+  const [findOpen, setFindOpen] = React.useState(false);
+  const canFind =
+    web &&
+    view === "chat" &&
+    !controller.subagentView &&
+    !controller.loading &&
+    chat.items.length > 0;
+  React.useEffect(() => setFindOpen(false), [activeId, controller.workspaceKey, view, web]);
+  const showFind = () => {
+    setFindOpen(true);
+    findInput.current?.focus();
+    findInput.current?.select();
+  };
+  const searchableSessions = web ? navigationSessions : sessions;
   useWorkbenchCommandKeys(
     workbenchRoot,
     setCommandView,
     toggleWorkbenchSidebar,
-    sessions,
+    searchableSessions,
     openSession,
+    canFind ? showFind : undefined,
   );
   const commands: WorkbenchCommand[] = [
     {
@@ -711,6 +745,7 @@ export function Workbench({
       run: toggleWorkbenchSidebar,
     },
   ];
+  if (canFind) commands.push({ id: "find", title: translate("findInChat"), run: showFind });
   if (hub) {
     commands.push({
       id: "appearance",
@@ -739,20 +774,127 @@ export function Workbench({
           closeMobileSidebar();
         }),
     });
+  const environmentMenu = !onComputers && (
+    <EnvironmentMenu
+      switchLabel={desktopHome ? translate("switchWorkspace") : undefined}
+      discover={controller.workspaceApi}
+      navigate={(address) => {
+        const go = () => window.location.assign(address);
+        if (navigationDirty || controller.hasUnsent || controller.uploadBusy) navigation.prompt(go);
+        else go();
+      }}
+    />
+  );
+  const showHome = () =>
+    requestNavigation(() => {
+      setView("home");
+      closeMobileSidebar();
+    });
   const newSessionButton = (
     <button className="nav-button new-chat-button" onClick={startNewSession}>
       <WorkbenchIcon name="plus" />
       <span>{taskMode ? translate("newTask") : translate("newConversation")}</span>
     </button>
   );
+  const [outlineOpen, setOutlineOpen] = React.useState(
+    () => window.matchMedia("(min-width: 1100px)").matches,
+  );
+  const canOutline =
+    web &&
+    view === "chat" &&
+    !panelDock.docked &&
+    !controller.subagentView &&
+    !controller.loading &&
+    transcript.items.some((item) => item.kind === "user");
+  const Home = web ? WebSessionBrowser : DesktopHome;
+  const sidebarTools = controller.renderSidebar?.({
+    guard: guardWorkspaceNavigation,
+    conversation: openConversation,
+    leaveWorkspace,
+  });
+  const primaryNavigation = (
+    <WorkbenchNav
+      web={web}
+      onHome={desktopHome ? showHome : undefined}
+      plainChat={plainChat}
+      hub={!!hub}
+      taskMode={taskMode}
+      terminal={!!controller.terminal}
+      view={view}
+      settingsSection={settingsSection}
+      settingsNavActive={settingsNavActive}
+      projectName={projectName}
+      newSessionButton={newSessionButton}
+      onSearch={() => setCommandView("sessions")}
+      onCommands={() => setCommandView("commands")}
+      onChat={onChat && (() => leaveWorkspace(onChat))}
+      onBackToProjects={
+        onBackToProjects &&
+        (() => {
+          const go = () => {
+            if (confirmPanelReplacement()) onBackToProjects();
+          };
+          if (navigationDirty || controller.hasUnsent || controller.uploadBusy)
+            navigation.prompt(go);
+          else go();
+        })
+      }
+      onComputers={
+        onComputers &&
+        (() => {
+          closeMobileSidebar();
+          onComputers();
+        })
+      }
+      onNavigate={(next) =>
+        requestNavigation(() => {
+          setView(next);
+          closeMobileSidebar();
+        })
+      }
+      onFiles={() => openFiles()}
+      onSettings={(section) => {
+        if (section === "overview" && plainChat && onAccountSettings) {
+          closeMobileSidebar();
+          onAccountSettings();
+        } else openSettings(section);
+      }}
+      onPanels={showPanel}
+    />
+  );
+  const cloudWelcome =
+    showWelcome && !needsWebsiteModel && plainChat ? (
+      <CloudWelcome
+        web={web}
+        sessions={sessions}
+        taskMode={taskMode}
+        onOpen={openSession}
+        onHistory={() => setView("history")}
+        onPrompt={
+          draft
+            ? undefined
+            : (value) => {
+                controller.setDraft(value);
+                textareaRef.current?.focus();
+              }
+        }
+      />
+    ) : null;
   return (
-    <div ref={workbenchRoot} className={`shell${sidebarOpen ? " sidebar-open" : ""}`}>
+    <div
+      ref={workbenchRoot}
+      data-host={controller.host}
+      data-layout={web ? "web" : undefined}
+      data-view={view}
+      className={`shell${sidebarOpen ? " sidebar-open" : ""}`}
+    >
       {commandView && (
         <WorkbenchCommands
           key={commandView}
           view={commandView}
           commands={commands}
-          sessions={sessions}
+          sessions={searchableSessions}
+          projects={web && desktopHome ? controller.projects : undefined}
           onSession={openSession}
           onClose={() => setCommandView(null)}
         />
@@ -791,8 +933,21 @@ export function Workbench({
                   ? "Hub"
                   : "Web"}
           </span>
+          {web && (
+            <button
+              className="icon-button web-commands"
+              title={translate("commandPalette") + " (⌘/Ctrl K)"}
+              aria-label={translate("commandPalette")}
+              aria-haspopup="dialog"
+              aria-keyshortcuts="Meta+K Control+K"
+              onClick={() => setCommandView("commands")}
+            >
+              <WorkbenchIcon name="terminal" />
+            </button>
+          )}
           <button
             className="icon-button sidebar-close"
+            hidden={web}
             aria-label={translate("collapseSidebar")}
             onClick={() => {
               setSidebarOpen(false);
@@ -808,66 +963,13 @@ export function Workbench({
           aria-label={translate("toolsAndRecent")}
           tabIndex={0}
         >
-          {!onComputers && (
-            <EnvironmentMenu
-              discover={controller.workspaceApi}
-              navigate={(address) => {
-                const go = () => window.location.assign(address);
-                if (navigationDirty || controller.hasUnsent || controller.uploadBusy)
-                  navigation.prompt(go);
-                else go();
-              }}
-            />
-          )}
-          <WorkbenchNav
-            plainChat={plainChat}
-            hub={!!hub}
-            taskMode={taskMode}
-            terminal={!!controller.terminal}
-            view={view}
-            settingsSection={settingsSection}
-            settingsNavActive={settingsNavActive}
-            projectName={projectName}
-            newSessionButton={newSessionButton}
-            onCommands={() => setCommandView("commands")}
-            onChat={onChat && (() => leaveWorkspace(onChat))}
-            onBackToProjects={
-              onBackToProjects &&
-              (() => {
-                const go = () => {
-                  if (confirmPanelReplacement()) onBackToProjects();
-                };
-                if (navigationDirty || controller.hasUnsent || controller.uploadBusy)
-                  navigation.prompt(go);
-                else go();
-              })
-            }
-            onComputers={
-              onComputers &&
-              (() => {
-                closeMobileSidebar();
-                onComputers();
-              })
-            }
-            onNavigate={(next) =>
-              requestNavigation(() => {
-                setView(next);
-                closeMobileSidebar();
-              })
-            }
-            onFiles={() => openFiles()}
-            onSettings={(section) => {
-              if (section === "overview" && plainChat && onAccountSettings) {
-                closeMobileSidebar();
-                onAccountSettings();
-              } else openSettings(section);
-            }}
-            onPanels={showPanel}
-          />
-          {(!plainChat || onBackToProjects) && (
+          {!desktopHome && environmentMenu}
+          {web && view !== "home" && newSessionButton}
+          {primaryNavigation}
+          {(!web || !desktopHome) && (!plainChat || onBackToProjects) && (
             <div className="rail-section-label">{translate("workspace")}</div>
           )}
-          {plainChat ? (
+          {web && desktopHome && !workspaceCwd ? null : plainChat ? (
             onBackToProjects && (
               <button
                 className="workspace-button"
@@ -896,13 +998,21 @@ export function Workbench({
           )}
           {/* Project and new-conversation controls belong to the workspace group,
               so the recent list directly follows its own heading. */}
-          {controller.renderSidebar?.({
-            guard: guardWorkspaceNavigation,
-            conversation: openConversation,
-            leaveWorkspace,
-          })}
+          {web && desktopHome && sidebarTools ? (
+            <details className="web-tools">
+              <summary>
+                <WorkbenchIcon name="terminal" />
+                {translate("webTools")}
+                <WorkbenchIcon name="chevron" />
+              </summary>
+              {sidebarTools}
+            </details>
+          ) : (
+            sidebarTools
+          )}
           <SessionSidebarHeader
             sidebar={sessionSidebar}
+            quickSearch={web}
             total={navigationSessions.length}
             grouped={controller.navigationSessions !== undefined}
             renderSession={renderNavigationSession}
@@ -1055,12 +1165,25 @@ export function Workbench({
             >
               <WorkbenchIcon name="sidebar" />
             </button>
+            {desktopHome && view !== "home" && !navigation.backLabel && (
+              <button
+                className="icon-button"
+                aria-label={translate("workspaceHome")}
+                title={translate("workspaceHome")}
+                onClick={showHome}
+              >
+                <WorkbenchIcon name="home" />
+              </button>
+            )}
             {navigation.backLabel ? (
               <button className="workbench-back" type="button" onClick={navigation.back}>
                 <span aria-hidden="true">←</span>
                 <span>{navigation.backLabel}</span>
               </button>
             ) : null}
+            {web && plainChat && onCloudTasks && onChat && (
+              <span className="web-title">{currentTitle}</span>
+            )}
             {plainChat && onCloudTasks && onChat ? (
               <nav className="conversation-modes" aria-label={translate("workModes")}>
                 <button
@@ -1076,6 +1199,8 @@ export function Workbench({
                   {translate("cloudTasks")}
                 </button>
               </nav>
+            ) : view === "home" ? (
+              <strong className="home-brand">{web ? translate("webRemote") : "CodeShell"}</strong>
             ) : plainChat ? (
               <span className="topbar-title">{currentTitle}</span>
             ) : (
@@ -1092,7 +1217,7 @@ export function Workbench({
                 </span>
               </div>
             )}
-            {controller.statusBadges?.length ? (
+            {view !== "home" && controller.statusBadges?.length ? (
               <span className="topbar-badges">
                 {controller.statusBadges.map((badge) => (
                   <span key={badge.label} className={`topbar-badge ${badge.tone ?? "neutral"}`}>
@@ -1110,8 +1235,51 @@ export function Workbench({
                 })}
               >
                 <span className={`dot ${connection}`} />
-                <span>{connection === "open" ? hostLabel : connectionLabel}</span>
+                <span>
+                  {connection === "open" && !desktopHome && !onComputers
+                    ? hostLabel
+                    : connectionLabel}
+                </span>
               </span>
+            )}
+            {canFind && (
+              <button
+                className="icon-button web-find-toggle"
+                aria-label={translate("findInChat")}
+                title={translate("findInChat") + " (⌘/Ctrl F)"}
+                aria-pressed={findOpen}
+                aria-keyshortcuts="Meta+F Control+F"
+                onClick={() => (findOpen ? setFindOpen(false) : showFind())}
+              >
+                <WorkbenchIcon name="search" />
+              </button>
+            )}
+            {canOutline && (
+              <button
+                type="button"
+                className="icon-button web-outline-toggle"
+                title={translate("messageOutline")}
+                aria-label={translate("messageOutline")}
+                aria-pressed={outlineOpen}
+                onClick={() => setOutlineOpen((value) => !value)}
+              >
+                <WorkbenchIcon name="detail" />
+              </button>
+            )}
+            {desktopHome && environmentMenu}
+            {onComputers && (
+              <button
+                className="workspace-switch"
+                type="button"
+                aria-haspopup="dialog"
+                aria-label={translate("switchWorkspace")}
+                title={translate("switchWorkspace")}
+                onClick={onComputers}
+              >
+                <WorkbenchIcon name={desktopHome ? "computer" : "cloud"} />
+                <span>{translate(desktopHome ? "desktop" : "cloudWorkspace")}</span>
+                <WorkbenchIcon name="switch" />
+              </button>
             )}
           </header>
           {hub &&
@@ -1210,7 +1378,7 @@ export function Workbench({
               </button>
             </div>
           ) : null}
-          {otherApprovals.length ? (
+          {view !== "home" && otherApprovals.length ? (
             <div className="banner">
               {translate("approvalsElsewhere")}
               {otherApprovals.map((a) => (
@@ -1221,7 +1389,7 @@ export function Workbench({
             </div>
           ) : null}
           {showConnectionStatus && <ConnectionBanner controller={controller} />}
-          {!chatVisible && approvals.length > 0 ? (
+          {view !== "home" && !chatVisible && approvals.length > 0 ? (
             <div className="banner">
               {blockingApprovals.length
                 ? translate("conversationNeedsApproval")
@@ -1232,13 +1400,45 @@ export function Workbench({
             </div>
           ) : null}
         </div>
+        {(view === "home" || (web && desktopHome)) && (
+          <React.Activity mode={view === "home" ? "visible" : "hidden"}>
+            <Home
+              sidebar={sessionSidebar}
+              controller={controller}
+              onOpen={(id) => (id === activeId ? openConversation(() => {}) : openSession(id))}
+              onNew={(target, cwd) =>
+                target && controller.newSessionIn
+                  ? openConversation(() => controller.newSessionIn?.(target), cwd)
+                  : startNewSession()
+              }
+            />
+          </React.Activity>
+        )}
         {view === "chat" ? controller.subagentView : null}
         <section
           className={`chat${showWelcome ? " chat-empty" : ""}${empty && controller.loading ? " chat-loading-empty" : ""}`}
+          onDragEnter={fileTransfer.onDragEnter}
+          onDragOver={fileTransfer.onDragOver}
+          onDragLeave={fileTransfer.onDragLeave}
+          onDrop={fileTransfer.onDrop}
           hidden={!chatVisible || !!controller.subagentView}
           aria-label={translate("conversation")}
         >
+          {web && fileTransfer.dragging && (
+            <div className="web-drop-hint" role="status">
+              <WorkbenchIcon name="attachment" />
+              {translate("dropInChat")}
+            </div>
+          )}
           <div className="message-viewport">
+            {canFind && findOpen && (
+              <WebConversationFind
+                inputRef={findInput}
+                listRef={latest.listRef}
+                pauseFollowing={latest.pauseFollowing}
+                onClose={() => setFindOpen(false)}
+              />
+            )}
             <div
               className="messages"
               id={messageListId}
@@ -1263,249 +1463,28 @@ export function Workbench({
               }}
             >
               <div className="transcript" ref={latest.contentRef}>
-                <OutputHistoryRecoveryExit.Provider value={startNewSession}>
-                  {controller.chatControls}
-                </OutputHistoryRecoveryExit.Provider>
-                {controller.loading ? (
-                  <SessionLoadingState
-                    label={controller.loadingLabel}
-                    progress={controller.loadingProgress}
-                    retained={!empty}
-                    failed={controller.loadingFailed}
+                <WorkbenchTranscript
+                  controller={controller}
+                  transcript={transcript}
+                  web={web}
+                  empty={empty}
+                  startNewSession={startNewSession}
+                  openMessageFile={openMessageFile}
+                  approvalAnchor={approvalAnchor}
+                />
+                {/* Recovery and observed CLI sessions are read-only even when empty. */}
+                {showWelcome && (
+                  <WorkbenchWelcome
+                    workspaceName={projectName ?? workspaceName}
+                    web={web}
+                    taskMode={taskMode}
+                    plainChat={plainChat}
+                    cloudWelcome={cloudWelcome}
+                    needsWebsiteModel={needsWebsiteModel}
+                    hasTextModel={!!configuration?.connections.some((item) => item.tag === "text")}
+                    onConfigure={() => openSettings("models", "chat")}
                   />
-                ) : null}
-                {controller.subagentEntry}
-                {chat.goal ? (
-                  <div className="banner goal">
-                    <span>{chat.goal}</span>
-                    {controller.goalActions}
-                  </div>
-                ) : null}
-                {transcript.hidden > 0 ? (
-                  <button className="library-button" onClick={transcript.showEarlier}>
-                    {translate("showEarlierMessages", { count: transcript.hidden })}
-                  </button>
-                ) : null}
-                {!transcript.hidden &&
-                controller.loadEarlierHistory &&
-                (controller.historyHasEarlier || controller.historyEarlierError) ? (
-                  <div className="message-earlier-history">
-                    <button
-                      type="button"
-                      className="library-button"
-                      disabled={controller.historyLoadingEarlier || controller.loading}
-                      onClick={() => {
-                        const cancel = transcript.prepareEarlierPage();
-                        void controller.loadEarlierHistory!().catch(cancel);
-                      }}
-                    >
-                      {controller.historyLoadingEarlier
-                        ? translate("loadingEarlierHistory")
-                        : controller.historyEarlierError
-                          ? translate("retryEarlierHistory")
-                          : translate("loadEarlierHistory")}
-                    </button>
-                    {controller.historyEarlierError && (
-                      <p role="alert">{controller.historyEarlierError}</p>
-                    )}
-                  </div>
-                ) : null}
-                {projectProcessActivity(transcript.items, {
-                  running,
-                  partial: transcript.hidden > 0 || !!controller.historyHasEarlier,
-                }).map((item) => {
-                  switch (item.kind) {
-                    case "user":
-                      return (
-                        <div key={item.id} className="msg user">
-                          <ExpandedHistoryText
-                            key={`${controller.workspaceKey}:${activeId}:${item.id}`}
-                            text={item.text}
-                            reference={item.textDetailRef}
-                            scope={`${controller.workspaceKey}:${activeId}`}
-                            load={controller.loadHistoryDetail}
-                            reload={controller.reloadHistory}
-                          >
-                            {(text) => <span>{text}</span>}
-                          </ExpandedHistoryText>
-                          {item.attachments?.map((attachment, index) =>
-                            hub && attachment.path ? (
-                              <button
-                                className="attachment attachment-open"
-                                key={index}
-                                onClick={() => openFiles(attachment.path)}
-                              >
-                                📎 {attachment.name}
-                              </button>
-                            ) : (
-                              <span className="attachment" key={index}>
-                                📎 {attachment.name}
-                              </span>
-                            ),
-                          )}
-                        </div>
-                      );
-                    case "answer":
-                      return (
-                        <div
-                          key={`${controller.workspaceKey}:${activeId}:${item.id}`}
-                          className="msg assistant"
-                        >
-                          <AnswerContent
-                            items={item.items}
-                            partial={item.partial}
-                            pending={item.pending}
-                            detailScope={`${controller.workspaceKey}:${activeId}`}
-                            loadHistoryDetail={controller.loadHistoryDetail}
-                            reloadHistory={controller.reloadHistory}
-                            onOpenFile={hub ? openMessageFile : undefined}
-                          />
-                        </div>
-                      );
-                    case "browser-activity":
-                      return (
-                        <div key={item.id} className="msg tool">
-                          <BrowserActivity
-                            loadPage={controller.loadBrowserActivity}
-                            group={item}
-                            detailScope={`${controller.workspaceKey}:${activeId}`}
-                            running={running}
-                            loadHistoryDetail={controller.loadHistoryDetail}
-                            reloadHistory={controller.reloadHistory}
-                          />
-                        </div>
-                      );
-                    case "process":
-                      return (
-                        <div
-                          key={`${controller.workspaceKey}:${activeId}:${item.id}`}
-                          className="msg tool"
-                        >
-                          <ProcessActivity
-                            group={item}
-                            detailScope={`${controller.workspaceKey}:${activeId}`}
-                            loadHistoryDetail={controller.loadHistoryDetail}
-                            reloadHistory={controller.reloadHistory}
-                            onOpenFile={hub ? openMessageFile : undefined}
-                          />
-                        </div>
-                      );
-                    case "assistant":
-                      if (isInvisibleAssistant(item)) return null;
-                      return (
-                        <div key={item.id} className="msg assistant">
-                          <MessageContent
-                            key={`${controller.workspaceKey}:${activeId}:${item.id}`}
-                            text={item.text}
-                            reasoning={item.reasoning}
-                            reasoningDetailRef={item.reasoningDetailRef}
-                            textDetailRef={item.textDetailRef}
-                            detailScope={`${controller.workspaceKey}:${activeId}`}
-                            loadHistoryDetail={controller.loadHistoryDetail}
-                            reloadHistory={controller.reloadHistory}
-                            streaming={!item.done}
-                            showCopy={false}
-                            onOpenFile={hub ? openMessageFile : undefined}
-                          />
-                        </div>
-                      );
-                    case "tool":
-                      return (
-                        <div
-                          key={JSON.stringify([
-                            controller.workspaceKey,
-                            activeId,
-                            "tool",
-                            item.agentId ?? null,
-                            item.id,
-                          ])}
-                          className={`msg tool${item.error ? " tool-error" : ""}`}
-                        >
-                          <ToolActivity
-                            items={[item]}
-                            running={running}
-                            detailScope={`${controller.workspaceKey}:${activeId}`}
-                            loadHistoryDetail={controller.loadHistoryDetail}
-                            reloadHistory={controller.reloadHistory}
-                          />
-                        </div>
-                      );
-                    case "subagent":
-                      return (
-                        <SubagentRowButton
-                          key={item.id}
-                          item={item}
-                          onOpen={controller.openSubagent}
-                        />
-                      );
-                    case "system":
-                      return (
-                        <div key={item.id} className="msg info">
-                          {item.text}
-                        </div>
-                      );
-                    case "system_error":
-                      return (
-                        <div key={item.id} className="msg error">
-                          {item.text}
-                        </div>
-                      );
-                    default:
-                      return null;
-                  }
-                })}
-                <div ref={approvalAnchor} className="approval-anchor">
-                  {controller.approvalContent}
-                </div>
-
-                {/* A read-only conversation (recovery pending, observed CLI room) is not
-                    a blank slate, so it gets no "start something" welcome. */}
-                {showWelcome ? (
-                  needsWebsiteModel ? (
-                    <div className="empty-chat website-model-setup">
-                      <WebsiteSetupSteps current={3} />
-                      <span className="welcome-workspace">
-                        <WorkbenchIcon name="folder" />
-                        {projectName ?? workspaceName}
-                      </span>
-                      <h1>
-                        {configuration!.connections.some((item) => item.tag === "text")
-                          ? translate("chooseDefaultModel")
-                          : translate("connectModel")}
-                      </h1>
-                      <p>
-                        {configuration!.connections.some((item) => item.tag === "text")
-                          ? translate("existingModelHelp")
-                          : translate("firstModelHelp")}
-                      </p>
-                      <button
-                        className="library-button primary"
-                        onClick={() => openSettings("models", "chat")}
-                      >
-                        {translate("configureFirstModel")} <span aria-hidden="true">→</span>
-                      </button>
-                      <small>{translate("draftKeeps")}</small>
-                    </div>
-                  ) : (
-                    <div className="empty-chat">
-                      <span className="welcome-mark">
-                        <WorkbenchIcon name="brand" />
-                      </span>
-                      <h1>{taskMode ? translate("cloudWelcome") : translate("welcome")}</h1>
-                      {taskMode ? (
-                        <p>{translate("cloudWelcomeHelp")}</p>
-                      ) : (
-                        !plainChat && <p>{translate("welcomeHelp")}</p>
-                      )}
-                      {!plainChat && (
-                        <span className="welcome-workspace">
-                          <WorkbenchIcon name="folder" />
-                          {projectName ?? workspaceName}
-                        </span>
-                      )}
-                    </div>
-                  )
-                ) : null}
+                )}
               </div>
             </div>
             {latest.showJump && (
@@ -1561,13 +1540,7 @@ export function Workbench({
               />
             ) : null}
             {controller.turnQueue ? <TurnQueueList queue={controller.turnQueue} /> : null}
-            <footer
-              className={`composer${fileTransfer.dragging ? " composer-dragging" : ""}`}
-              onDragEnter={fileTransfer.onDragEnter}
-              onDragOver={fileTransfer.onDragOver}
-              onDragLeave={fileTransfer.onDragLeave}
-              onDrop={fileTransfer.onDrop}
-            >
+            <footer className={`composer${fileTransfer.dragging ? " composer-dragging" : ""}`}>
               {files.length || (uploading && controller.host === "hub") ? (
                 <div className="attachments" aria-live="polite">
                   {files.map((file) => (
@@ -1786,7 +1759,27 @@ export function Workbench({
               <span>{translate("keyboardSend")}</span>
             </div>
           </div>
+          {web && cloudWelcome}
         </section>
+        {canOutline && outlineOpen && (
+          <ConversationOutline
+            items={transcript.items}
+            onJump={(id) => {
+              const list = latest.listRef.current;
+              const target = Array.from(
+                list?.querySelectorAll<HTMLElement>("[data-turn]") ?? [],
+              ).find((node) => node.dataset.turn === id);
+              if (!target || !list) return;
+              latest.pauseFollowing();
+              list.scrollTop +=
+                target.getBoundingClientRect().top - list.getBoundingClientRect().top - 20;
+              target.animate?.(
+                [{ outline: "2px solid var(--accent)" }, { outline: "2px solid transparent" }],
+                800,
+              );
+            }}
+          />
+        )}
         {view === "settings" && hub ? (
           <HubSettings
             host={controller.host === "desktop" ? "desktop" : "hub"}

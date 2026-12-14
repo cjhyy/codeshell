@@ -75,7 +75,7 @@ export function WorkbenchSheet({
   );
 }
 const styles = StyleSheet.create({
-  overlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.5)" },
+  overlay: { flex: 1, backgroundColor: "rgba(6,7,17,0.64)" },
   sheet: { flex: 1, width: "90%", maxWidth: 440, backgroundColor: colors.bg },
   full: { width: "100%", maxWidth: undefined },
   heading: {
@@ -87,5 +87,12 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   title: { fontSize: 24, fontWeight: "700", color: colors.text },
-  icon: { width: 44, height: 44, justifyContent: "center", alignItems: "center" },
+  icon: {
+    backgroundColor: colors.panel,
+    borderRadius: 15,
+    width: 44,
+    height: 44,
+    justifyContent: "center",
+    alignItems: "center",
+  },
 });

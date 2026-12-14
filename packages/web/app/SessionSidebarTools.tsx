@@ -1,5 +1,6 @@
 import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import React from "react";
+import { basename, relativeTime } from "../src/lib/format.js";
 import type { SessionSummary } from "./protocol.js";
 import "./session-sidebar-tools.css";
 
@@ -50,8 +51,8 @@ export function togglePinned(ids: readonly string[], id: string): string[] {
   return ids.includes(id) ? ids.filter((item) => item !== id) : [id, ...ids].slice(0, MAX_PINS);
 }
 
-function searchableText(session: SessionSummary): string {
-  return [session.customTitle, session.title, session.preview, session.sessionId]
+function searchableText(session: SessionSummary, project?: string): string {
+  return [session.customTitle, session.title, session.preview, session.sessionId, project]
     .filter(Boolean)
     .join("\n")
     .toLowerCase();
@@ -61,11 +62,12 @@ function searchableText(session: SessionSummary): string {
 export function filterSessions(
   sessions: readonly SessionSummary[],
   query: string,
+  projectName?: (session: SessionSummary) => string | undefined,
 ): SessionSummary[] {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!terms.length) return [...sessions];
   return sessions.filter((session) => {
-    const text = searchableText(session);
+    const text = searchableText(session, projectName?.(session));
     return terms.every((term) => text.includes(term));
   });
 }
@@ -125,12 +127,14 @@ export function SessionSidebarHeader({
   sidebar,
   total,
   grouped,
+  quickSearch,
   renderSession,
 }: {
   sidebar: SessionSidebar;
   total: number;
   /** Whether the project-grouped catalog (not the flat list) is shown below. */
   grouped: boolean;
+  quickSearch?: boolean;
   renderSession: (session: SessionSummary) => React.ReactNode;
 }) {
   const { translate } = useWorkbenchLanguage();
@@ -141,25 +145,27 @@ export function SessionSidebarHeader({
     !(grouped ? sidebar.navigationSessions : sidebar.sessions).length;
   return (
     <>
-      <div className="session-search">
-        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-          <circle cx="11" cy="11" r="6.5" />
-          <path d="m16 16 4 4" />
-        </svg>
-        <input
-          type="search"
-          aria-label={translate("searchConversations")}
-          placeholder={translate("searchConversations")}
-          value={sidebar.query}
-          onChange={(event) => sidebar.setQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Escape" && sidebar.query) {
-              event.stopPropagation();
-              sidebar.setQuery("");
-            }
-          }}
-        />
-      </div>
+      {(!quickSearch || sidebar.query) && (
+        <div className="session-search">
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+            <circle cx="11" cy="11" r="6.5" />
+            <path d="m16 16 4 4" />
+          </svg>
+          <input
+            type="search"
+            aria-label={translate("searchConversations")}
+            placeholder={translate("searchConversations")}
+            value={sidebar.query}
+            onChange={(event) => sidebar.setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && sidebar.query) {
+                event.stopPropagation();
+                sidebar.setQuery("");
+              }
+            }}
+          />
+        </div>
+      )}
       {empty ? (
         <p className="session-search-empty" role="status">
           {translate("noMatchingQuery", { query: sidebar.query.trim() })}
@@ -202,5 +208,119 @@ export function SessionPinButton({ pinned, onToggle }: { pinned: boolean; onTogg
         <path d="M9 4h6l-1 6 3 3H7l3-3-1-6ZM12 13v7" />
       </svg>
     </button>
+  );
+}
+
+/** Like the desktop project tree, a preview never selects a session or fetches history. */
+export function WebSessionRow({
+  item,
+  title,
+  active,
+  status,
+  unread,
+  waiting,
+  pinned,
+  onOpen,
+  onPin,
+}: {
+  item: SessionSummary;
+  title: string;
+  active: boolean;
+  status: string;
+  unread: boolean;
+  waiting: boolean;
+  pinned: boolean;
+  onOpen: () => void;
+  onPin: () => void;
+}) {
+  const { language, translate: t } = useWorkbenchLanguage();
+  const id = React.useId();
+  const [position, place] = React.useState<{ left: number; top: number }>();
+  const timer = React.useRef<number | undefined>(undefined);
+  function close() {
+    window.clearTimeout(timer.current);
+    place(undefined);
+  }
+  function schedule(anchor: HTMLElement) {
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      const box = anchor.getBoundingClientRect();
+      if (!box.width) return;
+      place({
+        left: box.right + 10,
+        top: Math.max(10, Math.min(box.top, window.innerHeight - 178)),
+      });
+    }, 350);
+  }
+  React.useEffect(() => () => window.clearTimeout(timer.current), []);
+  React.useEffect(() => {
+    if (!position) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    window.addEventListener("resize", close);
+    document.addEventListener("scroll", close, true);
+    document.addEventListener("keydown", dismiss);
+    return () => {
+      window.removeEventListener("resize", close);
+      document.removeEventListener("scroll", close, true);
+      document.removeEventListener("keydown", dismiss);
+    };
+  }, [position]);
+  const state = waiting
+    ? "waiting"
+    : item.running || item.status === "running"
+      ? "running"
+      : unread
+        ? "unread"
+        : undefined;
+  const date = item.lastActiveAt ?? item.startedAt;
+  return (
+    <li
+      className="web-session-row"
+      onPointerEnter={(event) => {
+        if (event.pointerType === "mouse") schedule(event.currentTarget);
+      }}
+      onPointerLeave={close}
+      onBlur={close}
+    >
+      <button
+        className={active ? "session active" : "session"}
+        aria-current={active ? "page" : undefined}
+        aria-describedby={position ? id : undefined}
+        onFocus={(event) => {
+          if (event.currentTarget.matches(":focus-visible")) schedule(event.currentTarget);
+        }}
+        onClick={() => {
+          close();
+          onOpen();
+        }}
+      >
+        <span className="session-title">{title}</span>
+        {state && (
+          <span
+            className="session-signal"
+            data-state={state}
+            aria-label={state === "unread" ? t("unread") : status}
+            role="img"
+          />
+        )}
+      </button>
+      <SessionPinButton pinned={pinned} onToggle={onPin} />
+      {position && (
+        <div role="tooltip" id={id} className="web-session-preview" style={position}>
+          <strong>{title}</strong>
+          <div>
+            {basename(item.cwd) || item.model}{" "}
+            {date ? relativeTime(date, Date.now(), language) : null}
+          </div>
+          {item.preview && <p>{item.preview}</p>}
+          <small>
+            {status}
+            {item.model && item.cwd ? " · " + item.model : ""}
+          </small>
+        </div>
+      )}
+    </li>
   );
 }

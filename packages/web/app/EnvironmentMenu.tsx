@@ -1,4 +1,5 @@
 import React from "react";
+import { WorkbenchIcon } from "./workbench-icons.js";
 import { api, ApiError } from "./auth.js";
 import { isEnvironmentDescriptor, type EnvironmentDescriptor } from "../src/lib/environment.js";
 import { readEnvironments, verifyCurrentEnvironment } from "./environments.js";
@@ -12,9 +13,11 @@ export const EnvironmentApiContext = React.createContext<EnvironmentApiPath>("/a
 /** The account directory owns destination selection; the workbench owns leave confirmation. */
 export function EnvironmentMenu({
   discover = true,
+  switchLabel,
   navigate,
 }: {
   discover?: boolean;
+  switchLabel?: string;
   navigate?: (address: string) => void;
 }) {
   const environmentApi = React.useContext(EnvironmentApiContext);
@@ -106,8 +109,11 @@ export function EnvironmentMenu({
       <button
         ref={trigger}
         type="button"
-        className="ghost environment-trigger"
-        title="切换电脑或云端"
+        className={
+          switchLabel ? "workspace-switch environment-trigger" : "ghost environment-trigger"
+        }
+        aria-label={switchLabel}
+        title={switchLabel ?? "切换电脑或云端"}
         onClick={() => {
           if (computers) leave(computers);
           else {
@@ -116,8 +122,18 @@ export function EnvironmentMenu({
           }
         }}
       >
-        {environment?.name ?? "电脑与云端"}
-        <span aria-hidden="true"> ▾</span>
+        {switchLabel ? (
+          <>
+            <WorkbenchIcon name="computer" />
+            <span>{environment?.name ?? switchLabel}</span>
+            <WorkbenchIcon name="switch" />
+          </>
+        ) : (
+          <>
+            {environment?.name ?? "电脑与云端"}
+            <span aria-hidden="true"> ▾</span>
+          </>
+        )}
       </button>
       {open ? (
         <dialog

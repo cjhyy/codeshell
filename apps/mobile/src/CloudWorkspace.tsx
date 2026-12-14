@@ -1,3 +1,4 @@
+import { Brand, DuskBanner } from "./WorkspaceArt";
 import type { ReactNode } from "react";
 import { EdgeBack } from "./EdgeBack";
 import Feather from "@expo/vector-icons/Feather";
@@ -160,20 +161,32 @@ export function CloudWorkspace({
         }}
       />
     );
-  return withEdgeBack(onBack,
+  return withEdgeBack(
+    onBack,
     <ScrollView contentContainerStyle={styles.page}>
-      <View style={styles.heading}>
-        <View style={{ flex: 1 }}>
-          <Text style={ui.muted}>{accountName}</Text>
-          <Text accessibilityRole="header" style={styles.title}>
-            云端{noun}
-          </Text>
+      <DuskBanner>
+        <View style={[styles.heading, { justifyContent: "space-between" }]}>
+          <View style={{ flex: 1, gap: 6, maxWidth: "56%" }}>
+            <Text numberOfLines={1} style={[ui.muted, { color: colors.accent }]}>
+              {accountName}
+            </Text>
+            <Text accessibilityRole="header" style={styles.title}>
+              云端{noun}
+            </Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="刷新"
+            onPress={() => refresh((n) => n + 1)}
+            style={styles.refresh}
+          >
+            <Feather name="refresh-cw" size={18} color={colors.text} />
+          </Pressable>
         </View>
-        <Button title="刷新" onPress={() => refresh((n) => n + 1)} />
-      </View>
+      </DuskBanner>
       {projectsEnabled && <Button title="云端项目" onPress={() => setProjects(true)} />}
       {chatEnabled && (tasks || mode === "tasks") && (
-        <View style={styles.row}>
+        <View style={styles.segment}>
           {(["chat", "tasks"] as const).map((value) => (
             <Pressable
               accessibilityRole="tab"
@@ -185,9 +198,9 @@ export function CloudWorkspace({
                   setMode(value);
                 }
               }}
-              style={mode === value ? ui.button : ui.ghostButton}
+              style={[styles.tab, mode === value && { backgroundColor: colors.userBubble }]}
             >
-              <Text style={mode === value ? ui.buttonText : ui.ghostText}>
+              <Text style={mode === value ? ui.buttonText : ui.muted}>
                 {value === "chat" ? "对话" : "沙箱任务"}
               </Text>
             </Pressable>
@@ -212,7 +225,7 @@ export function CloudWorkspace({
               >
                 <Feather
                   name={mode === "chat" ? "message-square" : "terminal"}
-                  color={colors.text}
+                  color={colors.accent}
                   size={20}
                 />
                 <View style={{ flex: 1, gap: 4 }}>
@@ -243,7 +256,7 @@ export function CloudWorkspace({
         <Button title="返回电脑" onPress={onBack} />
         <Button title="账号设置" onPress={onSettings} disabled={busy} />
       </View>
-    </ScrollView>
+    </ScrollView>,
   );
 }
 
@@ -279,7 +292,8 @@ function Projects({
     stopping: "停止中",
     error: "异常",
   };
-  return withEdgeBack(onBack,
+  return withEdgeBack(
+    onBack,
     <ScrollView contentContainerStyle={styles.page}>
       <View style={styles.heading}>
         <Button title="返回列表" onPress={onBack} />
@@ -307,7 +321,7 @@ function Projects({
           {error}
         </Text>
       )}
-    </ScrollView>
+    </ScrollView>,
   );
 }
 
@@ -365,6 +379,7 @@ function Conversation({
       active.current?.abort();
     };
   }, [api, mode, item.id, revision, attempts, drafts]);
+  const canSend = !!turns && !!draft.trim() && !!model && !sending;
   async function send() {
     if (!draft.trim() || !turns || active.current || !model) return;
     const op = new AbortController();
@@ -393,7 +408,8 @@ function Conversation({
       active.current = null;
     }
   }
-  return withEdgeBack(sending ? undefined : onBack,
+  return withEdgeBack(
+    sending ? undefined : onBack,
     <KeyboardAvoidingView
       behavior={Platform.OS === "ios" ? "padding" : undefined}
       style={styles.flexPage}
@@ -415,6 +431,7 @@ function Conversation({
             <Text selectable style={[ui.text, styles.bubble]}>
               {turn.prompt}
             </Text>
+            <Brand compact />
             <MarkdownBody text={turn.reply} done />
             {turn.sandboxUsed && <Text style={ui.muted}>已使用代码沙箱</Text>}
           </View>
@@ -430,26 +447,36 @@ function Conversation({
         )}
       </ScrollView>
       {!model && <Text style={ui.muted}>返回列表连接模型后即可发送。</Text>}
-      <TextInput
-        accessibilityLabel="云端消息"
-        placeholder={mode === "tasks" ? "描述交给云端的任务" : "给云端发消息"}
-        placeholderTextColor={colors.muted}
-        multiline
-        editable={!sending}
-        style={[ui.input, { maxHeight: 120 }]}
-        value={draft}
-        onChangeText={(text) => {
-          setDraft(text);
-          drafts.set(item.id, text);
-        }}
-      />
-      <Button
-        primary
-        title={sending ? "等待服务器回复…" : "发送"}
-        onPress={() => void send()}
-        disabled={!turns || !draft.trim() || !model || sending}
-      />
-    </KeyboardAvoidingView>
+      <View style={ui.composer}>
+        <TextInput
+          accessibilityLabel="云端消息"
+          placeholder={mode === "tasks" ? "描述交给云端的任务" : "给云端发消息"}
+          placeholderTextColor={colors.muted}
+          multiline
+          editable={!sending}
+          style={[ui.messageInput, { marginLeft: 10 }, !draft && { height: 44 }]}
+          value={draft}
+          onChangeText={(text) => {
+            setDraft(text);
+            drafts.set(item.id, text);
+          }}
+        />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={sending ? "等待服务器回复…" : "发送"}
+          accessibilityState={{ disabled: !canSend, busy: sending }}
+          onPress={() => void send()}
+          disabled={!canSend}
+          style={[ui.send, !canSend && { backgroundColor: colors.panelAlt }]}
+        >
+          {sending ? (
+            <ActivityIndicator color={colors.accent} />
+          ) : (
+            <Feather name="arrow-up" size={20} color={canSend ? colors.accentText : colors.muted} />
+          )}
+        </Pressable>
+      </View>
+    </KeyboardAvoidingView>,
   );
 }
 
@@ -493,7 +520,8 @@ function CloudModel({
       if (!request.signal.aborted) setBusy(false);
     }
   }
-  return withEdgeBack(busy ? undefined : onBack,
+  return withEdgeBack(
+    busy ? undefined : onBack,
     <ScrollView
       keyboardShouldPersistTaps="handled"
       automaticallyAdjustKeyboardInsets
@@ -546,7 +574,7 @@ function CloudModel({
         disabled={busy || !model.trim() || !key.trim()}
         onPress={() => void save()}
       />
-    </ScrollView>
+    </ScrollView>,
   );
 }
 const styles = StyleSheet.create({
@@ -556,7 +584,12 @@ const styles = StyleSheet.create({
   title: { fontSize: 25, fontWeight: "700", color: colors.text },
   row: { flexDirection: "row", gap: 8, flexWrap: "wrap" },
   label: { fontSize: 14, fontWeight: "600", color: colors.muted, marginTop: 8 },
+  segment: { ...ui.row, padding: 4, backgroundColor: colors.panel, borderRadius: 16 },
+  tab: { flex: 1, minHeight: 44, justifyContent: "center", alignItems: "center", borderRadius: 12 },
+  refresh: { padding: 13, backgroundColor: "#12132eaa", borderRadius: 22 },
   card: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
     backgroundColor: colors.panel,
     borderRadius: 14,
     padding: 14,
@@ -566,7 +599,8 @@ const styles = StyleSheet.create({
   },
   bubble: {
     alignSelf: "flex-end",
-    backgroundColor: colors.panelAlt,
+    maxWidth: "88%",
+    backgroundColor: colors.userBubble,
     padding: 12,
     borderRadius: 14,
   },

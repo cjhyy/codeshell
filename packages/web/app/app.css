@@ -1,16 +1,16 @@
-/* Shared visual vocabulary with Desktop's neutral zinc / warm-orange theme. */
+/* Base palette for pairing, dialogs, and all workspaces, including embedded clients. */
 :root {
   color-scheme: light;
-  --bg: hsl(240 20% 99%);
+  --bg: #fafbff;
   --surface: hsl(0 0% 100%);
-  --panel: hsl(240 6% 95.5%);
-  --text: hsl(240 10% 3.9%);
-  --muted: hsl(240 4% 43%);
-  --accent: hsl(19 63% 39%);
+  --panel: #f4f5fb;
+  --text: #1c2032;
+  --muted: #636b81;
+  --accent: #5952db;
   --accent-text: hsl(0 0% 98%);
-  --border: hsl(240 5% 78% / 65%);
-  --hover: hsl(240 6% 92.5%);
-  --subtle: hsl(240 5% 78% / 35%);
+  --border: #dfe2ed;
+  --hover: #eff0f7;
+  --subtle: #eaecf3;
   --danger: hsl(0 72% 50%);
   --warning: hsl(38 92% 38%);
   --success: hsl(145 63% 32%);
@@ -20,16 +20,16 @@
    data-theme="light" opts out of the system preference; no attribute = system. */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: hsl(240 9% 5.5%);
-  --surface: hsl(240 7% 8.5%);
-  --panel: hsl(240 4% 11%);
+  --bg: #171821;
+  --surface: #1c1d26;
+  --panel: #242531;
   --text: hsl(0 0% 98%);
-  --muted: hsl(240 5% 67%);
-  --accent: hsl(22 70% 55%);
-  --accent-text: hsl(22 30% 8%);
-  --border: hsl(240 4% 19%);
-  --hover: hsl(240 4% 17%);
-  --subtle: hsl(240 4% 19% / 65%);
+  --muted: #aeb3ca;
+  --accent: #aaa5ff;
+  --accent-text: #17172e;
+  --border: #414356;
+  --hover: #282b38;
+  --subtle: #313341;
   --danger: hsl(0 84% 65%);
   --warning: hsl(42 92% 62%);
   --success: hsl(142 64% 48%);
@@ -38,16 +38,16 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: hsl(240 9% 5.5%);
-    --surface: hsl(240 7% 8.5%);
-    --panel: hsl(240 4% 11%);
+    --bg: #171821;
+    --surface: #1c1d26;
+    --panel: #242531;
     --text: hsl(0 0% 98%);
-    --muted: hsl(240 5% 67%);
-    --accent: hsl(22 70% 55%);
-    --accent-text: hsl(22 30% 8%);
-    --border: hsl(240 4% 19%);
-    --hover: hsl(240 4% 17%);
-    --subtle: hsl(240 4% 19% / 65%);
+    --muted: #aeb3ca;
+    --accent: #aaa5ff;
+    --accent-text: #17172e;
+    --border: #414356;
+    --hover: #282b38;
+    --subtle: #313341;
     --danger: hsl(0 84% 65%);
     --warning: hsl(42 92% 62%);
     --success: hsl(142 64% 48%);
