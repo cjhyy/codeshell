@@ -56,7 +56,11 @@ import { headlessWorkerEnv } from "../headless-worker-env.js";
 import { HostRuntime, interceptHostRequest } from "@cjhyy/code-shell-host";
 import { createModelTraceHttp } from "../model-trace-http.js";
 
-import { createHubSessionInput, isHubSessionMethod } from "./hub-session-input.js";
+import {
+  createHubSessionInput,
+  hubSqliteUnavailable,
+  isHubSessionMethod,
+} from "./hub-session-input.js";
 import { authorizeServeRequest, hostQueryError, readOptionalHubSessionState } from "./worker-request-policy.js";
 import { hostSessionStorage, replyToHostSessionQuery } from "./host-session-query.js";
 
@@ -153,6 +157,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     const { raw: _raw, text: _text, ...metadata } = data ?? {};
     opts.log(event, opts.debugLogs ? data : metadata);
   };
+  // A standalone Hub without SQLite could show history but never send from
+  // Web. Refuse before touching its data directory, with the fix in the error.
+  const sqliteUnavailable = opts.authMode === "hub" ? hubSqliteUnavailable() : undefined;
+  if (sqliteUnavailable) throw new Error(sqliteUnavailable);
   const environment =
     opts.authMode === "hub"
       ? describeEnvironment(await environmentIdentity(opts.dataDir), "hub")
