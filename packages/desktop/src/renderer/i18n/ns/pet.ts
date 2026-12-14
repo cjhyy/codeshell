@@ -30,7 +30,7 @@ export const pet = {
         reselectModel: "当前模型不适用于 Mimi。请重新选择模型。",
         modelTitle: "Mimi 对话模型",
         modelDescription:
-          "未单独指定时，Mimi 和微信沿用受支持的新会话默认模型。长程工作 Session 继续使用自己的默认模型。",
+          "单独选择会覆盖新会话默认模型，只作用于 Mimi 和微信，不会改变新会话默认模型本身。未单独指定时，Mimi 和微信沿用受支持的新会话默认模型。长程工作 Session 继续使用自己的默认模型。",
         useAppDefault: "跟随应用默认",
         followingAppDefault: "当前跟随应用默认模型",
         delegatedPermissionTitle: "派发工作的权限",
@@ -638,7 +638,7 @@ export const pet = {
         reselectModel: "This model is unavailable for Mimi. Choose another model.",
         modelTitle: "Mimi chat model",
         modelDescription:
-          "Mimi and WeChat use the supported new-chat default when no model is selected here. Long-running work Sessions keep their own default model.",
+          "A model chosen here overrides the new-chat default for Mimi and WeChat only, and the new-chat default itself is unchanged. When no model is selected here, Mimi and WeChat use the supported new-chat default. Long-running work Sessions keep their own default model.",
         useAppDefault: "Use app default",
         followingAppDefault: "Currently following the app default model",
         delegatedPermissionTitle: "Permissions for delegated work",

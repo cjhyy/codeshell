@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { MimiPresenceSnapshot } from "../../shared/mimi-presence";
+import { translate } from "../i18n/translate";
 import { PetSettingsPage, type PetSettingsPageProps } from "./PetSettingsPage";
 import type { MimiSettingsSection } from "./settings/mimiSettingsSections";
 
@@ -101,7 +102,18 @@ describe("PetSettingsPage", () => {
     expect(html).toContain('data-active-model="codex/gpt-6.1-sol"');
     expect(html).toContain("Codex · GPT-6.1 Sol");
     expect(html).toContain("当前跟随应用默认模型");
+    // An explicit choice overrides the default for Mimi and WeChat only; without one they
+    // inherit the supported new-chat default, and long-running work keeps its own default.
     expect(html).toContain("单独选择会覆盖新会话默认模型");
-    expect(html).toContain("Mimi 和微信沿用新会话默认模型");
+    expect(html).toContain("只作用于 Mimi 和微信，不会改变新会话默认模型本身");
+    expect(html).toContain("未单独指定时，Mimi 和微信沿用受支持的新会话默认模型");
+    expect(html).toContain("长程工作 Session 继续使用自己的默认模型");
+    const english = translate("en", "pet.settings.modelDescription");
+    expect(english).toContain("overrides the new-chat default for Mimi and WeChat only");
+    expect(english).toContain("the new-chat default itself is unchanged");
+    expect(english).toContain(
+      "When no model is selected here, Mimi and WeChat use the supported new-chat default",
+    );
+    expect(english).toContain("Long-running work Sessions keep their own default model");
   });
 });
