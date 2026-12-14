@@ -8,6 +8,8 @@ breaking.
 
 ## [Unreleased]
 
+## [0.13.0-rc.1] - 2026-12-14
+
 ### Added
 
 - Pick a saved digital human for a session, inherit the project's choice or explicitly start without one. A starter card can open a model directly or become a saved digital human.
@@ -24,6 +26,7 @@ breaking.
 
 ### Fixed
 
+- Interrupted model replies are checked before continuing a session. A connection reset closes the affected transport.
 - Claude Code sessions that moved into a worktree can open from the session list. A room waiting for background work now displays a status message, and an expired approval no longer leaves a card behind.
 - Opening the same Claude Code session from a room and a regular conversation no longer gives both views permission to write at once.
 - When a connection changes while a new session is opening, stale replies can no longer redirect the first message to an unrelated session.
