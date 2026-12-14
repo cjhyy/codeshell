@@ -1,9 +1,11 @@
 import { diskIdForCatalogRow } from "../shared/session-catalog.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
   fstatSync,
+  fsyncSync,
+  linkSync,
   openSync,
   readSync,
   renameSync,
@@ -46,12 +48,23 @@ const SUMMARY_FIELDS = new Set([
   "profileChoice",
   "modelSource",
 ]);
+/**
+ * Row fields a v0.12 reader rejects. Its strict parser then refuses the whole
+ * file, so one such row hides every project's sidebar after a rollback.
+ */
+const OLD_READER_REJECTED_FIELDS = ["profileChoice", "modelSource"] as const;
+/**
+ * Marks a catalogue this version created without any older data. v0.12 writers
+ * re-serialize only the fields they know, so any old write removes the marker.
+ */
+const FRESH_CATALOG_STAMP = "codeshell-0.13";
 
 interface CatalogFile extends SessionCatalogSnapshot {
   version: 1;
   /** Permanent row tombstones also fence delayed patches from another window. */
   deletedSessionIds: Record<string, string[]>;
   legacyMigration?: { completedAt: number; backupFile: string };
+  createdBy?: typeof FRESH_CATALOG_STAMP;
 }
 
 export interface SessionCatalogStoreOptions {
@@ -77,34 +90,14 @@ export class SessionCatalogStore {
   }
 
   load(): Promise<SessionCatalogSnapshot> {
-    return this.enqueue(() => this.mutate(() => false));
+    return this.enqueue(() => this.mutate(() => false, true));
   }
 
   /** Reads the last atomic commit without creating a file or taking a write lock. */
   snapshotSync(): SessionCatalogSnapshot {
-    let fd: number;
-    try {
-      fd = openSync(this.file, constants.O_RDONLY | constants.O_NOFOLLOW);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return cloneSnapshot(emptyCatalog());
-      throw error;
-    }
-    try {
-      const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.size > MAX_FILE_BYTES)
-        throw new Error("invalid session catalog file");
-      const buffer = Buffer.alloc(stat.size + 1);
-      let length = 0;
-      while (length < buffer.length) {
-        const count = readSync(fd, buffer, length, buffer.length - length, length);
-        if (count === 0) break;
-        length += count;
-      }
-      if (length > stat.size) throw new Error("session catalog changed while reading");
-      return cloneSnapshot(parseCatalog(buffer.toString("utf8", 0, length)));
-    } finally {
-      closeSync(fd);
-    }
+    const bytes = readCatalogBytes(this.file);
+    if (!bytes) return cloneSnapshot(emptyCatalog());
+    return cloneSnapshot(parseCatalog(bytes.toString("utf8")));
   }
 
   async flush(): Promise<void> {
@@ -134,6 +127,8 @@ export class SessionCatalogStore {
       this.mutate((catalog) => {
         commit?.();
         if (catalog.legacyMigration) return false;
+        // Imported browser rows are older data, so the result is no longer a fresh catalogue.
+        if (Object.values(legacy).some((index) => index.sessions.length)) delete catalog.createdBy;
         for (const [projectKey, index] of Object.entries(legacy)) {
           const existing = catalog.indices[projectKey];
           const deleted = new Set(catalog.deletedSessionIds[projectKey] ?? []);
@@ -278,13 +273,30 @@ export class SessionCatalogStore {
     return result;
   }
 
-  private mutate(change: (catalog: CatalogFile) => boolean): SessionCatalogSnapshot {
+  private mutate(
+    change: (catalog: CatalogFile) => boolean,
+    readOnly = false,
+  ): SessionCatalogSnapshot {
     let changed = false;
+    // Set only when this write starts from an existing file a v0.12 reader accepts.
+    let oldReadable: { text: string; revision: number } | undefined;
     const snapshot = mutateJsonFile<CatalogFile, SessionCatalogSnapshot>(this.file, {
-      parse: (raw) => (raw === undefined ? emptyCatalog() : parseCatalog(raw)),
+      parse: (raw) => {
+        if (raw === undefined) return { ...emptyCatalog(), createdBy: FRESH_CATALOG_STAMP };
+        const catalog = parseCatalog(raw);
+        if (!readOnly && !catalog.createdBy && !hasOldReaderRejectedFields(catalog)) {
+          oldReadable = { text: raw, revision: catalog.revision };
+        }
+        return catalog;
+      },
       serialize,
       mutation: (catalog) => {
         changed = change(catalog);
+        // Still inside the directory lock and before the catalogue is replaced:
+        // a failure here leaves the old file as it was and publishes nothing.
+        if (changed && oldReadable && hasOldReaderRejectedFields(catalog)) {
+          this.keepOldReaderSnapshot(oldReadable.text, oldReadable.revision);
+        }
         if (changed) catalog.revision += 1;
         return {
           ...(changed ? { value: catalog } : {}),
@@ -306,6 +318,102 @@ export class SessionCatalogStore {
       }
     }
     return snapshot;
+  }
+
+  /** Copies the locked, still old-readable catalogue byte for byte, once per distinct state. */
+  private keepOldReaderSnapshot(parsedText: string, revision: number): void {
+    const bytes = readCatalogBytes(this.file);
+    if (!bytes || bytes.toString("utf8") !== parsedText) {
+      throw new Error("session catalog changed while preserving the v0.12-readable copy");
+    }
+    const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+    const directory = dirname(this.file);
+    const stem = join(
+      directory,
+      `${basename(this.file, ".json")}.v0.12-readable.r${revision}.${hash}`,
+    );
+    const temporary = `${stem}.${randomUUID()}.tmp`;
+    const fd = openSync(temporary, "wx", 0o600);
+    try {
+      try {
+        writeFileSync(fd, bytes);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      // Never replace an existing file: the same state (a retry, a restart or
+      // another instance) is reused, and an unrelated occupant gets a new name.
+      for (const target of [`${stem}.json`, `${stem}.${randomUUID()}.json`]) {
+        try {
+          linkSync(temporary, target);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          if (sameRegularFile(target, bytes)) return;
+          continue;
+        }
+        syncDirectory(directory);
+        return;
+      }
+      throw new Error("could not reserve a v0.12-readable session catalog name");
+    } finally {
+      rmSync(temporary, { force: true });
+    }
+  }
+}
+
+function hasOldReaderRejectedFields(catalog: CatalogFile): boolean {
+  for (const index of Object.values(catalog.indices)) {
+    for (const row of index.sessions) {
+      for (const field of OLD_READER_REJECTED_FIELDS) if (Object.hasOwn(row, field)) return true;
+    }
+  }
+  return false;
+}
+
+/** Bounded, no-symlink read of one regular file; undefined when it does not exist. */
+function readCatalogBytes(file: string): Buffer | undefined {
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_FILE_BYTES)
+      throw new Error("invalid session catalog file");
+    const buffer = Buffer.alloc(stat.size + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const count = readSync(fd, buffer, length, buffer.length - length, length);
+      if (count === 0) break;
+      length += count;
+    }
+    if (length > stat.size) throw new Error("session catalog changed while reading");
+    return buffer.subarray(0, length);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function sameRegularFile(file: string, bytes: Buffer): boolean {
+  try {
+    return readCatalogBytes(file)?.equals(bytes) ?? false;
+  } catch {
+    return false;
+  }
+}
+
+function syncDirectory(directory: string): void {
+  let fd: number | undefined;
+  try {
+    fd = openSync(directory, constants.O_RDONLY);
+    fsyncSync(fd);
+  } catch {
+    // Best effort: some platforms cannot fsync a directory handle.
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -519,5 +627,7 @@ function parseCatalog(text: string): CatalogFile {
       backupFile: checkedText(migration.backupFile, "backupFile"),
     };
   }
+  // Informational only: anything else reads as "may hold older data".
+  if (file.createdBy === FRESH_CATALOG_STAMP) result.createdBy = FRESH_CATALOG_STAMP;
   return result;
 }
