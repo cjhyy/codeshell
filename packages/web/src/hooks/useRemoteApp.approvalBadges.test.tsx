@@ -1460,3 +1460,171 @@ describe("SessionApprovalBadges expired copies", () => {
     expect(tracker.observeRequest(route, 1_500)).toEqual({ changed: false, recheck: false });
   });
 });
+
+describe("useRemoteApp approval badges when the first copy of a request has already expired", () => {
+  const sleep = (ms: number) =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      await flushMicrotasks();
+    });
+  const refresh = (f: Awaited<ReturnType<typeof mount>>) =>
+    act(async () => {
+      f.hook.result.current.refreshSessions();
+      await flushMicrotasks();
+    });
+  const rows = [legacyRow("old-a")];
+  /** Its deadline passed before this connection ever saw the request. */
+  const expired = (requestId: string) =>
+    request("v2-b", requestId, "Bash", { expiresAt: Date.now() - 1_000 });
+  /** A first waiting set reports `ids` without any live copy seen on this connection. */
+  async function listed(ids: string[]) {
+    const f = await mount();
+    await f.authenticate();
+    await f.directory([workRow("v2-b")]);
+    await f.send(f.listReply(rows, ids, { activeSessionId: "old-a" }));
+    return f;
+  }
+
+  test("a set counting its session asks the Host once, however often the copy repeats", async () => {
+    const f = await listed(["v2-b"]);
+    try {
+      expect(f.badge("v2-b")).toBe(true);
+      const before = f.lists().length;
+      const copy = expired("first");
+      await f.send(copy, copy);
+      expect(f.lists().length).toBe(before + 1);
+      // Until the Host answers, the set it sent stands.
+      expect(f.badge("v2-b")).toBe(true);
+      await f.send(f.listReply(rows, []));
+      expect(f.badge("v2-b")).toBe(false);
+      await f.send(copy);
+      await sleep(60);
+      expect(f.lists().length).toBe(before + 1);
+      expect(f.hook.result.current.approvals).toEqual([]);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("another waiting request keeps the session after the single check", async () => {
+    const f = await listed(["v2-b"]);
+    try {
+      const before = f.lists().length;
+      await f.send(expired("first"));
+      expect(f.lists().length).toBe(before + 1);
+      await f.send(f.listReply(rows, ["v2-b"]));
+      expect(f.badge("v2-b")).toBe(true);
+      await f.send(expired("first"));
+      await sleep(60);
+      expect(f.lists().length).toBe(before + 1);
+      expect(f.hook.result.current.approvals).toEqual([]);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("a set without the session, or no set yet, asks nothing", async () => {
+    const without = await listed([]);
+    try {
+      const before = without.lists().length;
+      await without.send(expired("first"));
+      await sleep(60);
+      expect(without.lists().length).toBe(before);
+      expect(without.badge("v2-b")).toBe(false);
+    } finally {
+      await without.hook.unmount();
+    }
+    const unanswered = await mount();
+    try {
+      await unanswered.authenticate();
+      await unanswered.directory([workRow("v2-b")]);
+      const before = unanswered.lists().length;
+      await unanswered.send(expired("first"));
+      await sleep(60);
+      expect(unanswered.lists().length).toBe(before);
+    } finally {
+      await unanswered.hook.unmount();
+    }
+  });
+
+  test("a copy of a request already resolved here adds no check for the session", async () => {
+    const f = await listed(["v2-b"]);
+    try {
+      await f.send({ type: "approval.resolved", approvalId: "first", sessionId: "v2-b" });
+      // The resolution's own check: another request still waits.
+      await f.send(f.listReply(rows, ["v2-b"]));
+      const before = f.lists().length;
+      await f.send(expired("first"));
+      await sleep(60);
+      expect(f.lists().length).toBe(before);
+      expect(f.badge("v2-b")).toBe(true);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("a list in flight is not replaced; its older reply asks once more", async () => {
+    const f = await listed(["v2-b"]);
+    try {
+      await refresh(f);
+      const inFlight = f.lists().length;
+      await f.send(expired("first"));
+      expect(f.lists().length).toBe(inFlight);
+      await f.send(f.listReply(rows, ["v2-b"]));
+      expect(f.lists().length).toBe(inFlight + 1);
+      await f.send(f.listReply(rows, []));
+      expect(f.badge("v2-b")).toBe(false);
+      await sleep(60);
+      expect(f.lists().length).toBe(inFlight + 1);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
+  test("a copy still within its deadline, or on a new connection's new generation, is a request", async () => {
+    const f = await listed(["v2-b"]);
+    try {
+      const before = f.lists().length;
+      await f.send(request("v2-b", "valid", "Bash", { expiresAt: Date.now() + 60_000 }));
+      expect(f.lists().length).toBe(before);
+      expect(f.badge("v2-b")).toBe(true);
+      // The old generation's expired copy is checked once; the new one keeps waiting.
+      await f.send(request("v2-b", "same", "Bash", { connectionId: "worker-1", generation: 2 }));
+      await f.send(
+        request("v2-b", "same", "Bash", {
+          connectionId: "worker-1",
+          generation: 1,
+          expiresAt: Date.now() - 1_000,
+        }),
+      );
+      expect(f.lists().length).toBe(before + 1);
+      await f.send(f.listReply(rows, ["v2-b"]));
+      expect(f.badge("v2-b")).toBe(true);
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+});
+
+describe("SessionApprovalBadges first copies already expired", () => {
+  test("ask once while the set counts the session; resolved or reconnected routes stay quiet", () => {
+    const tracker = new SessionApprovalBadges();
+    tracker.connect();
+    const route = { requestId: "r", sessionId: "B", expiresAt: 1_000 };
+    expect(tracker.applySnapshot(["B"], tracker.mark(), 1_100)).toBe(false);
+    expect(tracker.observeRequest(route, 1_200)).toEqual({ changed: false, recheck: true });
+    expect(tracker.observeRequest(route, 1_300)).toEqual({ changed: false, recheck: false });
+    tracker.observeResolution({ requestId: "q", sessionId: "B" });
+    expect(tracker.observeRequest({ ...route, requestId: "q" }, 1_400)).toEqual({
+      changed: false,
+      recheck: false,
+    });
+    expect(tracker.applySnapshot([], tracker.mark(), 1_500)).toBe(false);
+    expect(tracker.observeRequest({ ...route, requestId: "s" }, 1_600)).toEqual({
+      changed: false,
+      recheck: false,
+    });
+    tracker.connect();
+    expect(tracker.observeRequest(route, 1_700)).toEqual({ changed: false, recheck: false });
+  });
+});

@@ -158,9 +158,12 @@ export class SessionApprovalBadges {
     // An older copy cannot end a request renewed since, or now waiting without a deadline.
     if (known && (known.expiresAt === undefined || known.expiresAt > now)) return KEPT;
     if (known) return { changed: true, recheck: this.retireRoute(key, known) };
-    // Never seen here: an older reply may still count it. Already retired: nothing new.
-    if (!this.retired.includes(key)) this.recordExpiry(key, request);
-    return KEPT;
+    // Already retired or resolved here: nothing new about its session.
+    if (this.retired.includes(key) || this.announced.some((seen) => sameResolution(seen, request)))
+      return KEPT;
+    // Never seen here: the current set, or an older reply still to arrive, may count it.
+    this.recordExpiry(key, request);
+    return { changed: false, recheck: !!this.snapshot?.has(request.sessionId) };
   }
 
   /** Returns true when the current waiting set may be stale and must be requested again. */
