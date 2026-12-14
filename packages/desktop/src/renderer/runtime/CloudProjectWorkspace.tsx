@@ -51,6 +51,7 @@ export function CloudProjectWorkspace({ runtime, ...projects }: CloudProjectWork
     runtime.uncertain,
     runtime.historyFailed,
     runtime.historyPartial,
+    runtime.webOnly,
     runtime.uploading,
   ]);
   const models =
@@ -125,6 +126,13 @@ export function CloudProjectWorkspace({ runtime, ...projects }: CloudProjectWork
                   : "Showing saved content. Unsaved output from the running task is not visible yet and is reloaded when the run ends."}
               </span>
             )}
+            {runtime.webOnly && (
+              <span data-testid="cloud-web-only-session">
+                {zh
+                  ? "此会话由网页 Hub 创建或继续，桌面云项目暂只能查看。请在浏览器中打开这个 Hub 继续对话；输入框中的内容已保留。"
+                  : "This conversation was started or continued in the Hub web workbench and is read-only in desktop cloud projects. Open this Hub in a browser to continue; your draft is kept."}
+              </span>
+            )}
             {runtime.status === "connected" && (runtime.historyFailed || runtime.uncertain) && (
               <Button
                 type="button"
@@ -182,7 +190,8 @@ export function CloudProjectWorkspace({ runtime, ...projects }: CloudProjectWork
               runtime.uploading ||
               runtime.uncertain ||
               runtime.historyFailed ||
-              runtime.historyPartial
+              runtime.historyPartial ||
+              runtime.webOnly
             }
             messages={runtime.state.messages}
             awaitingHydration={runtime.loading}

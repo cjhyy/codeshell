@@ -109,6 +109,8 @@ export function createHubSessions(options: {
   dataDir: string;
   isAuthorized: (req: IncomingMessage) => Promise<boolean>;
   isRunning: (sessionId: string) => boolean;
+  /** Marks Sessions that accept input only through the Session input protocol. */
+  inputProtocol?: (sessionId: string) => "session-v2" | undefined;
   remove?: HubSessionRemoval;
   onChanged: (sessionId: string) => void;
   sessionIndex?: () => SessionIndex;
@@ -162,6 +164,9 @@ export function createHubSessions(options: {
       turnCount: state.turnCount,
       archivedAt: state.archivedAt ?? null,
       running: options.isRunning(state.sessionId),
+      ...(options.inputProtocol?.(state.sessionId) === "session-v2"
+        ? { inputProtocol: "session-v2" as const }
+        : {}),
       ...(state.preview ? { preview: hubSessionPreview(state.preview) } : {}),
     };
   }

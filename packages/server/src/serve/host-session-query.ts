@@ -42,6 +42,8 @@ export interface HostSessionQueryContext {
   storage: HostSessionStorage;
   workspaceCwd: string;
   isRunning?: (sessionId: string) => boolean;
+  /** The only input protocol a Session accepts when it is not agent/run. */
+  inputProtocol?: (sessionId: string) => "session-v2" | undefined;
   coverage: HubStreamCoverage | undefined;
   list: () => SessionRows | Promise<SessionRows>;
 }
@@ -57,7 +59,14 @@ export function replyToHostSessionQuery(
     method?: string;
     params?: Record<string, unknown>;
   },
-  { storage, workspaceCwd, isRunning = () => false, coverage, list }: HostSessionQueryContext,
+  {
+    storage,
+    workspaceCwd,
+    isRunning = () => false,
+    inputProtocol = () => undefined,
+    coverage,
+    list,
+  }: HostSessionQueryContext,
 ): string | Promise<string> | undefined {
   if (message.method !== "agent/query" || message.id === undefined) return undefined;
   const queryType = message.params?.type;
@@ -165,6 +174,7 @@ export function replyToHostSessionQuery(
           transcript: withoutContextEvents<unknown>(snapshot.transcript),
           running,
           ...(prefixProven ? { liveTailPending: true } : {}),
+          ...(inputProtocol(sessionId) ? { inputProtocol: inputProtocol(sessionId) } : {}),
         },
       },
     });

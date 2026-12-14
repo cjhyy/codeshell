@@ -1070,3 +1070,69 @@ describe("running Session answered with a durable prefix only", () => {
     f.runtime.disconnect();
   });
 });
+
+describe("Sessions owned by the Hub Session input protocol", () => {
+  const webRow = (id: string, inputProtocol?: string) => ({
+    sessionId: id,
+    title: "Web conversation",
+    startedAt: 1,
+    lastActiveAt: 2,
+    running: false,
+    ...(inputProtocol ? { inputProtocol } : {}),
+  });
+
+  test("a Web-owned Session is read-only on selection and never takes the draft", async () => {
+    const f = setup();
+    f.rows([webRow("web-chat", "session-v2"), webRow("desktop-chat")]);
+    f.details.set("web-chat", { transcript: [], running: false, inputProtocol: "session-v2" });
+    await f.runtime.connect();
+    f.runtime.selectSession(cloudSessionUiId(binding.id, "web-chat"));
+    await pause();
+    expect(f.runtime.getSnapshot().webOnly).toBe(true);
+    f.runtime.setDraft("continue from desktop");
+    await f.runtime.send("continue from desktop");
+    await f.runtime.addFiles([new File(["x"], "later.txt", { type: "text/plain" })]);
+    expect(f.calls.filter((call) => call.method === "agent/run")).toHaveLength(0);
+    expect(f.runtime.getSnapshot().draft).toBe("continue from desktop");
+    expect(f.runtime.getSnapshot().uploads).toEqual([]);
+    // Switching to a Session this client created keeps the ordinary flow.
+    f.runtime.selectSession(cloudSessionUiId(binding.id, "desktop-chat"));
+    await pause();
+    expect(f.runtime.getSnapshot().webOnly).toBe(false);
+    f.runtime.setDraft("desktop follow-up");
+    const sent = f.runtime.send("desktop follow-up");
+    expect(f.calls.filter((call) => call.method === "agent/run")).toHaveLength(1);
+    f.runs[0].resolve({});
+    await sent;
+    // Returning restores the Web Session's own draft and read-only marker.
+    f.runtime.selectSession(cloudSessionUiId(binding.id, "web-chat"));
+    await pause();
+    expect(f.runtime.getSnapshot()).toMatchObject({ webOnly: true, draft: "continue from desktop" });
+    f.runtime.disconnect();
+  });
+
+  test("the detail answer marks a Session the list has not caught up with", async () => {
+    const f = setup();
+    f.details.set("session-alpha", { transcript: [], running: false, inputProtocol: "session-v2" });
+    await selected(f);
+    expect(f.runtime.getSnapshot().webOnly).toBe(true);
+    f.runtime.disconnect();
+  });
+
+  test("a Session claimed by Web after selection keeps the refused input and turns read-only", async () => {
+    const f = setup();
+    await selected(f);
+    expect(f.runtime.getSnapshot().webOnly).toBe(false);
+    f.runtime.setDraft("raced with web");
+    const send = f.runtime.send("raced with web");
+    f.runs[0].reject(
+      Object.assign(new Error("Use the session input protocol"), { kind: "response", code: -32601 }),
+    );
+    await send;
+    const snapshot = f.runtime.getSnapshot();
+    expect(snapshot.webOnly).toBe(true);
+    expect(snapshot.draft).toBe("raced with web");
+    expect(f.calls.filter((call) => call.method === "agent/run")).toHaveLength(1);
+    f.runtime.disconnect();
+  });
+});

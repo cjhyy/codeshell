@@ -68,6 +68,12 @@ export interface CloudRuntimeSnapshot {
   historyFailed: boolean;
   /** Saved content is shown, but the running Session's live tail is not yet readable. */
   historyPartial: boolean;
+  /**
+   * The selected Session accepts input only through the Hub's Session input
+   * protocol (created or continued in the Hub Web workbench). This client
+   * sends with agent/run, so the Session is read-only here; the draft is kept.
+   */
+  webOnly: boolean;
   model: string | null;
 }
 interface Submission {
@@ -129,6 +135,8 @@ export class CloudProjectRuntime {
   private streamCursor?: CloudStreamCursor;
   private blockedHistory = false;
   private remoteIds = new Map<string, string>();
+  /** Remote Sessions the Hub reports as Session-input-protocol only. */
+  private webOnly = new Set<string>();
   private reconnecting = false;
 
   constructor(
@@ -156,6 +164,7 @@ export class CloudProjectRuntime {
       uncertain: false,
       historyFailed: false,
       historyPartial: false,
+      webOnly: false,
       model: null,
     };
   }
@@ -433,6 +442,7 @@ export class CloudProjectRuntime {
         if (typeof row.sessionId !== "string") continue;
         const id = cloudSessionUiId(this.binding.id, row.sessionId);
         this.remoteIds.set(id, row.sessionId);
+        this.markProtocol(row.sessionId, row.inputProtocol);
         if (row.running === true) this.running.add(row.sessionId);
         else if (row.running === false) this.running.delete(row.sessionId);
         sessions.push({
@@ -464,6 +474,12 @@ export class CloudProjectRuntime {
       if (this.current(connection)) this.publish({ error: errorText(cause), loading: false });
     }
   }
+  private markProtocol(id: string, protocol: unknown): void {
+    if (protocol === "session-v2") this.webOnly.add(id);
+    else this.webOnly.delete(id);
+    if (id === this.value.remoteSessionId && this.value.webOnly !== this.webOnly.has(id))
+      this.publish({ webOnly: this.webOnly.has(id) });
+  }
   selectSession = (uiId: string): void => {
     const id = this.remoteIds.get(uiId);
     if (!id || id === this.value.remoteSessionId) return;
@@ -483,6 +499,7 @@ export class CloudProjectRuntime {
       uploading: false,
       pendingApproval: null,
       historyPartial: false,
+      webOnly: this.webOnly.has(id),
       error: "",
     });
     this.updateBusy();
@@ -510,6 +527,7 @@ export class CloudProjectRuntime {
       uncertain: false,
       historyFailed: false,
       historyPartial: false,
+      webOnly: false,
       error: "",
     });
     this.memories.set("_draft", { draft: "", uploads: [] });
@@ -561,6 +579,7 @@ export class CloudProjectRuntime {
         outputRecovery: true,
       })) as CloudSessionDetail;
       if (!canContinue()) return;
+      this.markProtocol(id, (detail as { inputProtocol?: unknown }).inputProtocol);
       const restored = await hydrateCloudHistory({
         detail,
         buffered: load.events,
@@ -821,6 +840,11 @@ export class CloudProjectRuntime {
       (!text.trim() && !this.value.uploads.length)
     )
       return;
+    if (this.value.remoteSessionId && this.webOnly.has(this.value.remoteSessionId)) {
+      // Never take the draft for a Session this protocol cannot write.
+      this.publish({ webOnly: true });
+      return;
+    }
     const id = this.ensureSession();
     const clientMessageId = crypto.randomUUID();
     const submission: Submission = {
@@ -881,6 +905,10 @@ export class CloudProjectRuntime {
     } catch (cause) {
       if (this.submissions.get(id) !== submission) return;
       const failure = record(cause);
+      // The Hub assigned this Session to its Session input protocol meanwhile
+      // (for example a first Web input). The run was refused before dispatch.
+      if (failure.kind === "response" && /session input protocol/i.test(errorText(cause)))
+        this.markProtocol(id, "session-v2");
       // A lost acknowledgment can have executed remotely. Reconcile by clientMessageId, never replay.
       const certain =
         !submission.accepted && (failure.kind === "response" || failure.kind === "not-sent");
@@ -999,7 +1027,8 @@ export class CloudProjectRuntime {
       this.value.status !== "connected" ||
       this.value.busy ||
       this.value.uploading ||
-      this.value.loading
+      this.value.loading ||
+      this.value.webOnly
     )
       return;
     if (files.length + this.value.uploads.length > 16) {

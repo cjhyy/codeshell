@@ -327,6 +327,15 @@ test("Hub ordinary input receipts survive missing output, competing tabs and res
     ...key, status: "accepted", turnId: "row-input-a",
   });
   expect(second.received.filter((message) => message.method === "agent/streamEvent")).toEqual([]);
+  // agent/run-only clients (Desktop cloud projects) learn that this Session is read-only there.
+  const listed = await (await fetch(`${server.url}/api/v1/sessions`, {
+    headers: { cookie, origin: server.url },
+  })).json() as { sessions: Array<{ sessionId: string; inputProtocol?: string }> };
+  expect(listed.sessions.find((row) => row.sessionId === key.sessionId)?.inputProtocol)
+    .toBe("session-v2");
+  expect((await request(second, "owned-detail", "agent/query", {
+    type: "session_detail", sessionId: key.sessionId,
+  })).result.data.inputProtocol).toBe("session-v2");
   writeFileSync(join(root, "finish-input-a"), "");
   await second.wait((message) =>
     message.method === "serve/sessionStatus" && message.params?.sessionId === key.sessionId &&

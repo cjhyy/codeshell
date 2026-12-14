@@ -57,11 +57,17 @@ const framedOutput = "serve/sessionOutputPage";
 const outputGap = "部分运行记录无法验证，已保留当前可见内容。请修复会话记录后重试。";
 // The Hub answers a running Session only from durable records; it keeps no
 // copy of the live stream, so text streamed before this page opened is absent.
+// Sessions created through agent/run (Desktop cloud projects, older Hubs) have
+// no Session input registration; this workbench can only read them.
+const legacyInputNote =
+  "此会话由桌面云项目或旧版本创建，网页仅供查看。请在 CodeShell 桌面端对应的云项目中继续，或新建会话；草稿已保留。";
 const liveTailNote =
   "已显示已保存的记录；本页打开前正在生成、尚未保存的内容暂不可见，运行结束后重新打开可查看完整记录。";
 type HubOutputSelection = {
   sessionId: string;
   mode: "checking" | "shared" | "legacy";
+  /** The Hub resolved this Session as unregistered: read-only here. */
+  legacyInput?: boolean;
   view?: HubOutputView;
   recovered?: { scope: HubOutputScope; items: RecoveredHubInput[] };
 };
@@ -441,6 +447,7 @@ export function useHubController({
               throw cause;
             });
             if (!current()) return false;
+            output.legacyInput = target?.kind === "legacy";
             if (target?.kind !== "legacy") {
               output.mode = "shared";
               if (target?.kind !== "v2") {
@@ -552,15 +559,16 @@ export function useHubController({
         latestRunning = load.running ?? detail.data.running;
         outputRecoveryBlocked.current = durableFailed;
         if (!durableFailed) activeStreamCursor.current = snapshot.cursor ?? null;
-        setReplayNote(
-          durableFailed
-            ? outputGap
-            : !durableRecovered && snapshot.truncated
-              ? liveTailNote
-              : !durableRecovered && load.overflow
-                ? "这次运行的实时记录较长，已恢复已保存的内容；结束后重新打开可查看完整记录。"
-                : null,
-        );
+        const note = durableFailed
+          ? outputGap
+          : !durableRecovered && snapshot.truncated
+            ? liveTailNote
+            : !durableRecovered && load.overflow
+              ? "这次运行的实时记录较长，已恢复已保存的内容；结束后重新打开可查看完整记录。"
+              : null;
+        const readOnly = hub && sharedOutput.current?.sessionId === sessionId &&
+          sharedOutput.current.legacyInput === true;
+        setReplayNote(readOnly ? [note, legacyInputNote].filter(Boolean).join(" ") : note);
         // Only durable data is shown while the run's live tail is missing. Once
         // the run ends that tail is durable: read it back (at most one follow-up
         // per load chain unless a new status event asks again).
@@ -1032,6 +1040,11 @@ export function useHubController({
     if ((!text && !currentDraft.files.length) || !client || connection !== "open" || uploading)
       return false;
     const sessionId = activeIdRef.current;
+    if (hub && sharedOutput.current?.sessionId === sessionId && sharedOutput.current.legacyInput) {
+      // Known before sending: keep the draft and attachments in the composer.
+      setError(legacyInputNote, sessionId);
+      return false;
+    }
     // A newly selected/reconnected session may still be running on the Host.
     // Its pending snapshot would also replace any optimistic user message.
     const loadingTarget = loadingTranscript.current;
@@ -1086,7 +1099,7 @@ export function useHubController({
         throw new Error("当前 Hub 仅供查看，请升级后再发送。");
       const target = await inputReader.resolveSession(hello.hostId, sessionId, true);
       if (target.kind === "legacy")
-        throw new Error("此旧会话仅供查看。请新建会话继续发送。");
+        throw new Error(legacyInputNote);
       if (!isCurrent() || client.connectionGeneration !== generation || activeIdRef.current !== sessionId)
         throw new Error("发送前会话、工作区或连接已改变，请核对后重试。");
       if (hello.capabilities.methods.includes(readOutput) &&

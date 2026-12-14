@@ -366,3 +366,18 @@ test("an unretained live tail is warned about while running and read back once t
   const users = after.transcript.filter((record: any) => record.data?.role === "user");
   expect(users.map((record: any) => record.data.clientMessageId)).toEqual(["input-a"]);
 });
+
+test("a Session owned by the Session input protocol is marked in its detail answer", async () => {
+  const { value } = storage({ web: { transcript: durable }, desktop: { transcript: durable } });
+  const context = {
+    storage: value,
+    workspaceCwd: cwd,
+    coverage: undefined,
+    inputProtocol: (sessionId: string) => (sessionId === "web" ? ("session-v2" as const) : undefined),
+    list: () => [],
+  };
+  const web = await ask({ type: "session_detail", sessionId: "web" }, context);
+  expect(web?.result.data.inputProtocol).toBe("session-v2");
+  const desktop = await ask({ type: "session_detail", sessionId: "desktop" }, context);
+  expect(desktop?.result.data).not.toHaveProperty("inputProtocol");
+});

@@ -150,6 +150,9 @@ async function hubFixture() {
     revision: 0,
     holdStatus: false,
     earlier: false,
+    /** Sessions created through agent/run (Desktop cloud projects). */
+    legacy: new Set<string>(),
+    writes: [] as string[],
   };
   Socket.respond = (request) => {
     const { id, method, params } = request;
@@ -171,8 +174,33 @@ async function hubFixture() {
           },
         },
       };
+    if (method === "session-v2/sessions/submitInput" || method === "agent/run")
+      state.writes.push(method);
     if (method === "session-v2/resolve")
-      return { id, result: { kind: "v2", projectId: hubProject } };
+      return state.legacy.has(String(params.sessionId))
+        ? { id, result: { kind: "legacy" } }
+        : { id, result: { kind: "v2", projectId: hubProject } };
+    if (method === "agent/query" && params.type === "session_detail")
+      return {
+        id,
+        result: {
+          type: "session_detail",
+          data: {
+            state: { sessionId: params.sessionId, cwd: "/workspace", status: "idle", turnCount: 1 },
+            transcript: [
+              {
+                id: "u",
+                type: "message",
+                data: { role: "user", content: "from desktop", clientMessageId: "d-1" },
+              },
+              { id: "a", type: "message", data: { role: "assistant", content: "desktop answer" } },
+            ],
+            running: false,
+          },
+        },
+      };
+    if (method === "agent/query" && params.type === "output_journal")
+      return { id, error: { code: -32602, message: "Unknown query type: output_journal" } };
     if (method === "serve/sessionOutputPage") {
       const sessionId = String(params.sessionId);
       if (params.history && typeof params.history === "object" && "before" in params.history)
@@ -337,4 +365,20 @@ test("a view holding only an earlier-page boundary is corrected by the reconnect
   await f.reconnect();
   expect(f.app().chat.run).not.toBe("running");
   expect(await f.canSend()).toBe(true);
+});
+
+test("a Desktop-created Session is marked read-only on selection and keeps the draft", async () => {
+  const f = await hubFixture();
+  f.state.legacy.add("desktop-chat");
+  await f.select("desktop-chat");
+  expect(f.app().replayNote).toContain("桌面端对应的云项目中继续");
+  expect(f.app().chat.items.some((item) => item.kind === "user")).toBe(true);
+  expect(await f.canSend()).toBe(false);
+  expect(f.app().draft).toBe("follow-up");
+  expect(f.app().error).toContain("仅供查看");
+  expect(f.state.writes).toEqual([]);
+  // A Web-owned Session in the same Hub keeps the ordinary input flow.
+  f.state.completed.add("web-chat");
+  await f.select("web-chat");
+  expect(f.app().replayNote ?? "").not.toContain("仅供查看");
 });

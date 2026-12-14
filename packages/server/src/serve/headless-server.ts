@@ -237,6 +237,15 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
   const hubInputs = environment
     ? createHubSessionInput(opts.dataDir, workspaceCwd, environment.id, sessionManager)
     : undefined;
+  // Sessions owned by the Session input protocol refuse agent/run; clients
+  // that only speak agent/run (Desktop cloud projects) show them read-only.
+  const sessionInputProtocol = (sessionId: string): "session-v2" | undefined => {
+    try {
+      return hubInputs?.ownsSession(sessionId) ? "session-v2" : undefined;
+    } catch {
+      return undefined;
+    }
+  };
   const observeFirstInput = (sessionId: string) => {
     try {
       hubInputs?.observeFirstInput(sessionId);
@@ -832,6 +841,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         dataDir: opts.dataDir,
         isAuthorized: configurationOptions.isAuthorized,
         isRunning: (id) => isRunning(id) || isCompacting(id),
+        inputProtocol: sessionInputProtocol,
         remove: sessionDeletion.remove,
         sessionIndex: getSessionIndex,
         onChanged: (sessionId) => {
@@ -1200,6 +1210,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           storage: sessionStorage,
           workspaceCwd,
           isRunning,
+          inputProtocol: sessionInputProtocol,
           coverage: streamCoverage,
           list: () =>
             listHubSessionEntries(
