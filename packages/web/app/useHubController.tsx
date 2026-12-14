@@ -71,6 +71,7 @@ type HubOutputSelection = {
   view?: HubOutputView;
   recovered?: { scope: HubOutputScope; items: RecoveredHubInput[] };
 };
+type RunAuthority = { generation: number; running: boolean; revision?: number };
 type InputSubmission = {
   clientMessageId: string;
   draft: SubmittedDraft;
@@ -187,8 +188,11 @@ export function useHubController({
   const runPending = React.useRef(new Set<string>());
   const cancelPending = React.useRef(new Set<string>());
   const liveRuns = React.useRef(new Set<string>());
-  /** Latest run-status revision seen per Session on the current connection. */
-  const runStatusRevisions = React.useRef(new Map<string, number>());
+  /** Latest Host run status per Session on one connection. Absent = unknown;
+   * a revision-less entry comes from an older Host and outranks snapshots. */
+  const runAuthority = React.useRef(new Map<string, RunAuthority>());
+  /** Bumped when this page submits input: an idle answer requested earlier is stale. */
+  const localRunStarts = React.useRef(new Map<string, number>());
   const reconcileRuns = React.useRef<(sessionIds: Iterable<string>) => void>(noop);
   const decisionPending = React.useRef(new Set<string>());
   const approvalRevision = React.useRef(0);
@@ -380,6 +384,13 @@ export function useHubController({
     if (pending && currentInputScope(pending.scope)) chat = showSubmission(chat, pending);
     if (liveRuns.current.has(sessionId) || runPending.current.has(sessionId))
       chat = { ...chat, run: "running" };
+    else if ((chat.run === "running" || chat.run === "waiting") && !pending) {
+      // History without a terminal frame (e.g. the Hub stopped mid-reply) keeps
+      // its fragments; the Host's confirmed idle state decides input, not replay.
+      const known = runAuthority.current.get(sessionId);
+      if (known?.running === false && known.generation === clientRef.current?.connectionGeneration)
+        chat = { ...chat, run: "idle" };
+    }
     setChat((current) => ({ ...chat, title: chat.title ?? current.title }));
   }, []);
 
@@ -749,6 +760,7 @@ export function useHubController({
       const sessionIds = [...new Set(ids)].filter(Boolean).slice(0, 64);
       if (!sessionIds.length) return;
       const generation = client.connectionGeneration;
+      const starts = sessionIds.map((id) => localRunStarts.current.get(id));
       client.sessionRunStatus(sessionIds).then((snapshot) => {
         if (!mounted.current || clientRef.current !== client ||
             client.connectionGeneration !== generation) return;
@@ -759,13 +771,17 @@ export function useHubController({
           const sessionId = entry?.sessionId;
           if (typeof sessionId !== "string" || typeof entry.running !== "boolean" ||
               !sessionIds.includes(sessionId)) continue;
-          if ((runStatusRevisions.current.get(sessionId) ?? -1) > snapshot.revision) continue;
-          runStatusRevisions.current.set(sessionId, snapshot.revision);
-          const known = liveRuns.current.has(sessionId) === entry.running;
+          const known = runAuthority.current.get(sessionId);
+          if (known && (known.revision ?? Number.MAX_SAFE_INTEGER) > snapshot.revision) continue;
+          // Input sent from this page after the request: only a running answer applies.
+          if (!entry.running && starts[sessionIds.indexOf(sessionId)] !== localRunStarts.current.get(sessionId))
+            continue;
+          runAuthority.current.set(sessionId, { generation, running: entry.running, revision: snapshot.revision });
+          const same = liveRuns.current.has(sessionId) === entry.running;
           // The selected view is re-asserted even when the set agrees: closing
           // the socket reset its displayed run state.
-          if (known && sessionId !== activeIdRef.current) continue;
-          changed ||= !known;
+          if (same && sessionId !== activeIdRef.current) continue;
+          changed ||= !same;
           applyRunStatus(sessionId, entry.running);
         }
         if (changed) setSessionsVersion((value) => value + 1);
@@ -803,7 +819,7 @@ export function useHubController({
       if (hub) inputReader.attach(state === "open" ? (method, params) => client.request(method, params) : undefined);
       if (state === "open") {
         // Revisions restart with each Hub process; this connection starts fresh.
-        runStatusRevisions.current.clear();
+        runAuthority.current.clear();
         recoverConnection();
       }
       else if (state === "closed") {
@@ -910,12 +926,14 @@ export function useHubController({
         setSessionsVersion((value) => value + 1);
         const { sessionId, running, revision } = params;
         if (typeof sessionId !== "string" || typeof running !== "boolean") return;
-        runStatusRevisions.current.set(
-          sessionId,
-          typeof revision === "number" && Number.isSafeInteger(revision)
-            ? revision
-            : Number.MAX_SAFE_INTEGER,
-        );
+        const numbered = typeof revision === "number" && Number.isSafeInteger(revision);
+        const known = runAuthority.current.get(sessionId);
+        // One Hub process numbers its broadcasts; an older one on this connection
+        // must not undo a newer state. Older Hubs send no revision: always apply.
+        if (numbered && known?.revision !== undefined && known.revision > (revision as number)) return;
+        runAuthority.current.set(sessionId, {
+          generation: client.connectionGeneration, running, ...(numbered && { revision: revision as number }),
+        });
         applyRunStatus(sessionId, running);
         void refreshSessions();
         return;
@@ -1068,6 +1086,8 @@ export function useHubController({
     setActiveId(sessionId);
     compaction.clear(sessionId);
     runPending.current.add(sessionId);
+    if (runAuthority.current.get(sessionId)?.running === false) runAuthority.current.delete(sessionId);
+    localRunStarts.current.set(sessionId, (localRunStarts.current.get(sessionId) ?? 0) + 1);
     const submission: InputSubmission = {
       clientMessageId: browserId(),
       draft: draftStore.current.take(sessionId),
@@ -1275,10 +1295,11 @@ export function useHubController({
         activeSession?.preview?.trim() ||
         sessionTitle(chat, loading ? "正在加载会话…" : (activeId ?? "新对话"));
   const established = confirmedSessionIds.has(activeId) || !!activeSession;
+  const viewOnly = hub && sharedOutput.current?.sessionId === activeId && !!sharedOutput.current.legacyInput;
   return {
     compaction: hub
       ? {
-          available: established,
+          available: established && !viewOnly,
           pending: compaction.pending.has(activeId),
           message: compaction.message,
           submit: () => {
@@ -1286,7 +1307,10 @@ export function useHubController({
             if (id !== activeId || compaction.pending.has(id)) return;
             const current = draftStore.current.get(id);
             const client = clientRef.current;
-            if (current.text.trim() !== "/compact" || current.files.length || uploading) {
+            if (sharedOutput.current?.sessionId === id && sharedOutput.current.legacyInput) {
+              // Read-only here like ordinary input; the draft stays in the composer.
+              compaction.report(id, "compactReadOnly");
+            } else if (current.text.trim() !== "/compact" || current.files.length || uploading) {
               compaction.report(id, "compactStandalone");
             } else if (!established) {
               compaction.report(id, "compactNeedsConversation");

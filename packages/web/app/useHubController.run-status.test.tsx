@@ -120,7 +120,8 @@ function page(request: Request, sessionId: string, completed: boolean, earlier =
     next: cursor(through),
     through: cursor(through),
     complete: true,
-    ...(earlier && after === 1 ? { earlier: true } : {}),
+    // History reads state whether earlier pages exist; forward reads omit it.
+    ...(request.params.history ? { earlier: earlier && after === 1 } : {}),
   };
   return {
     id: request.id,
@@ -153,9 +154,15 @@ async function hubFixture() {
     /** Sessions created through agent/run (Desktop cloud projects). */
     legacy: new Set<string>(),
     writes: [] as string[],
+    /** Accept submitted input with a matching receipt; `hold` never answers. */
+    submit: "none" as "none" | "accept" | "hold",
+    /** An older Hub that predates the Session v2 handshake. */
+    oldHub: false,
   };
   Socket.respond = (request) => {
     const { id, method, params } = request;
+    if (method === "initialize" && state.oldHub)
+      return { id, error: { code: -32601, message: "Method not found" } };
     if (method === "initialize")
       return {
         id,
@@ -176,6 +183,14 @@ async function hubFixture() {
       };
     if (method === "session-v2/sessions/submitInput" || method === "agent/run")
       state.writes.push(method);
+    if (method === "session-v2/sessions/submitInput" && state.submit !== "none")
+      return state.submit === "hold"
+        ? undefined
+        : { id, result: { receipt: { ...params, input: undefined, channel: undefined, status: "accepted" } } };
+    if (method === "agent/query" && params.type === "compact") {
+      state.writes.push("compact");
+      return { id, result: { data: { before: 2, after: 1 } } };
+    }
     if (method === "session-v2/resolve")
       return state.legacy.has(String(params.sessionId))
         ? { id, result: { kind: "legacy" } }
@@ -270,7 +285,8 @@ async function hubFixture() {
     return sent;
   };
   await open(Socket.instances[0]!);
-  return { state, app, settle, reconnect, status, select, canSend, first: Socket.instances[0]! };
+  const socket = () => Socket.instances.at(-1)!;
+  return { state, app, settle, reconnect, status, select, canSend, socket, first: Socket.instances[0]! };
 }
 
 test("a run that ended while disconnected is idle after reconnect without another status", async () => {
@@ -381,4 +397,142 @@ test("a Desktop-created Session is marked read-only on selection and keeps the d
   f.state.completed.add("web-chat");
   await f.select("web-chat");
   expect(f.app().replayNote ?? "").not.toContain("仅供查看");
+});
+
+// A Hub that stopped mid-reply leaves a durable text_delta without a terminal
+// frame; after restart it answers running=false and no run will finish it.
+const assistantText = (f: Awaited<ReturnType<typeof hubFixture>>) =>
+  f.app().chat.items.flatMap((item) => (item.kind === "assistant" ? [item.text] : [])).join("");
+
+test("an interrupted reply opened on a new page is idle once the Host confirms idle, sending once", async () => {
+  const f = await hubFixture();
+  f.state.submit = "accept";
+  await f.select("interrupted");
+  expect(assistantText(f)).toBe("answer");
+  expect(f.app().chat.run).toBe("idle");
+  // Reselecting replays the same history; the confirmed idle state still applies.
+  await f.select("other");
+  await f.select("interrupted");
+  expect(f.app().chat.run).toBe("idle");
+  expect(assistantText(f)).toBe("answer");
+  expect(await f.canSend()).toBe(true);
+  expect(f.state.writes).toEqual(["session-v2/sessions/submitInput"]);
+});
+
+test("an interrupted reply seen live is idle after reconnect, whichever answer arrives first", async () => {
+  const f = await hubFixture();
+  await f.select("cut-off");
+  await f.status(f.first, "cut-off", true, 1);
+  expect(f.app().chat.run).toBe("running");
+  // The restarted Hub answers status only after the history page was shown.
+  f.state.holdStatus = true;
+  const next = await f.reconnect();
+  expect(f.app().chat.run).toBe("running");
+  const held = next.requests.filter((r) => r.method === "serve/sessionRunStatus");
+  await act(async () => {
+    for (const request of held)
+      next.deliver({
+        id: request.id,
+        result: {
+          revision: 0,
+          sessions: (request.params.sessionIds as string[]).map((sessionId) => ({ sessionId, running: false })),
+        },
+      });
+    await f.settle();
+  });
+  expect(f.app().chat.run).toBe("idle");
+  // A later empty forward page and a reselect do not restore the replayed run.
+  f.state.holdStatus = false;
+  await act(async () => {
+    next.deliver({ method: "serve/sessionOutputChanged", params: { sessionId: "cut-off" } });
+    await f.settle();
+  });
+  await f.select("cut-off");
+  expect(f.app().chat.run).toBe("idle");
+  expect(assistantText(f)).toBe("answer");
+  // A newer run start still blocks input.
+  await f.status(next, "cut-off", true, 1);
+  expect(f.app().chat.run).toBe("running");
+  expect(await f.canSend()).toBe(false);
+  expect(f.state.writes).toEqual([]);
+});
+
+test("an idle answer requested before this page sent input does not unlock the new turn", async () => {
+  const f = await hubFixture();
+  f.state.submit = "hold";
+  await f.select("fresh-turn");
+  expect(f.app().chat.run).toBe("idle");
+  f.state.holdStatus = true;
+  await f.select("fresh-turn");
+  const socket = f.socket();
+  const stale = socket.requests.filter((r) => r.method === "serve/sessionRunStatus").at(-1)!;
+  expect(await f.canSend()).toBe(true);
+  await act(async () => {
+    socket.deliver({ id: stale.id, result: { revision: 0, sessions: [{ sessionId: "fresh-turn", running: false }] } });
+    await f.settle();
+  });
+  expect(f.app().chat.run).toBe("running");
+  expect(await f.canSend()).toBe(false);
+  expect(f.state.writes).toEqual(["session-v2/sessions/submitInput"]);
+});
+
+test("an older numbered status on the same connection does not override a newer one", async () => {
+  const f = await hubFixture();
+  f.state.completed.add("ordered");
+  await f.select("ordered");
+  await f.status(f.first, "ordered", false, 6);
+  await f.status(f.first, "ordered", true, 5);
+  expect(f.app().chat.run).toBe("completed");
+  expect(f.app().running).toBe(false);
+  // A restarted Hub numbers from zero again on the next connection.
+  const next = await f.reconnect();
+  await f.status(next, "ordered", true, 1);
+  expect(f.app().chat.run).toBe("running");
+  // Older Hubs send no revision; each of their notifications applies in order.
+  await act(async () => {
+    next.deliver({ method: "serve/sessionStatus", params: { sessionId: "ordered", running: false } });
+    await f.settle();
+  });
+  await act(async () => {
+    next.deliver({ method: "serve/sessionStatus", params: { sessionId: "ordered", running: true } });
+    await f.settle();
+  });
+  expect(f.app().chat.run).toBe("running");
+});
+
+test("/compact on a read-only Session sends nothing and keeps the draft", async () => {
+  const f = await hubFixture();
+  f.state.legacy.add("desktop-chat");
+  await f.select("desktop-chat");
+  await act(async () => f.app().setDraft("/compact"));
+  expect(f.app().compaction?.available).toBe(false);
+  await act(async () => {
+    f.app().compaction!.submit();
+    await f.settle();
+  });
+  expect(f.state.writes).toEqual([]);
+  expect(f.app().draft).toBe("/compact");
+  expect(f.app().compaction?.message).toContain("仅供查看");
+  // A Web-owned Session still compacts.
+  f.state.completed.add("web-chat");
+  await f.select("web-chat");
+  await act(async () => f.app().setDraft("/compact"));
+  expect(f.app().compaction?.available).toBe(true);
+  await act(async () => {
+    f.app().compaction!.submit();
+    await f.settle();
+  });
+  expect(f.state.writes).toEqual(["compact"]);
+});
+
+test("/compact still runs against an older Hub without the Session v2 handshake", async () => {
+  const f = await hubFixture();
+  f.state.oldHub = true;
+  await f.select("old-hub-chat");
+  await act(async () => f.app().setDraft("/compact"));
+  await act(async () => {
+    f.app().compaction!.submit();
+    await f.settle();
+  });
+  expect(f.state.writes).toEqual(["compact"]);
 });

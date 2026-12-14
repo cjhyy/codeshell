@@ -32,6 +32,10 @@ const messages = {
     "发送第一条消息后才能压缩此会话。",
     "Send a message before compacting this conversation.",
   ],
+  compactReadOnly: [
+    "此会话在网页仅供查看，不能压缩；草稿已保留。",
+    "This conversation is read-only here and cannot be compacted. Your draft is kept.",
+  ],
   compactNeedsReady: [
     "请等待连接和当前会话就绪后再压缩。",
     "Wait for the connection and conversation to be ready.",
