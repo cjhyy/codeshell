@@ -10,6 +10,8 @@ breaking.
 
 ## [0.13.0-rc.1] - 2026-12-14
 
+**Before updating, save drafts, quit CodeShell and back up the entire CodeShell data directory.** After this preview saves a model or digital human choice, 0.12.0-rc.9 may be unable to open the session list for any project. Keep the preview data separate and restore a copy of the pre-upgrade backup before opening the older version. See the installation notes below.
+
 ### Added
 
 - Pick a saved digital human for a session, inherit the project's choice or explicitly start without one. A starter card can open a model directly or become a saved digital human.
@@ -33,6 +35,8 @@ breaking.
 
 ### Preview scope
 
+- Older, unregistered work sessions are read-only in the new phone client and Hub web app. Open a new conversation to continue. Update the phone and desktop together, and deploy matching Hub and web builds.
+- Switching digital humans may start a new thread in the external runtime. The CodeShell conversation history stays available.
 - This release includes desktop installers and npm packages. Phone features require a compatible mobile build distributed separately.
 - External runtime availability depends on the installed runtime and its approved capabilities. This preview does not claim full ACP interoperability.
 
