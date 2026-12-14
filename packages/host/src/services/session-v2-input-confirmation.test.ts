@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   appendFileSync,
   mkdtempSync,
@@ -226,4 +226,108 @@ test("a shrunk record cannot reuse the stale offset and falls back to the bounde
   } finally {
     f.close();
   }
+});
+
+describe("uniqueness requires the whole suffix after the reservation offset", () => {
+  const unresolved = (f: ReturnType<typeof fixture>, name: string) =>
+    expect(
+      f.directory.inputReservation(f.key(name), [f.rootId], "hub:synthetic", `digest-${name}`),
+    ).toMatchObject({ kind: "existing", turnId: null, rejection: null });
+
+  test("a duplicate beyond the scan window keeps the receipt unknown", () => {
+    const f = fixture();
+    try {
+      f.padTo(1 * MiB);
+      const token = f.reserve("split");
+      appendFileSync(f.transcript, f.userRow("split", token));
+      f.padTo(17 * MiB);
+      appendFileSync(f.transcript, f.userRow("split", token, "duplicate-turn"));
+      expect(f.confirm("split", token)).toBeNull();
+      unresolved(f, "split");
+    } finally {
+      f.close();
+    }
+  });
+
+  test("a suffix exactly as long as the window is read completely and confirmed", () => {
+    const f = fixture();
+    try {
+      f.padTo(17 * MiB);
+      const offset = statSync(f.transcript).size;
+      const token = f.reserve("edge");
+      appendFileSync(f.transcript, f.userRow("edge", token));
+      f.padTo(offset + INPUT_CONFIRM_WINDOW_BYTES);
+      expect(f.confirm("edge", token)).toBe("turn-edge");
+    } finally {
+      f.close();
+    }
+  });
+
+  test("one byte past the window is incomplete: unknown, not a prefix inference", () => {
+    const f = fixture();
+    try {
+      f.padTo(17 * MiB);
+      const offset = statSync(f.transcript).size;
+      const token = f.reserve("over");
+      appendFileSync(f.transcript, f.userRow("over", token));
+      f.padTo(offset + INPUT_CONFIRM_WINDOW_BYTES + 1);
+      expect(f.confirm("over", token)).toBeNull();
+      unresolved(f, "over");
+      // Requerying stays unknown and never turns into a new reservation.
+      expect(f.confirm("over", token)).toBeNull();
+      expect(
+        f.directory.inputReservation(
+          f.key("over"),
+          [f.rootId],
+          "hub:synthetic",
+          "digest-over",
+          true,
+        ),
+      ).toMatchObject({ kind: "existing", turnId: null });
+    } finally {
+      f.close();
+    }
+  });
+
+  test("a duplicate that straddles the window edge keeps the receipt unknown", () => {
+    const f = fixture();
+    try {
+      f.padTo(2 * MiB);
+      const offset = statSync(f.transcript).size;
+      const token = f.reserve("straddle");
+      appendFileSync(f.transcript, f.userRow("straddle", token));
+      const duplicate = f.userRow("straddle", token, "duplicate-turn");
+      // The duplicate row starts inside the window and ends beyond it.
+      f.padTo(offset + INPUT_CONFIRM_WINDOW_BYTES - Math.floor(duplicate.length / 2));
+      appendFileSync(f.transcript, duplicate);
+      expect(statSync(f.transcript).size).toBeGreaterThan(offset + INPUT_CONFIRM_WINDOW_BYTES);
+      expect(f.confirm("straddle", token)).toBeNull();
+      unresolved(f, "straddle");
+    } finally {
+      f.close();
+    }
+  });
+
+  test("an accepted receipt stays accepted after the record outgrows the window", () => {
+    const f = fixture();
+    try {
+      f.padTo(17 * MiB);
+      const token = f.reserve("kept");
+      appendFileSync(f.transcript, f.userRow("kept", token));
+      expect(f.confirm("kept", token)).toBe("turn-kept");
+      f.padTo(statSync(f.transcript).size + INPUT_CONFIRM_WINDOW_BYTES + 1);
+      // A rescan can no longer decide uniqueness, but it never clears the
+      // stored receipt the Hub answers from first.
+      expect(f.confirm("kept", token)).toBeNull();
+      expect(
+        f.directory.inputReservation(f.key("kept"), [f.rootId], "hub:synthetic", "digest-kept"),
+      ).toMatchObject({ kind: "existing", turnId: "turn-kept" });
+      // Same identifiers with different content conflict instead of resending.
+      expect(
+        f.directory.inputReservation(f.key("kept"), [f.rootId], "hub:synthetic", "changed", true),
+      ).toEqual({ kind: "conflict" });
+    } finally {
+      f.close();
+    }
+  });
 });

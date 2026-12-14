@@ -145,3 +145,40 @@ test("a Hub input whose row is absent stays unknown and is never redispatched", 
     rmSync(h.root, { recursive: true, force: true });
   }
 });
+
+test("a Hub input whose suffix outgrew the scan window stays unknown, even if its row exists", () => {
+  const h = hub();
+  try {
+    const sessionId = "hub-long-suffix-chat";
+    const first = h.submit(sessionId, "a").run as Run;
+    first.finish();
+    const { workspaceContext, sessionInputToken } = first.workerParams;
+    const chat = h.sessions.create(h.workspace, "fixture", "openai", sessionId);
+    h.sessions.saveStateOrUpdateFields(chat.state, {
+      project: {
+        projectId: workspaceContext.projectId,
+        mainRootId: workspaceContext.sessionMainRootId,
+      },
+      sessionV2CreatedAt: chat.state.startedAt,
+    });
+    const transcript = join(h.sessions.getStorageDir(), sessionId, "transcript.jsonl");
+    appendFileSync(transcript, userRow("a", sessionInputToken));
+    expect(h.receipt(sessionId, "a").status).toBe("accepted");
+    const second = h.submit(sessionId, "b").run as Run;
+    second.finish();
+    const offset = statSync(transcript).size;
+    appendFileSync(transcript, userRow("b", second.workerParams.sessionInputToken));
+    // Uniqueness of turn-b cannot be decided without reading the whole suffix.
+    pad(transcript, offset + 17 * MiB);
+    appendFileSync(transcript, userRow("b", second.workerParams.sessionInputToken));
+    expect(h.receipt(sessionId, "b").status).toBe("unknown");
+    const again = h.submit(sessionId, "b");
+    expect(again.run).toBeUndefined();
+    expect(again.result.receipt.status).toBe("unknown");
+    // The earlier, already confirmed input keeps its stored receipt.
+    expect(h.receipt(sessionId, "a")).toMatchObject({ status: "accepted", turnId: "turn-a" });
+  } finally {
+    h.handler.close();
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});

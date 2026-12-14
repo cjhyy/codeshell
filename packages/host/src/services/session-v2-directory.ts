@@ -353,8 +353,11 @@ export class SessionV2Directory {
     }
   }
 
-  /** Lines that can contain the reservation's row: the bounded range after its
-   * recorded offset, or the whole record (bounded) for older reservations. */
+  /** Every line that can contain the reservation's row: the whole suffix after
+   * its recorded offset (at most the window), or the whole record (bounded)
+   * for older reservations. Uniqueness is only decided over a complete read.
+   * A suffix longer than the window yields null: the receipt stays unknown
+   * (never rejected or resent) instead of trusting a matching prefix. */
   private transcriptAfterReservation(sessionId: string, token: string): string | null {
     const offset = this.db.get<{ transcriptOffset: number }>(
       "SELECT transcriptOffset FROM session_input_offsets WHERE token = ?",
@@ -365,7 +368,7 @@ export class SessionV2Directory {
         const range = readSessionFileRangeSync(
           this.root, sessionId, "transcript.jsonl", offset, INPUT_CONFIRM_WINDOW_BYTES, true,
         );
-        if (range.lineStart) return range.text;
+        if (range.lineStart) return range.complete ? range.text : null;
       } catch {
         // A shrunk or replaced record cannot use its offset.
       }
