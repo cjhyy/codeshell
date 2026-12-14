@@ -181,6 +181,7 @@ import {
 } from "./prompt-cache-diagnostics.js";
 import { EngineRuntime } from "./runtime.js";
 import { buildRunUserMessageContent, prepareRunImageInput } from "./run-image-input.js";
+import { snapshotModelBudget } from "../llm/model-attempt-budget.js";
 import { type EngineRunOptions, type RunBehaviorProfile } from "./run-types.js";
 import { createSubAgentSpawner } from "./subagent-spawner.js";
 import { AuxiliaryPipeline, sameLlmIdentity } from "./auxiliary-pipeline.js";
@@ -1408,6 +1409,7 @@ export class Engine {
     if (this.runInProgress) {
       throw new Error("Engine.run() cannot start while another run is in progress");
     }
+    const modelBudget = snapshotModelBudget(options?.modelBudget);
     const previousModel = {
       llm: this.config.llm,
       binding: this.configuredModels.snapshot(this.pendingLlm),
@@ -1424,6 +1426,7 @@ export class Engine {
     });
     options = {
       ...options,
+      modelBudget,
       signal: options?.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal,
     };
     try {
@@ -2656,6 +2659,7 @@ export class Engine {
 
     const mode = runPermissionMode;
     const { permission, toolExecutor } = buildRunPermissionPipeline({
+      unresolvedToolUses: session.transcript.unresolvedToolUses(),
       permissionController: this.permissionController,
       mode,
       cwd,
@@ -2734,6 +2738,7 @@ export class Engine {
         ...(options?.allowBackgroundShells === false ? { allowBackgroundShells: false } : {}),
       },
       getParentSessionId: () => getSession().state.sessionId,
+      getModelBudget: () => this.activeTurnLoop?.currentModelBudget() ?? options?.modelBudget,
       parentSandbox: sandboxConfig,
       presetName: this.preset.name,
       cwd,
@@ -2911,9 +2916,12 @@ export class Engine {
       hiddenKinds: this.composition.protocol.hiddenSessionKinds, isProfileCurrent: toolCtx.isSourceProfileCurrent,
     }));
     const requestSubject = createModelRequestSubject(
-      requestOwner, this.sessionManager.getStorageDir(), isEphemeralSessionState(session.state),
+      requestOwner,
+      this.sessionManager.getStorageDir(),
+      isEphemeralSessionState(session.state),
     );
     const { modelFacade, getRunUsage } = wireRunModelFacade({
+      sessionId: session.state.sessionId,
       onPrimaryResponse: (startedAt) => toolCtx.runToolSurface?.recordRequest(startedAt),
       llmClient,
       auxSummaryClient,
@@ -3741,6 +3749,7 @@ export class Engine {
         // interactive default would silently truncate a long objective. The
         // real backstops are the goal token/time budgets + maxStopBlocks.
         pendingHostInput: options?.pendingHostInput,
+        modelBudget: options?.modelBudget,
         maxTurns: this.resolveRunMaxTurns(normalizedGoal, profileMaxTurns),
         // Consecutive stop-block cap: config override > goal.maxStopBlocks >
         // GOAL_DEFAULT_MAX_STOP_BLOCKS(25). The old hardcoded 8 was too tight

@@ -126,8 +126,13 @@ addCommonOptions(
   )
   .option(
     "--service-grace-ms <ms>",
-    "Keep live continue/observe_only shells available after completion for up to this long",
+    "Keep the service selected by --service-port available to the parent for up to this long",
     positiveIntOption("--service-grace-ms"),
+  )
+  .option(
+    "--service-port <port>",
+    "Select one reported background port for the parent to verify",
+    positiveIntOption("--service-port"),
   )
   .option("--output-last-message <file>", "Write the final assistant message to a file")
   .option("--no-wait-background-agents", "Exit without waiting for in-flight background work")
@@ -151,6 +156,7 @@ addCommonOptions(
       modelTimeBudgetMs: opts.modelTimeBudgetMs,
       attemptTimeoutMs: opts.attemptTimeoutMs,
       serviceGraceMs: opts.serviceGraceMs,
+      servicePort: opts.servicePort,
     });
   });
 

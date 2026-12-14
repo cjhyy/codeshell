@@ -60,7 +60,13 @@ import { StreamingToolQueue } from "./streaming-tool-queue.js";
 import { resolveStablePrefixMessageCount } from "./stable-prefix.js";
 import { estimateTokens } from "../context/compaction.js";
 import { ImageHistoryWindow } from "../context/image-history-window.js";
-import { classifyStop, isTruncatedStop } from "../llm/stop-reason.js";
+import { patchOrphanedToolUses } from "./patch-orphaned-tools.js";
+import {
+  ModelAttemptBudgetError,
+  constrainModelBudget,
+  type RunModelBudget,
+} from "../llm/model-attempt-budget.js";
+import { classifyStop, isTruncatedStop, modelStepStatus } from "../llm/stop-reason.js";
 import { isAbortError, isClientError } from "../llm/client-base.js";
 import { crossedReactiveThreshold } from "./reactive-threshold.js";
 import { COMPLETE_GOAL_TOOL_NAME } from "../tool-system/builtin/complete-goal.js";
@@ -108,6 +114,7 @@ import {
 } from "../goal/lifecycle.js";
 
 export interface TurnLoopConfig {
+  modelBudget?: RunModelBudget;
   pendingHostInput?: import("./run-types.js").EngineRunOptions["pendingHostInput"];
   maxTurns: number;
   maxToolCallsPerTurn: number;
@@ -866,6 +873,18 @@ export class TurnLoop {
             }
           },
         }),
+      canCommitTools: (response) => {
+        if (this.goalControlStopRequested || this.config.signal?.aborted) return false;
+        if (!this.goalTracker) return true;
+        // The tracker is charged after the facade returns. Project this
+        // response here so a rejected tool proposal never becomes an orphan.
+        const projected = { ...this.goalTracker };
+        recordGoalUsage(
+          projected,
+          (response.usage?.promptTokens ?? 0) + (response.usage?.completionTokens ?? 0),
+        );
+        return !goalBudgetTerminationReason(projected, Date.now());
+      },
       requestBoundary: { step: this.turnCount, assistantMessageId },
       ...(this.sensitiveToolResultRedactions.size > 0
         ? { sensitiveToolResultRedactions: new Map(this.sensitiveToolResultRedactions) }
@@ -1327,7 +1346,17 @@ export class TurnLoop {
           this.deps.onModelStep?.();
           response = await this.callModelWithFallback(messages, assistantMessageId);
         } catch (err) {
-          if (err instanceof ContextLimitError) {
+          if (this.goalDeadlineReached(err)) {
+            this.finalizeModelTurn();
+            return {
+              text: finalText,
+              reason: "goal_budget_exhausted",
+              messages,
+              goalTermination: "time_budget_exhausted",
+              goalTerminationRound: this.stopBlockCount,
+            };
+          }
+          if (err instanceof ContextLimitError && !hasPendingSensitiveToolResults) {
             if (this.goalControlStopRequested) {
               messages = this.redactConsumedSensitiveToolResults(messages);
               return { text: finalText, reason: "completed", messages };
@@ -1485,7 +1514,7 @@ export class TurnLoop {
                 this.config.signal,
                 {
                   ...this.modelCallRecordingOptions(preparedContinuationMessages),
-                  attemptBudget: this.deps.model.createAttemptBudget?.(),
+                  attemptBudget: this.createStepBudget(),
                   continuationPrefix: combinedText,
                 },
               );
@@ -1518,11 +1547,17 @@ export class TurnLoop {
                 break;
               }
             } catch (err) {
+              this.revokeToolPlaceholders();
+              if (this.goalDeadlineReached(err)) {
+                budgetTermination = "time_budget_exhausted";
+                break;
+              }
               if (isAbortError(err) || this.config.signal?.aborted) {
                 this.markStopped();
                 this.finalizeModelTurn();
                 return { text: finalText, reason: "aborted_streaming", messages };
               }
+              this.config.onStream?.({ type: "tombstone", messageId: assistantMessageId });
               this.config.onStream?.({ type: "error", error: formatFriendlyError(err) });
               this.finalizeModelTurn();
               return { text: finalText, reason: "model_error", messages };
@@ -1547,6 +1582,7 @@ export class TurnLoop {
 
         // Aborted?
         if (this.config.signal?.aborted) {
+          this.revokeToolPlaceholders();
           this.markStopped();
           this.finalizeModelTurn();
           return { text: finalText, reason: "aborted_streaming", messages };
@@ -1565,6 +1601,7 @@ export class TurnLoop {
           ? (budgetTermination ?? goalBudgetTerminationReason(this.goalTracker, Date.now()))
           : undefined;
         if (this.goalTracker && budgetTermination) {
+          this.revokeToolPlaceholders();
           tlog.info("turn.goal_budget_exhausted", {
             cat: "goal",
             tokensUsed: this.goalTracker.tokensUsed,
@@ -1596,8 +1633,20 @@ export class TurnLoop {
         // it raised a misleading "Missing required parameter: file_path". Instead,
         // tell the model its output was truncated and let the next turn retry —
         // bounded by the outer maxTurns loop.
-        if (isTruncatedStop(response.stopReason) && response.toolCalls.length > 0) {
-          tlog.info("turn.truncated_tool_call", {
+        const step = modelStepStatus(response);
+        if (
+          (step !== "complete" && !isTruncatedStop(response.stopReason)) ||
+          this.goalControlStopRequested
+        ) {
+          this.revokeToolPlaceholders();
+        }
+        if (this.goalControlStopRequested) {
+          this.finalizeModelTurn();
+          return { text: finalText, reason: "completed", messages };
+        }
+        if (step === "retry_tools") {
+          const truncated = isTruncatedStop(response.stopReason);
+          tlog.info(truncated ? "turn.truncated_tool_call" : "turn.invalid_tool_batch", {
             cat: "turn",
             toolCount: response.toolCalls.length,
           });
@@ -1610,34 +1659,39 @@ export class TurnLoop {
           // event for the already-open card. Without it Claude tool cards stay
           // "working" forever (often until a later context compaction hides
           // them), even though the loop has moved on to a retry.
-          for (const toolCall of response.toolCalls) {
-            if (toolCall.toolName === "CallTool") {
-              this.config.onStream?.({ type: "tool_use_start", toolCall });
+          if (truncated)
+            for (const toolCall of response.toolCalls) {
+              if (toolCall.toolName === "CallTool") {
+                this.config.onStream?.({ type: "tool_use_start", toolCall });
+              }
+              this.config.onStream?.({
+                type: "tool_result",
+                result: {
+                  id: toolCall.id,
+                  toolName: toolCall.toolName,
+                  error: "Tool call was not executed because its arguments were truncated.",
+                  isError: true,
+                },
+              });
             }
-            this.config.onStream?.({
-              type: "tool_result",
-              result: {
-                id: toolCall.id,
-                toolName: toolCall.toolName,
-                error: "Tool call was not executed because its arguments were truncated.",
-                isError: true,
-              },
-            });
-          }
           this.appendContextReminder(messages, {
             role: "user",
-            content:
-              "<system-reminder>Your previous response was truncated by the max output token limit before the tool call finished, so its arguments are incomplete. Do not assume it ran. Either retry with a smaller/more focused tool call (e.g. write the file in sections via Edit), or raise this model's maxOutputTokens.</system-reminder>",
+            content: !truncated
+              ? "<system-reminder>No tools in the previous batch ran. Retry with unique call IDs, complete names and valid JSON object arguments.</system-reminder>"
+              : "<system-reminder>Your previous response was truncated by the max output token limit before the tool call finished, so its arguments are incomplete. Do not assume it ran. Either retry with a smaller/more focused tool call (e.g. write the file in sections via Edit), or raise this model's maxOutputTokens.</system-reminder>",
           });
           this.finalizeModelTurn();
           continue;
         }
 
-        if (!this.goalControlStopRequested && isTruncatedStop(response.stopReason)) {
+        if (step === "truncated" || step === "incomplete") {
           this.config.onStream?.({ type: "tombstone", messageId: assistantMessageId });
           this.config.onStream?.({
             type: "error",
-            error: "Model output was truncated without a complete continuation.",
+            error:
+              step === "incomplete"
+                ? "Missing or incompatible model termination."
+                : "Model output was truncated without a complete continuation.",
           });
           this.finalizeModelTurn();
           return {
@@ -2391,7 +2445,10 @@ export class TurnLoop {
         [], // No tools available for summary turn
         this.config.onStream,
         this.config.signal,
-        this.modelCallRecordingOptions(summaryMessages, undefined, false),
+        {
+          ...this.modelCallRecordingOptions(summaryMessages, undefined, false),
+          attemptBudget: this.createStepBudget(),
+        },
       );
       if (summaryResponse.usage?.promptTokens !== undefined) {
         this.recordResponseUsage(summaryResponse, "primary", false);
@@ -2493,21 +2550,51 @@ export class TurnLoop {
     };
   }
 
+  /** These previews were never dispatched. Replacement IDs may differ or repeat. */
+  private revokeToolPlaceholders(): void {
+    for (const id of this.streamedToolIds)
+      this.config.onStream?.({ type: "tombstone", messageId: id });
+    this.streamedToolIds.clear();
+  }
+
+  private createStepBudget() {
+    return this.deps.model.createAttemptBudget?.(
+      this.currentModelBudget(),
+      this.sensitiveToolResultRedactions.size > 0,
+    );
+  }
+
+  private goalDeadlineReached(error: unknown): boolean {
+    const tracker = this.goalTracker;
+    return (
+      error instanceof ModelAttemptBudgetError &&
+      !this.config.signal?.aborted &&
+      tracker?.goal.timeBudgetMs !== undefined &&
+      Date.now() + (this.config.modelBudget?.cleanupReserveMs ?? 0) >=
+        tracker.startedAtMs + tracker.goal.timeBudgetMs
+    );
+  }
+
+  currentModelBudget(): RunModelBudget | undefined {
+    const tracker = this.goalTracker;
+    return constrainModelBudget(
+      this.config.modelBudget,
+      tracker && tracker.goal.timeBudgetMs !== undefined
+        ? tracker.startedAtMs + tracker.goal.timeBudgetMs
+        : undefined,
+    );
+  }
+
   private async callModelWithFallback(messages: Message[], assistantMessageId: string) {
     this.noteRequestDispatched(messages);
-    const attemptBudget = this.deps.model.createAttemptBudget?.();
+    const attemptBudget = this.createStepBudget();
     const recordingOptions = () => ({
       ...this.modelCallRecordingOptions(messages, assistantMessageId),
       attemptBudget,
     });
     const revokePartialStream = () => {
       this.config.onStream?.({ type: "tombstone", messageId: assistantMessageId });
-      // Streamed tool placeholders have not executed or entered the durable
-      // transcript yet. Revoke them too; replacement IDs may differ or repeat.
-      for (const toolId of this.streamedToolIds) {
-        this.config.onStream?.({ type: "tombstone", messageId: toolId });
-      }
-      this.streamedToolIds.clear();
+      this.revokeToolPlaceholders();
     };
     // Wrap stream callback to track tool_use_start events and reactive compaction
     let streamingResponseTokens = 0;
@@ -2563,7 +2650,10 @@ export class TurnLoop {
       // re-issuing the cancelled request, which then throws "Aborted before
       // LLM request" from withRetry and surfaces as a scary error on what was
       // really just a cancel. The signal is the authoritative cancel source.
-      if (isAbortError(err) || this.config.signal?.aborted) throw err;
+      if (isAbortError(err) || this.config.signal?.aborted) {
+        this.revokeToolPlaceholders();
+        throw err;
+      }
 
       // Pause/delete arrived while the streaming attempt was in flight. A
       // non-streaming fallback would be a brand-new provider request after the
@@ -2755,52 +2845,7 @@ export class TurnLoop {
    * Prevents model confusion on the next turn.
    */
   private patchOrphanedToolUses(messages: Message[]): void {
-    // Pre-compute every answered tool_use id across the WHOLE array, then scan
-    // forward and patch EVERY assistant message with a gap — not just the most
-    // recent one. The old version scanned backward and returned at the first
-    // all-answered assistant message, so when several earlier turns each left
-    // orphaned tool_uses (multi-turn API failures) only the latest got patched
-    // and the rest stayed unpaired → a 400 on the next call / on resume.
-    const answeredIds = new Set<string>();
-    for (const msg of messages) {
-      if (!Array.isArray(msg.content)) continue;
-      for (const block of msg.content) {
-        if (block.type === "tool_result" && block.tool_use_id) {
-          answeredIds.add(block.tool_use_id);
-        }
-      }
-    }
-
-    let totalPatched = 0;
-    for (let i = 0; i < messages.length; i++) {
-      const msg = messages[i];
-      if (msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
-
-      const orphanedIds: string[] = [];
-      for (const block of msg.content) {
-        if (block.type === "tool_use" && block.id && !answeredIds.has(block.id)) {
-          orphanedIds.push(block.id);
-        }
-      }
-      if (orphanedIds.length === 0) continue;
-
-      // Synthetic error results, spliced in RIGHT AFTER the offending assistant
-      // message (not appended to the end) so each tool_use is paired in place.
-      // is_error must be set: the Anthropic provider only emits is_error when
-      // the flag is present, otherwise the model reads the cancellation as plain
-      // text output and assumes the tool succeeded.
-      const errorBlocks: ContentBlock[] = orphanedIds.map((id) => ({
-        type: "tool_result" as const,
-        tool_use_id: id,
-        content: "Error: Tool execution was cancelled because the previous API call failed.",
-        is_error: true,
-      }));
-      messages.splice(i + 1, 0, { role: "user", content: errorBlocks });
-      for (const id of orphanedIds) answeredIds.add(id);
-      totalPatched += orphanedIds.length;
-      i += 1; // skip the message we just spliced in
-    }
-
+    const { toolResultsInjected: totalPatched } = patchOrphanedToolUses(messages);
     if (totalPatched > 0) {
       this.currentTurnLog.warn("turn.patched_orphaned_tool_uses", {
         cat: "turn",

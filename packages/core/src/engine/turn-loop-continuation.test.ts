@@ -347,3 +347,29 @@ for (const reason of ["length", "max_tokens"]) {
     });
   }
 }
+
+for (const problem of ["invalidArguments", "duplicate", "missingName"] as const) {
+  it("blocks the entire batch and accepts one repaired call: " + problem, async () => {
+    const first = { id: "ok", toolName: "Read", args: { path: "a" } };
+    const bad = {
+      ...first,
+      id: problem === "duplicate" ? "ok" : "other",
+      toolName: problem === "missingName" ? "" : "Write",
+      ...(problem === "invalidArguments" ? { invalidArguments: true as const } : {}),
+    };
+    const { deps, calls } = makeDeps([
+      { ...resp("", "tool_calls"), toolCalls: [first, bad] },
+      { ...resp("", "tool_calls"), toolCalls: [{ ...first, id: "repaired" }] },
+      resp("fixed", "stop"),
+    ]);
+    const executed: string[] = [];
+    deps.toolExecutor.executeSingle = async (call) => {
+      executed.push(call.id);
+      return { id: call.id, toolName: call.toolName, result: "ok" };
+    };
+    const result = await new TurnLoop(deps, config).run([{ role: "user", content: "test" }]);
+    expect(executed).toEqual(["repaired"]);
+    expect(calls()).toBe(3);
+    expect(result.text).toBe("fixed");
+  });
+}

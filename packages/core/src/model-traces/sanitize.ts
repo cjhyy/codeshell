@@ -1,4 +1,4 @@
-import { redactSecrets } from "../logging/sanitize-messages.js";
+import { redactSecrets, isReplayField } from "../logging/sanitize-messages.js";
 import type { ModelTraceContentState } from "./types.js";
 
 const MAX_STRING = 64 * 1024;
@@ -95,6 +95,14 @@ export function sanitizeTraceValue(
     }
     const result: Record<string, unknown> = Object.create(null);
     for (const [name, child] of Object.entries(object)) {
+      if (
+        isReplayField(name) ||
+        (name === "reasoning" && typeof child === "string") ||
+        (object.type === "reasoning" && (name === "signature" || name === "data"))
+      ) {
+        redacted = true;
+        continue;
+      }
       if (
         typeof callId === "string" &&
         redactions?.has(callId) &&

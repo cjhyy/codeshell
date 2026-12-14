@@ -2,6 +2,43 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { markCurrentUsageAttemptNotSent } from "../cost-ledger/context.js";
 
+/** Trusted per-run limits. Never copied back into a pooled client. */
+export interface RunModelBudget {
+  /** Absolute Unix time in ms, including cleanup time. */
+  deadlineAt?: number;
+  cleanupReserveMs?: number;
+  attemptTimeoutMs?: number;
+  stepTimeoutMs?: number;
+}
+
+export function snapshotModelBudget(value?: RunModelBudget): RunModelBudget | undefined {
+  if (!value) return;
+  const { deadlineAt, cleanupReserveMs, attemptTimeoutMs, stepTimeoutMs } = value;
+  for (const [name, n] of Object.entries({
+    deadlineAt,
+    cleanupReserveMs,
+    attemptTimeoutMs,
+    stepTimeoutMs,
+  })) {
+    if (
+      n !== undefined &&
+      (!Number.isSafeInteger(n) ||
+        n < (name === "cleanupReserveMs" || name === "deadlineAt" ? 0 : 1))
+    )
+      throw new RangeError("Invalid model budget: " + name);
+  }
+  return { deadlineAt, cleanupReserveMs, attemptTimeoutMs, stepTimeoutMs };
+}
+
+/** A child inherits a gross deadline. Deduct the reserve once when a step starts. */
+export function constrainModelBudget(
+  run?: RunModelBudget,
+  goalDeadlineAt?: number,
+): RunModelBudget | undefined {
+  if (goalDeadlineAt === undefined) return run;
+  return { ...run, deadlineAt: Math.min(run?.deadlineAt ?? Infinity, goalDeadlineAt) };
+}
+
 export class ModelAttemptBudgetError extends Error {
   constructor(reason: "deadline" | "attempts", options?: { cause?: unknown }) {
     super(
@@ -31,11 +68,23 @@ export class ModelAttemptBudget {
 
   constructor(
     private readonly maxAttempts: number,
-    timeoutMs: number,
+    stepTimeoutMs: number,
+    readonly attemptTimeoutMs?: number,
+    runDeadlineAt = Infinity,
   ) {
     this.attempts = maxAttempts;
-    this.expiresAt = Date.now() + timeoutMs;
-    this.deadline = AbortSignal.timeout(timeoutMs);
+    const now = Date.now();
+    this.runLimited = runDeadlineAt <= now + stepTimeoutMs;
+    this.expiresAt = Math.min(now + stepTimeoutMs, runDeadlineAt);
+    this.stepTimeoutMs = Math.max(0, Math.min(2_147_483_647, Math.floor(this.expiresAt - now)));
+    this.deadline = AbortSignal.timeout(this.stepTimeoutMs);
+  }
+
+  readonly stepTimeoutMs: number;
+  readonly runLimited: boolean;
+
+  get deadlineCause(): "run_deadline" | "step_deadline" {
+    return this.runLimited ? "run_deadline" : "step_deadline";
   }
 
   get remaining(): number {

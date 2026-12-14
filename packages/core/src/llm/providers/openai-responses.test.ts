@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { Response as ProviderResponse } from "openai/resources/responses/responses";
 import type { Message } from "../../types.js";
 import { assistantHistoryContent } from "../../engine/assistant-history-content.js";
+import { withReplayOwner } from "../replay-scope.js";
 import { OpenAIClient } from "./openai.js";
 
 const calls = [
@@ -111,6 +112,18 @@ test("Responses runs on its native endpoint and replays ordered calls after clie
   const other = new OpenAIClient({ ...config, modelKey: "another-connection" }, { fetch: fetcher });
   await other.createMessage({ systemPrompt: "Work locally", messages });
   expect(JSON.stringify(bodies[2])).not.toContain("opaque-provider-ciphertext");
+  await withReplayOwner("another-session", () =>
+    resumed.createMessage({ systemPrompt: "Work locally", messages }),
+  );
+  await resumed.createMessage({
+    systemPrompt: "Work locally",
+    messages,
+    reasoning: { mode: "off" },
+  });
+  for (const body of bodies.slice(3)) {
+    expect(JSON.stringify(body)).not.toContain("opaque-provider-ciphertext");
+    expect(body.input.filter((item: any) => item.type === "function_call")).toHaveLength(2);
+  }
 });
 
 test("Responses streaming ignores duplicated deltas and never executes incomplete tool items", async () => {
@@ -186,4 +199,34 @@ test("Responses does not retry after publishing a tool event", async () => {
     }),
   ).rejects.toThrow("consumer stopped");
   expect(attempts).toBe(1);
+});
+
+test("unrecognized incomplete result cannot be classified as a policy refusal", async () => {
+  const client = new OpenAIClient(config, {
+    retryMaxAttempts: 1,
+    fetch: async () =>
+      Response.json({
+        status: "incomplete",
+        output: calls,
+        usage,
+        incomplete_details: { reason: "unknown" },
+      }),
+  });
+  await expect(client.createMessage({ systemPrompt: "test", messages: [] })).rejects.toThrow(
+    "Unknown incomplete",
+  );
+});
+
+test("Responses refuses mixed tool output and rejects duplicate terminal call IDs", async () => {
+  const request = (items: unknown[]) =>
+    new OpenAIClient(config, {
+      fetch: async () => Response.json({ status: "completed", output: items, usage }),
+    }).createMessage({ systemPrompt: "test", messages: [], maxAttempts: 1 });
+  const refusal = await request([
+    ...calls,
+    { ...output, content: [{ type: "refusal", refusal: "declined" }] },
+  ]);
+  expect(refusal).toMatchObject({ text: "declined", stopReason: "refusal", toolCalls: [] });
+  expect(refusal.openaiResponsesReplay).toBeUndefined();
+  await expect(request([calls[0], calls[0]])).rejects.toThrow("Duplicate function call ID");
 });

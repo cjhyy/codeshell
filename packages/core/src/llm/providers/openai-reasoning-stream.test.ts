@@ -626,8 +626,11 @@ test("a single request deadline leaves capacity for a replacement, without persi
   });
   try {
     const transcript = Transcript.inMemory("physical-deadline");
-    const facade = new ModelFacade(server.client("openai", 3, undefined, 250), transcript);
-    const attemptBudget = facade.createAttemptBudget();
+    const facade = new ModelFacade(server.client("openai", 3), transcript);
+    const attemptBudget = facade.createAttemptBudget({
+      attemptTimeoutMs: 250,
+      stepTimeoutMs: 5000,
+    });
     await expect(
       facade.call("test", [], [], () => {}, undefined, { attemptBudget }),
     ).rejects.toThrow();
@@ -702,15 +705,21 @@ for (const stream of [true, false]) {
       expect(assistant(1).reasoning_details).toEqual(details);
       expect(assistant(1).reasoning_content).toBeUndefined();
       expect(assistant(1).reasoning).toBeUndefined();
+      const sameRoute = server.client("openai", 1, "openrouter");
+      const elsewhere = new ModelFacade(sameRoute, Transcript.inMemory("copy"));
+      await elsewhere.callWithoutStreaming("test", history(), []);
+      expect(assistant(2).reasoning_details).toBeUndefined();
+      await new ModelFacade(sameRoute, transcript).callWithoutStreaming("test", history(), []);
+      expect(assistant(3).reasoning_details).toEqual(details);
       await new ModelFacade(server.client(), Transcript.inMemory("other")).callWithoutStreaming(
         "test",
         history(),
         [],
       );
-      expect(assistant(2).reasoning_details).toBeUndefined();
+      expect(assistant(4).reasoning_details).toBeUndefined();
       blocks.find((b: any) => b.type === "tool_use").input.path = "different";
       await facade.callWithoutStreaming("test", history(), []);
-      expect(assistant(3).reasoning_details).toBeUndefined();
+      expect(assistant(5).reasoning_details).toBeUndefined();
     } finally {
       await server.close();
     }
@@ -736,3 +745,109 @@ test("a completed continuation persists the combined assistant text once", async
     await server.close();
   }
 });
+
+for (const finish of [null, "vendor_unrecognized", "stop"]) {
+  test("missing or contradictory nonstream terminal cannot commit a tool: " + finish, async () => {
+    const server = await fixture((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [
+            { message: { role: "assistant", tool_calls: [pendingCall] }, finish_reason: finish },
+          ],
+        }),
+      );
+    });
+    try {
+      const transcript = Transcript.inMemory("bad-fallback");
+      const facade = new ModelFacade(server.client(), transcript);
+      await expect(facade.callWithoutStreaming("test", [], [])).rejects.toThrow();
+      expect(assistantBlocks(transcript)).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+}
+
+test("per-run limits respect cleanup, legacy deadlines, retry and the earliest parent limit", async () => {
+  const server = await fixture(() => {});
+  try {
+    const facade = new ModelFacade(server.client("openai", 3), Transcript.inMemory("budget"));
+    const extended = facade.createAttemptBudget({ attemptTimeoutMs: 480_000 });
+    expect(extended.stepTimeoutMs).toBe(540_000);
+    expect(extended.attemptTimeoutMs).toBe(480_000);
+    const capped = facade.createAttemptBudget({
+      deadlineAt: Date.now() + 35_000,
+      cleanupReserveMs: 20_000,
+    });
+    expect(capped.remainingMs).toBeLessThanOrEqual(15_000);
+    expect(capped.remainingMs).toBeGreaterThan(14_000);
+    expect(capped.deadlineCause).toBe("run_deadline");
+    const normal = facade.createAttemptBudget();
+    expect(normal.stepTimeoutMs).toBe(180_000);
+    expect(normal.remaining).toBe(3);
+    const legacy = new OpenAIClient(
+      { provider: "openai", model: "offline", apiKey: "fixture", baseUrl: "http://127.0.0.1:1/v1" },
+      { modelDeadlineAt: Date.now() + 10_000 },
+      { dangerouslyAllowBrowser: true },
+    );
+    const bounded = new ModelFacade(legacy, Transcript.inMemory("legacy")).createAttemptBudget({
+      deadlineAt: Date.now() + 40_000,
+      cleanupReserveMs: 20_000,
+    });
+    expect(bounded.remainingMs).toBeLessThanOrEqual(10_000);
+    expect(bounded.remainingMs).toBeGreaterThan(9_000);
+    expect(
+      new ModelFacade(server.client(), Transcript.inMemory("once")).createAttemptBudget({
+        attemptTimeoutMs: 700,
+      }).stepTimeoutMs,
+    ).toBe(700);
+  } finally {
+    await server.close();
+  }
+});
+
+test("sensitive results have only one physical attempt on a transient error", async () => {
+  let count = 0;
+  const server = await fixture((_req, res) => {
+    count++;
+    res.writeHead(503, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { message: "fixture unavailable" } }));
+  });
+  try {
+    const facade = new ModelFacade(server.client("openai", 3), Transcript.inMemory("once"));
+    const attemptBudget = facade.createAttemptBudget(undefined, true);
+    await expect(
+      facade.call("test", [], [], () => {}, undefined, { attemptBudget }),
+    ).rejects.toThrow();
+    expect(count).toBe(1);
+    expect(attemptBudget.remaining).toBe(0);
+  } finally {
+    await server.close();
+  }
+});
+
+test.each([false, true])(
+  "explicit Chat refusal with mixed tools cannot dispatch, streaming=%s",
+  async (stream) => {
+    const server = await fixture((_req, res) => {
+      const message = { refusal: "declined", tool_calls: [pendingCall] };
+      if (stream) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        send(res, message, "stop");
+        res.end("data: [DONE]\n\n");
+      } else {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message, finish_reason: "stop" }] }));
+      }
+    });
+    try {
+      const result = await server
+        .client()
+        .createMessage({ systemPrompt: "test", messages: [], stream, onChunk: () => {} });
+      expect(result).toMatchObject({ text: "declined", stopReason: "refusal", toolCalls: [] });
+    } finally {
+      await server.close();
+    }
+  },
+);

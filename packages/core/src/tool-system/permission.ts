@@ -19,9 +19,11 @@ import { isPlainCdSegment, matchBenignRedirect } from "./bash-read-redirects.js"
 
 /**
  * Per-request controls that are not part of the request shown to the user.
- * A backend that prompts honors them; one that decides by policy may ignore them.
+ * An explicit approval cannot be satisfied by an automatic policy.
  */
 export interface ApprovalRequestOptions {
+  /** A human must approve this specific request. */
+  requireExplicitApproval?: boolean;
   /**
    * Aborting withdraws the request: whoever asked no longer awaits the answer.
    * A prompt already shown is retired on every client and the request resolves
@@ -197,7 +199,16 @@ export class ApprovalRouter {
 export class HeadlessApprovalBackend implements ApprovalBackend {
   constructor(private readonly mode: "approve-all" | "deny-all" | "approve-read-only") {}
 
-  async requestApproval(req: ApprovalRequest): Promise<ApprovalResult> {
+  async requestApproval(
+    req: ApprovalRequest,
+    options?: ApprovalRequestOptions,
+  ): Promise<ApprovalResult> {
+    if (options?.requireExplicitApproval)
+      return {
+        approved: false,
+        failure: "unavailable",
+        reason: "Explicit approval unavailable in headless mode",
+      };
     switch (this.mode) {
       case "approve-all":
         return { approved: true };
@@ -228,6 +239,14 @@ export class AutoApprovalBackend implements ApprovalBackend {
     req: ApprovalRequest,
     options?: ApprovalRequestOptions,
   ): Promise<ApprovalResult> {
+    if (options?.requireExplicitApproval)
+      return (
+        this.delegate?.requestApproval(req, options) ?? {
+          approved: false,
+          failure: "unavailable",
+          reason: "Explicit approval required",
+        }
+      );
     // Fast-path: auto-approve low-risk operations
     if (req.riskLevel === "low") {
       return { approved: true };
@@ -2059,7 +2078,11 @@ export class PermissionClassifier {
         description,
         riskLevel,
       };
-      const options = opts?.signal ? { signal: opts.signal } : undefined;
+      const options = opts?.requireExplicitApproval
+        ? { requireExplicitApproval: true, signal: opts.signal }
+        : opts?.signal
+          ? { signal: opts.signal }
+          : undefined;
       if (opts?.clientTool) {
         const { route, router } = opts.clientTool;
         const prompt = router?.resolveFor(route, request, options);

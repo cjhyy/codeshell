@@ -22,6 +22,7 @@ interface Scenario {
   initAttempts: number;
   initFailures: number;
   modelCalls: number;
+  primaryCalls?: number;
   breakTranscriptPath?: string;
 }
 
@@ -42,6 +43,7 @@ class InitLifecycleClient extends LLMClientBase {
     const scenario = scenarios.get(this.model);
     if (!scenario) throw new Error(`missing init lifecycle scenario: ${this.model}`);
     scenario.modelCalls++;
+    if (options.stream) scenario.primaryCalls = (scenario.primaryCalls ?? 0) + 1;
     if (scenario.breakTranscriptPath) {
       rmSync(scenario.breakTranscriptPath, { force: true });
       mkdirSync(scenario.breakTranscriptPath);
@@ -187,6 +189,24 @@ describe("Engine initialization lifecycle", () => {
       expect((fixture.engine as any).runInProgress).toBe(false);
     },
   );
+  it("keeps deadlines local to one invocation and never dispatches past the cleanup reserve", async () => {
+    const { engine, dir, scenario } = setup(0, async () => {});
+    await expect(engine.run("bad limit", { modelBudget: { stepTimeoutMs: -1 } })).rejects.toThrow(
+      "Invalid model budget",
+    );
+    const first = await engine.run("expired", {
+      cwd: dir,
+      sessionId: "budget-first",
+      modelBudget: { deadlineAt: Date.now() + 10_000, cleanupReserveMs: 15_000 },
+    });
+    expect(first.reason).toBe("model_error");
+    expect(scenario.modelCalls).toBe(0);
+    const next = await engine.run("fresh", { cwd: dir, sessionId: "budget-second" });
+    expect(next.reason).toBe("completed");
+    expect(scenario.primaryCalls).toBe(1);
+    await engine.dispose();
+  });
+
   it("persists model_error, handles early client rejection, and releases the run guard", async () => {
     const fixture = setup(1, async () => {
       await new Promise<void>((resolve) => setTimeout(resolve, 20));

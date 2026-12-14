@@ -31,6 +31,7 @@
 
 import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { isReplayField } from "./sanitize-messages.js";
 
 const RETENTION_DAYS = 7;
 // Per-record cap on the inlined tool output/error blob. The recorder is dev
@@ -169,7 +170,8 @@ function write(sid: string, bucket: Bucket, event: Record<string, unknown>): voi
   const st = ensureState(sid);
   if (!st) return;
   const record = { t: new Date().toISOString(), sid, ...event };
-  const line = JSON.stringify(record) + "\n";
+  const line =
+    JSON.stringify(record, (key, value) => (isReplayField(key) ? undefined : value)) + "\n";
   try {
     // Engine file is the unified timeline — every event lands here so a
     // single `cat engine.jsonl` shows the complete story.

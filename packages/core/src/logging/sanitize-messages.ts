@@ -41,6 +41,34 @@ interface SanitizedImageUrlPart {
   image_url: { url: string; omitted: true; bytes: number };
 }
 
+/** Only the originating model history may contain replay envelopes. */
+export function isReplayField(key: string): boolean {
+  return (
+    key === "openRouterReplay" ||
+    key === "openaiResponsesReplay" ||
+    key === "reasoning_details" ||
+    key === "encrypted_content"
+  );
+}
+
+export function withoutReplayContent<T>(content: T): T {
+  if (!Array.isArray(content)) return content;
+  let changed = false;
+  const cleaned: unknown[] = [];
+  for (const block of content) {
+    if (!block || typeof block !== "object" || !Object.keys(block).some(isReplayField)) {
+      cleaned.push(block);
+      continue;
+    }
+    changed = true;
+    if (block.type !== "reasoning")
+      cleaned.push(
+        Object.fromEntries(Object.entries(block).filter(([key]) => !isReplayField(key))),
+      );
+  }
+  return changed ? (cleaned as T) : content;
+}
+
 export interface SanitizeMessagesOptions {
   /**
    * Tool-result IDs whose model-facing plaintext must be replaced before the
@@ -135,6 +163,7 @@ export function sanitizeContent(
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return content;
 
+  content = withoutReplayContent(content);
   let touched = false;
   const out: unknown[] = [];
   for (const block of content) {
@@ -223,7 +252,7 @@ const REDACTED = "[redacted]";
 export const MAX_SECRET_REDACTION_DEPTH = 10;
 
 function isSecretKey(key: string): boolean {
-  return SECRET_KEY_RE.test(key);
+  return isReplayField(key) || SECRET_KEY_RE.test(key);
 }
 
 /** Scrub bare `Bearer <token>` and credential-looking URL query params from a string. */

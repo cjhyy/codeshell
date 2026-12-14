@@ -1,3 +1,4 @@
+import { replayScope } from "./replay-scope.js";
 import { createHash } from "node:crypto";
 import type { ToolCall } from "../types.js";
 import type { LLMConfig } from "./types.js";
@@ -6,6 +7,7 @@ type Detail = Record<string, unknown>;
 
 /** Opaque provider state. Never surface it in UI stream deltas or timing data. */
 export interface OpenRouterReplay {
+  version: 1;
   fingerprint: string;
   details?: Detail[];
   reasoning?: string;
@@ -15,6 +17,8 @@ export function routerFingerprint(config: LLMConfig, text: string, calls: ToolCa
   return createHash("sha256")
     .update(
       JSON.stringify([
+        "openrouter/chat/v1",
+        replayScope(),
         config.modelKey,
         config.baseUrl,
         config.providerKind,
@@ -71,6 +75,7 @@ export class RouterReasoning {
     )
       return;
     return {
+      version: 1,
       fingerprint: routerFingerprint(config, text, calls),
       ...(this.details.length ? { details: this.details } : { reasoning: this.reasoning }),
     };

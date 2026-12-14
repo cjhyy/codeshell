@@ -1,10 +1,24 @@
 # CodeShell Core 长任务恢复与工具调用可靠性方案
 
-2026-12-13 · 设计草案 · 基于 `b81ca39fd` 与候选提交 `6fbd3a514`
+2026-12-13 初稿 · 2026-12-14 更新实现进度 · 初始核对基于 `b81ca39fd` 与候选提交 `6fbd3a514`
 
 **目标是让日常使用 CodeShell 内置引擎的会话默认获得可靠的完成判定、有限次恢复和工具调用保护。** 保留现有 Engine、TurnLoop、ModelFacade 和模型适配器的分层。先在 OpenRouter 的 OpenAI 兼容路径上验证，再分别覆盖原生 Responses 和其他适配器。外部 Codex 自己管理模型循环，不通过这些接口修改它的内部行为。
 
-## 1. 哪些改动已经存在
+## 2026-12-14 实现进度
+
+本次修复在 `codex/core/stream-recovery` 分支完成。下文第 1、2 节保留原候选版的行为，便于对照。
+
+| 方案 | 当前实现与验证 |
+| --- | --- |
+| P0-A 完成判定与工具保护 | [ModelFacade](../../packages/core/src/engine/model-facade.ts) 与 [TurnLoop](../../packages/core/src/engine/turn-loop.ts) 共用终止判定。用本地模拟的 `openai/gpt-6.2-sol` 请求验证流式中断后回退。终止标记仍为空时没有工具执行或助手消息，完整回退只执行一次。敏感工具结果只允许一次物理尝试。 |
+| P0-A 会话恢复 | [Transcript](../../packages/core/src/session/transcript.ts) 优先采用真实执行结果。已派发却没有真实结果时，模型会看到结果未知的提示。[工具执行器](../../packages/core/src/tool-system/executor.ts) 对同名、参数结构相同且未声明只读的调用要求明确批准，包括更换调用 ID 的情况。内置无人值守策略无法代批。参数不同但效果相同的操作无法靠这项检查识别。 |
+| P0-B 状态隔离 | [会话身份](../../packages/core/src/llm/replay-scope.ts) 由引擎提供。OpenRouter 和原生 Responses 在会话、连接或内容不匹配时放弃回传。会话本地恢复数据保留，录制、模型追踪和对外会话事件剔除回传载荷。直接使用底层 SDK 时由调用方管理自己的历史。 |
+| P1-A 运行预算 | 内置引擎支持 `Engine.run(task, { modelBudget })`。续写、回退和子任务遵守运行上限，收尾预留只扣一次。再次运行同一引擎不继承上轮截止。日常默认时限不变。 |
+| P1-B 服务交接 | CLI 交接须同时指定 `--service-port <port>` 和 `--service-grace-ms <ms>`。服务必须由本轮当前会话启动，报告的端口唯一且仍在运行。接收方为 CLI 父进程，仍需自行验证服务就绪。已用本机临时端口验证交接可连接、中止后无法连接。 |
+
+**本地验证**  Core 和 TUI 类型检查、改动文件 ESLint、Git 空白检查通过。隔离测试运行器分两轮执行 90 个文件，共 772 项通过，0 项失败、0 项跳过。覆盖模型请求与工具循环、会话恢复、日志与导出、后台进程、权限和插件。未执行全仓单测或 CI。
+
+## 1. 原候选版已有改动
 
 候选提交涉及 Core 下 14 个文件（含测试），另有 TUI 和编码预设变更。下面的“默认”指加载候选 Core、没有收到调用方覆盖时的行为。旧安装包需经过合入、重新构建和升级才会获得变更。
 
@@ -33,7 +47,7 @@
 
 有效路径以每次运行实际选中的连接为准。显式选模、会话覆盖和外部运行时选择都可能覆盖默认模型。启动诊断应展示运行时、协议、Core 构建号和生效的时限，避免根据模型显示名判断。
 
-## 2. 本次离线核对
+## 2. 原候选版离线核对
 
 在候选 Core 的已编译产物上使用隔离 HOME、合成凭据和拦截全部请求的本地 fetch。通过 `resolveLLMConfigForTag → createLLMClient → ModelFacade` 解析 OpenRouter、`openai/gpt-6.2-sol`、medium。未调用真实模型，未执行真实工具。这里检查客户端行为，不代表供应商一定返回某种字段。
 
@@ -73,10 +87,10 @@ Chat Completions 的流式和非流式共用校验，不能用 HTTP 200、解析
 
 ### P1-A　让预算跟随每次运行
 
-保留 [ClientDefaults](../../packages/core/src/llm/types.ts) 的跨模型时长和次数配置。提议在 [EngineRunOptions](../../packages/core/src/engine/run-types.ts) 增加可选的 `modelBudget`，由可信宿主按运行传入。绝对截止时间属于本次运行，避免长驻 Worker 的下一次对话继承上一次的截止时间。旧的 `clientDefaults.modelDeadlineAt` 在迁移期作为额外上限保留。
+保留 [ClientDefaults](../../packages/core/src/llm/types.ts) 的跨模型时长和次数配置。在 [EngineRunOptions](../../packages/core/src/engine/run-types.ts) 增加可选的 `modelBudget`，由可信宿主按运行传入。绝对截止时间属于本次运行，避免长驻 Worker 的下一次对话继承上一次的截止时间。旧的 `clientDefaults.modelDeadlineAt` 在迁移期作为额外上限保留。
 
 ```ts
-// 提议中的内部运行参数。时间使用毫秒。
+// 内部运行参数。时间使用毫秒。
 interface RunModelBudget {
   deadlineAt?: number; // Host 的任务截止时间，Unix 毫秒
   cleanupReserveMs?: number; // 本次任务需要的验证和收尾时间
@@ -109,7 +123,7 @@ Desktop、交互式 TUI 和单次命令共享 Core 的默认策略。第一版�
 ### P1-B　明确工具进程和服务归属
 
 - Core 负责普通工具的完成、取消、超时和资源清理。在正常退出后读完管道。只在强制终止且宽限期已过时关闭被后代进程占用的管道。
-- 宿主显式请求交接后，仅对当前会话中被声明为交付物的服务保留有界生命周期。现有 [waitForServices](../../packages/tui/src/cli/commands/drain-notifications.ts) 依据后台策略判断，产品化时应进一步要求明确的服务标识和接收者。就绪需由调用方验证，收到交接信号不等同于健康检查通过。
+- 宿主显式请求交接后，仅对当前会话中被声明为交付物的服务保留有界生命周期。[waitForServices](../../packages/tui/src/cli/commands/drain-notifications.ts) 按端口和当前会话选中唯一服务，锁定后台进程标识，检查父进程是否仍在接收。就绪需由调用方验证，收到交接信号不等同于健康检查通过。
 - 宿主退出、用户停止、服务异常或保留期结束时回收资源。无交接请求时沿用正常清理。编码任务如何验证产物由预设决定，Core 不读取题名、模型名或判分器信息。
 
 ## 4. 合入、验证和回退
@@ -128,4 +142,4 @@ Desktop、交互式 TUI 和单次命令共享 Core 的默认策略。第一版�
 
 **回退策略。** 如果请求数、费用或取消延迟异常，先退回原时限或关闭自动恢复。状态不匹配时停用回传并保留普通历史。服务交接可由宿主独立关闭。禁止用执行未完成工具、放松权限或取消预算上限的方式恢复兼容性。
 
-**交付边界。** 本文给出候选补丁的产品化方案。建议先合入完成判定和会话隔离，再开放长任务选项。当前未发布，未替换用户安装包，也未进行 GPT-6.2-sol 线上提分验证。
+**交付边界**  当前实现仅在开发分支完成定向离线验证。未执行新一轮评测或真实模型对照，未发布或替换本机安装包。第 4 节保留后续集成与发版检查项。

@@ -42,7 +42,11 @@ describe("Transcript tool-result normalization", () => {
       toolName: "unknown",
       error: "[Tool result missing due to interrupted session]",
     });
+    expect(transcript.unresolvedToolUses()).toEqual([
+      { id: "read-1", toolName: "Read", args: { file_path: "/tmp/a" } },
+    ]);
     transcript.appendToolResult("read-1", "Read", "real file contents");
+    expect(transcript.unresolvedToolUses()).toEqual([]);
     const before = readFileSync(file, "utf8");
 
     const loaded = Transcript.loadFromFile(file);

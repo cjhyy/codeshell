@@ -18,6 +18,7 @@ import type {
   ResponseCreateParams,
   ResponseStreamEvent,
 } from "openai/resources/responses/responses";
+import { replayScope } from "../replay-scope.js";
 import { responsesInput, responsesResult, responsesUsage } from "./openai-responses.js";
 import { withProviderRequestProjection } from "../../model-request-boundary/context.js";
 import {
@@ -572,7 +573,14 @@ export class OpenAIClient extends LLMClientBase {
     const temperature = options.temperature ?? settings?.temperature ?? this.temperature;
     const connection = createHash("sha256")
       .update(
-        JSON.stringify([this.config.modelKey, this.config.baseUrl, this.model, "openai-responses"]),
+        JSON.stringify([
+          replayScope(),
+          this.config.modelKey,
+          this.config.providerKind,
+          this.config.baseUrl,
+          this.model,
+          "openai-responses",
+        ]),
       )
       .digest("hex");
     const replay = new WeakMap<OpenAI.ChatCompletionMessageParam, OpenAIResponsesReplay>();
@@ -585,9 +593,13 @@ export class OpenAIClient extends LLMClientBase {
     );
     const body: ResponseCreateParams = {
       model: this.model,
-      input: responsesInput(history.messages, replay, connection),
+      input: responsesInput(
+        history.messages,
+        reasoning?.mode === "off" ? undefined : replay,
+        connection,
+      ),
       store: false,
-      include: ["reasoning.encrypted_content"],
+      ...(reasoning?.mode === "off" ? {} : { include: ["reasoning.encrypted_content" as const] }),
       ...(maxTokens === undefined ? {} : { max_output_tokens: maxTokens }),
       ...(!this.capability.rejectedParams.has("temperature") && typeof temperature === "number"
         ? { temperature }
@@ -679,6 +691,7 @@ export class OpenAIClient extends LLMClientBase {
           const usage = responsesUsage(response);
           this.recordUsage(usage, options, response.usage != null);
           const result = responsesResult(response, usage, connection);
+          if (reasoning?.mode === "off") delete result.openaiResponsesReplay;
           recordModelTraceAttemptResult(result);
           if (onChunk) {
             for (const tool of result.toolCalls) {
@@ -927,7 +940,9 @@ export class OpenAIClient extends LLMClientBase {
       this.recordUsage(usage, options, response.usage !== undefined && response.usage !== null);
       if (!choice) throw new LLMError("No response from OpenAI", "openai");
 
-      return this.processChoice(choice, usage, outputTokenLimitOf(requestBody));
+      const result = this.processChoice(choice, usage, outputTokenLimitOf(requestBody));
+      if (reasoning?.mode === "off") delete result.openRouterReplay;
+      return result;
     } catch (err) {
       this.handleApiError(err);
       throw err;
@@ -961,7 +976,10 @@ export class OpenAIClient extends LLMClientBase {
 
       let text = "";
       let reasoningContent = "";
-      const router = this.config.providerKind === "openrouter" ? new RouterReasoning() : undefined;
+      const router =
+        this.config.providerKind === "openrouter" && reasoning?.mode !== "off"
+          ? new RouterReasoning()
+          : undefined;
       const toolCallsMap = new Map<number, { id: string; name: string; args: string }>();
       let streamUsage:
         | { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
@@ -971,6 +989,8 @@ export class OpenAIClient extends LLMClientBase {
       // was indistinguishable from a clean finish and the turn loop never
       // ran its max-output continuation. Capture it and return it verbatim.
       let finishReason: string | undefined;
+      let incompleteCall = false;
+      let refusal = "";
 
       // TTFT — first chunk that actually carried text. Tool-call-only chunks
       // earlier in the stream don't count: the user-visible "text starts now"
@@ -998,6 +1018,8 @@ export class OpenAIClient extends LLMClientBase {
         // Capture finish_reason BEFORE the no-delta early return below: the
         // final chunk frequently carries finish_reason with an empty delta.
         const chunkFinish = chunk.choices?.[0]?.finish_reason;
+        if (finishReason && chunkFinish && finishReason !== chunkFinish)
+          throw new LLMError("Conflicting terminal choices", this.provider);
         if (chunkFinish) finishReason = chunkFinish;
 
         const delta = chunk.choices[0]?.delta;
@@ -1024,6 +1046,10 @@ export class OpenAIClient extends LLMClientBase {
         }
         if (sdkSignal?.aborted) return "";
 
+        if (typeof delta.refusal === "string" && delta.refusal) {
+          refusal += delta.refusal;
+          options.onChunk?.({ type: "text", text: delta.refusal });
+        }
         if (delta.content) {
           if (!firstByteLogged) {
             firstByteLogged = true;
@@ -1067,6 +1093,11 @@ export class OpenAIClient extends LLMClientBase {
               }
             }
             const existing = toolCallsMap.get(idx)!;
+            if (
+              (tc.id && existing.id && tc.id !== existing.id) ||
+              (tc.function?.name && existing.name && tc.function.name !== existing.name)
+            )
+              incompleteCall = true;
             if (tc.id) existing.id = tc.id;
             if (tc.function?.name) existing.name = tc.function.name;
             if (tc.function?.arguments) {
@@ -1113,6 +1144,7 @@ export class OpenAIClient extends LLMClientBase {
         // when a delta never delivered them) would become a malformed call
         // that breaks transcript keying and tool dispatch downstream.
         if (!tc.id || !tc.name) {
+          incompleteCall = true;
           logger.warn("openai.incomplete_tool_call_dropped", {
             id: tc.id || "(empty)",
             name: tc.name || "(empty)",
@@ -1122,7 +1154,7 @@ export class OpenAIClient extends LLMClientBase {
         let args: Record<string, unknown> = {};
         let invalidArguments: true | undefined;
         try {
-          const parsed: unknown = JSON.parse(tc.args || "{}");
+          const parsed: unknown = JSON.parse(tc.args);
           if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
             throw new Error("Tool arguments must be a JSON object");
           }
@@ -1172,6 +1204,9 @@ export class OpenAIClient extends LLMClientBase {
         throw new LLMError("OpenAI stream ended before receiving a finish_reason", this.provider);
       }
 
+      if (refusal) return { text: refusal, toolCalls: [], usage, stopReason: "refusal" };
+      if (incompleteCall && finishReason !== "content_filter" && finishReason !== "refusal")
+        throw new LLMError("Incomplete or conflicting streamed tool call", this.provider);
       const openRouterReplay = router?.finish(this.config, text, toolCalls);
       const inferredToolArgumentTruncation = didHitToolArgumentOutputLimit({
         finishReason,
@@ -1203,9 +1238,9 @@ export class OpenAIClient extends LLMClientBase {
       };
     } catch (err) {
       if (sdkSignal?.aborted) {
-        const expired = currentModelAttemptBudget()?.expired;
-        if (expired || !options.signal?.aborted) {
-          noteInterruption(expired ? "step_deadline" : "attempt_deadline");
+        const budget = currentModelAttemptBudget();
+        if (budget?.expired || !options.signal?.aborted) {
+          noteInterruption(budget?.expired ? budget.deadlineCause : "attempt_deadline");
           // The SDK can throw APIUserAbortError for an internal timer. A
           // caller-visible partial stream must still reach the rollback path.
           throw new DOMException("Model stream deadline exceeded", "TimeoutError");
@@ -1224,6 +1259,10 @@ export class OpenAIClient extends LLMClientBase {
     usage: TokenUsage,
     outputTokenLimit?: number,
   ): LLMResponse {
+    if (!choice.finish_reason)
+      throw new LLMError("OpenAI response ended without a finish_reason", this.provider);
+    if (choice.message.refusal)
+      return { text: choice.message.refusal, toolCalls: [], usage, stopReason: "refusal" };
     const text = choice.message.content ?? "";
     const toolCalls: ToolCall[] = [];
     let malformedToolArguments = false;
@@ -1239,7 +1278,7 @@ export class OpenAIClient extends LLMClientBase {
         let args: Record<string, unknown> = {};
         let invalidArguments: true | undefined;
         try {
-          const parsed: unknown = JSON.parse(tc.function.arguments || "{}");
+          const parsed: unknown = JSON.parse(tc.function.arguments);
           if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
             throw new Error("Tool arguments must be a JSON object");
           }
@@ -1390,7 +1429,7 @@ export class OpenAIClient extends LLMClientBase {
             const state = msg.content.find(
               (b) => b.type === "reasoning" && b.openRouterReplay,
             )?.openRouterReplay;
-            if (state) {
+            if (state?.version === 1) {
               const calls = msg.content.flatMap((b) =>
                 b.type === "tool_use" && b.id && b.name
                   ? [{ id: b.id, toolName: b.name, args: b.input ?? {} }]

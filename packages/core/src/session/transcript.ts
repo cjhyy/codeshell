@@ -21,6 +21,7 @@ import { createHash } from "node:crypto";
 import { nanoid } from "nanoid";
 import type {
   ArchiveAnchors,
+  ToolCall,
   TranscriptEvent,
   TranscriptEventType,
   Message,
@@ -1047,6 +1048,30 @@ export class Transcript {
       ];
     }
     return this.events;
+  }
+
+  /** Only a dispatch record indicates a possible side effect. An assistant
+   * proposal alone (e.g. over the per-turn cap) never triggers reapproval. */
+  unresolvedToolUses(): ToolCall[] {
+    const results = preferredToolResults(this.events);
+    const pending: ToolCall[] = [];
+    for (const event of this.events) {
+      if (event.type !== "tool_use") continue;
+      const { toolCallId, toolName, args } = event.data;
+      if (
+        typeof toolCallId !== "string" ||
+        typeof toolName !== "string" ||
+        !args ||
+        typeof args !== "object" ||
+        Array.isArray(args)
+      )
+        continue;
+      const result = results.get(toolCallId);
+      if (!result || isSyntheticInterruptedToolResult(result)) {
+        pending.push({ id: toolCallId, toolName, args: args as ToolCall["args"] });
+      }
+    }
+    return pending;
   }
 
   getEvents(type?: TranscriptEventType): TranscriptEvent[] {

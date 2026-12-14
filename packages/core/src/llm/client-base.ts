@@ -49,6 +49,7 @@ export abstract class LLMClientBase {
   readonly retryMaxAttempts: number;
   readonly attemptTimeoutMs: number;
   readonly stepTimeoutMs: number;
+  readonly explicitStepTimeoutMs?: number;
   readonly modelDeadlineAt?: number;
   readonly imageDetail?: ClientDefaults["imageDetail"];
   protected readonly fetch?: ClientDefaults["fetch"];
@@ -98,6 +99,12 @@ export abstract class LLMClientBase {
       defaults?.stepTimeoutMs,
       this.attemptTimeoutMs + (this.retryMaxAttempts > 1 ? 60_000 : 0),
     );
+    if (
+      defaults?.stepTimeoutMs &&
+      Number.isFinite(defaults.stepTimeoutMs) &&
+      defaults.stepTimeoutMs > 0
+    )
+      this.explicitStepTimeoutMs = this.stepTimeoutMs;
     this.modelDeadlineAt = defaults?.modelDeadlineAt;
     this.imageDetail = defaults?.imageDetail;
     this.fetch = usageTrackingFetch(
@@ -294,7 +301,12 @@ export abstract class LLMClientBase {
     signal: AbortSignal;
     cleanup: () => void;
   } {
-    const deadlineMs = this.attemptTimeoutMs;
+    const budget = currentModelAttemptBudget();
+    budget?.assertCapacity();
+    const deadlineMs = Math.min(
+      budget?.remainingMs ?? Infinity,
+      budget?.attemptTimeoutMs ?? this.attemptTimeoutMs,
+    );
     const deadline = AbortSignal.timeout(deadlineMs);
     // AbortSignal.any is available in Node ≥20 / Bun; combine so EITHER the
     // user's cancel OR the deadline aborts the request.
@@ -361,7 +373,7 @@ export abstract class LLMClientBase {
             continue;
           }
           throw new LLMError(
-            `request exceeded deadline (${this.attemptTimeoutMs}ms) — connection wedged`,
+            `request exceeded deadline (${currentModelAttemptBudget()?.attemptTimeoutMs ?? this.attemptTimeoutMs}ms) — connection wedged`,
             this.provider,
           );
         }

@@ -24,13 +24,14 @@ interface Attempt {
   id: string;
   number: number;
   dispatch: TimePoint;
+  timeoutMs?: number;
   headers?: TimePoint;
   firstActivity?: TimePoint;
   firstText?: TimePoint;
   statusCode?: number;
   lastFrame?: TimePoint;
   terminalFrame?: TimePoint;
-  interruption?: "attempt_deadline" | "step_deadline" | "caller" | "idle" | "eof";
+  interruption?: "run_deadline" | "attempt_deadline" | "step_deadline" | "caller" | "idle" | "eof";
   reported?: boolean;
 }
 
@@ -101,6 +102,10 @@ function finish(
       lastFrameAt: attempt.lastFrame?.at,
       terminalFrameAt: attempt.terminalFrame?.at,
       interruption: attempt.interruption,
+      stepTimeoutMs: scope.budget?.stepTimeoutMs,
+      attemptTimeoutMs: attempt.timeoutMs,
+      waitingForHeaders: !headers,
+      recovered: number > 1 && outcome === "completed" && !attempt.interruption,
       remainingMs: scope.budget?.remainingMs,
       remainingAttempts: scope.budget?.remaining,
       sincePreparedMs: elapsed(scope.prepared, dispatch),
@@ -152,7 +157,7 @@ export function observeRequestTiming(
       return response;
     } catch (error) {
       if (options.signal?.aborted)
-        noteInterruption(scope.budget?.expired ? "step_deadline" : "caller");
+        noteInterruption(scope.budget?.expired ? scope.budget.deadlineCause : "caller");
       finish(scope, scope.attempt, options.signal?.aborted ? "cancelled" : "failed");
       throw error;
     }
@@ -168,6 +173,9 @@ export function requestTimingFetch(underlying: typeof globalThis.fetch): typeof 
     const attempt: Attempt = {
       id: currentUsageAttempt()?.requestId ?? randomUUID(),
       number: scope.budget?.usedAttempts ?? ++scope.attemptCount,
+      timeoutMs: scope.budget
+        ? Math.min(scope.budget.remainingMs, scope.budget.attemptTimeoutMs ?? Infinity)
+        : undefined,
       dispatch: now(),
     };
     scope.attempt = attempt;
@@ -182,7 +190,7 @@ export function requestTimingFetch(underlying: typeof globalThis.fetch): typeof 
       if (signal?.aborted)
         noteInterruption(
           scope.budget?.expired
-            ? "step_deadline"
+            ? scope.budget.deadlineCause
             : signal.reason?.name === "TimeoutError"
               ? "attempt_deadline"
               : "caller",

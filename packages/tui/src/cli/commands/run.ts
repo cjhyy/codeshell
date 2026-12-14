@@ -63,6 +63,7 @@ export interface RunOptions {
   modelTimeBudgetMs?: number;
   attemptTimeoutMs?: number;
   serviceGraceMs?: number;
+  servicePort?: number;
 }
 
 /**
@@ -79,6 +80,18 @@ export function writeLastMessage(file: string, text: string): void {
 }
 
 export async function runCommand(options: RunOptions): Promise<void> {
+  const parent = process.ppid;
+  if (
+    (options.serviceGraceMs === undefined) !== (options.servicePort === undefined) ||
+    (options.servicePort !== undefined &&
+      (!Number.isInteger(options.servicePort) ||
+        options.servicePort < 1 ||
+        options.servicePort > 65535))
+  ) {
+    console.error("Specify --service-grace-ms together with --service-port (1–65535).");
+    process.exitCode = 2;
+    return;
+  }
   const cwd = process.cwd();
 
   // Load settings — host terminal entrypoint reads the full hierarchy.
@@ -240,6 +253,7 @@ export async function runCommand(options: RunOptions): Promise<void> {
 
   let exitCode: number;
   try {
+    const startedAfter = Date.now();
     const result = await client.run(options.task, runSessionId);
 
     renderer.onComplete(result.text, result.reason, {
@@ -286,10 +300,33 @@ export async function runCommand(options: RunOptions): Promise<void> {
     exitCode = result.reason === "completed" ? 0 : 1;
     // An external host can consume the result while this CLI still owns the
     // service. No process is detached from normal session teardown.
-    if (options.serviceGraceMs && exitCode === 0) {
-      await waitForServices(runSessionId, options.serviceGraceMs, () => {
-        process.stderr.write("code-shell: service grace started\n");
-      });
+    if (options.serviceGraceMs && options.servicePort && exitCode === 0) {
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      process.once("SIGTERM", stop);
+      process.once("SIGINT", stop);
+      try {
+        const announced = await waitForServices(runSessionId, options.serviceGraceMs, {
+          port: options.servicePort,
+          startedAfter,
+          connected: () => parent > 1 && process.ppid === parent,
+          signal: controller.signal,
+          notify: (id) =>
+            process.stderr.write(
+              "code-shell: service grace started " +
+                JSON.stringify({ shellId: id, port: options.servicePort }) +
+                "\n",
+            ),
+        });
+        if (!announced) {
+          process.stderr.write("code-shell: no unique running service for handoff\n");
+          exitCode = 1;
+        }
+        if (controller.signal.aborted) exitCode = 130;
+      } finally {
+        process.off("SIGTERM", stop);
+        process.off("SIGINT", stop);
+      }
     }
   } finally {
     // Tear down in correct order: server first (aborts in-flight run, emits

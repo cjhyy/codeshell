@@ -2,10 +2,15 @@
  * Model call facade — wraps LLM client with transcript integration.
  */
 
-import { isTruncatedStop } from "../llm/stop-reason.js";
+import { replayOwner, withReplayOwner } from "../llm/replay-scope.js";
+import { modelStepStatus } from "../llm/stop-reason.js";
 import { assistantHistoryContent } from "./assistant-history-content.js";
 import type { LLMClientBase } from "../llm/client-base.js";
-import { ModelAttemptBudget, withAttemptBudgetOption } from "../llm/model-attempt-budget.js";
+import {
+  ModelAttemptBudget,
+  withAttemptBudgetOption,
+  type RunModelBudget,
+} from "../llm/model-attempt-budget.js";
 import { withUsageReceiptCapture } from "../cost-ledger/context.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -37,6 +42,7 @@ import { sessionPromptDiagnosticKey } from "./session-prompt-diagnostic-key.js";
 
 export interface ModelCallRecordingOptions {
   attemptBudget?: ModelAttemptBudget;
+  canCommitTools?: (response: LLMResponse) => boolean;
   /** A completed continuation commits the whole answer once, never just the tail. */
   continuationPrefix?: string;
   observeDispatch?: (
@@ -52,14 +58,17 @@ export interface ModelCallRecordingOptions {
 }
 
 function withModelResponseReceipt(
+  owner: string,
   binding: ModelRequestBinding | undefined,
   boundary: ModelCallRecordingOptions["requestBoundary"],
   logicalCallId: string,
   signal: AbortSignal | undefined,
   call: (signal: AbortSignal | undefined) => Promise<LLMResponse>,
 ): Promise<LLMResponse> {
-  return withUsageReceiptCapture(logicalCallId, () =>
-    withModelRequestBoundary(binding, { ...boundary, logicalCallId }, signal, call),
+  return withReplayOwner(owner, () =>
+    withUsageReceiptCapture(logicalCallId, () =>
+      withModelRequestBoundary(binding, { ...boundary, logicalCallId }, signal, call),
+    ),
   );
 }
 
@@ -87,8 +96,12 @@ export class ModelFacade {
     private readonly requestBinding?: ModelRequestBinding,
     /** Successful primary calls only; timestamp is captured before the request starts. */
     private readonly onPrimaryResponse?: (startedAt: number) => void,
-  ) {}
+    sessionId?: string,
+  ) {
+    this.replayOwner = replayOwner(transcript, sessionId);
+  }
 
+  private readonly replayOwner: string;
   private lastHead?: { systemPrompt: string; tools: readonly ToolDefinition[]; id: string };
 
   /** The head is frozen for a cache cycle: hash it once per (prompt, tool snapshot). */
@@ -178,6 +191,7 @@ export class ModelFacade {
     let response: LLMResponse;
     try {
       response = await withModelResponseReceipt(
+        this.replayOwner,
         this.requestBinding,
         recordingOptions?.requestBoundary,
         reqId,
@@ -239,6 +253,7 @@ export class ModelFacade {
       throw failure;
     }
 
+    const status = this.checkResponse(response, callerSignal, sid, reqId, startMs, attemptBudget);
     this.onPrimaryResponse?.(startMs);
     const latencyMs = Date.now() - startMs;
     const promptPrefix = this.getPromptPrefixFingerprint(systemPrompt, tools);
@@ -265,7 +280,11 @@ export class ModelFacade {
       reqId,
     );
 
-    if (!callerSignal?.aborted && !isTruncatedStop(response.stopReason))
+    if (
+      !callerSignal?.aborted &&
+      status === "complete" &&
+      (!response.toolCalls.length || recordingOptions?.canCommitTools?.(response) !== false)
+    )
       this.recordResponse(response, recordingOptions?.continuationPrefix);
     return response;
   }
@@ -307,6 +326,7 @@ export class ModelFacade {
     let response: LLMResponse;
     try {
       response = await withModelResponseReceipt(
+        this.replayOwner,
         this.requestBinding,
         recordingOptions?.requestBoundary,
         reqId,
@@ -343,6 +363,7 @@ export class ModelFacade {
       throw failure;
     }
 
+    const status = this.checkResponse(response, callerSignal, sid, reqId, startMs, attemptBudget);
     this.onPrimaryResponse?.(startMs);
     const latencyMs = Date.now() - startMs;
     const promptPrefix = this.getPromptPrefixFingerprint(systemPrompt, tools);
@@ -369,28 +390,41 @@ export class ModelFacade {
       reqId,
     );
 
-    if (!callerSignal?.aborted && !isTruncatedStop(response.stopReason))
+    if (
+      !callerSignal?.aborted &&
+      status === "complete" &&
+      (!response.toolCalls.length || recordingOptions?.canCommitTools?.(response) !== false)
+    )
       this.recordResponse(response, recordingOptions?.continuationPrefix);
     return response;
   }
 
-  createAttemptBudget(): ModelAttemptBudget {
-    const configuredAttempts = this.client.retryMaxAttempts;
-    const configuredTimeout = this.client.timeout;
-    const attempts =
-      Number.isSafeInteger(configuredAttempts) && configuredAttempts > 0 ? configuredAttempts : 3;
-    const timeoutMs = Number.isFinite(configuredTimeout) ? configuredTimeout * 2 : 120_000;
-    return new ModelAttemptBudget(
-      attempts,
-      Math.max(
-        0,
-        Math.min(
-          this.client.stepTimeoutMs ??
-            Math.min(2_147_483_647, Math.max(120_000, Math.ceil(timeoutMs))),
-          (this.client.modelDeadlineAt ?? Infinity) - Date.now(),
-        ),
-      ),
+  createAttemptBudget(run?: RunModelBudget, singleAttempt = false): ModelAttemptBudget {
+    const { retryMaxAttempts, timeout, modelDeadlineAt } = this.client;
+    const attempts = singleAttempt
+      ? 1
+      : Number.isSafeInteger(retryMaxAttempts) && retryMaxAttempts > 0
+        ? retryMaxAttempts
+        : 3;
+    const attemptMs = Math.min(
+      2_147_483_647,
+      run?.attemptTimeoutMs ??
+        this.client.attemptTimeoutMs ??
+        (Number.isFinite(timeout) ? Math.max(120_000, Math.ceil(timeout * 2)) : 120_000),
     );
+    const stepMs =
+      run?.stepTimeoutMs ??
+      this.client.explicitStepTimeoutMs ??
+      (run?.attemptTimeoutMs === undefined && !singleAttempt
+        ? this.client.stepTimeoutMs
+        : undefined) ??
+      attemptMs + (attempts > 1 ? 60_000 : 0);
+    // The legacy client deadline already excludes any cleanup reserve.
+    const deadline = Math.min(
+      modelDeadlineAt ?? Infinity,
+      (run?.deadlineAt ?? Infinity) - (run?.cleanupReserveMs ?? 0),
+    );
+    return new ModelAttemptBudget(attempts, Math.min(2_147_483_647, stepMs), attemptMs, deadline);
   }
 
   /** Optional summarize function for tool use summaries. */
@@ -398,6 +432,26 @@ export class ModelFacade {
 
   /** Get cumulative output tokens (for token budget). */
   getOutputTokens?(): number;
+
+  private checkResponse(
+    response: LLMResponse,
+    callerSignal: AbortSignal | undefined,
+    sid: string,
+    reqId: string,
+    startMs: number,
+    budget?: ModelAttemptBudget,
+  ) {
+    const status = modelStepStatus(response);
+    // Text can settle at the deadline. Never start a late tool batch.
+    if (!callerSignal?.aborted && status === "complete" && response.toolCalls.length)
+      budget?.assertDeadline();
+    if (!callerSignal?.aborted && status === "incomplete") {
+      const error = new Error("Missing or incompatible model termination");
+      recordLLMError(sid, reqId, error, Date.now() - startMs);
+      throw error;
+    }
+    return status;
+  }
 
   private recordResponse(response: LLMResponse, prefix = ""): void {
     if (prefix || response.text || response.toolCalls.length > 0 || response.reasoningContent) {
