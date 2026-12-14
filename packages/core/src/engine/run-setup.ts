@@ -6,6 +6,23 @@ import type { WorkspaceProfile } from "../profile/types.js";
 import type { SettingsManager } from "../settings/manager.js";
 import { buildSourcesContextSummary } from "../sources/context-summary.js";
 
+/**
+ * Build ScanOptions.compatFileNames from the user's instruction compat toggles.
+ * Primary file name stays hard-wired to CODESHELL.md (not exposed). Turning a
+ * compat flag off only drops the same-named .md (CLAUDE.md / AGENTS.md); the
+ * .claude/ subdir, *.local.md and rules/ are intentionally NOT linked.
+ * undefined (instructions omitted) means both stay on — backward compatible.
+ */
+export function compatFileNamesFrom(instructions?: {
+  compatClaude?: boolean;
+  compatCodex?: boolean;
+}): string[] {
+  const names: string[] = [];
+  if (instructions?.compatClaude !== false) names.push("CLAUDE.md");
+  if (instructions?.compatCodex !== false) names.push("AGENTS.md");
+  return names;
+}
+
 export interface RunProfileState {
   workspaceProfile: ReturnType<typeof resolveActiveWorkspaceProfile>;
   sessionProfileOverrides: ReturnType<typeof profileOverridesFromDefinition> | undefined;

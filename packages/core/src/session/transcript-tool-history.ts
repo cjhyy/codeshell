@@ -1,4 +1,4 @@
-import type { ContentBlock, TranscriptEvent } from "../types.js";
+import type { ContentBlock, ToolCall, TranscriptEvent } from "../types.js";
 
 export function prepareSelectedToolHistory(
   events: TranscriptEvent[],
@@ -138,4 +138,101 @@ function validateSelectedToolPairs(events: readonly TranscriptEvent[]): void {
     }
   }
   if (pending.size > 0) throw new Error("Context range ends with an unfinished tool round");
+}
+
+const INTERRUPTED_TOOL_RESULT_ERROR = "[Tool result missing due to interrupted session]";
+
+export function isSyntheticInterruptedToolResult(event: TranscriptEvent): boolean {
+  return (
+    event.type === "tool_result" &&
+    event.data.toolName === "unknown" &&
+    event.data.error === INTERRUPTED_TOOL_RESULT_ERROR
+  );
+}
+
+export function toolResultContentBlock(event: TranscriptEvent): ContentBlock {
+  const { toolCallId, result, error, contentBlocks } = event.data as {
+    toolCallId: string;
+    result?: string;
+    error?: string;
+    contentBlocks?: ContentBlock[];
+  };
+  return {
+    type: "tool_result",
+    tool_use_id: toolCallId,
+    content: error
+      ? `Error: ${error}`
+      : Array.isArray(contentBlocks) && contentBlocks.length > 0
+        ? structuredClone(contentBlocks)
+        : (result ?? "(no output)"),
+    // As the live block (toolResultToBlock): a replayed request must match it.
+    ...(error ? { is_error: true } : {}),
+  };
+}
+
+/**
+ * Choose at most one result for every declared tool call. A real late result
+ * wins over the legacy synthetic "interrupted" placeholder that an older
+ * reader could persist while the tool was merely waiting for approval.
+ */
+export function preferredToolResults(
+  events: readonly TranscriptEvent[],
+): Map<string, TranscriptEvent> {
+  const toolUseIds = new Set<string>();
+  for (const event of events) {
+    if (event.type === "tool_use" && typeof event.data.toolCallId === "string") {
+      toolUseIds.add(event.data.toolCallId);
+    }
+    if (
+      event.type === "message" &&
+      event.data.role === "assistant" &&
+      Array.isArray(event.data.content)
+    ) {
+      for (const block of event.data.content as ContentBlock[]) {
+        if (block.type === "tool_use" && typeof block.id === "string") {
+          toolUseIds.add(block.id);
+        }
+      }
+    }
+  }
+
+  const preferred = new Map<string, TranscriptEvent>();
+  for (const event of events) {
+    if (event.type !== "tool_result") continue;
+    const toolCallId = event.data.toolCallId;
+    if (typeof toolCallId !== "string" || !toolUseIds.has(toolCallId)) continue;
+    const current = preferred.get(toolCallId);
+    if (
+      !current ||
+      isSyntheticInterruptedToolResult(current) ||
+      !isSyntheticInterruptedToolResult(event)
+    ) {
+      preferred.set(toolCallId, event);
+    }
+  }
+  return preferred;
+}
+
+/** Only a dispatch record indicates a possible side effect. An assistant
+ * proposal alone (e.g. over the per-turn cap) never triggers reapproval. */
+export function unresolvedToolUses(events: readonly TranscriptEvent[]): ToolCall[] {
+  const results = preferredToolResults(events);
+  const pending: ToolCall[] = [];
+  for (const event of events) {
+    if (event.type !== "tool_use") continue;
+    const { toolCallId, toolName, args } = event.data;
+    if (
+      typeof toolCallId !== "string" ||
+      typeof toolName !== "string" ||
+      !args ||
+      typeof args !== "object" ||
+      Array.isArray(args)
+    )
+      continue;
+    const result = results.get(toolCallId);
+    if (!result || isSyntheticInterruptedToolResult(result)) {
+      pending.push({ id: toolCallId, toolName, args: args as ToolCall["args"] });
+    }
+  }
+  return pending;
 }
