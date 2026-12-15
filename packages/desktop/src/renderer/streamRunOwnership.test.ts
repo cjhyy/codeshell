@@ -289,3 +289,104 @@ describe("stream run ownership", () => {
     ).toBe(true);
   });
 });
+
+describe("a Goal answer given while its run is still going", () => {
+  // s-mxoa4r54: the answer to an open consent question arrived mid-run; the
+  // run's later markers, including the next question, never reached the Goal.
+  function askedMidRun(withinRun: boolean | undefined) {
+    let state = applyStreamEvent(
+      INITIAL_STATE,
+      { type: "goal_set", goalId: "goal", revision: 6, objective: "Sign up", replaced: false },
+      () => 1,
+    );
+    state = start(user(state, "a"), "a");
+    state = event(state, "a", {
+      type: "goal_progress",
+      goalId: "goal",
+      revision: 6,
+      status: "not_met",
+      round: 47,
+      openQuestion: "Authorize Box?",
+    } as StreamEvent);
+    state = applyStreamEvent(
+      state,
+      {
+        type: "session_user_message",
+        sessionId: "session",
+        text: "同意",
+        clientMessageId: "answer-1",
+        runId: "run-a",
+        ...(withinRun === undefined ? {} : { withinRun }),
+      } as StreamEvent,
+      () => 100,
+    );
+    state = event(state, "a", {
+      type: "stream_request_start",
+      turnNumber: 2,
+      messageId: "assistant-a-2",
+    });
+    state = event(state, "a", { type: "text_delta", text: "Checked Box." } as StreamEvent);
+    state = event(state, "a", {
+      type: "goal_progress",
+      goalId: "goal",
+      revision: 6,
+      status: "not_met",
+      round: 49,
+      waitingForUser: "Fill the Box email?",
+    } as StreamEvent);
+    return event(state, "a", { type: "turn_complete", reason: "completed" } as StreamEvent);
+  }
+
+  test("the next question and round reach the Goal", () => {
+    const state = askedMidRun(true);
+    expect(state.activeGoal).toMatchObject({ round: 49, waitingForUser: "Fill the Box email?" });
+    expect(state.activeGoal?.openQuestion).toBeUndefined();
+  });
+
+  test("the answer stays inside its run, before the run's later output", () => {
+    const state = askedMidRun(true);
+    const answer = state.messages.findIndex((m) => m.kind === "user" && m.text === "同意");
+    const reply = state.messages.findIndex(
+      (m) => m.kind === "assistant" && m.text.includes("Checked Box."),
+    );
+    expect(answer).toBeGreaterThan(0);
+    expect(reply).toBeGreaterThan(answer);
+    expect(state.messages[answer]).toMatchObject({ injected: true });
+  });
+
+  test("the answer closes the question it answered", () => {
+    let state = askedMidRun(true);
+    expect(state.activeGoal?.openQuestion).toBeUndefined();
+    state = applyStreamEvent(
+      INITIAL_STATE,
+      { type: "goal_set", goalId: "goal", revision: 6, objective: "Sign up", replaced: false },
+      () => 1,
+    );
+    state = start(user(state, "a"), "a");
+    state = event(state, "a", {
+      type: "goal_progress",
+      goalId: "goal",
+      revision: 6,
+      status: "not_met",
+      round: 47,
+      openQuestion: "Authorize Box?",
+    } as StreamEvent);
+    state = applyStreamEvent(
+      state,
+      {
+        type: "session_user_message",
+        sessionId: "session",
+        text: "同意",
+        clientMessageId: "answer-1",
+        withinRun: true,
+      } as StreamEvent,
+      () => 100,
+    );
+    expect(state.activeGoal?.openQuestion).toBeUndefined();
+  });
+
+  test("an answer recorded before the marker existed still leaves the next question visible", () => {
+    const state = askedMidRun(undefined);
+    expect(state.activeGoal).toMatchObject({ round: 49, waitingForUser: "Fill the Box email?" });
+  });
+});

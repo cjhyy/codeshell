@@ -65,6 +65,9 @@ export function outputUserMessage(
       ? { clientMessageId: message.clientMessageId }
       : {}),
     ...(hidden ? { injected: true } : {}),
+    // A Goal answer recorded while its run is still going (transcript-reader
+    // likewise keeps it inside that run).
+    ...(!hidden && message.source === "goal-control" ? { withinRun: true } : {}),
     ...(authority === "user" ||
     authority === "agent" ||
     authority === "system" ||
