@@ -9,6 +9,7 @@ import {
   CompanionWindowTracker,
   coveredShare,
   frontWindow,
+  holdWhileUserActive,
   holdWhileUserInTarget,
   parseDriverWindows,
   windowVisibility,
@@ -1148,6 +1149,67 @@ describe("CompanionWindowTracker", () => {
       clearTimeout(timeout);
       tracker.close();
     }
+  });
+
+  test("foreground input waits while the user is active anywhere, up to the limit", async () => {
+    type Gate = {
+      userActive: boolean;
+      holdAll?: "user-stop";
+      holdForeground?: "chat-open";
+      cancelledSessions: string[];
+    };
+    let gate: Gate | undefined = { userActive: false, cancelledSessions: [] };
+    let clock = 0;
+    const notices: unknown[] = [];
+    const run = (
+      limitMs: number,
+      pauseAfter = Infinity,
+      target?: { pid: number; windowId: number },
+    ) => {
+      let slept = 0;
+      return holdWhileUserActive({
+        ...(target ? { target } : {}),
+        sessionIds: ["s1"],
+        gate: () => gate,
+        limitMs,
+        notice: (notice) => notices.push(notice),
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+          if (++slept === pauseAfter && gate) gate = { ...gate, userActive: false };
+        },
+      });
+    };
+    // Idle user: no wait, no notice.
+    expect(await run(1000)).toBe(true);
+    expect(notices).toEqual([]);
+    // Active, then pauses: held and released, marking the target window.
+    gate = { userActive: true, cancelledSessions: [] };
+    expect(await run(10_000, 3, { pid: 7, windowId: 9 })).toBe(true);
+    expect(notices).toEqual([
+      { kind: "held", pid: 7, windowId: 9 },
+      { kind: "released", pid: 7, windowId: 9 },
+    ]);
+    expect(clock).toBe(300);
+    // Never pauses: gives up at the limit.
+    notices.length = 0;
+    clock = 0;
+    gate = { userActive: true, cancelledSessions: [] };
+    expect(await run(1000)).toBe(false);
+    expect(clock).toBe(1000);
+    expect(notices).toEqual([{ kind: "held" }, { kind: "released" }]);
+    // Stop, an open chat, a cancelled Session or a lost gate decide at once.
+    notices.length = 0;
+    for (const next of [
+      { userActive: true, holdAll: "user-stop" as const, cancelledSessions: [] },
+      { userActive: true, holdForeground: "chat-open" as const, cancelledSessions: [] },
+      { userActive: true, cancelledSessions: ["s1"] },
+      undefined,
+    ]) {
+      gate = next;
+      expect(await run(1000)).toBe(true);
+    }
+    expect(notices).toEqual([]);
   });
 
   test("an inconclusive window read cannot release a confirmed hold", async () => {

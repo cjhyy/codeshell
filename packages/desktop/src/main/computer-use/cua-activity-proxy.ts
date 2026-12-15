@@ -39,6 +39,7 @@ import {
 import {
   callDriverSide,
   CompanionWindowTracker,
+  holdWhileUserActive,
   holdWhileUserInTarget,
   parseDriverWindows,
   type WindowTarget,
@@ -611,6 +612,18 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       limitMs: holdLimit,
       notice: (notice) => enqueue(() => channel.notice(notice)),
     });
+  // Foreground input waits for the user to pause instead of being refused while
+  // they type or move the mouse; a refusal stays for when they never pause.
+  const holdForeground = async (call: ToolCall, target: WindowTarget | undefined) => {
+    if (inputLane(call.name, call.args) !== "foreground") return;
+    await holdWhileUserActive({
+      ...(target ? { target } : {}),
+      sessionIds: call.sessionIds,
+      gate: () => channel.gate(),
+      limitMs: holdLimit,
+      notice: (notice) => enqueue(() => channel.notice(notice)),
+    });
+  };
   const delivered = new Set<string>();
   const toolLists = new Set<string | number>();
   let observing = true;
@@ -623,6 +636,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
     target: WindowTarget | undefined,
   ): Promise<JsonRecord | undefined> => {
     const userYielded = !target || !channel.gate()?.userActive || (await holdForUser(call, target));
+    await holdForeground(call, target);
     const decision = gateDecision(channel.gate(), call);
     const reason = !decision.allow
       ? decision.reason
@@ -758,6 +772,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           await write(process.stdout, line(refusalResponse(call.id, refusal)));
           continue;
         }
+        await holdForeground(call, aimed);
         const decision = gateDecision(channel.gate(), call);
         if (!decision.allow) {
           // The character shows refusals of real input, not of tools never offered.

@@ -664,19 +664,37 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
     expect(server.notices).toEqual([{ kind: "refused", reason: "user-stop" }]);
   }, 10_000);
 
-  test("foreground input is refused while the user is active; background input proceeds", async () => {
-    const server = await activityServer(true, { ...OPEN, userActive: true });
-    const responses = await runProxy(server, [
-      call(1, "click", { delivery_mode: "foreground" }),
+  test("foreground input waits for the user to pause; background input proceeds", async () => {
+    const host = await activityServer(true, { ...OPEN, userActive: true });
+    // The user pauses once the proxy has said it is waiting.
+    const timer = setInterval(() => {
+      if (!host.notices.some((notice) => notice.kind === "held")) return;
+      for (const socket of host.sockets)
+        socket.write(JSON.stringify({ type: "gate", gate: { ...OPEN, version: 2 } }) + "\n");
+      clearInterval(timer);
+    }, 5);
+    cleanups.push(() => clearInterval(timer));
+    const responses = await runProxy(host, [
+      call(1, "set_value", { value: "整段 文本\n  缩进" }),
       call(2, "launch_app", { bundle_id: "com.apple.TextEdit" }),
-      call(3, "set_value", { value: "整段 文本\n  缩进" }),
     ]);
-    expect(responses[0].result.structuredContent.reason).toBe("user-active");
-    expect(responses[1].result.structuredContent).toMatchObject({
-      reason: "user-active",
+    expect(echoed(responses[0]).params.arguments.value).toBe("整段 文本\n  缩进");
+    expect(echoed(responses[1]).params.name).toBe("launch_app");
+    expect(host.notices.map((notice) => notice.kind)).toEqual(["held", "released"]);
+  }, 10_000);
+
+  test("an open Mimi chat still refuses foreground input at once", async () => {
+    const server = await activityServer(true, {
+      ...OPEN,
+      userActive: true,
+      holdForeground: "chat-open",
+    });
+    const responses = await runProxy(server, [call(1, "click", { delivery_mode: "foreground" })]);
+    expect(responses[0].result.structuredContent).toMatchObject({
+      reason: "chat-open",
       lane: "foreground",
     });
-    expect(echoed(responses[2]).params.arguments.value).toBe("整段 文本\n  缩进");
+    expect(server.notices.map((notice) => notice.kind)).toEqual(["refused"]);
   }, 10_000);
 
   test("a cancelled Session is refused anywhere in its lineage, and the lineage never reaches the driver", async () => {

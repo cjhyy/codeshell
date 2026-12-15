@@ -155,7 +155,7 @@ export function browserTabResponse(
     ...(tabs.length && !tabs.some((tab) => tab.selected)
       ? {
           selection_hint:
-            "Read this same window with get_window_state and query a distinctive title fragment. Find the matching entry under Chrome's native tab menu. Use invoke_menu with that observed menu path, pid and window_id, then verify the selected tab. If the path is ambiguous, refresh the window before acting.",
+            "Select the matching tab with a background click on its element_token in your next call (the token expires when this window is read again), then verify the selected tab. If the token is stale, search again. Use invoke_menu on Chrome's tab menu only when a click left the tab unselected.",
         }
       : {}),
     partial:
