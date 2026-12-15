@@ -57,7 +57,8 @@ interface UploadRecord extends MobileAttachmentSummary {
   deviceId: string;
   expiresAt: number;
   status: UploadStatus;
-  path?: string;
+  readonly partPath: string;
+  readonly finalPath: string;
   sha256?: string;
   claimId?: string;
   claimAttempts: number;
@@ -181,7 +182,7 @@ export class MobileUploadService {
     if (!metadata.name?.trim()) throw new Error("attachment name is required");
     if (!validMobileUpload(mime, metadata.size))
       throw new Error("attachment MIME or size is outside the allowed range");
-    return { ...metadata, mime };
+    return { clientId: metadata.clientId, name: metadata.name, mime, size: metadata.size };
   }
 
   private assertCapacity(deviceId: string, count: number): void {
@@ -201,8 +202,11 @@ export class MobileUploadService {
   ) {
     const uploadId = randomBytes(24).toString("base64url");
     const expiresAt = this.now() + this.uploadTtlMs;
+    // Only the server-generated ticket chooses filenames. Request IDs are lookup keys.
     this.uploads.set(uploadId, {
       ...metadata,
+      partPath: join(this.opts.rootDir, `${uploadId}.part`),
+      finalPath: join(this.opts.rootDir, `${uploadId}.upload`),
       owner,
       roomInput: roomInput && { ...roomInput },
       uploadId,
@@ -268,7 +272,7 @@ export class MobileUploadService {
     controller.signal.addEventListener("abort", abortRequest, { once: true });
     // Track preparation, transfer, rename and cleanup as one operation. A
     // revocation must not finish while filesystem work can still create a spool.
-    const done = this.receivePut(uploadId, record, req, res, controller);
+    const done = this.receivePut(record, req, res, controller);
     this.activeTransfers.set(uploadId, { controller, done });
     try {
       await done;
@@ -279,12 +283,12 @@ export class MobileUploadService {
   }
 
   private async receivePut(
-    uploadId: string,
     record: UploadRecord,
     req: IncomingMessage,
     res: ServerResponse,
     controller: AbortController,
   ): Promise<void> {
+    const { uploadId, partPath, finalPath } = record;
     try {
       await this.ensurePrivateRoot();
     } catch {
@@ -298,8 +302,6 @@ export class MobileUploadService {
       reply(res, 404, "upload ticket was revoked or expired");
       return;
     }
-    const partPath = join(this.opts.rootDir, `${uploadId}.part`);
-    const finalPath = join(this.opts.rootDir, `${uploadId}.upload`);
     const hash = createHash("sha256");
     let received = 0;
     let deadlineExpired = false;
@@ -367,7 +369,6 @@ export class MobileUploadService {
         return;
       }
       record.status = "ready";
-      record.path = finalPath;
       record.sha256 = hash.digest("hex");
       reply(res, 201, "uploaded");
     } catch (error) {
@@ -420,7 +421,7 @@ export class MobileUploadService {
       name: record.name,
       mime: record.mime,
       size: record.size,
-      path: record.path!,
+      path: record.finalPath,
       sha256: record.sha256!,
     };
   }
@@ -496,7 +497,7 @@ export class MobileUploadService {
       record.claimAttempts >= MAX_MOBILE_UPLOAD_CLAIM_ATTEMPTS
     ) {
       this.uploads.delete(uploadId);
-      if (record.path) await rm(record.path, { force: true }).catch(() => undefined);
+      await rm(record.finalPath, { force: true }).catch(() => undefined);
       return;
     }
     record.status = "ready";
@@ -506,7 +507,7 @@ export class MobileUploadService {
   async finalize(deviceId: string, uploadId: string, claimId: string): Promise<void> {
     const record = this.assertClaimOwner(deviceId, uploadId, claimId);
     this.uploads.delete(uploadId);
-    if (record.path) await rm(record.path, { force: true }).catch(() => undefined);
+    await rm(record.finalPath, { force: true }).catch(() => undefined);
   }
 
   async cleanupExpired(): Promise<void> {
@@ -535,9 +536,7 @@ export class MobileUploadService {
     // the promise also lets stop/dispose await (and report) failed unlinks.
     const cleanup = Promise.resolve().then(async () => {
       await Promise.allSettled(transfers.map((transfer) => transfer.done));
-      await awaitCleanup(
-        records.map(([uploadId, record]) => this.cleanupRecordFiles(uploadId, record, true)),
-      );
+      await awaitCleanup(records.map(([, record]) => this.cleanupRecordFiles(record, true)));
     });
     this.revokedDevices.set(deviceId, cleanup);
     for (const [uploadId] of records) this.uploads.delete(uploadId);
@@ -556,7 +555,7 @@ export class MobileUploadService {
     await Promise.allSettled([...this.activeTransfers.values()].map((item) => item.done));
     await awaitCleanup([
       ...this.revokedDevices.values(),
-      ...records.map(([uploadId, record]) => this.cleanupRecordFiles(uploadId, record)),
+      ...records.map(([, record]) => this.cleanupRecordFiles(record)),
     ]);
   }
 
@@ -579,19 +578,11 @@ export class MobileUploadService {
       active.controller.abort(new Error("upload ticket expired"));
       await active.done.catch(() => undefined);
     }
-    await this.cleanupRecordFiles(uploadId, record);
+    await this.cleanupRecordFiles(record);
   }
 
-  private async cleanupRecordFiles(
-    uploadId: string,
-    record?: UploadRecord,
-    strict = false,
-  ): Promise<void> {
-    const removals = [
-      rm(join(this.opts.rootDir, `${uploadId}.part`), { force: true }),
-      rm(join(this.opts.rootDir, `${uploadId}.upload`), { force: true }),
-      ...(record?.path ? [rm(record.path, { force: true })] : []),
-    ];
+  private async cleanupRecordFiles(record: UploadRecord, strict = false): Promise<void> {
+    const removals = [rm(record.partPath, { force: true }), rm(record.finalPath, { force: true })];
     if (strict) await awaitCleanup(removals);
     else await Promise.allSettled(removals);
   }
