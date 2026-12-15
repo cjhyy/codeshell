@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import type { CodexDiscoveredModel } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { externalRuntimeModelEntries } from "../main/__fixtures__/external-runtime-models.js";
 import type { RuntimeAvailability } from "./external-runtime-availability.js";
-import { ExternalRuntimeModelService } from "./external-runtime-model-service.js";
+import { builtinExternalRuntimes } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import {
+  ExternalRuntimeModelService,
+  runtimeModelEntries,
+} from "./external-runtime-model-service.js";
 
 const FIVE_MINUTES = 5 * 60 * 1000;
 const installed: RuntimeAvailability[] = [
@@ -41,7 +45,8 @@ describe("external runtime model discovery cache", () => {
       label: "Codex · Future Model",
       kind: "codex",
       provider: "codex",
-      supportsVision: false,
+      // The CLI did not report modalities; every Codex model accepts images.
+      supportsVision: true,
     });
     expect(entries.find((entry) => entry.key === "codex/small-model")?.supportsVision).toBe(false);
     expect(entries.filter((entry) => entry.kind === "codex").map((entry) => entry.key)).toEqual([
@@ -263,5 +268,60 @@ describe("external runtime model discovery cache", () => {
     enabled = false;
     resolve([futureModel]);
     expect(await listing).toEqual([]);
+  });
+});
+
+describe("image support a catalog row does not report", () => {
+  const codex = builtinExternalRuntimes.get("codex")!;
+
+  test("built-in rows accept images before discovery completes", () => {
+    const rows = runtimeModelEntries(codex);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((row) => row.supportsVision)).toBe(true);
+  });
+
+  test("a described runtime without the built-in default stays text-only", () => {
+    const local = { ...codex, id: "local-codex", modelVisionDefault: undefined };
+    const [row] = runtimeModelEntries(local, [
+      { model: "unknown", displayName: "Unknown", isDefault: false },
+    ]);
+    expect(row?.supportsVision).toBe(false);
+  });
+
+  test("cached discovery is read without a CLI and announced once per change", async () => {
+    let now = 0;
+    let discoveries = 0;
+    let announced = 0;
+    let models: CodexDiscoveredModel[] = [futureModel];
+    const service = new ExternalRuntimeModelService({
+      isEnabled: () => true,
+      probe: () => installed,
+      now: () => now,
+      onDiscovered: () => announced++,
+      discover: async () => {
+        discoveries++;
+        return models;
+      },
+    });
+    expect(service.discoveredEntries(codex, "/runtime/codex", "/bin")).toBeUndefined();
+    expect(discoveries).toBe(0);
+
+    service.warm(codex, "/runtime/codex", "/bin");
+    await service.list("/bin");
+    expect(discoveries).toBe(1);
+    expect(announced).toBe(1);
+    expect(service.discoveredEntries(codex, "/runtime/codex", "/bin")).toEqual([
+      expect.objectContaining({ key: "codex/future-model", supportsVision: true }),
+    ]);
+
+    // An identical refresh is not a change; a different catalog is.
+    now += FIVE_MINUTES;
+    await service.list("/bin");
+    expect(discoveries).toBe(2);
+    expect(announced).toBe(1);
+    now += FIVE_MINUTES;
+    models = [{ ...futureModel, supportsImages: false }];
+    await service.list("/bin");
+    expect(announced).toBe(2);
   });
 });

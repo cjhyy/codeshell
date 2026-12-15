@@ -1345,12 +1345,9 @@ export function ChatView({
       return;
     }
     // Block send when there are images but the active model can't accept
-    // them. The UI shows an inline banner with options (switch model /
-    // remove images) so this branch is just a safety net.
-    if (hasImages && !activeSupportsVision) {
-      setAttachmentError(t("chat.composer.visionUnsupportedSend"));
-      return;
-    }
+    // them. The inline banner under the same condition already explains why
+    // and offers to remove the images, so this adds no second message.
+    if (hasImages && !activeSupportsVision) return;
     if (hasImages && attachments.some((img) => !img.path)) {
       setAttachmentError(t("chat.attachment.missingPath"));
       return;

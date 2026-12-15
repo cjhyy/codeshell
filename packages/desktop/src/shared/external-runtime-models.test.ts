@@ -133,11 +133,12 @@ describe("external runtime model keys", () => {
     );
   });
 
-  test("Codex fallback models require model discovery before advertising image input", () => {
+  test("built-in fallback models accept images until discovery says otherwise", () => {
+    // Before discovery lands, a Codex row must not block images: every model
+    // the CLI serves accepts them, and discovery replaces the value when it
+    // reports a text-only model.
     const entries = externalRuntimeModelEntries(["codex", "claude-code"]);
-    expect(entries.every((entry) => entry.supportsVision === (entry.kind === "claude-code"))).toBe(
-      true,
-    );
+    expect(entries.every((entry) => entry.supportsVision)).toBe(true);
   });
 
   test("offers GPT-6.2 Sol first and keeps the GPT-5.6 choices", () => {

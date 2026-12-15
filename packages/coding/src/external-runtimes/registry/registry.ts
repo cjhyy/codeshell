@@ -25,6 +25,9 @@ function builtin(
     launch: Object.freeze({ command, args: Object.freeze(args) }),
     credentials: Object.freeze([]),
     modelSource: id === "codex" ? "runtime" : "static",
+    // Every model each built-in CLI serves accepts images (Codex as
+    // `localImage`, Claude Code as image blocks). Discovery still overrides it.
+    modelVisionDefault: true,
     models: Object.freeze(models.map((model) => Object.freeze(model))),
     options: RUNTIME_OPTIONS,
     permissions: "host-mapped",

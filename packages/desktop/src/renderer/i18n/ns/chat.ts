@@ -83,7 +83,6 @@ export const chat = {
         queueAfterCompact: "加入发送队列",
         placeholderExpandingCommand: "正在展开插件命令…",
         placeholderIdle: "可向 agent 询问任何事。输入 @ 使用插件或提及文件",
-        visionUnsupportedSend: "当前模型不支持图片输入。请切换到支持视觉的模型，或先移除图片。",
         visionUnsupportedTitle: "当前模型不支持图片",
         visionUnsupportedWithModel: "{label} 没有视觉能力。请切换到支持图片的模型，或先移除图片。",
         visionUnsupportedUnknown: "当前模型未知，请先选择一个支持图片的模型。",
@@ -489,8 +488,6 @@ export const chat = {
         queueAfterCompact: "Add to message queue",
         placeholderExpandingCommand: "Expanding plugin command…",
         placeholderIdle: "Ask the agent anything. Type @ to use a skill or mention a file",
-        visionUnsupportedSend:
-          "The current model does not accept image input. Switch to a vision-capable model, or remove the images first.",
         visionUnsupportedTitle: "Current model does not support images",
         visionUnsupportedWithModel:
           "{label} has no vision capability. Switch to a model that supports images, or remove the images first.",
