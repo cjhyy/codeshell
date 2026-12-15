@@ -1,12 +1,11 @@
 # CodeShell 待办
 
-2026-12-15 核对。0.14.0-rc.1 候选已整合 #825 的运行中答题和 #827 的手机队列。下文区分代码、决策、发行验收和暂缓项。旧编号与原始证据见[清理对照](docs/todo/post-014-todo-triage.md)、[分批台账](docs/todo/post-014-batch-audit.md)、[第二次组合](docs/todo/post-014-combined-02.md)、[组合 03](docs/todo/post-014-combined-03.md)和[原始路线图](docs/todo/roadmap-0.12.0-20261203.md)。历史统计中的“未核”表示当时尚未核查。
+2026-12-15 核对。0.14.0-rc.1 候选已整合 #825 的运行中答题和 #827 的手机队列。下文区分代码、决策、发行验收和暂缓项。旧编号与原始证据见[清理对照](docs/todo/post-014-todo-triage.md)、[分批台账](docs/todo/post-014-batch-audit.md)、[第二次组合](docs/todo/post-014-combined-02.md)、[组合 03](docs/todo/post-014-combined-03.md)和[原始路线图](docs/todo/roadmap-0.12.0-20261203.md)。历史统计中的“未核”表示当时尚未核查。PF-11 已完成 [Linux 八轮对照](docs/todo/post-014-b13-ci.md)，保留当前隔离。
 
 ## 一、开发与核查（M 及以下）
 
-- **PF-5**　[跨包读取复核](docs/todo/post-014-combined-03.md) 17 个文件 219 项通过。旧版面板升级与回滚的模拟调用已验，保留实际安装验收。Desktop 设置、项目、快照、终端，Host 房间及 Server 面板、后台服务等路径已纳入候选。临时文件在发布前核对身份，核对与改名之间仍有竞态窗口。[D15 的单次批准](docs/todo/post-014-combined-03.md)已接入实际调用，持久授权和新增工具审核另验。
-- **IN-11**　稳定 CI，[B13 核查](docs/todo/post-014-b13-ci.md)。已修：测试隔离（`8178a2639`、`98333ea00`，Git 工作树四文件两次各 42 过，第 89 组默认入口两次各 76 过）；account-github-link 偶发（回归 `00edc9363`，修复 `108783541`，本地 30/30；读取早于回调的反向交错，回归 `edc11ba49`、修复 `9f6028ac4`）。模拟 DOM 混跑污染（OpenAI SDK 误判浏览器环境）：`withoutMiniDom` 按作用域恢复安装前全局描述符，替代 `f318ae763` 的裸删 window（`028d12096`，原 12 文件同序反序各 359 过）。已过时：手机 workflow 已有下载重试和 App typecheck，lint 基线已按文件和规则计数（#522）。PR #828 的前两轮 Ubuntu 日志均确认 optimization-lab six-case、Chat 两账号同消息 ID、Core Hook provenance 并发用例通过。Hub 部署冒烟和 Web 目录选择器两种模式均在第二轮通过，待下一轮复核。[目录选择器与恢复证据](docs/todo/post-014-ci-recovery.md)记录了触摸误投的修复。复查 8 次手机构建失败，未见标准 HTTP 状态行漏重试，保留原脚本。SIGKILL 原因待查。RC1 修复了面板存储测试缺少依赖、审批页标题变化、未开启云聊天时重复的电脑选择器和 Android 单测误用生产版 React 的问题。第二轮 Android 163 项测试通过，Gradle 首次解析 Foojay 插件失败，[同一提交重跑](https://github.com/cjhyy/codeshell/actions/runs/49560995223/attempts/2)后 Android 与 iOS 均通过。自动化保存失败重复提示与 ACP 用例依赖 macOS 本机文件的问题已在本地修复，待 Linux CI 复验。
-- **PF-11**　保留 Linux 下的进程隔离。按本轮 2,987 个测试文件模拟撤并，Core 插件并回后少一个进程，Session 单独并回不减少进程。撤除前仍需在 Linux 各做 8 次对比。Server 面板直接并回会让同一进程运行 41 个文件，超出 10 个文件的上限，保留分批。详见 [B13](docs/todo/post-014-b13-ci.md)。
+- **PF-5**　[跨包读取复核](docs/todo/post-014-combined-03.md) 17 个文件 219 项通过。已用四版真实工具声明回放升级和降级，90 次调用逐名核对通过，保留实际安装验收。Desktop 设置、项目、快照、终端，Host 房间及 Server 面板、后台服务等路径已纳入候选。临时文件在发布前核对身份，核对与改名之间仍有竞态窗口。[D15 的单次批准](docs/todo/post-014-combined-03.md)已接入实际调用，持久授权和新增工具审核另验。
+- **IN-11**　稳定 CI，[B13 核查](docs/todo/post-014-b13-ci.md)。已修：测试隔离（`8178a2639`、`98333ea00`，Git 工作树四文件两次各 42 过，第 89 组默认入口两次各 76 过）；account-github-link 偶发（回归 `00edc9363`，修复 `108783541`，本地 30/30；读取早于回调的反向交错，回归 `edc11ba49`、修复 `9f6028ac4`）。模拟 DOM 混跑污染（OpenAI SDK 误判浏览器环境）：`withoutMiniDom` 按作用域恢复安装前全局描述符，替代 `f318ae763` 的裸删 window（`028d12096`，原 12 文件同序反序各 359 过）。已过时：手机 workflow 已有下载重试和 App typecheck，lint 基线已按文件和规则计数（#522）。PR #828 的前三轮 Ubuntu 日志均确认 optimization-lab six-case、Chat 两账号同消息 ID、Core Hook provenance 并发用例通过。Hub 部署冒烟和 Web 目录选择器两种模式在第二、三轮均通过。[目录选择器与恢复证据](docs/todo/post-014-ci-recovery.md)记录了触摸误投的修复。复查 8 次手机构建失败，未见标准 HTTP 状态行漏重试，保留原脚本。SIGKILL 原因待查。RC1 修复了面板存储测试缺少依赖、审批页标题变化、未开启云聊天时重复的电脑选择器和 Android 单测误用生产版 React 的问题。第二轮 Android 163 项测试通过，Gradle 首次解析 Foojay 插件失败，[同一提交重跑](https://github.com/cjhyy/codeshell/actions/runs/49560995223/attempts/2)后 Android 与 iOS 均通过。自动化保存失败重复提示与 ACP 用例依赖 macOS 本机文件的问题已在第三轮 Ubuntu 通过。独立验收中批注脚本缺构建依赖的问题已补修，待新候选复验。
 - **HO-11**　阶段出口检查
   - **J1 / O20**　[历史事件和恢复证据](docs/todo/post-014-ci-recovery.md)显示，外部运行在原生运行尚未结束时接管，原运行的可见输出缺少配对帧，离线对账补回四帧后恢复。候选的六个恢复测试文件 117 项通过。历史安装包版本、独立的 no recorded anchor 及绕过锁的连续并发写入仍未确认。J2–J7 已修。
   - HO-4–7 漂移复核（12-15，不重做）：Host 外部运行时端口与提交、输出收件人、主进程只读观察 Host 输出、共享调度、Dream、规则调度与目标派发 8 个定向文件 74 过，未见漂移；真机验收仍归 RL-7
@@ -14,7 +13,7 @@
 
 ## 二、L 分期（先出方案再拆）
 
-- **HO-8**　[命令准入与断线处理](docs/todo/post-014-ho8.md)已核实 16 个命令在 Host 检查权限。未发送和结果未知均不自动重发。插件与市场的 10 个方法已支持工作台窗口直连 Host。旧版可走原入口。仍需核对技能缓存失效通知、断线后的结果核对和 Mimi 业务转发。
+- **HO-8**　[命令准入与断线处理](docs/todo/post-014-ho8.md)已核实 16 个命令在 Host 检查权限。未发送和结果未知均不自动重发。插件与市场的 10 个方法已支持工作台窗口直连 Host。旧版可走原入口。已核对技能缓存清理和 Mimi 八项读取。技能直连仍需通知 Main 清缓存，Mimi 写入仍有转发。原生运行断线后已按原会话核对结果，待真窗口断网验收。
 - **FE-10**　[在线与一次性任务](docs/todo/post-014-fe10.md)已修复服务停止后防休眠未释放的问题，支持本地回执、步骤回放与附件读取。[首轮 Linux CI](https://github.com/cjhyy/codeshell/actions/runs/49553527024) 已验证 Docker 完成、取消、回收与回执恢复。运营方主机待验，手机四项归 RL-7。远端对象存储仍在 1.0 草案内。
 
 ## 三、待决定
