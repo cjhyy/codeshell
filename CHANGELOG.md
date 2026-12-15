@@ -8,6 +8,18 @@ breaking.
 
 ## [Unreleased]
 
+## [0.13.0-rc.2] - 2026-12-15
+
+### Changed
+
+- External Codex and Claude Code Goals no longer ask for confirmation at every outward-facing step. The objective and what you say in the conversation count as authorization, and "allow all" covers that kind of action for the rest of the Goal. A Goal still asks before spending money, deleting data that cannot be restored or acting outside its objective, and stops when only you can clear a blocker such as a captcha or a login.
+
+### Fixed
+
+- After you answer a Goal question while its run is still going, the next question now appears. Previously its card stayed hidden and the Goal bar kept showing the old round, so the Goal looked stuck while it was waiting for your reply.
+- Computer use switches Chrome tabs in the background and waits briefly for you to stop typing or moving the mouse instead of giving up.
+- Images can be attached for a Codex model that is newer than the bundled model list when the Codex runtime reports image support.
+
 ## [0.13.0-rc.1] - 2026-12-14
 
 **Before updating, save drafts, quit CodeShell and back up the entire CodeShell data directory.** After this preview saves a model or digital human choice, 0.12.0-rc.9 may be unable to open the session list for any project. Keep the preview data separate and restore a copy of the pre-upgrade backup before opening the older version. See the installation notes below.
