@@ -8,9 +8,9 @@ breaking.
 
 ## [Unreleased]
 
-## [0.13.0-rc.1] - 2026-12-14
+## [0.13.0] - 2026-12-15
 
-**Before updating, save drafts, quit CodeShell and back up the entire CodeShell data directory.** After this preview saves a model or digital human choice, 0.12.0-rc.9 may be unable to open the session list for any project. Keep the preview data separate and restore a copy of the pre-upgrade backup before opening the older version. See the installation notes below.
+**Before updating, save drafts, quit CodeShell and back up the entire CodeShell data directory.** After CodeShell 0.13 saves a model or digital human choice, 0.12.0-rc.9 may be unable to open the session list for any project. Keep the 0.13 data separate and restore a copy of the pre-upgrade backup before opening the older version. See the installation notes below.
 
 ### Added
 
@@ -34,14 +34,18 @@ breaking.
 - When a new Claude Code room has a confirmed session and its first input was accepted, closing it during background work now preserves the session for the next connection.
 - When a connection changes while a new session is opening, stale replies can no longer redirect the first message to an unrelated session.
 
-### Preview scope
+### Compatibility and upgrade notes
 
 - Standalone Hub mode (`--auth hub`) requires built-in SQLite for session receipts. Use Node.js 22.13 or newer on the 22.x line, 23.4 or newer on 23.x, a later major with SQLite enabled, or Bun. Remove `--no-experimental-sqlite` if set. Upgrade the Hub and web app together.
-- Continue Hub web conversations in the browser and desktop cloud conversations in the desktop app. In this preview each client can view the other’s conversations but cannot send follow-ups there. Your draft stays in the original client.
+- Continue Hub web conversations in the browser and desktop cloud conversations in the desktop app. In 0.13 each client can view the other’s conversations but cannot send follow-ups there. Your draft stays in the original client.
 - Older, unregistered work sessions are read-only in the new phone client and Hub web app. Open a new conversation to continue. Update the phone and desktop together.
 - Switching digital humans may start a new thread in the external runtime. The CodeShell conversation history stays available.
 - This release includes desktop installers and npm packages. Phone features require a compatible mobile build distributed separately.
-- External runtime availability depends on the installed runtime and its approved capabilities. This preview does not claim full ACP interoperability.
+- External runtime availability depends on the installed runtime and its approved capabilities. Full ACP interoperability remains outside the scope of 0.13.
+
+## [0.13.0-rc.1] - 2026-12-14
+
+Internal release candidate. Its changes are included in 0.13.0 above.
 
 ## [0.12.0-rc.9] - 2026-12-10
 
