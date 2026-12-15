@@ -538,6 +538,11 @@ state.probing=false;
       parentSessionId: null,
       status: "completed",
       startedAt: Date.now(),
+      // A completed Session records the connection its turn ran on; without
+      // it the workbench asks for a model instead of showing the owned one.
+      model: "owned-review-ui",
+      provider: "openai",
+      modelConnectionId: "owned-review-ui-model",
     });
     await put(
       join(isolated.codeShellHome, "sessions", session.id, "transcript.jsonl"),
