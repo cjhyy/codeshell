@@ -47,6 +47,11 @@ describe("crafted third-party text stays linear", () => {
     expect(elapsed(() => normalizePluginName(raw))).toBeLessThan(1_000);
   });
 
+  test("a model reply of many opening fences and no closing one", () => {
+    const text = "```\na".repeat(40_000);
+    expect(elapsed(() => extractJSON(text))).toBeLessThan(1_000);
+  });
+
   test("a model reply that opens a fence and then only newlines", () => {
     const text = "```\n" + "\n".repeat(200_000);
     expect(elapsed(() => extractJSON(text))).toBeLessThan(1_000);
