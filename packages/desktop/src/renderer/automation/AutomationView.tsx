@@ -247,6 +247,8 @@ export function automationSessionLinks(
   });
 }
 
+type ActionErrorSlot = "general" | "binding" | "target";
+
 export function AutomationView({
   initialAutomationId,
   onCreateConversational,
@@ -280,8 +282,10 @@ export function AutomationView({
     if (initialAutomationId) setSelected(initialAutomationId);
   }, [initialAutomationId]);
   const [error, setError] = useState<string | null>(null);
+  // One failed action is reported in exactly one place: beside the controls
+  // that sent it (conversation binding, digital human/model), else above the detail.
   const [actionErrors, setActionErrors] = useState<
-    Record<string, { general?: string; binding?: string }>
+    Record<string, Partial<Record<ActionErrorSlot, string>>>
   >({});
   /** Per-action in-flight flags, keyed by "<action>:<jobId>". */
   const [pending, setPending] = useState<Record<string, boolean>>({});
@@ -362,7 +366,12 @@ export function AutomationView({
   // a quick double-click on 立即运行 submit multiple runs), while distinct
   // actions/jobs stay independent. The finally always clears the key so a
   // failed request can't leave a button stuck disabled.
-  const act = async (jobId: string, key: string, fn: () => Promise<unknown>, binding = false) => {
+  const act = async (
+    jobId: string,
+    key: string,
+    fn: () => Promise<unknown>,
+    slot: ActionErrorSlot = "general",
+  ) => {
     if (pendingKeys.current.has(key)) return;
     pendingKeys.current.add(key);
     setPending((p) => ({ ...p, [key]: true }));
@@ -375,7 +384,7 @@ export function AutomationView({
       const message = String(e instanceof Error ? e.message : e);
       setActionErrors((previous) => ({
         ...previous,
-        [jobId]: { ...previous[jobId], [binding ? "binding" : "general"]: message },
+        [jobId]: { ...previous[jobId], [slot]: message },
       }));
     } finally {
       pendingKeys.current.delete(key);
@@ -529,6 +538,7 @@ export function AutomationView({
                 sessions={automationSessionLinks(detail, sessionIndices, runs, diskSessions)}
                 conversations={conversations}
                 bindingError={detailErrors?.binding}
+                targetError={detailErrors?.target}
                 onClearBindingError={() =>
                   setActionErrors((previous) => ({
                     ...previous,
@@ -562,9 +572,11 @@ export function AutomationView({
                     detail.id,
                     "save:" + detail.id,
                     () => window.codeshell.updateAutomation(detail.id, patch),
-                    patch.resumeSessionId !== undefined ||
-                      patch.workspaceProfile !== undefined ||
-                      patch.modelKey !== undefined,
+                    patch.resumeSessionId !== undefined
+                      ? "binding"
+                      : patch.workspaceProfile !== undefined || patch.modelKey !== undefined
+                        ? "target"
+                        : "general",
                   )
                 }
                 modelOptions={modelOptions}
@@ -629,6 +641,8 @@ export function AutomationDetail(props: {
   conversations?: AutomationConversation[];
   bindingError?: string | null;
   onClearBindingError?: () => void;
+  /** A rejected digital-human/model save; shown only in that section. */
+  targetError?: string | null;
   conversationsLoading?: boolean;
   onRefreshConversations?: () => void;
   onLoadMoreConversations?: () => void;
@@ -967,7 +981,7 @@ export function AutomationDetail(props: {
         job={job}
         modelOptions={props.modelOptions ?? []}
         busy={props.saveBusy || props.runNowBusy}
-        error={props.bindingError}
+        error={props.targetError}
         t={t}
         onSave={props.onSave}
       />

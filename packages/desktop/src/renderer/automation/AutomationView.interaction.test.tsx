@@ -3,6 +3,8 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { AutomationSummary } from "../../preload/types";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
+import { SimpleSelect } from "@/components/ui/simple-select";
+import { componentProps } from "../digital-humans/fiberProps";
 import { AutomationDetail, AutomationView } from "./AutomationView";
 
 function descendants(node: Element): Element[] {
@@ -230,6 +232,107 @@ describe("AutomationView interaction", () => {
     expect(calls).toBe(2);
     expect(textOf(container)).not.toContain("Daily job failed");
   });
+  describe("one rejected save is reported once, by the section that sent it", () => {
+    const failure = "synthetic binding save failure";
+    const patches: unknown[] = [];
+    let failNext: boolean;
+    const labelled = (label: string) => {
+      const found = descendants(container).find((node) => props(node)["aria-label"] === label);
+      expect(found).toBeDefined();
+      return found!;
+    };
+    const alerts = (scope: Element = container) =>
+      descendants(scope).filter((node) => props(node).role === "alert");
+    const executionSection = () => labelled("执行方式");
+    const targetSection = () => labelled("数字人与模型");
+    const profileSelect = () =>
+      componentProps<{ value: string; onChange: (value: string) => void }>(
+        labelled("数字人"),
+        SimpleSelect,
+      );
+    const targetSave = () =>
+      descendants(container).find((node) => props(node)["data-automation-target-save"])!;
+
+    beforeEach(() => {
+      patches.length = 0;
+      failNext = true;
+      jobs = [{ ...firstJob, resumeSessionId: "engine-bound" }, secondJob];
+      window.codeshell.listProfiles = (async () => [{ name: "writer", label: "Writer" }]) as never;
+      window.codeshell.updateAutomation = (async (_id: string, patch: Record<string, unknown>) => {
+        patches.push(patch);
+        if (failNext) {
+          failNext = false;
+          throw new Error(failure);
+        }
+        jobs = jobs.map((job) => (job.id === firstJob.id ? { ...job, ...patch } : job));
+        return true;
+      }) as never;
+    });
+
+    test("a rejected conversation binding keeps its draft, retries and cancels", async () => {
+      await renderView();
+      expect(alerts()).toHaveLength(0);
+      await click(labelled("每次新建对话"));
+      await click(button("保存执行方式"));
+      expect(patches).toEqual([{ resumeSessionId: null }]);
+      expect(alerts().map(textOf)).toEqual([failure]);
+      expect(alerts(executionSection())).toHaveLength(1);
+      expect(alerts(targetSection())).toHaveLength(0);
+      // The rejected draft stays selected and can be sent again.
+      expect(labelled("每次新建对话").getAttribute("aria-pressed")).toBe("true");
+      expect(props(button("保存执行方式")).disabled).toBe(false);
+
+      await click(button("取消"));
+      expect(alerts()).toHaveLength(0);
+      expect(labelled("续接已有对话").getAttribute("aria-pressed")).toBe("true");
+      expect(patches).toHaveLength(1);
+
+      failNext = true;
+      await click(labelled("每次新建对话"));
+      await click(button("保存执行方式"));
+      expect(alerts().map(textOf)).toEqual([failure]);
+      await click(button("保存执行方式"));
+      expect(patches).toEqual([
+        { resumeSessionId: null },
+        { resumeSessionId: null },
+        { resumeSessionId: null },
+      ]);
+      expect(alerts()).toHaveLength(0);
+      expect(labelled("每次新建对话").getAttribute("aria-pressed")).toBe("true");
+    });
+
+    test("a rejected digital-human or model save is reported beside those controls", async () => {
+      await renderView();
+      await act(async () => {
+        profileSelect().onChange("writer");
+        await flushMicrotasks();
+      });
+      await click(targetSave());
+      expect(patches).toEqual([{ workspaceProfile: "writer" }]);
+      expect(alerts().map(textOf)).toEqual([failure]);
+      expect(alerts(targetSection())).toHaveLength(1);
+      expect(alerts(executionSection())).toHaveLength(0);
+      expect(profileSelect().value).toBe("writer");
+      expect(props(targetSave()).disabled).toBe(false);
+
+      await click(targetSave());
+      expect(patches).toEqual([{ workspaceProfile: "writer" }, { workspaceProfile: "writer" }]);
+      expect(alerts()).toHaveLength(0);
+      expect(profileSelect().value).toBe("writer");
+    });
+
+    test("an unrelated action failure still has its own single alert", async () => {
+      window.codeshell.runAutomationNow = async () => {
+        throw new Error("Daily job failed");
+      };
+      await renderView();
+      await click(button("立即运行"));
+      expect(alerts().map(textOf)).toEqual(["Daily job failed"]);
+      expect(alerts(executionSection())).toHaveLength(0);
+      expect(alerts(targetSection())).toHaveLength(0);
+    });
+  });
+
   test("the empty state has one working conversational creation entry", async () => {
     jobs = [];
     await renderView();
