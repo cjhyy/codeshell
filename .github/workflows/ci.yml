@@ -23,6 +23,11 @@ concurrency:
 #   - SDK smoke (the public API contract from B3)
 # Anything that goes red here blocks merges to main.
 
+# No job writes to the repository or calls the API. Pin the token to read so a
+# change to the repository's default workflow permissions cannot widen it.
+permissions:
+  contents: read
+
 jobs:
   docker-runtime:
     name: Docker runtime image

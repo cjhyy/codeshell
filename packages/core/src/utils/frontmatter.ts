@@ -6,7 +6,10 @@
 
 import { parse as parseYaml } from "yaml";
 
-export const FRONTMATTER_REGEX = /^---\s*\n([\s\S]*?)---\s*\n?/;
+// The opening marker uses `[ \t]*\r?` rather than `\s*`: `\s` also matches the
+// newline that follows, and that overlap backtracks quadratically on a file of
+// bare newlines. The closing `\s*` only extends a match, so it stays.
+export const FRONTMATTER_REGEX = /^---[ \t]*\r?\n([\s\S]*?)---\s*\n?/;
 
 const YAML_SPECIAL_CHARS = /[{}[\]*&#!|>%@`]|: /;
 
@@ -45,7 +48,9 @@ export function quoteProblematicValues(frontmatterText: string): string {
   const result: string[] = [];
 
   for (const line of lines) {
-    const m = line.match(/^([a-zA-Z_-]+):\s+(.+)$/);
+    // The value starts at a non-space so `\s+` and the value never compete
+    // for the same characters (quadratic on a long run of spaces).
+    const m = line.match(/^([a-zA-Z_-]+):\s+(\S.*)$/);
     if (!m) {
       result.push(line);
       continue;

@@ -28,13 +28,18 @@ export function applyParams(
   return body;
 }
 
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 /** Set a (possibly dotted) path on an object, creating intermediate objects. */
 function setDeep(obj: Record<string, unknown>, path: string, value: unknown): void {
   const parts = path.split(".");
+  // A catalog field such as `__proto__.x` must not reach Object.prototype.
+  if (parts.some((part) => UNSAFE_KEYS.has(part))) return;
   let cur = obj;
   for (let i = 0; i < parts.length - 1; i++) {
     const key = parts[i]!;
-    if (typeof cur[key] !== "object" || cur[key] === null) cur[key] = {};
+    if (!Object.hasOwn(cur, key) || typeof cur[key] !== "object" || cur[key] === null)
+      cur[key] = {};
     cur = cur[key] as Record<string, unknown>;
   }
   cur[parts[parts.length - 1]!] = value;

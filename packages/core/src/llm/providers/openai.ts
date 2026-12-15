@@ -1844,6 +1844,9 @@ function deepMergeInto(
   src: Record<string, unknown>,
 ): Record<string, unknown> {
   for (const [k, v] of Object.entries(src)) {
+    // A JSON-parsed `extraBody` can carry an own `__proto__` key; merging it
+    // would recurse into Object.prototype.
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
     const cur = dst[k];
     if (
       v &&

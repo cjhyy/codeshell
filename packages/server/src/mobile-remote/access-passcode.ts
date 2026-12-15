@@ -459,11 +459,20 @@ function acceptsHtml(req: GateRequest): boolean {
   return typeof value === "string" && value.includes("text/html");
 }
 
+/**
+ * The request path as a same-origin reference. A raw path such as
+ * `//evil.example/x` or `/\\evil.example` is a scheme-relative URL to a
+ * browser, so a redirect or form action built from it would leave this host.
+ */
+function sameOriginPath(path: string): string {
+  return `/${path.replace(/^[/\\]+/, "")}`;
+}
+
 function locationWithoutPasscode(url: string | undefined): string | undefined {
   if (!url) return undefined;
   const qIdx = url.indexOf("?");
   if (qIdx < 0) return undefined;
-  const path = url.slice(0, qIdx) || "/";
+  const path = sameOriginPath(url.slice(0, qIdx));
   const params = new URLSearchParams(url.slice(qIdx + 1));
   if (!params.has("passcode")) return undefined;
   params.delete("passcode");
@@ -488,7 +497,7 @@ function escapeHtml(s: string): string {
 function challengePage(url: string | undefined, wrong: boolean, locked: boolean): string {
   // Carry forward existing params except a stale passcode.
   const qIdx = (url ?? "").indexOf("?");
-  const path = qIdx >= 0 ? url!.slice(0, qIdx) : (url ?? "/mobile");
+  const path = sameOriginPath(qIdx >= 0 ? url!.slice(0, qIdx) : (url ?? "/mobile"));
   const params = new URLSearchParams(qIdx >= 0 ? url!.slice(qIdx + 1) : "");
   params.delete("passcode");
   const hidden = [...params.entries()]

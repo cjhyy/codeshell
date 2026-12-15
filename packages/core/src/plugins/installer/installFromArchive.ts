@@ -202,17 +202,31 @@ export async function deriveName(root: string): Promise<string> {
 }
 
 /**
+ * Drop leading and trailing '-' / '.' with index scans. The anchored regex
+ * alternation it replaces backtracks quadratically on a long separator run,
+ * and the name comes from a third-party manifest before install consent.
+ */
+function trimEdgeSeparators(value: string): string {
+  const separator = (ch: string | undefined) => ch === "-" || ch === ".";
+  let start = 0;
+  let end = value.length;
+  while (start < end && separator(value[start])) start++;
+  while (end > start && separator(value[end - 1])) end--;
+  return value.slice(start, end);
+}
+
+/**
  * Coerce an arbitrary derived name into a safe single path segment:
  * lowercase, only [a-z0-9._-], collapse the rest to '-'. assertSafePluginName
  * (called by installPluginFromPath) rejects separators outright; this makes a
  * manifest name like "My Plugin" usable instead of erroring.
  */
 export function normalizePluginName(raw: string): string {
-  const cleaned = raw
+  const collapsed = raw
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^[-.]+|[-.]+$/g, "");
+    .replace(/[^a-z0-9._-]+/g, "-");
+  const cleaned = trimEdgeSeparators(collapsed);
   if (!cleaned) {
     throw new PluginInstallError(`cannot derive a valid plugin name from: ${JSON.stringify(raw)}`);
   }
