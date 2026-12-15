@@ -4,7 +4,7 @@
 
 ## 一、开发与核查（M 及以下）
 
-- **PF-5**　核对跨包严格与宽松读取的差异、旧版面板升级与回滚。Desktop 设置、项目、快照、终端，Host 房间及 Server 面板、后台服务等路径已纳入候选。临时文件在发布前核对身份，核对与改名之间仍有竞态窗口。[D15 的单次批准](docs/todo/post-014-combined-03.md)已接入实际调用，持久授权和新增工具审核另验。
+- **PF-5**　[跨包读取复核](docs/todo/post-014-combined-03.md) 17 个文件 219 项通过。旧版面板升级与回滚的模拟调用已验，保留实际安装验收。Desktop 设置、项目、快照、终端，Host 房间及 Server 面板、后台服务等路径已纳入候选。临时文件在发布前核对身份，核对与改名之间仍有竞态窗口。[D15 的单次批准](docs/todo/post-014-combined-03.md)已接入实际调用，持久授权和新增工具审核另验。
 - **IN-11**　稳定 CI，[B13 核查](docs/todo/post-014-b13-ci.md)。已修：测试隔离（`8178a2639`、`98333ea00`，Git 工作树四文件两次各 42 过，第 89 组默认入口两次各 76 过）；account-github-link 偶发（回归 `00edc9363`，修复 `108783541`，本地 30/30；读取早于回调的反向交错，回归 `edc11ba49`、修复 `9f6028ac4`）。模拟 DOM 混跑污染（OpenAI SDK 误判浏览器环境）：`withoutMiniDom` 按作用域恢复安装前全局描述符，替代 `f318ae763` 的裸删 window（`028d12096`，原 12 文件同序反序各 359 过）。已过时：手机 workflow 已有下载重试和 App typecheck，lint 基线已按文件和规则计数（#522）。待 runner 连续绿：Hub 部署冒烟 lock_conflict、optimization-lab six-case、chat 两账号同消息 ID、core-rest Hook provenance（#522/#619，本地回归 77 过），desktop UI (web) Owned revoked（需真实 Chromium）。[目录选择器与恢复证据](docs/todo/post-014-ci-recovery.md)记录了触摸误投的修复。复查 8 次手机构建失败，未见标准 HTTP 状态行漏重试，保留原脚本。SIGKILL 原因待查。
 - **PF-11**　保留 Linux 下的进程隔离。按当前 2,983 个测试文件模拟撤并，Core 插件并回后少一个进程，Session 单独并回不减少进程。撤除前仍需在 Linux 各做 8 次对比。Server 面板直接并回会让同一进程运行 41 个文件，超出 10 个文件的上限，保留分批。详见 [B13](docs/todo/post-014-b13-ci.md)。
 - **HO-11**　阶段出口检查
@@ -16,7 +16,7 @@
 
 - **EX-1**　[统一待处理入口](docs/todo/post-014-ex1.md)已有审批与提问。继续接入浏览器接管、面板授权，并验证角标到期。与 #825 联验的 13 个独立探针已通过，覆盖跨会话同号答题、旧卡片恢复及分页重放。
 - **HO-8**　[命令准入与断线处理](docs/todo/post-014-ho8.md)已核实 16 个命令在 Host 检查权限。未发送和结果未知均不自动重发。技能和插件市场写入已由 Host worker 处理，保留窗口直连、断线结果核对、Mimi 业务转发的分域工作。
-- **FE-10**　[在线与一次性任务](docs/todo/post-014-fe10.md)已修复服务停止后防休眠未释放的问题，支持本地回执、步骤回放与附件读取。用真实 Docker 和 Linux 验证取消与回收，手机四项归 RL-7。远端对象存储仍在 1.0 草案内。
+- **FE-10**　[在线与一次性任务](docs/todo/post-014-fe10.md)已修复服务停止后防休眠未释放的问题，支持本地回执、步骤回放与附件读取。[首轮 Linux CI](https://github.com/cjhyy/codeshell/actions/runs/49553527024) 已验证 Docker 完成、取消、回收与回执恢复。运营方主机待验，手机四项归 RL-7。远端对象存储仍在 1.0 草案内。
 
 ## 三、待决定
 
