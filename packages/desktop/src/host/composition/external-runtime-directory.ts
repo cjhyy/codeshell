@@ -191,6 +191,7 @@ export class ExternalRuntimeDirectory {
   private modelGeneration = 0;
   readonly models = new ExternalRuntimeModelService({
     isEnabled: () => true,
+    onDiscovered: () => this.onWorkspaceVersionChanged?.(),
     probe: (path) => this.probeBuiltins(path),
     revision: () => {
       const { candidates } = this.scan();
@@ -232,7 +233,11 @@ export class ExternalRuntimeDirectory {
     this.localModels.clear();
   }
 
-  /** A selected row is presentation only. This path never probes a CLI. */
+  /**
+   * A selected row is presentation only and never waits on a CLI. A built-in
+   * runtime answers from its last discovery; without one it starts discovery in
+   * the background and announces the catalog change when it lands.
+   */
   modelPresentation(
     key: string,
     searchPath: string,
@@ -250,6 +255,12 @@ export class ExternalRuntimeDirectory {
     const builtin = parsed.runtimeId ? undefined : this.resolveBuiltin(parsed.kind, searchPath);
     const descriptor = presentation ? local?.descriptor : builtin?.command ? builtin.descriptor : undefined;
     if (!descriptor || RUNTIME_PROTOCOL_KIND[descriptor.protocol] !== parsed.kind) return [];
+    if (!presentation && builtin?.command) {
+      const discovered = this.models.discoveredEntries(descriptor, builtin.command, searchPath);
+      const row = discovered?.find((entry) => entry.key === key);
+      if (row) return [{ ...row, presentationRevision: descriptor.id }];
+      if (!discovered) this.models.warm(descriptor, builtin.command, searchPath);
+    }
     const known = runtimeModelEntries(descriptor).find((row) => row.key === key);
     const fallback = descriptor.modelSource === "runtime" && parsed.model
       ? runtimeModelEntries(descriptor, [

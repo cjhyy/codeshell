@@ -43,6 +43,12 @@ export interface ExternalRuntimeDescriptor {
     readonly supportsVision?: boolean;
     readonly maxContextTokens?: number;
   }[];
+  /**
+   * Image input assumed for a model whose catalog row does not report it, such
+   * as a model newer than the bundled list. Only built-in descriptors set this;
+   * a user description cannot.
+   */
+  readonly modelVisionDefault?: boolean;
   readonly options: readonly RuntimeOption[];
   readonly permissions: "reviewed-bridge" | "host-mapped";
   readonly nativeTools: "disabled" | "host-mapped";

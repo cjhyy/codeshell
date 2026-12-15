@@ -34,6 +34,8 @@ interface ExternalRuntimeModelServiceOptions {
   discover?: NonNullable<ReturnType<typeof runtimeModelDiscovery>>["discover"];
   now?: () => number;
   revision?: () => string;
+  /** A discovery changed what the catalog reports. Presentation reads re-query. */
+  onDiscovered?: () => void;
 }
 
 export function runtimeFileRevision(path: string): string | undefined {
@@ -51,18 +53,25 @@ export function runtimeModelEntries(
 ): ExternalRuntimeModelEntry[] {
   const { id, displayName, protocol, options, models, modelSource } = descriptor;
   const local = !isBuiltinRuntimeId(id);
+  const visionDefault = descriptor.modelVisionDefault === true;
   const rows = discovered
     ? [...discovered]
         .sort((a, b) => Number(b.isDefault) - Number(a.isDefault))
         .map(({ model, displayName, supportsImages }) => ({
           id: model,
           label: displayName,
-          supportsVision: supportsImages,
+          supportsVision:
+            supportsImages ??
+            models.find(({ id }) => id === model)?.supportsVision ??
+            visionDefault,
           maxContextTokens: models.find(({ id }) => id === model)?.maxContextTokens,
         }))
     : modelSource === "none"
       ? [{ id: "", label: "", supportsVision: false, maxContextTokens: undefined }]
-      : models;
+      : models.map((model) => ({
+          ...model,
+          supportsVision: model.supportsVision ?? visionDefault,
+        }));
   return rows.map((model) => ({
     key: local
       ? localExternalRuntimeModelKey(protocol, id, model.id)
@@ -129,6 +138,31 @@ export class ExternalRuntimeModelService {
     }
   }
 
+  /**
+   * The last successful discovery for this binary and PATH, or undefined when
+   * none has completed. Never starts a CLI.
+   */
+  discoveredEntries(
+    descriptor: ExternalRuntimeDescriptor,
+    command: string,
+    searchPath: string | undefined,
+  ): readonly ExternalRuntimeModelEntry[] | undefined {
+    if (!this.options.isEnabled()) return;
+    const cache = this.active.get(descriptor.id);
+    if (!cache?.vision || cache.controller.signal.aborted) return;
+    return cache.key === this.key(descriptor, command, searchPath) ? cache.entries : undefined;
+  }
+
+  /** Start discovery in the background, sharing the cache and its expiry. */
+  warm(
+    descriptor: ExternalRuntimeDescriptor,
+    command: string,
+    searchPath: string | undefined,
+  ): void {
+    if (!this.options.isEnabled()) return;
+    void this.entries(descriptor, command, searchPath, false).catch(() => undefined);
+  }
+
   async list(searchPath = process.env.PATH, presentationOnly = false): Promise<ExternalRuntimeModelEntry[]> {
     if (!this.options.isEnabled()) {
       this.invalidate();
@@ -190,10 +224,14 @@ export class ExternalRuntimeModelService {
             signal,
           });
           if (!signal.aborted) {
-            current.entries = runtimeModelEntries(descriptor, models);
+            const entries = runtimeModelEntries(descriptor, models);
+            const changed =
+              !current.vision || JSON.stringify(entries) !== JSON.stringify(current.entries);
+            current.entries = entries;
             current.vision = new Map(
               models.map(({ model, supportsImages }) => [model, supportsImages]),
             );
+            if (changed) this.options.onDiscovered?.();
           }
         } catch (error) {
           dlog("external-runtime", "models.discovery_failed", {
