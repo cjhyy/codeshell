@@ -194,6 +194,20 @@ const frames = () =>
   page.evaluate(
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
   );
+const clickPreview = async () => {
+  const preview = page.frameLocator("iframe").locator("#preview");
+  // The button may exist before the parent has seen both load and the guest's ready message.
+  await preview.waitFor({ state: "visible" });
+  await page.locator(".panel-host-loading").waitFor({ state: "hidden" });
+  await frames();
+  await Promise.all([
+    page.waitForRequest(
+      (request) =>
+        request.url().includes("/call") && request.postDataJSON()?.method === "resources.open",
+    ),
+    preview.click(),
+  ]);
+};
 const nav = async (label) => {
   if (await page.getByRole("button", { name: "展开侧栏", exact: true }).count())
     await page.getByRole("button", { name: "展开侧栏", exact: true }).tap();
@@ -280,7 +294,7 @@ try {
   reports.push("settings and file layers; real Back/Forward; draft and reading position retained");
   await nav("面板");
   await page.locator(".panels-card").getByRole("button", { name: "打开面板", exact: true }).tap();
-  await page.frameLocator("iframe").locator("#preview").click();
+  await clickPreview();
   await page.locator(".panel-host-preview").waitFor();
   const persisted = await page.evaluate(() => JSON.stringify(history.state) + location.href);
   assert.ok(
@@ -401,7 +415,7 @@ try {
   reports.push("iframe joint hash history cannot consume explicit parent Back");
   // Preview Back is also parent-owned, and must not close the underlying Panel.
   await page.locator(".panels-card").getByRole("button", { name: "打开面板", exact: true }).tap();
-  await page.frameLocator("iframe").locator("#preview").click();
+  await clickPreview();
   await page.locator(".panel-host-preview").waitFor();
   await page
     .frameLocator("iframe")
@@ -433,7 +447,7 @@ try {
     .frameLocator("iframe")
     .locator("#anchor-b")
     .evaluate((link) => link.click());
-  await page.frameLocator("iframe").locator("#preview").click();
+  await clickPreview();
   await page.locator(".panel-host-preview").waitFor();
   await page
     .frameLocator("iframe")
@@ -487,12 +501,7 @@ try {
     }),
     release: () => releaseResource(),
   };
-  const resourceRequested = page.waitForRequest(
-    (request) =>
-      request.url().includes("/call") && request.postDataJSON()?.method === "resources.open",
-  );
-  await page.frameLocator("iframe").locator("#preview").click();
-  await resourceRequested;
+  await clickPreview();
   await nav("对话");
   await page.locator(".chat:not([hidden])").waitFor();
   resourceHold.release();

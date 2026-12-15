@@ -595,6 +595,8 @@ ${legacyChatGuard}
   let mobileSocket, hostSocket, secondaryAuth, holdOutput, delayedReply;
   let socketGeneration = 0;
   let dropInputReceipt = false;
+  let droppedInputId;
+  const heldReceipts = [];
   let duplicateConsent = false;
   const thumbnailReplies = [];
   const launchPhone = async (primary) => {
@@ -682,8 +684,19 @@ ${legacyChatGuard}
         if (primary && event) received.push({ ...event, generation });
         if (primary && dropInputReceipt && event?.result?.receipt?.status === "accepted") {
           dropInputReceipt = false;
+          droppedInputId = event.result.receipt.inputId;
           host.close();
           socket.close();
+          return;
+        }
+        // Hold only the recovery reply. A visible turn alone must not clear the draft.
+        if (
+          primary &&
+          droppedInputId &&
+          event?.result?.inputId === droppedInputId &&
+          event.result.status === "accepted"
+        ) {
+          heldReceipts.push(() => socket.send(value));
           return;
         }
         if (!primary && event?.type === "auth.ok") secondaryAuth = event;
@@ -1151,15 +1164,21 @@ ${legacyChatGuard}
   console.log("DURABLE_WHILE_ACTIVE", phoneReceipt.turnId);
   phoneProviderGate.resolve();
   await page.getByText(phoneAnswer, { exact: true }).first().waitFor();
-  assert.equal(await draft.inputValue(), phoneText);
-  await page.getByRole("button", { name: "发送", exact: true }).click();
-  await waitFor(
+  const recovered = await waitFor(
     () =>
       responses("session-v2/sessions/getInputReceipt").find(
-        ({ result }) => result?.turnId === phoneReceipt.turnId,
+        ({ generation, result }) =>
+          generation > phoneSubmit.generation && result?.turnId === phoneReceipt.turnId,
       ),
-    "reconnected phone queried the original receipt",
+    "reconnected phone automatically queried the original receipt",
   );
+  assert.equal(recovered.result.status, "accepted");
+  assert.equal(recovered.result.inputId, phoneReceipt.inputId);
+  assert.equal(recovered.result.operationId, phoneReceipt.operationId);
+  assert.equal(await draft.inputValue(), phoneText);
+  assert.ok(heldReceipts.length > 0);
+  droppedInputId = undefined;
+  for (const deliver of heldReceipts.splice(0)) deliver();
   await page.waitForFunction(() => document.querySelector("textarea")?.value === "");
   assert.equal(
     sent.filter(
@@ -1347,6 +1366,28 @@ ${legacyChatGuard}
   assert.ok(
     afterLegacy.findIndex((row) => row.id === sessionId) <
       afterLegacy.findIndex((row) => row.id === legacyId),
+  );
+  // The diagnostic session.list above is not a phone request. Reconnect so
+  // the production picker gets its own correlated page of legacy sessions.
+  const beforeLegacyReconnect = socketGeneration;
+  hostSocket.close();
+  mobileSocket.close();
+  await waitFor(
+    () =>
+      received.some(
+        (reply) =>
+          reply.type === "session.list.ok" &&
+          reply.generation > beforeLegacyReconnect &&
+          reply.sessions.some((row) => row.id === legacyId) &&
+          sent.some(
+            (query) =>
+              query.type === "session.list" &&
+              query.legacyOnly &&
+              query.generation === reply.generation &&
+              query.requestId === reply.requestId,
+          ),
+      ),
+    "phone refreshed the legacy catalog after reconnect",
   );
   const legacySelectionStart = received.length;
   await choose(page, "Old work entry");
@@ -1947,7 +1988,6 @@ ${legacyChatGuard}
     );
   };
   await noUnknownDispatch();
-  const retryStart = sent.length;
   hostSocket.close();
   mobileSocket.close();
   await body(page, prompts[3]).first().waitFor();
@@ -1958,11 +1998,12 @@ ${legacyChatGuard}
       ),
     "same device re-authenticated after the interrupted dispatch",
   );
-  await page.getByRole("button", { name: "发送", exact: true }).click();
+  const manualCheckStart = sent.length;
+  await page.getByRole("button", { name: "核对送达记录", exact: true }).click();
   const lookup = await waitFor(
     () =>
       sent
-        .slice(retryStart)
+        .slice(manualCheckStart)
         .find(
           ({ method, params }) =>
             method === "session-v2/sessions/getInputReceipt" &&
@@ -2156,11 +2197,6 @@ ${legacyChatGuard}
     const relayScope = { ...scope, projectId: secondaryProjectId, sessionId: sessionC };
     const cliBeforeRelay = (await cli.invocations()).length;
     const relayKey = { ...relayScope, operationId: "relay-operation", inputId: "relay-input" };
-    const submit = {
-      ...relayKey,
-      channel: "mobile",
-      input: { text: relayText, nativeConnectionId: "fixture-text", permissionMode: "acceptEdits" },
-    };
     const selectRelaySession = () =>
       new Promise((resolve, reject) => {
         const onSelection = (raw) => {
@@ -2168,7 +2204,7 @@ ${legacyChatGuard}
           if (reply?.type !== "permission.mode" || reply.sessionId !== sessionC) return;
           clearTimeout(timer);
           socket.off("message", onSelection);
-          resolve();
+          resolve(reply.mode);
         };
         const timer = setTimeout(() => {
           socket.off("message", onSelection);
@@ -2177,7 +2213,13 @@ ${legacyChatGuard}
         socket.on("message", onSelection);
         socket.send(JSON.stringify({ type: "session.select", sessionId: sessionC }));
       });
-    await selectRelaySession();
+    const relayMode = await selectRelaySession();
+    assert.equal(relayMode, "default");
+    const submit = {
+      ...relayKey,
+      channel: "mobile",
+      input: { text: relayText, nativeConnectionId: "fixture-text", permissionMode: relayMode },
+    };
     const correlated = (method, params) => {
       const requestId = "relay-input-" + ++relayRequestId;
       return new Promise((resolve, reject) => {
@@ -2211,6 +2253,17 @@ ${legacyChatGuard}
         unknownDeliveries: 0,
       }),
     );
+    // Selecting a session does not authorize a different mode. Use a separate
+    // operation so the rejected receipt cannot be reused for the delivery race.
+    const staleMode = await correlated("session-v2/sessions/submitInput", {
+      ...submit,
+      operationId: "relay-stale-mode-operation",
+      inputId: "relay-stale-mode-input",
+      input: { ...submit.input, permissionMode: "acceptEdits" },
+    });
+    assert.equal(staleMode.result?.receipt?.status, "rejected", JSON.stringify(staleMode));
+    assert.match(staleMode.result.receipt.message, /会话批准方式已改变/);
+    assert.equal(deliveries.includes(relayText), false);
     const [race] = await Promise.all([
       Promise.all([
         correlated("session-v2/sessions/submitInput", submit),
@@ -2308,7 +2361,8 @@ ${legacyChatGuard}
       { cwd: controlCwd, sessionId: sessionC },
     );
     assert.equal(established.reason, "completed", JSON.stringify(established));
-    await selectRelaySession();
+    const externalMode = await selectRelaySession();
+    assert.equal(externalMode, "default");
     const externalKey = {
       ...relayScope,
       operationId: "relay-external-operation",
@@ -2324,7 +2378,7 @@ ${legacyChatGuard}
       input: {
         text: relayExternalText,
         modelKey: "claude-code/sonnet",
-        permissionMode: "acceptEdits",
+        permissionMode: externalMode,
         attachments: [
           {
             transport: "inline",
@@ -2354,7 +2408,7 @@ ${legacyChatGuard}
     );
     assert.deepEqual(
       externalRuns.map(({ permissionMode }) => permissionMode),
-      ["acceptEdits"],
+      [externalMode],
     );
     const transcript = await readFile(join(root, sessionC, "transcript.jsonl"), "utf8");
     const row = transcript
