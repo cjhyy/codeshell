@@ -599,7 +599,7 @@ async function checkApprovals() {
     },
     { approveCommand, denyCommand },
   );
-  const pending = win.getByRole("region", { name: /^待批准/ });
+  const pending = win.getByRole("region", { name: /^等你处理/ });
   const pendingItems = pending.getByRole("listitem");
   await pendingItems.nth(2).waitFor();
   const allowItem = pendingItems.filter({ has: win.getByText(approveCommand, { exact: true }) });

@@ -34,6 +34,7 @@ const {
   panelAppStorageSnapshot,
   applyPanelAppStorageChange,
 } = await import("../../../server/src/panels/storage-store.js");
+const stagedFile = await import("../../../server/src/panels/staged-file.js");
 const { createDesktopPanelAutomationHost } = await import("./panel-automation-host.js");
 const { CronScheduler } = await import("@cjhyy/code-shell-core/internal");
 const { SessionManager } = await import("@cjhyy/code-shell-core");
@@ -943,6 +944,7 @@ test("real final storage prepare cannot publish after guest or registry revocati
         f.useStorageWriter(
           runInNewContext(`${compiledWriter}\nwritePanelAppStorage`, {
             ...fs,
+            ...stagedFile,
             renameSync,
             randomUUID,
             Buffer,
