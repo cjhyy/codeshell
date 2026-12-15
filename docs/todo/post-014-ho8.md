@@ -31,7 +31,7 @@
 3. 只对 16 个 `agent/*` 命令生效。session v2 的 `submitInput`/`getInputReceipt` 同样标了 `admission: true`，但它们有自己的回执，回复保持不变（有测试固定）。
 4. 不改：V2 `submitInput` 的去重和回执、Stop、Goal deadline、审批、外部 worker、其他方法的错误语义。也不改 `preload/index.ts`、`types.d.ts` 和渲染层。渲染层目前只显示错误文本；要做"正在核对结果"的界面，需要另外在渲染层读取会话状态，不在本批范围内。
 
-## 三、技能、插件、Mimi（只核查，本批不改）
+## 三、技能、插件、Mimi 的初次核查
 
 仍是"窗口 → Main"的入口（`ipcMain.handle/on`），按文件列出：
 
@@ -39,7 +39,7 @@
 - 插件：
   - `main/plugin-library-ipc.ts` 共 17 个：`plugins:{uninstall,uninstallLocal,update,checkUpdate,install,retryInstallJob,previewLocal,installLocal,approval}`、`marketplace:{add,addRecommended,remove,refresh}`、`hooks:{approvePlugin,revokePlugin}`、`mcp:{approvePlugin,revokePlugin}`。
   - `main/native-plugins-ipc.ts`：`plugins:native`。
-  - `main/plugin-library-ipc.ts` 将安装、卸载、市场变更和授权转给 Host。`main/desktop-host/utility.ts` 组装 `hostedMarketplace`，`host/composition/marketplace-worker.ts` 执行写入。`plugins:native` 通过运行中的 agent worker 查询状态、日志或请求重启。保留 Main 的原生交互和审核职责，后续单独核对哪些转发可以改成窗口直连。
+  - `main/plugin-library-ipc.ts` 将安装、卸载、市场变更和授权转给 Host。`main/desktop-host/utility.ts` 组装 `hostedMarketplace`，`host/composition/marketplace-worker.ts` 执行写入。`plugins:native` 通过运行中的 agent worker 查询状态、日志或请求重启。Main 继续处理原生交互与审核。第五节列出新增的 10 个窗口直连方法及旧版兼容范围。
   - RC 联查覆盖技能审核、安装更新服务、市场、插件命令、本地审核、preload 契约和主进程构建，8 个测试文件 46 项通过。入口到 worker 的归属由源码核对，未在真实设备安装插件。
 - Mimi 和宠物：
   - `main/pet/pet-ipc.ts` 共 26 个 `PET_*_CHANNEL`：快照、工作记忆、派发、注意力、收件箱、长任务、记忆增删改、摘要、跟进、聊天读取、日志、分段、偏好、归档。
@@ -100,3 +100,34 @@
 - 渲染层只显示错误文本，还没有"正在核对结果"的界面，也不会自动读取会话状态来核对。错误对象上的 `data.delivery` 经过 contextBridge 可能丢失，状态以文本为准。
 - 进入 Main 准入就算已发出：即使 worker 命令最终没发出，Main 也可能已经执行了停止信号等副作用，所以报"结果未知"。这是有意偏保守。
 - 没有在真实 Electron 窗口里断线复现，未装机。
+
+## 五、插件与市场直连（第二批）
+
+Host 继续通过 `hostedMarketplace` 和 `hostedSkills` 在各自的 worker 里写入。支持新方法的工作台窗口直接发给 Host。旧版仍由 Main 通过 `callBusiness` 转发。
+
+已改为直连（Host 方法名 ← 原 IPC 通道）：
+
+- `marketplace/add` ← `marketplace:add`；`marketplace/addRecommended` ← `marketplace:addRecommended`；`marketplace/remove` ← `marketplace:remove`；`marketplace/refresh` ← `marketplace:refresh`
+- `marketplace/install` ← `plugins:install`；`marketplace/retry` ← `plugins:retryInstallJob`；`marketplace/uninstall` ← `plugins:uninstall`；`marketplace/updatePlugin` ← `plugins:update`
+- `plugins/checkUpdate` ← `plugins:checkUpdate`；`plugins/uninstallLocal` ← `plugins:uninstallLocal`
+
+规则与目录、记忆直连相同：只有 workbench 文档的端口能调用；参数只接受原有字段，字符串有长度上限、不能含 NUL；写入用文档的一次性许可，文档离开即撤销；Host 未提供该方法时走原 IPC，已协商后不再回退、不重发，未发出报"Plugin operation was not sent"，发出后断线报"delivery is unknown"。改了插件命令的写入，要等 Main 确认原生刷新后才回复，和原来 `callBusiness` 的行为一致；确认失败或超时（30 秒）会报错，提示重新加载插件。原 Main 处理器保留给旧版本。
+
+继续留在 Main（有 Main 独有职责）：
+
+- `plugins:previewLocal`、`plugins:installLocal`：本地预览审核绑定到文档，安装时核对审核结果。
+- `plugins:approval`、`hooks:*`、`mcp:*`：用户的批准、撤销决定。
+- `plugins:createAutomationFromTemplate`：创建定时任务。
+- `plugins:native`：原生插件进程。
+- 全部技能通道：GitHub 审核令牌在 Main 签发和消费；本地安装、更新会传入窗口给的目录或文件路径；每次写入后都要清 Main 进程里的技能缓存（Main 自己也读技能）。让窗口直连前，还需让 Host 在技能写入后通知 Main 清理缓存。
+
+测试：
+
+- `host/composition/workbench-plugin-library.test.ts`：真实 `DesktopHostServer` + 真实 `hostedMarketplace`/`hostedSkills`，worker 换成本地替身（不联网、不读真实配置）。覆盖 10 个方法、等待刷新确认、确认失败、写者报错、非法参数在预留许可前被拒、文档换代撤权且其他窗口不受影响、并发各等各的确认、关闭后拒绝。
+- `preload/desktop-host-client.test.ts` 新增一条：旧 Host 走 IPC、协商后走端口、写者错误原样返回、撤权和断线报"结果未知"、未发出报"未发送"、不经 IPC 重发。
+- 变异：去掉刷新等待、放宽确认消费、去掉标签，都会让测试失败。去掉 catch 里的当前性复核、去掉预留前的复核，测试仍通过：服务端回复时会按文档代次改判为撤权，`reserveDocumentCommit` 自己也会检查当前性，这两处是重复防线。
+
+限制：
+
+- `preload/index.ts` 新行沿用文件里记忆直连那几行的单行写法，没有按 prettier 折行，以免占用 2000 行预算；本次直连调整没有增加该文件的行数。
+- 没有在真实 Electron 里操作市场，未装机。
