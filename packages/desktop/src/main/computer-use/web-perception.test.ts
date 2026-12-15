@@ -75,7 +75,7 @@ describe("web perception", () => {
     ]);
     expect(view(rows, "same")).toHaveProperty(
       "selection_hint",
-      expect.stringContaining("invoke_menu"),
+      expect.stringContaining("element_token"),
     );
     expect(view(rows, "NASA")).not.toHaveProperty("selection_hint");
     expect(view(rows, "absent")).not.toHaveProperty("selection_hint");

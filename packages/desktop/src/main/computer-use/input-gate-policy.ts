@@ -414,7 +414,7 @@ const GUIDANCE: Record<InputRefusalReason, string> = {
   "chat-open":
     'The user is chatting with Mimi, so input that brings an app forward or moves the real pointer is paused. Do not retry it now. Background accessibility input (without delivery_mode:"foreground") is still allowed; otherwise wait and ask the user.',
   "user-active":
-    'The user is using the keyboard or mouse right now. Input that brings an app forward or moves the real pointer is refused so you do not take over their screen. Do not retry immediately. Prefer background accessibility input (without delivery_mode:"foreground"), or ask the user to let you take over.',
+    'The user kept using the keyboard or mouse while CodeShell waited for them to pause, so input that brings an app forward or moves the real pointer was refused. Prefer background accessibility input (without delivery_mode:"foreground"). Otherwise continue with steps that do not need it and retry this action once a little later, or ask the user to let you take over.',
   "session-cancelled": "The user cancelled this task. Do not send any further computer input.",
   "app-permission":
     "CodeShell could not authorize this operation for the target application. Stop and report this result.",

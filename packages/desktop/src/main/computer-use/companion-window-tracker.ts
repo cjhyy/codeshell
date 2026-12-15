@@ -3,6 +3,7 @@
  * which window is in front. Geometry and identities only, never titles.
  * Runs in the CUA proxy while input is flowing; idle otherwise. */
 import { createConnection } from "node:net";
+import type { InputGateState } from "./input-gate-policy.js";
 
 export interface TrackerRect {
   x: number;
@@ -376,6 +377,55 @@ export async function holdWhileUserInTarget(options: HoldOptions): Promise<boole
     await sleep(options.pollMs ?? 100);
     // A missing sample is not evidence the user switched windows.
     if ((await busy(300)) === false) {
+      released = true;
+      break;
+    }
+  }
+  options.notice({ kind: "released", ...where });
+  return released;
+}
+
+export interface ActiveHoldOptions {
+  /** Set when the call names a window; the notice then marks that window. */
+  target?: WindowTarget;
+  sessionIds: readonly string[];
+  gate():
+    | Pick<InputGateState, "userActive" | "holdAll" | "holdForeground" | "cancelledSessions">
+    | undefined;
+  limitMs: number;
+  pollMs?: number;
+  notice(notice: { kind: "held" | "released"; pid?: number; windowId?: number }): void;
+  sleep?(ms: number): Promise<void>;
+  now?(): number;
+}
+
+/** Foreground input waits while the user is typing or moving the mouse
+ * anywhere, rather than being refused at once: the gate's verdict clears after
+ * 2 s without input. Stop, cancel, an open chat or a lost gate end the wait
+ * at once; the gate then decides as usual. Resolves false only when `limitMs`
+ * ran out with the user still active. */
+export async function holdWhileUserActive(options: ActiveHoldOptions): Promise<boolean> {
+  const now = options.now ?? Date.now;
+  const sleep =
+    options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const busy = () => {
+    const gate = options.gate();
+    if (!gate?.userActive || gate.holdAll || gate.holdForeground) return false;
+    return !options.sessionIds.some((id) => gate.cancelledSessions.includes(id));
+  };
+  if (!busy()) return true;
+  const where = options.target
+    ? {
+        pid: options.target.pid,
+        ...(options.target.windowId ? { windowId: options.target.windowId } : {}),
+      }
+    : {};
+  options.notice({ kind: "held", ...where });
+  const deadline = now() + options.limitMs;
+  let released = false;
+  while (now() < deadline) {
+    await sleep(options.pollMs ?? 100);
+    if (!busy()) {
       released = true;
       break;
     }
