@@ -43,8 +43,23 @@ const account = {
   displayName: "测试账号",
   role: "member",
 };
+// Published `cloud.chat` parameters, as the account service offers them: the selected computer
+// opens over the account chat. A deployment without chat is covered by WebsiteEntry.test.tsx.
+const chatParams = {
+  streaming: true,
+  stop: true,
+  attachments: {
+    maxFiles: 4,
+    maxBytes: 512 * 1024,
+    maxTextBytes: 48 * 1024,
+    textTypes: ["text/plain", "text/markdown"],
+    imageTypes: ["image/png", "image/jpeg"],
+    imageProviders: ["openai", "openrouter"],
+  },
+};
 const features = {
   "cloud.projects": { version: 1, enabled: true, params: { cloudOrigin: origin } },
+  "cloud.chat": { version: 1, enabled: true, params: chatParams },
   "devices.directory": { version: 1, enabled: true },
   "relay.phone": { version: 1, enabled: true },
 };
@@ -173,10 +188,13 @@ try {
     page.on("pageerror", (error) => errors.push(error.message));
     const entry = `${origin}/app?target=choose&computer=${hostId}`;
     await page.goto(entry);
-    const connect = page.getByRole("button", { name: "使用指纹连接", exact: true });
-    await connect.waitFor();
-    assert.equal(await connect.isEnabled(), true);
+    // The computer is offered once, inside the modal; the page behind it never repeats it.
+    const connectButtons = page.getByRole("button", { name: "使用指纹连接", exact: true });
     const dialog = page.getByRole("dialog", { name: "我的电脑" });
+    const connect = dialog.getByRole("button", { name: "使用指纹连接", exact: true });
+    await connect.waitFor();
+    assert.equal(await connectButtons.count(), 1);
+    assert.equal(await connect.isEnabled(), true);
     assert.equal(await dialog.locator("select,textarea").count(), 0);
     await page.getByLabel("任务内容", { exact: true }).evaluate((el) => el.focus());
     assert.equal(
@@ -199,7 +217,7 @@ try {
       window.fixtureCancel = true;
     });
     await connect.click();
-    await page.getByRole("alert").filter({ hasText: "已取消或超时" }).waitFor();
+    await dialog.getByRole("alert").filter({ hasText: "已取消或超时" }).waitFor();
     assert.equal(
       calls.some((call) => call.path.endsWith("/client-access")),
       false,
@@ -217,13 +235,14 @@ try {
     checks.push(`passkey-retry-to-full-workbench-${width}`);
     state.online = false;
     await page.goto(entry);
-    await page.getByRole("alert").filter({ hasText: "暂时无法连接" }).waitFor();
-    assert.equal(await page.getByRole("button", { name: "使用指纹连接" }).isDisabled(), true);
+    await dialog.getByRole("alert").filter({ hasText: "暂时无法连接" }).waitFor();
+    assert.equal(await connect.isDisabled(), true);
+    assert.equal(await connectButtons.count(), 1);
     checks.push(`offline-no-fallback-${width}`);
     state.missing = true;
     await page.goto(entry);
-    await page.getByRole("alert").filter({ hasText: "找不到这台电脑" }).waitFor();
-    assert.equal(await page.getByRole("button", { name: "使用指纹连接" }).count(), 0);
+    await dialog.getByRole("alert").filter({ hasText: "找不到这台电脑" }).waitFor();
+    assert.equal(await connectButtons.count(), 0);
     checks.push(`missing-no-fallback-${width}`);
     await context.close();
     context = undefined;

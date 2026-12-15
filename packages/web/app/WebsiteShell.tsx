@@ -783,12 +783,16 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
           />
         </div>
       ) : !settings && !cloudSelected ? (
-        <WebsiteDestinations
-          key={identity}
-          accountControl={menu}
-          onCloud={() => selectDestination("cloud")}
-          requestedComputer={computerTarget}
-        />
+        // The open dialog below is this same picker; a second copy behind it would repeat its
+        // controls, alerts and directory requests.
+        computersOpen ? null : (
+          <WebsiteDestinations
+            key={identity}
+            accountControl={menu}
+            onCloud={() => selectDestination("cloud")}
+            requestedComputer={computerTarget}
+          />
+        )
       ) : cloudSession && cloudFeature.state === "ready" ? (
         <div
           hidden={settings && !publicWebsite}

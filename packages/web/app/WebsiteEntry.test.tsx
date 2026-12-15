@@ -521,6 +521,33 @@ test("without the cloud.chat capability the signed-in public workbench never ope
   expect(all(view.container).some((node) => node.tagName === "TEXTAREA")).toBe(false);
 });
 
+test("without the cloud.chat capability an opened computer picker is the only one on the page", async () => {
+  const computer = "11111111-1111-4111-8111-111111111111";
+  const view = await mount(
+    `https://codeshell.site/app?target=choose&computer=${computer}`,
+    "cloud",
+    {
+      role: "member",
+      chat: false,
+    },
+  );
+  const pickers = () =>
+    all(view.container).filter((node) => props(node)?.className === "website-destinations");
+  await waitForRender("computer dialog", () =>
+    all(view.container).some((node) => node.tagName === "DIALOG" && pickers().length > 0),
+  );
+  for (let i = 0; i < 5; i++)
+    await act(async () => {
+      await flushMicrotasks();
+    });
+  // The modal already offers the computer; a second copy behind it would repeat every control,
+  // alert and directory request for the same account.
+  expect(pickers()).toHaveLength(1);
+  const dialog = all(view.container).find((node) => node.tagName === "DIALOG");
+  expect(all(dialog)).toContain(pickers()[0]);
+  expect(view.calls).not.toContain("/api/v1/account/web/chat");
+});
+
 test("account chat streams the reply, stops the exact turn, and sends a text attachment with the retained draft", async () => {
   const dialog = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
   const posts: Array<{ path: string; body: any; accept: string | null }> = [];
