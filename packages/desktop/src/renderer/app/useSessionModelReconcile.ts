@@ -4,6 +4,20 @@ import { persistedWorkbenchModelKey } from "../../shared/external-runtime-models
 export const SESSION_MODEL_RESELECT = "";
 
 /**
+ * The model a Session hands to a Panel App binding. The reselect marker is
+ * renderer presentation state: it says the Session has no model on record, so
+ * the binding states none rather than the marker or a default the Session
+ * never ran on.
+ */
+export function panelBindingModelKey(
+  override: string | undefined,
+  fallback: string | null,
+): string | null {
+  if (override === SESSION_MODEL_RESELECT) return null;
+  return override ?? fallback;
+}
+
+/**
  * Model choices the Desktop user made in this renderer, per bucket. Such a
  * choice is a next-turn intent the disk cannot know yet, so opening the
  * Session must not replace it with the model its last run used.

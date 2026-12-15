@@ -17,6 +17,7 @@ import {
   type PermissionMode,
 } from "../chat/PermissionPill";
 import { quickChatTabKey, type QuickChatSessionRef } from "../quickChatSession";
+import { panelBindingModelKey } from "./useSessionModelReconcile";
 import type { TrackedProject } from "../projects";
 import type { ApprovalRequestEnvelope } from "../../preload/types";
 import type { TranscriptsMap } from "../transcriptsReducer";
@@ -315,7 +316,10 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
         onUpdateBrowserAnchor={isActivePanelBucket ? shared.updateAnchorComment : undefined}
         engineSessionId={panelEngineSessionId}
         busy={props.busyKeys.has(panelBucket)}
-        modelKey={props.modelOverrides[panelBucket] ?? props.defaultSessionModelKey}
+        modelKey={panelBindingModelKey(
+          props.modelOverrides[panelBucket],
+          props.defaultSessionModelKey,
+        )}
         permissionMode={panelPermission.permissionMode}
         planMode={panelPermission.planMode}
         hasGoal={panelHasGoal}
