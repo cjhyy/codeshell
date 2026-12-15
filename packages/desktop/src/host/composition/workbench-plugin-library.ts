@@ -74,7 +74,10 @@ export function workbenchPluginLibrary(
   reserve: (context: HostRequestContext) => { permit: Int32Array; release(): void },
   refreshTimeoutMs = 30_000,
 ) {
+  // A refresh result stays here until the call that owns it has read it: Main
+  // can answer, or the budget can run out, before the writer itself returns.
   const refreshes = new Map<string, { done: Promise<boolean>; finish(ok: boolean): void }>();
+  const live = new Set<string>();
   let closed = false;
   function method<K extends WorkbenchPluginEdit>(name: K): [K, DesktopHostMethod] {
     return [
@@ -86,6 +89,7 @@ export function workbenchPluginLibrary(
           context.assertCurrent();
           const lease = reserve(context);
           const requestId = REFRESH_PREFIX + randomUUID();
+          live.add(requestId);
           try {
             let value: WorkbenchPluginEdits[K]["result"];
             try {
@@ -111,7 +115,9 @@ export function workbenchPluginLibrary(
               });
             return value ?? null;
           } finally {
+            live.delete(requestId);
             refreshes.get(requestId)?.finish(false);
+            refreshes.delete(requestId);
             lease.release();
           }
         },
@@ -122,21 +128,22 @@ export function workbenchPluginLibrary(
     methods: workbenchPluginEditNames.map((name) => method(name)),
     /** Called when a writer changed plugin commands for this request id. */
     changed(requestId: string) {
-      if (!requestId.startsWith(REFRESH_PREFIX) || refreshes.has(requestId)) return;
+      // A notice for a call that already answered has nobody left to wait.
+      if (!live.has(requestId) || refreshes.has(requestId)) return;
       let finish!: (ok: boolean) => void;
       const done = new Promise<boolean>((resolve) => {
         const timer = setTimeout(() => finish(false), refreshTimeoutMs);
         timer.unref?.();
+        // The first result wins: a repeated acknowledgement cannot change it.
         finish = (ok) => {
           clearTimeout(timer);
-          refreshes.delete(requestId);
           resolve(ok);
         };
       });
       refreshes.set(requestId, { done, finish });
       if (closed) finish(false);
     },
-    /** Consumes only Main's acknowledgement for one of these requests. */
+    /** Consumes only Main's acknowledgements for calls still being answered. */
     receive(frame: unknown): boolean {
       const ack = frame as { type?: unknown; requestId?: unknown; ok?: unknown } | null;
       if (ack?.type !== "settings-refreshed" || typeof ack.requestId !== "string") return false;
