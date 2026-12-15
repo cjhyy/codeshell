@@ -73,6 +73,8 @@ import { resolveAttachmentSessionId } from "./attachmentSession";
 import { buildPathAttachment, sha256FromDataUrl, type ImageAttachment } from "./chat/attachments";
 import { findAskUserOrigin, findOwnedAskUserOrigin } from "./streamRouting";
 import { approvalKey, waitingForYouCount } from "./approvals/approvalRecords";
+import { useNowAtDeadlines } from "./approvals/useNowAtDeadlines";
+import { usePendingNotices } from "./app/usePendingNotices";
 import type { PendingQuestion } from "./app/questionCards";
 import { statusForBucket, type SessionStatus } from "./sessionStatus";
 import type { AgentPanelHostRequest, AgentPanelHostResponse } from "../shared/agent-panels";
@@ -256,9 +258,13 @@ function App() {
   const [approval, setApproval] = useState<ApprovalState>(null);
   const [approvalQueue, setApprovalQueue] = useState<ApprovalRequestEnvelope[]>([]);
   const [pendingQuestions, setPendingQuestions] = useState<PendingQuestion[]>([]);
-  const waitingForYou = useMemo(
-    () => waitingForYouCount(approvalQueue, pendingQuestions),
-    [approvalQueue, pendingQuestions],
+  const waitingNow = useNowAtDeadlines(approvalQueue, pendingQuestions);
+  const pendingNotices = usePendingNotices();
+  const waitingForYou = waitingForYouCount(
+    approvalQueue,
+    pendingQuestions,
+    waitingNow,
+    pendingNotices.keys,
   );
   const [lifecycle, setLifecycle] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -2866,6 +2872,9 @@ function App() {
                   <ApprovalsView
                     queue={approvalQueue}
                     questions={pendingQuestions}
+                    takeovers={pendingNotices.takeovers}
+                    panelConfirmations={pendingNotices.panelConfirmations}
+                    onRevealPanelConfirmation={pendingNotices.revealPanelConfirmation}
                     sessionIndices={sessionIndices}
                     projects={projects}
                     onDecide={decideEnvelope}

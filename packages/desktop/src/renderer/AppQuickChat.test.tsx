@@ -352,6 +352,9 @@ let activeQuickChatClaims = new Map<string, string>();
 let cancelCalls: Array<string | undefined> = [];
 let approveCalls: unknown[][] = [];
 let badgeCounts: number[] = [];
+let waitingTakeovers: unknown[] = [];
+let waitingPanels: unknown[] = [];
+let takeoversChanged: (() => void) | null = null;
 let forkSessionCalls: Array<Record<string, unknown>> = [];
 let getSessionTranscriptCalls: string[] = [];
 let runCalls: Array<{ prompt: string; opts: Record<string, unknown> }> = [];
@@ -670,6 +673,17 @@ function installCodeshellStub(
     setBadgeCount: async (count: number) => {
       badgeCounts.push(count);
     },
+    pendingNotices: {
+      browserTakeovers: async () => waitingTakeovers,
+      panelConfirmations: async () => waitingPanels,
+      revealPanelConfirmation: async () => true,
+      onChanged: (listener: () => void) => {
+        takeoversChanged = listener;
+        return () => {
+          if (takeoversChanged === listener) takeoversChanged = null;
+        };
+      },
+    },
     notify: async () => undefined,
     compactSession: async () => undefined,
   };
@@ -849,6 +863,9 @@ afterEach(async () => {
   cancelCalls = [];
   approveCalls = [];
   badgeCounts = [];
+  waitingTakeovers = [];
+  waitingPanels = [];
+  takeoversChanged = null;
   forkSessionCalls = [];
   getSessionTranscriptCalls = [];
   runCalls = [];
@@ -2335,6 +2352,48 @@ describe("App quick-chat integration", () => {
     await flushApp();
     // Session B's question with the same id still waits; only A's left.
     expect(badgeCounts.at(-1)).toBe(2);
+  });
+
+  test("the Dock badge counts a waiting handoff and Panel confirmation, and drops them when Main says they ended", async () => {
+    waitingTakeovers = [
+      { sessionId: "engine-a", id: "11111111-1111-4111-8111-111111111111", reason: "login" },
+    ];
+    waitingPanels = [
+      { id: "11111111-1111-4111-8111-111111111111", kind: "open-link", appTitle: "Docs" },
+    ];
+    await mountApp({ withNormalSession: true, panelTabs: [] });
+    await act(async () => {
+      emitApproval(approvalEnvelope("engine-a", "tool", "Bash"));
+      await flushMicrotasks();
+    });
+    await flushApp();
+    // The same id as a handoff and as a Panel confirmation is two requests.
+    expect(badgeCounts.at(-1)).toBe(3);
+    waitingTakeovers = [];
+    waitingPanels = [];
+    await act(async () => {
+      takeoversChanged?.();
+      await flushMicrotasks();
+    });
+    await flushApp();
+    expect(badgeCounts.at(-1)).toBe(1);
+  });
+
+  test("the Dock badge drops a request at its deadline without another event", async () => {
+    await mountApp({ withNormalSession: true, panelTabs: [] });
+    await act(async () => {
+      emitApproval({ ...approvalEnvelope("engine-a", "soon", "Bash"), expiresAt: Date.now() + 40 });
+      emitApproval(approvalEnvelope("engine-a", "kept", "Bash"));
+      emitApproval({
+        ...approvalEnvelope("engine-a", "ask-soon", "__ask_user__"),
+        expiresAt: Date.now() + 40,
+      });
+      await flushMicrotasks();
+    });
+    await flushApp();
+    expect(badgeCounts.at(-1)).toBe(3);
+    await flushApp(100);
+    expect(badgeCounts.at(-1)).toBe(1);
   });
 
   test("the sidebar marks the session an approval was routed to, not the one shown now", async () => {

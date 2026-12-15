@@ -1,6 +1,10 @@
 import { readBrowserActivity } from "./browser-runtime/activity.js";
 import { BrowserWindow, ipcMain } from "electron";
 import { browserTakeovers } from "./browser-runtime/takeover.js";
+import {
+  announceTakeoverChanges,
+  pendingTakeoversFor,
+} from "./browser-runtime/pending-takeovers.js";
 import { AgentBridge } from "./agent-bridge.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import { migrateCredentialStore } from "./credential-migration.js";
@@ -211,6 +215,17 @@ export function registerBrowserSessionIpc(deps: BrowserSessionIpcDeps) {
       return browserTakeovers.present(access.sessionId, id, action, () => access.assertCurrent());
     },
   );
+
+  // The approvals page lists waiting handoffs read-only. Each window gets only
+  // sessions it may already present; returning or cancelling stays on the card.
+  ipcMain.handle("browser-runtime:pending-takeovers", (event) =>
+    pendingTakeoversFor(browserTakeovers, (sessionId) => {
+      if (deletingBrowserSessions.has(sessionId)) return false;
+      rendererBrowserSessionAccess.assertAccess(sessionId, event.sender.id);
+      return true;
+    }),
+  );
+  announceTakeoverChanges(browserTakeovers, () => mainWindows);
 
   ipcMain.handle("browser-runtime:handoff-status", async (event, rawSessionId: unknown) => {
     const { sessionId } = await prepareRendererBrowserSession(event, rawSessionId);

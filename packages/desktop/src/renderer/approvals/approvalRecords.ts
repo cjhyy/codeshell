@@ -35,17 +35,42 @@ export function actionableApprovals(
 }
 
 /**
- * How many requests wait for a person: each approval this page can act on and
- * each live question, once per identity. The navigation and the Dock badge
- * show this one number.
+ * How many requests wait for a person at `now`: each approval this page can
+ * still act on, each live question and each other waiting request (a browser
+ * handoff, a Panel confirmation), once per identity. Past its deadline a
+ * request is no longer counted, even while it is still listed. The approvals
+ * page, the navigation and the Dock badge show this one number.
  */
 export function waitingForYouCount(
   queue: readonly ApprovalRequestEnvelope[],
-  questions: readonly { key: string }[],
+  questions: readonly { key: string; expiresAt?: number }[],
+  now: number,
+  others: readonly string[] = [],
 ): number {
-  const keys = new Set(actionableApprovals(queue).map(approvalKey));
-  for (const question of questions) keys.add(question.key);
+  const keys = new Set(
+    actionableApprovals(queue)
+      .filter((envelope) => !approvalExpired(envelope, now))
+      .map(approvalKey),
+  );
+  for (const question of questions)
+    if (question.expiresAt === undefined || question.expiresAt > now) keys.add(question.key);
+  for (const key of others) keys.add(key);
   return keys.size;
+}
+
+/** The next deadline after `now` among these requests, if any. */
+export function nextWaitingDeadline(
+  queue: readonly ApprovalRequestEnvelope[],
+  questions: readonly { expiresAt?: number }[],
+  now: number,
+): number | undefined {
+  const next = Math.min(
+    ...[
+      ...queue.map((envelope) => envelope.expiresAt),
+      ...questions.map((q) => q.expiresAt),
+    ].filter((at): at is number => at !== undefined && at > now),
+  );
+  return Number.isFinite(next) ? next : undefined;
 }
 
 /** Past the deadline its runtime supplied: a decision would no longer be heard. */

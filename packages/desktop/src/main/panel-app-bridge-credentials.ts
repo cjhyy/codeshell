@@ -174,18 +174,31 @@ export async function panelRestoreCookieCredential(
   const host = cookieCredentialHost(bridge, binding);
   const owner = BrowserWindow.fromId(binding.ownerWindowId);
   if (!owner || owner.isDestroyed()) throw new Error("owner window is unavailable");
-  const decision = await dialog.showMessageBox(owner, {
-    type: "question",
-    buttons: ["Restore login", "Cancel"],
-    defaultId: 1,
-    cancelId: 1,
-    title: binding.resource.descriptor.title,
-    message: `Restore the saved login for ${providerLabel || "this channel"}?`,
-    detail:
-      "CodeShell will inject the selected Cookie credential into this task's browser. The Panel App cannot read the Cookie value.",
-    noLink: true,
-  });
-  if (decision.response !== 0) return { restored: false, cancelled: true };
+  const approved = await bridge.confirmations.ask(
+    {
+      ownerWindowId: binding.ownerWindowId,
+      guestId: binding.guest.id,
+      kind: "restore-login",
+      appTitle: binding.resource.descriptor.title,
+      sessionId: binding.context?.sessionId || undefined,
+    },
+    async (signal) =>
+      (
+        await dialog.showMessageBox(owner, {
+          type: "question",
+          buttons: ["Restore login", "Cancel"],
+          defaultId: 1,
+          cancelId: 1,
+          title: binding.resource.descriptor.title,
+          message: `Restore the saved login for ${providerLabel || "this channel"}?`,
+          detail:
+            "CodeShell will inject the selected Cookie credential into this task's browser. The Panel App cannot read the Cookie value.",
+          noLink: true,
+          signal,
+        })
+      ).response === 0,
+  );
+  if (!approved) return { restored: false, cancelled: true };
   const result = await host.restore({
     credentialId,
     cwd: binding.cwd,
@@ -293,18 +306,31 @@ export async function panelAuthorizeCookieCredentialForProcess(
   if (account.autoUseByAI !== true) {
     const window = BrowserWindow.fromId(binding.ownerWindowId);
     if (!window || window.isDestroyed()) throw new Error("owner window is unavailable");
-    const decision = await dialog.showMessageBox(window, {
-      type: "question",
-      buttons: ["Use saved login", "Cancel"],
-      defaultId: 1,
-      cancelId: 1,
-      title: binding.resource.descriptor.title,
-      message: `Use “${account.label}” with ${executable}?`,
-      detail:
-        "CodeShell will create a temporary owner-only Cookie file and pass it directly to the selected local program. The Panel App receives only an opaque handle, never the Cookie contents or file path. The file is removed when the Panel closes.",
-      noLink: true,
-    });
-    if (decision.response !== 0) return { authorized: false, cancelled: true };
+    const approved = await bridge.confirmations.ask(
+      {
+        ownerWindowId: binding.ownerWindowId,
+        guestId: binding.guest.id,
+        kind: "saved-login",
+        appTitle: binding.resource.descriptor.title,
+        sessionId: binding.context?.sessionId || undefined,
+      },
+      async (signal) =>
+        (
+          await dialog.showMessageBox(window, {
+            type: "question",
+            buttons: ["Use saved login", "Cancel"],
+            defaultId: 1,
+            cancelId: 1,
+            title: binding.resource.descriptor.title,
+            message: `Use “${account.label}” with ${executable}?`,
+            detail:
+              "CodeShell will create a temporary owner-only Cookie file and pass it directly to the selected local program. The Panel App receives only an opaque handle, never the Cookie contents or file path. The file is removed when the Panel closes.",
+            noLink: true,
+            signal,
+          })
+        ).response === 0,
+    );
+    if (!approved) return { authorized: false, cancelled: true };
   }
 
   assertCurrent();

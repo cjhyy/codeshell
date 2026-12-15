@@ -231,6 +231,7 @@ function fixture(permissions = ["context.workspace", "context.session"]) {
   bridge.processService = { revokeGuest() {} };
   bridge.agentTaskService = { rebind() {} };
   bridge.modelTraces = { cancelOwner() {} };
+  bridge.confirmations = { cancelGuest() {} };
   bridge.agentTaskOwner = () => ({ projectPath: "/project" });
   bridge.workspaceWriteQueues = new Map();
   bridge.options = {

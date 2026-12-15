@@ -67,6 +67,7 @@ import type {
 } from "@cjhyy/code-shell-capability-coding/orchestration";
 import type { TaskInboxApi } from "./task-inbox-api";
 import type { QuotaApi } from "./quota-api";
+import type { PendingNoticesApi } from "./pending-notices-api";
 import type {
   AutomationPermissionLevel,
   AutomationSummary,
@@ -2669,6 +2670,9 @@ export interface CodeshellApi
 
   /** Local provider discovery and explicit, provider-specific quota queries. */
   quota: QuotaApi;
+
+  /** Read-only lists of requests handled where they live (browser handoffs, Panel confirmations). */
+  pendingNotices?: PendingNoticesApi;
 }
 
 export interface MobileProjectMeta {

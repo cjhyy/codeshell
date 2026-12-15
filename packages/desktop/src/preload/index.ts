@@ -68,6 +68,7 @@ import { createSessionTranscriptApi } from "./session-transcript-api";
 import { createBackgroundWorkApi, type BackgroundJobProgress } from "./background-work-api";
 import { createModelTraceApi } from "./model-trace-api";
 import { createQuotaApi } from "./quota-api";
+import { createPendingNoticesApi } from "./pending-notices-api";
 import { createProfilePluginExportApi } from "./profile-plugin-export-api";
 import { createProfileMemoryPromotionApi } from "./profile-memory-promotion-api";
 import { createPetApi } from "./pet-api";
@@ -1942,6 +1943,7 @@ contextBridge.exposeInMainWorld("codeshell", {
 
   // ── Provider discovery and subscription quota ──
   quota: createQuotaApi(ipcRenderer),
+  pendingNotices: createPendingNoticesApi(ipcRenderer),
 } satisfies CodeshellApi);
 
 // Only the registered main workbench windows receive this private request. Return tab kinds, never tab contents.

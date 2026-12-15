@@ -16,6 +16,7 @@ export function PendingNoticeRow({
   detail,
   note,
   status,
+  action,
 }: {
   kind: string;
   session: ApprovalLogSessionView | undefined;
@@ -25,6 +26,8 @@ export function PendingNoticeRow({
   note: string;
   /** e.g. the time left before it expires. */
   status?: string;
+  /** A way to reach where it is handled; never a decision of its own. */
+  action?: React.ReactNode;
 }) {
   return (
     <div className="min-w-0 space-y-1.5">
@@ -43,6 +46,7 @@ export function PendingNoticeRow({
           <span>{note}</span>
           {status && <span className="tabular-nums">· {status}</span>}
         </p>
+        {action && <div className="mt-2">{action}</div>}
       </div>
     </div>
   );

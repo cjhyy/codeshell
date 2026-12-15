@@ -1,4 +1,59 @@
 import { mock } from "bun:test";
+import { EventEmitter } from "node:events";
+
+/**
+ * The smallest BrowserWindow the Panel bridge uses: window events with real
+ * listener removal, visibility, focus and minimize state, and a webContents
+ * that records what Main sends it. `close()` behaves like Electron: the
+ * window is destroyed, then "closed" is emitted once.
+ */
+export class MockOwnerWindow extends EventEmitter {
+  readonly id = 10;
+  destroyed = false;
+  focused = true;
+  visible = true;
+  minimized = false;
+  readonly calls: string[] = [];
+  readonly webContents = {
+    id: 1,
+    sent: [] as unknown[][],
+    isDestroyed: () => this.destroyed,
+    send: (...args: unknown[]) => {
+      if (this.destroyed) throw new Error("Object has been destroyed");
+      this.webContents.sent.push(args);
+    },
+  };
+  isDestroyed(): boolean {
+    return this.destroyed;
+  }
+  isFocused(): boolean {
+    return !this.destroyed && this.focused;
+  }
+  isVisible(): boolean {
+    return !this.destroyed && this.visible;
+  }
+  isMinimized(): boolean {
+    return !this.destroyed && this.minimized;
+  }
+  show(): void {
+    this.calls.push("show");
+    this.visible = true;
+  }
+  restore(): void {
+    this.calls.push("restore");
+    this.minimized = false;
+  }
+  focus(): void {
+    this.calls.push("focus");
+    this.focused = true;
+  }
+  close(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.emit("closed");
+    this.removeAllListeners();
+  }
+}
 
 export const panelAppElectronMock = {
   privilegedSchemeRegistrations: [] as Array<
@@ -23,7 +78,7 @@ export const panelAppElectronMock = {
   ipcHandlers: new Map<string, (event: { sender: any }, ...args: any[]) => unknown>(),
   ipcListeners: new Map<string, (event: { sender: any }, ...args: any[]) => void>(),
   trustedSender: { id: 1 },
-  ownerWindow: { id: 10, isDestroyed: () => false, webContents: { id: 1 } },
+  ownerWindow: new MockOwnerWindow(),
   userDataPath: "/tmp/codeshell-panel-app-test",
   dialogResponse: 1,
   openDialogResult: { canceled: true, filePaths: [] as string[] },
@@ -42,7 +97,14 @@ export function installPanelAppElectronMock(): void {
       fromId: () => panelAppElectronMock.ownerWindow,
     },
     dialog: {
-      showMessageBox: async () => ({ response: panelAppElectronMock.dialogResponse }),
+      // Like Electron, an aborted signal closes the box as if Cancel was chosen.
+      showMessageBox: async (
+        _window: unknown,
+        options?: { signal?: AbortSignal; cancelId?: number },
+      ) =>
+        options?.signal?.aborted
+          ? { response: options.cancelId ?? 1 }
+          : { response: panelAppElectronMock.dialogResponse },
       showOpenDialog: async () => panelAppElectronMock.openDialogResult,
     },
     ipcMain: {
@@ -91,4 +153,15 @@ export function installPanelAppElectronMock(): void {
       },
     },
   }));
+}
+
+/**
+ * After each test: the owner window must hold no listener a finished request
+ * left behind. Then start the next test with a fresh window in front.
+ */
+export function resetPanelAppOwnerWindow(): number {
+  const leaked = panelAppElectronMock.ownerWindow.listenerCount("closed");
+  panelAppElectronMock.ownerWindow.removeAllListeners();
+  panelAppElectronMock.ownerWindow = new MockOwnerWindow();
+  return leaked;
 }

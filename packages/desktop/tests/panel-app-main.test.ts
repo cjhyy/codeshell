@@ -30,7 +30,11 @@ import { tmpdir } from "node:os";
 import { Readable } from "node:stream";
 import { panelExecutionGate } from "@cjhyy/code-shell-server/panels";
 import { PANEL_APP_API_VERSION } from "../src/shared/panel-apps.js";
-import { installPanelAppElectronMock, panelAppElectronMock } from "./panel-app-electron-mock.js";
+import {
+  installPanelAppElectronMock,
+  panelAppElectronMock,
+  resetPanelAppOwnerWindow,
+} from "./panel-app-electron-mock.js";
 import { registerAgentToolScopeScenarios } from "./panel-app-agent-tool-scope.scenarios.js";
 
 let api: typeof import("../src/main/panel-app-protocol.js");
@@ -632,6 +636,8 @@ async function resolveTestExternalRuntimeAuthority(sessionId: string, workspaceH
 
 describeIsolated("PanelAppBridge", () => {
   afterEach(() => {
+    // A settled confirmation removes its window listener; none may outlive a test.
+    expect(resetPanelAppOwnerWindow()).toBe(0);
     panelAppElectronMock.ipcHandlers.clear();
     panelAppElectronMock.ipcListeners.clear();
     panelAppElectronMock.openDialogResult = { canceled: true, filePaths: [] };
