@@ -22,6 +22,13 @@ export const DesktopHostErrors = {
   reconnecting: -32011,
 } as const;
 export const DESKTOP_HOST_REQUEST_LIMIT_MESSAGE = "Too many pending Desktop Host requests";
+/**
+ * Carried in `error.data.delivery` of a failed `agent/*` command (not session v2
+ * input, which has receipts). `not_sent`: no
+ * effect can have started. `unknown`: the command may already have taken
+ * effect, so check the session before trying again; never resend blindly.
+ */
+export type DesktopHostDelivery = "not_sent" | "unknown";
 
 export interface DesktopHostIdentity {
   webContentsId: number;

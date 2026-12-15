@@ -232,6 +232,11 @@ export interface HostRequestContext {
   release?(): void;
   /** Call again after each await, immediately before any effect. */
   assertCurrent(): void;
+  /**
+   * Agent commands only: call immediately before the first step that can take
+   * effect. A failure after this is reported as delivery unknown.
+   */
+  markSent?(): void;
 }
 
 /** This object belongs to one transferred port, never to a renderer request. */

@@ -967,14 +967,17 @@ parent.on("message", ({ data, ports }) => {
         ...workspaceReads((options) => catalog.list(options), reportGitRoot),
         businessRead("catalog/load", noBusinessArguments, catalogFiles["catalog/load"]),
         ...ingressMethods(
-          async (req, current, beforeDispatch) => {
+          async (req, current, beforeDispatch, sent) => {
             const connection = runtimeControl;
             const check = () => {
               beforeDispatch?.();
               current();
               if (connection !== runtimeControl) throw Error("Goal owner changed");
             };
-            const reply = await connection?.goal(req, req.identity.webContentsId, check);
+            // goal() declines synchronously; once it takes the call it may act.
+            const goal = connection?.goal(req, req.identity.webContentsId, check);
+            if (goal !== undefined) sent();
+            const reply = await goal;
             if (reply) {
               check();
               if (!isRpcResponse(reply)) throw Error("Invalid external Goal reply");
@@ -982,7 +985,7 @@ parent.on("message", ({ data, ports }) => {
               return reply.result;
             }
             if (!worker) throw new Error("Desktop worker is unavailable");
-            return worker.rendererCommand(req, current, beforeDispatch);
+            return worker.rendererCommand(req, current, beforeDispatch, sent);
           },
           async (id) => {
             if (await hostSessionVisible((options) => catalog.list(options), id))

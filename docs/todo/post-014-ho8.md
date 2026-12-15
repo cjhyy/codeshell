@@ -1,0 +1,102 @@
+# HO-8 分域方案（0.14 之后，2026-12-15）
+
+来源：`roadmap-0.12.0-20261203.md` HO-8，以及 `desktop-0.12-completion-plan-20261202.md` 第 2 章（"窗口直连 Host""断线后的命令状态""交互 worker 管理"）和 3.5 节。本文只记与源码核对后的差异和本批范围。
+
+## 一、agent 命令准入（本批核查，不改）
+
+直连的 16 个命令见 `shared/desktop-agent-methods.ts`。窗口端口进入 Host 后由 `ingress-methods.ts` 校验参数和会话范围，再用端口的文档授权和 `HostSessionAuthority`（Main 只在授权变化时推送 owner、deleting、stream view）建立请求上下文。之后每次 await、每次派发前都会调用 `assertCurrent()`。
+
+| 命令 | 准入位置 | 为什么 |
+| --- | --- | --- |
+| approve、approvalKeepWaiting、steer、unsteer、backgroundShells、configure、query | Host 本地（`host-worker.ts` 的 `local` 分支，前提是 worker 可发送） | 只作用于 worker，Host 授权快照已足够 |
+| run、cancel、closeSession、forkSession、goalGet/Update/Clear/Extend/Delete | Host 授权后，再经 Main `renderer-prepare`（`main-renderer-ingress.ts`） | Main 持有的是实时原生事实和副作用，不是授权判断：停止信号与 Goal 续跑撤销、浏览器和电脑操控的运行控制、Quick Chat 认领与 fork、配置更新闸门、根目录迁移占用、外部运行时 Goal（Main 状态）、项目/信任元数据、面板 owner 认领、无 worker 时的回退回复 |
+
+结论：16 个命令的授权判断都已由 Host 快照完成。Main 往返里没有多余的授权转发，保留的都是只有 Main 才有的事实。本批不改准入，以上表格作为销账证据。worker 不可用时，`query`/`configure` 等会退回 Main 路径，由 Main 负责拉起 worker，这是有意保留的。
+
+## 二、断线两态（本批实现）
+
+现状缺陷：
+
+- Host 在撤权（换 owner、删会话、文档变更）或端口断开时，对所有在途请求一律回复 -32010 "authority was revoked"。agent 命令即使已经发给 Main 准入或 worker，也和"未发送"无法区分。`agent/run` 在整轮期间都处于在途状态，影响最大。
+- preload 对在途 agent 命令断线时统一报 "connection closed"，超时统一报 "timed out"（-32011），两种情况都分不出是否已送达。
+
+做法：
+
+1. Host `server.ts`：agent 命令（`admission === true`）的在途记录增加"是否已发出"标记。`ingress-methods.ts` → `utility.ts` → `host-worker.ts` 在首次可能产生效果的位置之前置位：`renderer-prepare` 发给 Main 前、本地命令 `core.request` 前、外部 Goal 调用前。撤权、断开、异常回复都带 `data.delivery`：未置位为 `not_sent`，已置位为 `unknown`。错误码不变。worker 的"请求结束：exited/timeout"同样标为 `unknown`。worker 自己返回的错误是确定结果，不加标记。
+2. preload `desktop-host-client.ts` 的 `agentCommand`：
+   - Host 不可用、post 抛错：报"未发送"。
+   - post 之后断线或超时：报"结果未知"。
+   - Host 回复中的 `data.delivery` 原样传给调用方，错误文本里写明状态。旧 Host 回复不带标记时按"结果未知"处理。
+   - 任何情况都不自动重送。
+3. 只对 16 个 `agent/*` 命令生效。session v2 的 `submitInput`/`getInputReceipt` 同样标了 `admission: true`，但它们有自己的回执，回复保持不变（有测试固定）。
+4. 不改：V2 `submitInput` 的去重和回执、Stop、Goal deadline、审批、外部 worker、其他方法的错误语义。也不改 `preload/index.ts`、`types.d.ts` 和渲染层。渲染层目前只显示错误文本；要做"正在核对结果"的界面，需要另外在渲染层读取会话状态，不在本批范围内。
+
+## 三、技能、插件、Mimi（只核查，本批不改）
+
+仍是"窗口 → Main"的入口（`ipcMain.handle/on`），按文件列出：
+
+- 技能：`main/skills-mcp-ipc.ts`，`skills:inspectGithub`、`skills:installFromGithub`、`skills:installLocal`、`skills:update`、`skills:uninstall`。这些入口经 `callBusiness` 进入 Host，由 `host/composition/skill-worker.ts` 执行检查和写入。市场和 Profile 库的读取已在 Host（`utility.ts` 的 `marketplace.reads`、`profileLibrary.reads`）。
+- 插件：
+  - `main/plugin-library-ipc.ts` 共 17 个：`plugins:{uninstall,uninstallLocal,update,checkUpdate,install,retryInstallJob,previewLocal,installLocal,approval}`、`marketplace:{add,addRecommended,remove,refresh}`、`hooks:{approvePlugin,revokePlugin}`、`mcp:{approvePlugin,revokePlugin}`。
+  - `main/native-plugins-ipc.ts`：`plugins:native`。
+  - `main/plugin-library-ipc.ts` 将安装、卸载、市场变更和授权转给 Host。`main/desktop-host/utility.ts` 组装 `hostedMarketplace`，`host/composition/marketplace-worker.ts` 执行写入。`plugins:native` 通过运行中的 agent worker 查询状态、日志或请求重启。保留 Main 的原生交互和审核职责，后续单独核对哪些转发可以改成窗口直连。
+  - RC 联查覆盖技能审核、安装更新服务、市场、插件命令、本地审核、preload 契约和主进程构建，8 个测试文件 46 项通过。入口到 worker 的归属由源码核对，未在真实设备安装插件。
+- Mimi 和宠物：
+  - `main/pet/pet-ipc.ts` 共 26 个 `PET_*_CHANNEL`：快照、工作记忆、派发、注意力、收件箱、长任务、记忆增删改、摘要、跟进、聊天读取、日志、分段、偏好、归档。
+  - `main/pet/pet-notice-ipc.ts` 4 个。
+  - `main/pet/mimi-presence-ipc.ts` 6 个。
+  - `main/shell/mimi-presence.ts` 5 个。
+  - `main/computer-use/mimi-companion-host.ts` 14 个。
+  - Main 侧通过 `desktop-host/mimi-*-client.ts` 转发到 Host。其中窗口位置、显示、伙伴窗口属于原生 UI，应留在 Main；数据读写类适合迁到直连端口。
+
+后续每个域单独一批：先迁读，再迁写；写入沿用目录编辑的一次性许可，以及"未发送/结果未知"两态。
+
+## 四、本批结果
+
+提交：
+
+- `ccd590524307ceae26e1afe90ad654804a357f89`：Host 侧标记与回复。
+- `8cf4a5009381dfde8b5f480e96fa3b75b3f37689`：preload 侧两态。
+
+测试（新增 7 项）：
+
+- `ingress-methods.test.ts` 新增 3 项，用真实 `DesktopHostServer` 和 `ingressMethods`，只替换派发函数：
+  - 同一会话里，一个命令未发出、一个已发出时撤权，回复分别为 `not_sent`/`unknown`。
+  - 另一个会话的命令不受影响，照常拿到结果；已撤权请求的迟到结果不会产生第二条回复。
+  - 文档重载替换旧端口时，`unknown` 与 `not_sent` 同样区分。
+  - 派发前失败报 `not_sent`，派发后失败报 `unknown`，worker 的确定错误原样返回。
+  - 非命令读取和 session v2 input 的撤权回复与原来逐字相同。
+- `host-worker.test.ts` 新增 2 项，用真实 worker 子进程：
+  - 派发前检查失败时不置位；本地命令在写入 worker 时置位。
+  - worker 崩溃报 `unknown`。
+  - 走 Main 准入的命令在 Main 收到之前已置位；Main 的拒绝原样返回。
+- `desktop-host-client.test.ts` 新增 2 项：
+  - Host 回复带 `not_sent`、旧 Host 不带标记、post 后超时、post 后断线、断线后再次调用，五种情况各自报告对应状态。
+  - post 抛错报"未发送"。
+  - 整个过程没有重送，也没有降级到 IPC。
+
+首败与变异：
+
+- Host 两项新测在 HEAD 上为红：没有可置位的标记，无从区分。preload 两项新测在 HEAD 上也为红：旧错误文本不含状态。
+- 4 处变异（标记永不置位、去掉 worker 写入前置位、去掉 Main 准入前置位、preload 不记录 post 成功），相应测试都变红，改完即还原。
+- 审查时发现 session v2 input 也带 `admission: true`，第一版会把它的撤权误报成 `not_sent`。已改为只对 `agent/*` 生效；回退到旧条件时，新增的固定测试变红。
+
+回归：
+
+- `main/desktop-host`、`preload` 下全部 43 个测试文件，加 session v2、acp-host-execution、codex-room-launch，共 45 个文件 234 过、1 跳过（Windows 专用，原有）。
+- agent-bridge.nochild 等 3 个文件 44 过。
+- `tests/session-v2-read.test.ts` 24 过。
+- architecture-budgets 通过，`lint:test-shards` 覆盖 2,974 个文件。
+
+静态检查：
+
+- Desktop typecheck 通过。
+- 3 个测试文件用私有 tsconfig 检查，新增部分 0 错；其余报错都在原有代码行。
+- 改动文件 eslint 0 错，`git diff --check` 通过。
+- 测试文件只格式化了新增段落，各文件格式差异行数与 HEAD 相同。
+
+限制：
+
+- 渲染层只显示错误文本，还没有"正在核对结果"的界面，也不会自动读取会话状态来核对。错误对象上的 `data.delivery` 经过 contextBridge 可能丢失，状态以文本为准。
+- 进入 Main 准入就算已发出：即使 worker 命令最终没发出，Main 也可能已经执行了停止信号等副作用，所以报"结果未知"。这是有意偏保守。
+- 没有在真实 Electron 窗口里断线复现，未装机。

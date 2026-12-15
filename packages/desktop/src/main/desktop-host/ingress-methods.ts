@@ -62,6 +62,8 @@ export function ingressMethods(
     request: WorkbenchRequest,
     current: () => void,
     beforeDispatch: () => void,
+    /** Call immediately before the first step that can take effect. */
+    sent: () => void,
   ) => Promise<unknown>,
   cold: (id: string) => Promise<"visible" | "absent" | "hidden">,
   fence?: OutputHistoryFence,
@@ -99,6 +101,7 @@ export function ingressMethods(
             { id: "workbench:" + randomUUID(), identity: ctx.identity, method, params: params! },
             ctx.assertCurrent,
             assertCurrent,
+            () => ctx.markSent?.(),
           );
         },
       },

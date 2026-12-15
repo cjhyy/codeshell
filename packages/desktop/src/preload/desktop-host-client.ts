@@ -20,6 +20,7 @@ import type { DesktopAgentMethod } from "../shared/desktop-agent-methods";
 import {
   DesktopHostErrors,
   isRpcResponse,
+  type DesktopHostDelivery,
   type RpcRequest,
   type RpcResponse,
 } from "../shared/desktop-host-protocol";
@@ -84,6 +85,22 @@ type PendingReply = {
 function rpcError(code: number, message: string): Error {
   // contextBridge preserves the message even when a custom Error property is lost.
   return Object.assign(new Error(`${message} (${code})`), { code });
+}
+
+/** The caller sees which side of the post a failed agent command ended on. */
+function agentDeliveryError(
+  method: string,
+  cause: { code?: unknown; message?: unknown },
+  delivery: DesktopHostDelivery,
+): Error {
+  const code = typeof cause.code === "number" ? cause.code : DesktopHostErrors.reconnecting;
+  // rpcError appends "(code)"; keep one copy of it.
+  const detail = String(cause.message ?? "").replace(/ \(-?\d+\)$/, "");
+  const message =
+    delivery === "not_sent"
+      ? `${method} was not sent: ${detail}`
+      : `${method} delivery is unknown; check the session before trying again: ${detail}`;
+  return Object.assign(rpcError(code, message), { data: { delivery } });
 }
 
 class SessionInputNotSent extends Error {
@@ -680,15 +697,33 @@ export class DesktopHostClient {
     responseId: string,
     sendIpc: () => Promise<AgentResponse>,
   ): Promise<AgentResponse> {
-    const port = await this.workbenchPort(method);
+    let port: MessagePort | undefined;
+    try {
+      port = await this.workbenchPort(method);
+    } catch (error) {
+      throw agentDeliveryError(method, error as Error, "not_sent");
+    }
     if (!port) return sendIpc();
-    const response = await this.exchange(port, method, params, timeoutMs);
+    // Never resent: once posted, only the session itself can tell what happened.
+    const posted = { value: false };
+    let response: RpcResponse;
+    try {
+      response = await this.exchange(port, method, params, timeoutMs, posted);
+    } catch (error) {
+      throw agentDeliveryError(method, error as Error, posted.value ? "unknown" : "not_sent");
+    }
     const error = response.error;
     if (
       error &&
       (error.code === DesktopHostErrors.revoked || error.code === DesktopHostErrors.reconnecting)
-    )
-      throw rpcError(error.code, error.message);
+    ) {
+      const data = error.data as { delivery?: unknown } | undefined;
+      throw agentDeliveryError(
+        method,
+        error,
+        data?.delivery === "not_sent" ? "not_sent" : "unknown",
+      );
+    }
     return { ...response, id: responseId };
   }
 
@@ -863,6 +898,7 @@ export class DesktopHostClient {
     method: string,
     params: Record<string, unknown> | undefined,
     timeoutMs: number,
+    posted?: { value: boolean },
   ): Promise<RpcResponse> {
     const id = ++this.nextId;
     const request: RpcRequest = { jsonrpc: "2.0", id, method, ...(params && { params }) };
@@ -882,6 +918,7 @@ export class DesktopHostClient {
       this.pending.set(id, { method, startedAt: performance.now(), resolve, reject, timeout });
       try {
         port.postMessage(request);
+        if (posted) posted.value = true;
       } catch (error) {
         this.pending.delete(id);
         clearTimeout(timeout);
